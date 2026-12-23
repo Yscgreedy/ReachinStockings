@@ -218,7 +218,10 @@ impl StockingRenderer {
             ],
         })];
 
-        let make_pipe = |label: &str, blend: Option<wgpu::BlendState>, depth_write: bool| {
+        let make_pipe = |label: &str,
+                         blend: Option<wgpu::BlendState>,
+                         depth_write: bool,
+                         bias: wgpu::DepthBiasState| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -248,7 +251,7 @@ impl StockingRenderer {
                     depth_write_enabled: Some(depth_write),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
+                    bias,
                 }),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
@@ -312,11 +315,21 @@ impl StockingRenderer {
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             wgpu::CompareFunction::LessEqual,
         );
-        let body = make_pipe("reachin_body_pipe", Some(wgpu::BlendState::REPLACE), true);
+        let body = make_pipe(
+            "reachin_body_pipe",
+            Some(wgpu::BlendState::REPLACE),
+            true,
+            wgpu::DepthBiasState::default(),
+        );
         let stocking = make_pipe(
             "reachin_stocking_pipe",
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             true,
+            wgpu::DepthBiasState {
+                constant: -2,
+                slope_scale: -1.5,
+                clamp: 0.0,
+            },
         );
 
         self.pipelines = Some(Pipelines {
@@ -552,6 +565,164 @@ impl StockingRenderer {
             pass.set_vertex_buffer(0, stocking.vertex.slice(..));
             pass.set_index_buffer(stocking.index.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..stocking.index_count, 0, 0..1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        io::BufWriter,
+        path::PathBuf,
+        sync::{Arc, Mutex},
+    };
+
+    use reachin_core::find_preset;
+
+    use super::*;
+    use crate::ViewportState;
+
+    fn render_offscreen(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &mut StockingRenderer,
+        size: u32,
+    ) -> Vec<u8> {
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("verify_target"),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let bytes_per_row = (size * 4).div_ceil(256) * 256;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("verify_readback"),
+            size: (bytes_per_row * size) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("verify_encoder"),
+        });
+        renderer.render(device, queue, &view, format, size, size, &mut encoder);
+        encoder.copy_texture_to_buffer(
+            tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(size),
+                },
+            },
+            wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        rx.recv().unwrap().unwrap();
+
+        let mapped = slice.get_mapped_range().expect("map range");
+        let mut pixels = Vec::with_capacity((size * size * 4) as usize);
+        for row in 0..size {
+            let start = (row * bytes_per_row) as usize;
+            let end = start + (size * 4) as usize;
+            pixels.extend_from_slice(&mapped[start..end]);
+        }
+        drop(mapped);
+        readback.unmap();
+        pixels
+    }
+
+    #[test]
+    fn headless_metal_render_produces_valid_shaded_pixels() {
+        let instance = wgpu::Instance::default();
+        let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .ok() else {
+            eprintln!("No GPU adapter available; skipping headless render test");
+            return;
+        };
+
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("verify_device"),
+            ..Default::default()
+        }))
+        .expect("request_device");
+
+        let recipe = find_preset("sheer_20d_black").expect("preset exists");
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe)));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+
+        let size = 512u32;
+        let pixels = render_offscreen(&device, &queue, &mut renderer, size);
+        assert_eq!(pixels.len(), (size * size * 4) as usize);
+
+        // Verify frame is non-blank and has opaque alpha + visible brightness variance.
+        let mut min_luma = u8::MAX;
+        let mut max_luma = 0u8;
+        for px in pixels.as_chunks::<4>().0 {
+            assert_eq!(px[3], 255, "rendered pixels must be opaque");
+            let luma = ((px[0] as u32 * 3 + px[1] as u32 * 6 + px[2] as u32) / 10) as u8;
+            min_luma = min_luma.min(luma);
+            max_luma = max_luma.max(luma);
+        }
+        assert!(
+            max_luma.saturating_sub(min_luma) > 60,
+            "viewport frame looks flat/blank: min_luma={min_luma}, max_luma={max_luma}"
+        );
+
+        // Save visual verification screenshot for inspection.
+        let out_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../exports/viewport_verify.png");
+        if let Some(parent) = out_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(file) = fs::File::create(&out_path) {
+            let mut enc = png::Encoder::new(BufWriter::new(file), size, size);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            if let Ok(mut writer) = enc.write_header() {
+                let _ = writer.write_image_data(&pixels);
+            }
+        }
+
+        // Also smoke-render fishnet & anime NPR presets to verify zero pipeline/WGSL errors.
+        for id in ["fishnet_thigh_high", "anime_jk_overknee"] {
+            let r = find_preset(id).unwrap();
+            shared.lock().unwrap().set_recipe(r);
+            let p = render_offscreen(&device, &queue, &mut renderer, 128);
+            assert!(p.iter().any(|&b| b > 20));
         }
     }
 }

@@ -1226,6 +1226,7 @@ dependencies = [
  "imagesize",
  "libc",
  "log",
+ "naga",
  "nsh-macros",
  "ordered-float",
  "percent-encoding",
@@ -1250,16 +1251,23 @@ version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50b6c77c3a652b644850ad3fb2565e4ef26c53bd9e6ad09b88c35aa53c513d47"
 dependencies = [
+ "block2",
  "crossbeam-channel",
  "env_filter",
  "libc",
  "log",
  "nsh-core",
+ "nsh-gpu",
  "objc2",
+ "objc2-core-foundation",
  "objc2-io-surface",
+ "objc2-metal",
+ "pollster",
  "rustc-hash 2.1.5",
  "serde_json",
  "tokio",
+ "wgpu",
+ "windows",
  "windows-sys 0.61.2",
 ]
 
@@ -1479,6 +1487,7 @@ dependencies = [
  "block2",
  "objc2",
  "objc2-foundation",
+ "objc2-io-surface",
 ]
 
 [[package]]
@@ -1616,6 +1625,12 @@ dependencies = [
  "flate2",
  "miniz_oxide 0.8.9",
 ]
+
+[[package]]
+name = "pollster"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
 
 [[package]]
 name = "portable-atomic"
@@ -1771,6 +1786,8 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam",
+ "png",
+ "pollster",
  "reachin-core",
  "reachin-geometry",
  "wgpu",
@@ -1786,6 +1803,7 @@ dependencies = [
  "reachin-core",
  "reachin-export",
  "reachin-gpu",
+ "serde_json",
 ]
 
 [[package]]

@@ -23,14 +23,18 @@ impl WakerHandle {
 /// Thin NSH `GpuRenderer` adapter around the UI-independent `reachin_gpu::StockingRenderer`.
 pub struct NshStockingAdapter {
     inner: StockingRenderer,
+    state: SharedViewportState,
     waker: WakerHandle,
+    last_emitted_rev: u64,
 }
 
 impl NshStockingAdapter {
     pub fn new(state: SharedViewportState, waker: WakerHandle) -> Self {
         Self {
-            inner: StockingRenderer::new(state),
+            inner: StockingRenderer::new(state.clone()),
+            state,
             waker,
+            last_emitted_rev: 0,
         }
     }
 }
@@ -51,5 +55,22 @@ impl GpuRenderer for NshStockingAdapter {
         let encoder = frame.encoder();
         self.inner
             .render(&device, &queue, &target, format, width, height, encoder);
+
+        let (rev, stats) = {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (guard.recipe_revision, guard.stats)
+        };
+        if rev != self.last_emitted_rev {
+            self.last_emitted_rev = rev;
+            frame.emit(
+                "stats",
+                serde_json::json!({
+                    "lod0_tris": stats.lod0_tris,
+                    "lod0_quads": stats.lod0_quads,
+                    "lod1_tris": stats.lod1_tris,
+                    "lod2_tris": stats.lod2_tris,
+                }),
+            );
+        }
     }
 }

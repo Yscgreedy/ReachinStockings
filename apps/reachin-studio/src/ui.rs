@@ -376,12 +376,20 @@ pub fn StudioApp() -> impl IntoElement {
     let shared: SharedViewportState = Arc::new(Mutex::new(ViewportState::new(initial.clone())));
     let waker = WakerHandle::default();
 
+    let initial_stats = {
+        let s = shared.lock().unwrap_or_else(|e| e.into_inner()).stats;
+        format!(
+            "LOD0: {} tris ({} quads)  |  LOD1: {}  |  LOD2: {}",
+            s.lod0_tris, s.lod0_quads, s.lod1_tris, s.lod2_tris
+        )
+    };
+
     let ctx = StudioCtx {
         shared: shared.clone(),
         waker: waker.clone(),
         recipe: signal(initial),
         active_preset: signal(Some("sheer_20d_black")),
-        stats_text: signal("LOD0: initializing…".to_string()),
+        stats_text: signal(initial_stats),
         export_status: signal("Ready to export GLB + PBR maps.".to_string()),
         exporting: signal(false),
     };
@@ -489,6 +497,9 @@ pub fn StudioApp() -> impl IntoElement {
                     // Interactive GPU Viewport surface
                     view()
                         .flex_1()
+                        .flex_col()
+                        .w_full()
+                        .h_full()
                         .cursor_pointer()
                         .on_press_down(move |e: &PressEvent| {
                             dragging.set(true);
@@ -525,9 +536,30 @@ pub fn StudioApp() -> impl IntoElement {
                                 .zoom(dy);
                             vp_waker_wheel.wake();
                         })
-                        .child(gpu_view().flex_1().renderer(move || {
-                            NshStockingAdapter::new(gpu_shared.clone(), gpu_waker.clone())
-                        })),
+                        .child({
+                            let stats_sig = ctx.stats_text;
+                            gpu_view()
+                                .flex_1()
+                                .w_full()
+                                .h_full()
+                                .on_native_event(move |ev: &NativeEvent| {
+                                    if ev.name.as_ref() == "stats"
+                                        && let (Some(l0), Some(q0), Some(l1), Some(l2)) = (
+                                            ev.data.get("lod0_tris").and_then(|v| v.as_u64()),
+                                            ev.data.get("lod0_quads").and_then(|v| v.as_u64()),
+                                            ev.data.get("lod1_tris").and_then(|v| v.as_u64()),
+                                            ev.data.get("lod2_tris").and_then(|v| v.as_u64()),
+                                        )
+                                    {
+                                        stats_sig.set(format!(
+                                            "LOD0: {l0} tris ({q0} quads)  |  LOD1: {l1}  |  LOD2: {l2}"
+                                        ));
+                                    }
+                                })
+                                .renderer(move || {
+                                    NshStockingAdapter::new(gpu_shared.clone(), gpu_waker.clone())
+                                })
+                        }),
                 )
                 .child(
                     view()

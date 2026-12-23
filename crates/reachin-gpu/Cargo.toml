@@ -10,3 +10,7 @@ glam.workspace = true
 reachin-core = { path = "../reachin-core" }
 reachin-geometry = { path = "../reachin-geometry" }
 wgpu.workspace = true
+
+[dev-dependencies]
+png.workspace = true
+pollster = "0.4"

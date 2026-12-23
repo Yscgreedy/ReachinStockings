@@ -50,6 +50,13 @@ fn linear_to_srgb_vec(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, cl <= vec3<f32>(0.0031308));
 }
 
+fn srgb_to_linear_vec(c: vec3<f32>) -> vec3<f32> {
+    let cl = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lo = cl / 12.92;
+    let hi = pow(max((cl + vec3<f32>(0.055)) / 1.055, vec3<f32>(0.0001)), vec3<f32>(2.4));
+    return select(hi, lo, cl <= vec3<f32>(0.04045));
+}
+
 fn finish_output(color: vec3<f32>, alpha: f32, encode_srgb: bool) -> vec4<f32> {
     var rgb = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
     if (encode_srgb) {
@@ -298,7 +305,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let l_fill = normalize(vec3<f32>(-0.70, 0.35, 0.45));
     let l_rim = normalize(vec3<f32>(-0.15, 0.65, -0.85));
 
-    let skin_lin = u.skin_color.rgb;
+    // Convert artist-facing sRGB skin swatch values into linear lighting space.
+    let skin_lin = srgb_to_linear_vec(u.skin_color.rgb);
 
     if (!is_stocking) {
         // Reference mannequin skin shading with subtle subsurface warmth.
@@ -390,7 +398,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let rim_strength = u.params_b.w;
 
     var denier = u.base_color.w;
-    var yarn = u.base_color.rgb;
+    var yarn = srgb_to_linear_vec(u.base_color.rgb);
     var n_pert = vec2<f32>(0.0, 0.0);
     var weave_alpha = 1.0;
     var knot_highlight = 0.0;
@@ -527,8 +535,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let n = normalize(n_geo + t_dir * n_pert.x * 0.32 + b_dir * n_pert.y * 0.32);
 
     // Physical Denier + Stretch + Fresnel Transmittance.
-    let k = 0.021;
-    let beta = 0.88;
+    let k = 0.036;
+    let beta = 1.05;
     let eff_thick = (k * denier) / (pow(stretch, stretch_power) * pow(ndotv, beta));
     var transmittance = exp(-eff_thick);
 
@@ -553,8 +561,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         // + oil-shine clearcoat + subtle skin subsurface warmth bleed-through.
         let t_primary = normalize(b_dir + n * 0.06);
         let t_secondary = normalize(b_dir - n * 0.10);
-        let sin_th1 = sqrt(max(1.0 - pow(dot(t_primary, h_k), 2.0), 0.0));
-        let sin_th2 = sqrt(max(1.0 - pow(dot(t_secondary, h_k), 2.0), 0.0));
+        let td1 = dot(t_primary, h_k);
+        let td2 = dot(t_secondary, h_k);
+        let sin_th1 = sqrt(max(1.0 - td1 * td1, 0.0));
+        let sin_th2 = sqrt(max(1.0 - td2 * td2, 0.0));
         let lobe1 = pow(sin_th1, mix(26.0, 88.0, oiliness)) * ndoth;
         let lobe2 = pow(sin_th2, mix(10.0, 28.0, oiliness)) * ndoth;
 
@@ -574,7 +584,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     } else if (style == 1u) {
         // Stylized PBR: sculpted clean vertical highlight & boosted silhouette contrast.
         let band = smoothstep(1.0 - hi_width * 0.65, 1.0 - hi_width * 0.2, ndoth);
-        let v_sin = sqrt(max(1.0 - pow(dot(b_dir, h_k), 2.0), 0.0));
+        let bh_s = dot(b_dir, h_k);
+        let v_sin = sqrt(max(1.0 - bh_s * bh_s, 0.0));
         let v_ribbon = pow(v_sin, 22.0) * ndoth * 0.22;
         let soft_spec = pow(ndoth, mix(18.0, 64.0, oiliness)) * (0.20 + 0.52 * oiliness);
         let extra_spec = pow(ndoth, 32.0) * (silicone_band * 0.34 + knot_highlight * 0.22);
@@ -596,7 +607,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let lit_col = yarn * 1.18 + vec3<f32>(0.028, 0.024, 0.036);
 
         // Vertical specular ribbon running smoothly along the front ridge of the leg.
-        let v_align = sqrt(max(1.0 - pow(dot(b_dir, h_k), 2.0), 0.0));
+        let bh_n = dot(b_dir, h_k);
+        let v_align = sqrt(max(1.0 - bh_n * bh_n, 0.0));
         let ridge = v_align * max(dot(n, v_dir), 0.0);
         let ribbon = smoothstep(0.84 - hi_width * 0.28, 0.87 - hi_width * 0.28, ridge);
         let crisp_hi = smoothstep(0.88 - hi_width * 0.22, 0.905 - hi_width * 0.22, ndoth);

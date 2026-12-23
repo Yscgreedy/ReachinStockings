@@ -7,6 +7,7 @@ pub mod renderer;
 use std::sync::{Arc, Mutex};
 
 use reachin_core::Recipe;
+use reachin_geometry::generate_stocking_assets;
 
 pub use camera::OrbitCamera;
 pub use renderer::StockingRenderer;
@@ -31,12 +32,19 @@ pub struct ViewportState {
 
 impl ViewportState {
     pub fn new(recipe: Recipe) -> Self {
+        let assets = generate_stocking_assets(&recipe);
+        let stats = MeshStats {
+            lod0_tris: assets.lod0.tri_count(),
+            lod0_quads: assets.lod0.quad_count(),
+            lod1_tris: assets.lod1.tri_count(),
+            lod2_tris: assets.lod2.tri_count(),
+        };
         Self {
             recipe,
             camera: OrbitCamera::default(),
             recipe_revision: 1,
             camera_revision: 1,
-            stats: MeshStats::default(),
+            stats,
         }
     }
 
