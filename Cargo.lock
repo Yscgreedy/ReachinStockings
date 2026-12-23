@@ -1788,6 +1788,7 @@ dependencies = [
  "glam",
  "png",
  "pollster",
+ "reachin-body",
  "reachin-core",
  "reachin-geometry",
  "wgpu",

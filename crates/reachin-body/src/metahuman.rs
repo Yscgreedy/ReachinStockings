@@ -251,6 +251,22 @@ impl ImportedBodyMesh {
         Self::from_glb(&bytes)
     }
 
+    /// Load an external body mesh from disk, dispatching by `.obj` or `.glb` extension.
+    pub fn from_file(path: &Path) -> Result<Self, String> {
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        match ext.as_str() {
+            "obj" => Self::from_obj_file(path),
+            "glb" => Self::from_glb_file(path),
+            _ => Err(format!(
+                "unsupported body mesh extension '.{ext}' (expected .obj or .glb)"
+            )),
+        }
+    }
+
     pub fn landmarks(&self) -> BodyLandmarks {
         self.landmarks
     }

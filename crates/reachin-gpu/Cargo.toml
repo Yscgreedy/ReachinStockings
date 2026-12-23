@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 bytemuck.workspace = true
 glam.workspace = true
+reachin-body = { path = "../reachin-body" }
 reachin-core = { path = "../reachin-core" }
 reachin-geometry = { path = "../reachin-geometry" }
 wgpu.workspace = true

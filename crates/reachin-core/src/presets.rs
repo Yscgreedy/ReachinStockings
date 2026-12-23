@@ -1,4 +1,7 @@
-use crate::recipe::{CutType, Recipe, StockingSilhouette, StyleParams, StyleProfile, TextileParams, WeaveType};
+use crate::recipe::{
+    CutType, LightingPreset, PatternType, Recipe, StockingSilhouette, StyleParams, StyleProfile,
+    TextileParams, WeaveType,
+};
 
 /// Built-in preset metadata & factory.
 #[derive(Debug, Clone, Copy)]
@@ -8,7 +11,7 @@ pub struct PresetDescriptor {
     pub description: &'static str,
 }
 
-pub const PRESETS: [PresetDescriptor; 7] = [
+pub const PRESETS: [PresetDescriptor; 9] = [
     PresetDescriptor {
         id: "sheer_20d_black",
         label: "20D Sheer",
@@ -43,6 +46,16 @@ pub const PRESETS: [PresetDescriptor; 7] = [
         id: "white_lace_bridal",
         label: "Bridal Lace",
         description: "Sheer ivory-white bridal thigh-high with wide scalloped lace welt & back seam",
+    },
+    PresetDescriptor {
+        id: "jk_striped_overknee",
+        label: "JK Stripes",
+        description: "Anime NPR over-knee stocking with crisp double top stripes & AnimeKey lighting",
+    },
+    PresetDescriptor {
+        id: "ripped_fishnet_punk",
+        label: "Ripped Net",
+        description: "Distressed diamond fishnet thigh-high with procedural runs/ladders & DramaticDark lighting",
     },
 ];
 
@@ -237,6 +250,68 @@ pub fn find_preset(id: &str) -> Option<Recipe> {
             },
             ..Default::default()
         },
+        "jk_striped_overknee" => Recipe {
+            silhouette: StockingSilhouette {
+                cut_type: CutType::OverKnee,
+                s_end: 0.64,
+                welt_height: 0.055,
+                lace_welt: false,
+                back_seam: false,
+                thigh_squish: 0.50,
+                ..Default::default()
+            },
+            textile: TextileParams {
+                denier: 65.0,
+                base_color: [0.06, 0.068, 0.11],
+                weave_type: WeaveType::MicroRib,
+                micro_scale: 42.0,
+                sheen: 0.45,
+                oiliness: 0.25,
+                pattern: PatternType::TopStripes,
+                pattern_scale: 1.0,
+                pattern_opacity: 0.96,
+                ..Default::default()
+            },
+            style: StyleParams {
+                profile: StyleProfile::AnimeNpr,
+                lighting: LightingPreset::AnimeKey,
+                npr_steps: 3.0,
+                stylized_highlight_width: 0.20,
+                rim_strength: 0.58,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        "ripped_fishnet_punk" => Recipe {
+            silhouette: StockingSilhouette {
+                cut_type: CutType::ThighHigh,
+                s_end: 0.78,
+                welt_height: 0.062,
+                lace_welt: true,
+                back_seam: false,
+                thigh_squish: 0.58,
+                ..Default::default()
+            },
+            textile: TextileParams {
+                denier: 95.0,
+                base_color: [0.035, 0.032, 0.04],
+                weave_type: WeaveType::Fishnet,
+                micro_scale: 24.0,
+                sheen: 0.32,
+                oiliness: 0.18,
+                stretch_power: 1.0,
+                damage_runs: 0.42,
+                damage_seed: 17,
+                ..Default::default()
+            },
+            style: StyleParams {
+                profile: StyleProfile::PhotorealPbr,
+                lighting: LightingPreset::DramaticDark,
+                rim_strength: 0.55,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
         _ => return None,
     };
     recipe.sanitize();
@@ -262,7 +337,7 @@ mod tests {
     fn preset_ids_are_unique_and_complete() {
         let ids: HashSet<&str> = preset_names().into_iter().collect();
         assert_eq!(ids.len(), PRESETS.len());
-        assert_eq!(PRESETS.len(), 7);
+        assert_eq!(PRESETS.len(), 9);
         for expected in [
             "sheer_20d_black",
             "glossy_oil_15d",
@@ -271,6 +346,8 @@ mod tests {
             "velvet_120d_matte",
             "sheer_nude_10d",
             "white_lace_bridal",
+            "jk_striped_overknee",
+            "ripped_fishnet_punk",
         ] {
             assert!(ids.contains(expected), "missing preset {expected}");
         }

@@ -241,12 +241,108 @@ impl GarmentCutTemplate for StockingSilhouette {
     }
 }
 
+/// Procedural decorative pattern overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PatternType {
+    #[default]
+    None,
+    TopStripes,
+    PolkaDot,
+    Argyle,
+    HeartMotif,
+}
+
+impl PatternType {
+    pub const ALL: [PatternType; 5] = [
+        PatternType::None,
+        PatternType::TopStripes,
+        PatternType::PolkaDot,
+        PatternType::Argyle,
+        PatternType::HeartMotif,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PatternType::None => "None",
+            PatternType::TopStripes => "Stripes",
+            PatternType::PolkaDot => "Dots",
+            PatternType::Argyle => "Argyle",
+            PatternType::HeartMotif => "Hearts",
+        }
+    }
+
+    pub fn as_u32(self) -> u32 {
+        match self {
+            PatternType::None => 0,
+            PatternType::TopStripes => 1,
+            PatternType::PolkaDot => 2,
+            PatternType::Argyle => 3,
+            PatternType::HeartMotif => 4,
+        }
+    }
+}
+
+/// Studio look-dev lighting & cyclorama backdrop preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LightingPreset {
+    #[default]
+    FashionSoftbox,
+    WarmRim,
+    HighKey,
+    DramaticDark,
+    AnimeKey,
+}
+
+impl LightingPreset {
+    pub const ALL: [LightingPreset; 5] = [
+        LightingPreset::FashionSoftbox,
+        LightingPreset::WarmRim,
+        LightingPreset::HighKey,
+        LightingPreset::DramaticDark,
+        LightingPreset::AnimeKey,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LightingPreset::FashionSoftbox => "Softbox",
+            LightingPreset::WarmRim => "WarmRim",
+            LightingPreset::HighKey => "HighKey",
+            LightingPreset::DramaticDark => "Dark",
+            LightingPreset::AnimeKey => "Anime",
+        }
+    }
+
+    pub fn as_u32(self) -> u32 {
+        match self {
+            LightingPreset::FashionSoftbox => 0,
+            LightingPreset::WarmRim => 1,
+            LightingPreset::HighKey => 2,
+            LightingPreset::DramaticDark => 3,
+            LightingPreset::AnimeKey => 4,
+        }
+    }
+}
+
+fn default_pattern_scale() -> f32 {
+    1.0
+}
+
+fn default_pattern_opacity() -> f32 {
+    0.85
+}
+
+fn default_damage_seed() -> u32 {
+    42
+}
+
 /// Physical & procedural micro-textile parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextileParams {
     /// Optical yarn thickness in Denier (`5.0` ultra-sheer to `180.0` opaque).
     pub denier: f32,
-    /// Linear sRGB yarn base color `[r, g, b]`.
+    /// Linear/sRGB yarn base color `[r, g, b]`.
     pub base_color: [f32; 3],
     /// Reference preview skin tone `[r, g, b]`.
     pub skin_color: [f32; 3],
@@ -262,6 +358,16 @@ pub struct TextileParams {
     pub reinforced_toe: bool,
     pub reinforced_heel: bool,
     pub reinforced_gusset: bool,
+    #[serde(default)]
+    pub pattern: PatternType,
+    #[serde(default = "default_pattern_scale")]
+    pub pattern_scale: f32,
+    #[serde(default = "default_pattern_opacity")]
+    pub pattern_opacity: f32,
+    #[serde(default)]
+    pub damage_runs: f32,
+    #[serde(default = "default_damage_seed")]
+    pub damage_seed: u32,
 }
 
 impl Default for TextileParams {
@@ -278,6 +384,11 @@ impl Default for TextileParams {
             reinforced_toe: true,
             reinforced_heel: true,
             reinforced_gusset: true,
+            pattern: PatternType::None,
+            pattern_scale: 1.0,
+            pattern_opacity: 0.85,
+            damage_runs: 0.0,
+            damage_seed: 42,
         }
     }
 }
@@ -292,6 +403,8 @@ pub struct StyleParams {
     pub stylized_highlight_width: f32,
     pub rim_strength: f32,
     pub debug_view: DebugViewMode,
+    #[serde(default)]
+    pub lighting: LightingPreset,
 }
 
 impl Default for StyleParams {
@@ -302,6 +415,7 @@ impl Default for StyleParams {
             stylized_highlight_width: 0.22,
             rim_strength: 0.35,
             debug_view: DebugViewMode::Shaded,
+            lighting: LightingPreset::FashionSoftbox,
         }
     }
 }
@@ -337,6 +451,9 @@ pub struct Recipe {
     pub textile: TextileParams,
     pub style: StyleParams,
     pub export: ExportProfile,
+    /// Optional path to an external MetaHuman/custom lower-body `.obj` or `.glb` mesh.
+    #[serde(default)]
+    pub body_mesh_path: Option<String>,
 }
 
 impl Default for Recipe {
@@ -348,6 +465,7 @@ impl Default for Recipe {
             textile: TextileParams::default(),
             style: StyleParams::default(),
             export: ExportProfile::default(),
+            body_mesh_path: None,
         }
     }
 }
@@ -378,6 +496,9 @@ impl Recipe {
         self.textile.sheen = self.textile.sheen.clamp(0.0, 1.0);
         self.textile.oiliness = self.textile.oiliness.clamp(0.0, 1.0);
         self.textile.stretch_power = self.textile.stretch_power.clamp(0.2, 3.0);
+        self.textile.pattern_scale = self.textile.pattern_scale.clamp(0.25, 4.0);
+        self.textile.pattern_opacity = self.textile.pattern_opacity.clamp(0.0, 1.0);
+        self.textile.damage_runs = self.textile.damage_runs.clamp(0.0, 1.0);
 
         self.style.npr_steps = self.style.npr_steps.clamp(2.0, 8.0);
         self.style.stylized_highlight_width = self.style.stylized_highlight_width.clamp(0.04, 0.6);

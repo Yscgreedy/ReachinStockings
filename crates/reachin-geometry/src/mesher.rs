@@ -262,9 +262,17 @@ fn build_pair_mesh(params: MeshBuildParams<'_>) -> GeneratedMesh {
 }
 
 /// Generate `LOD0`, `LOD1`, `LOD2`, and the synchronized reference body preview mesh
-/// for the given `Recipe`.
+/// for the given `Recipe` using the built-in [`ReferenceMannequin`].
 pub fn generate_stocking_assets(recipe: &Recipe) -> StockingAssetSet {
     let body = ReferenceMannequin::new();
+    generate_stocking_assets_for_body(recipe, &body)
+}
+
+/// Generate `LOD0`, `LOD1`, `LOD2`, and preview body meshes conformed to any [`BodyProfile`].
+pub fn generate_stocking_assets_for_body(
+    recipe: &Recipe,
+    body: &dyn BodyProfile,
+) -> StockingAssetSet {
     let sil = &recipe.silhouette;
     let s_start = if sil.open_toe {
         sil.s_start().max(0.065)
@@ -288,7 +296,7 @@ pub fn generate_stocking_assets(recipe: &Recipe) -> StockingAssetSet {
 
     let lod0 = build_pair_mesh(MeshBuildParams {
         name: "Stocking_LOD0",
-        body: &body,
+        body,
         s_start,
         s_end,
         rings: lod0_rings,
@@ -302,7 +310,7 @@ pub fn generate_stocking_assets(recipe: &Recipe) -> StockingAssetSet {
 
     let lod1 = build_pair_mesh(MeshBuildParams {
         name: "Stocking_LOD1",
-        body: &body,
+        body,
         s_start,
         s_end,
         rings: lod1_rings,
@@ -316,7 +324,7 @@ pub fn generate_stocking_assets(recipe: &Recipe) -> StockingAssetSet {
 
     let lod2 = build_pair_mesh(MeshBuildParams {
         name: "Stocking_LOD2",
-        body: &body,
+        body,
         s_start,
         s_end,
         rings: lod2_rings,
@@ -330,7 +338,7 @@ pub fn generate_stocking_assets(recipe: &Recipe) -> StockingAssetSet {
 
     let body_preview = build_pair_mesh(MeshBuildParams {
         name: "ReferenceBody_Lower",
-        body: &body,
+        body,
         s_start: 0.0,
         s_end: 1.0,
         rings: 48,
