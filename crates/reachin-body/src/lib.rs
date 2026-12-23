@@ -7,10 +7,12 @@
 
 pub mod mannequin;
 pub mod metahuman;
+pub mod pose;
 pub mod skeleton;
 
 pub use mannequin::ReferenceMannequin;
 pub use metahuman::{BodyLandmarks, ImportedBodyMesh};
+pub use pose::{MAX_JOINTS, SkinPalette, evaluate_pose};
 pub use skeleton::{Joint, Skeleton};
 
 use glam::Vec3;

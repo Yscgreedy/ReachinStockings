@@ -9,9 +9,9 @@ pub mod recipe;
 pub use openpbr::{OpenPbrSurface, StockingOpticalExt};
 pub use presets::{PRESETS, find_preset, preset_names};
 pub use recipe::{
-    CutType, DebugViewMode, ExportProfile, GarmentClass, LightingPreset, NormalConvention,
-    PatternType, Recipe, SCHEMA_VERSION, StockingSilhouette, StyleParams, StyleProfile,
-    TextileParams, WeaveType,
+    CutType, DebugViewMode, ExportProfile, GarmentClass, LightingPreset, MannequinFinish,
+    NormalConvention, PatternType, PoseParams, PosePreset, Recipe, SCHEMA_VERSION,
+    StockingSilhouette, StyleParams, StyleProfile, TextileParams, WeaveType,
 };
 
 /// Abstract parametric surface domain on a human body.

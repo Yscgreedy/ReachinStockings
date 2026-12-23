@@ -27,6 +27,7 @@ pub struct ViewportState {
     pub camera: OrbitCamera,
     pub recipe_revision: u64,
     pub camera_revision: u64,
+    pub anim_time_sec: f32,
     pub stats: MeshStats,
 }
 
@@ -44,6 +45,7 @@ impl ViewportState {
             camera: OrbitCamera::default(),
             recipe_revision: 1,
             camera_revision: 1,
+            anim_time_sec: 0.0,
             stats,
         }
     }

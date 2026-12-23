@@ -442,6 +442,91 @@ impl Default for ExportProfile {
     }
 }
 
+/// Studio mannequin pose preset driven by the 14-bone UE5/MetaHuman FK solver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PosePreset {
+    #[default]
+    Relaxed,
+    Contrapposto,
+    HighHeel,
+    WalkStride,
+    Seated,
+    APose,
+}
+
+impl PosePreset {
+    pub const ALL: [PosePreset; 6] = [
+        PosePreset::Relaxed,
+        PosePreset::Contrapposto,
+        PosePreset::HighHeel,
+        PosePreset::WalkStride,
+        PosePreset::Seated,
+        PosePreset::APose,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PosePreset::Relaxed => "Relaxed",
+            PosePreset::Contrapposto => "Contrapposto",
+            PosePreset::HighHeel => "High-Heel",
+            PosePreset::WalkStride => "Walk",
+            PosePreset::Seated => "Seated",
+            PosePreset::APose => "A-Pose",
+        }
+    }
+}
+
+/// Visual finish of the reference mannequin in the studio viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MannequinFinish {
+    #[default]
+    NaturalSkin,
+    StudioClay,
+}
+
+impl MannequinFinish {
+    pub const ALL: [MannequinFinish; 2] = [
+        MannequinFinish::NaturalSkin,
+        MannequinFinish::StudioClay,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MannequinFinish::NaturalSkin => "Natural Skin",
+            MannequinFinish::StudioClay => "Studio Clay",
+        }
+    }
+
+    pub fn as_u32(self) -> u32 {
+        match self {
+            MannequinFinish::NaturalSkin => 0,
+            MannequinFinish::StudioClay => 1,
+        }
+    }
+}
+
+/// Real-time skeletal posing & mannequin finish parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PoseParams {
+    #[serde(default)]
+    pub preset: PosePreset,
+    /// Additive knee bend override `[0.0, 1.0]`.
+    #[serde(default)]
+    pub knee_bend: f32,
+    /// Additive pelvis hip shift / tilt `[-1.0, 1.0]`.
+    #[serde(default)]
+    pub hip_shift: f32,
+    /// Additive high-heel plantar flexion arch `[0.0, 1.0]`.
+    #[serde(default)]
+    pub heel_arch: f32,
+    #[serde(default)]
+    pub animate_walk: bool,
+    #[serde(default)]
+    pub mannequin_finish: MannequinFinish,
+}
+
 /// Complete deterministic garment recipe IR (`.rsk.json`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Recipe {
@@ -454,6 +539,8 @@ pub struct Recipe {
     /// Optional path to an external MetaHuman/custom lower-body `.obj` or `.glb` mesh.
     #[serde(default)]
     pub body_mesh_path: Option<String>,
+    #[serde(default)]
+    pub pose: PoseParams,
 }
 
 impl Default for Recipe {
@@ -466,6 +553,7 @@ impl Default for Recipe {
             style: StyleParams::default(),
             export: ExportProfile::default(),
             body_mesh_path: None,
+            pose: PoseParams::default(),
         }
     }
 }
@@ -506,6 +594,10 @@ impl Recipe {
 
         self.export.macro_resolution = self.export.macro_resolution.clamp(256, 4096);
         self.export.micro_resolution = self.export.micro_resolution.clamp(64, 1024);
+
+        self.pose.knee_bend = self.pose.knee_bend.clamp(0.0, 1.0);
+        self.pose.hip_shift = self.pose.hip_shift.clamp(-1.0, 1.0);
+        self.pose.heel_arch = self.pose.heel_arch.clamp(0.0, 1.0);
     }
 }
 

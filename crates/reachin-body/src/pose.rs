@@ -1,0 +1,280 @@
+//! Real-time 14-bone Forward Kinematics (FK) pose solver for the UE5/MetaHuman
+//! lower-body skeleton. Produces GPU skinning matrices (`world * inverse_bind`)
+//! plus posed foot XZ coordinates for dynamic floor contact shadows.
+
+use std::f32::consts::TAU;
+
+use glam::{EulerRot, Mat4, Quat, Vec3};
+use reachin_core::{PoseParams, PosePreset};
+
+use crate::skeleton::{Skeleton, bones};
+
+/// Fixed GPU skinning palette size matching `stocking.wgsl` (`array<mat4x4<f32>, 16>`).
+pub const MAX_JOINTS: usize = 16;
+
+/// Evaluated GPU skinning palette & dynamic floor shadow anchors.
+#[derive(Debug, Clone, Copy)]
+pub struct SkinPalette {
+    pub matrices: [[[f32; 4]; 4]; MAX_JOINTS],
+    pub foot_l_xz: [f32; 2],
+    pub foot_r_xz: [f32; 2],
+}
+
+impl Default for SkinPalette {
+    fn default() -> Self {
+        Self {
+            matrices: [Mat4::IDENTITY.to_cols_array_2d(); MAX_JOINTS],
+            foot_l_xz: [0.092, 0.088],
+            foot_r_xz: [-0.092, 0.088],
+        }
+    }
+}
+
+#[inline]
+fn deg(d: f32) -> f32 {
+    d.to_radians()
+}
+
+/// Evaluate local rotations & root pelvis offset for a given pose preset and animation time.
+pub fn evaluate_pose(skeleton: &Skeleton, pose: &PoseParams, time_sec: f32) -> SkinPalette {
+    let n = skeleton.joint_count().min(MAX_JOINTS);
+    let mut local_rot = vec![Quat::IDENTITY; n];
+    let mut pelvis_offset = Vec3::ZERO;
+
+    let set_rot = |rots: &mut [Quat], idx: usize, pitch_x: f32, yaw_y: f32, roll_z: f32| {
+        if idx < rots.len() {
+            rots[idx] = Quat::from_euler(EulerRot::XYZ, pitch_x, yaw_y, roll_z);
+        }
+    };
+
+    if pose.animate_walk {
+        let phase = time_sec * 1.15 * TAU;
+        let s = phase.sin();
+        let c = phase.cos();
+
+        // Natural runway walk cycle.
+        let thigh_l_x = deg(-26.0 * s - 4.0);
+        let thigh_r_x = deg(26.0 * s - 4.0);
+        let knee_l_x = deg(18.0 + 28.0 * (-c).max(0.0));
+        let knee_r_x = deg(18.0 + 28.0 * c.max(0.0));
+        let ankle_l_x = deg(12.0 * s + 10.0 * c.max(0.0));
+        let ankle_r_x = deg(-12.0 * s + 10.0 * (-c).max(0.0));
+
+        pelvis_offset = Vec3::new(0.018 * s, 0.014 * (2.0 * phase).cos().abs(), 0.0);
+        set_rot(&mut local_rot, bones::PELVIS, deg(2.5), deg(6.5 * s), deg(-4.0 * s));
+
+        set_rot(&mut local_rot, bones::THIGH_L, thigh_l_x, deg(3.0), deg(-3.0));
+        set_rot(&mut local_rot, bones::CALF_L, knee_l_x, 0.0, 0.0);
+        set_rot(&mut local_rot, bones::FOOT_L, ankle_l_x, deg(4.0), 0.0);
+        set_rot(&mut local_rot, bones::BALL_L, deg(-ankle_l_x.max(0.0) * 0.45), 0.0, 0.0);
+
+        set_rot(&mut local_rot, bones::THIGH_R, thigh_r_x, deg(-3.0), deg(3.0));
+        set_rot(&mut local_rot, bones::CALF_R, knee_r_x, 0.0, 0.0);
+        set_rot(&mut local_rot, bones::FOOT_R, ankle_r_x, deg(-4.0), 0.0);
+        set_rot(&mut local_rot, bones::BALL_R, deg(-ankle_r_x.max(0.0) * 0.45), 0.0, 0.0);
+    } else {
+        match pose.preset {
+            PosePreset::APose => {
+                // Bind pose identity.
+            }
+            PosePreset::Relaxed => {
+                pelvis_offset = Vec3::new(0.010, 0.0, 0.0);
+                set_rot(&mut local_rot, bones::PELVIS, deg(1.5), deg(-2.0), deg(-2.5));
+                // Left leg carries slightly more weight.
+                set_rot(&mut local_rot, bones::THIGH_L, deg(-2.5), deg(4.0), deg(1.5));
+                set_rot(&mut local_rot, bones::CALF_L, deg(4.5), 0.0, 0.0);
+                set_rot(&mut local_rot, bones::FOOT_L, deg(-2.0), deg(5.0), 0.0);
+                // Right leg softly bent & turned out.
+                set_rot(&mut local_rot, bones::THIGH_R, deg(-7.5), deg(-8.0), deg(-2.5));
+                set_rot(&mut local_rot, bones::CALF_R, deg(12.0), 0.0, 0.0);
+                set_rot(&mut local_rot, bones::FOOT_R, deg(-4.0), deg(-7.0), 0.0);
+            }
+            PosePreset::Contrapposto => {
+                pelvis_offset = Vec3::new(0.028, -0.010, 0.0);
+                set_rot(&mut local_rot, bones::PELVIS, deg(3.0), deg(-7.0), deg(-6.5));
+                // Supporting left leg.
+                set_rot(&mut local_rot, bones::THIGH_L, deg(-3.0), deg(5.0), deg(5.5));
+                set_rot(&mut local_rot, bones::CALF_L, deg(4.0), 0.0, 0.0);
+                set_rot(&mut local_rot, bones::FOOT_L, deg(-1.0), deg(6.0), 0.0);
+                // Poised right leg bent forward on ball of foot.
+                set_rot(&mut local_rot, bones::THIGH_R, deg(-20.0), deg(-10.0), deg(-4.0));
+                set_rot(&mut local_rot, bones::CALF_R, deg(32.0), 0.0, 0.0);
+                set_rot(&mut local_rot, bones::FOOT_R, deg(22.0), deg(-8.0), 0.0);
+                set_rot(&mut local_rot, bones::BALL_R, deg(-24.0), 0.0, 0.0);
+            }
+            PosePreset::HighHeel => {
+                set_rot(&mut local_rot, bones::PELVIS, deg(4.0), deg(-3.0), deg(-2.0));
+                // Graceful arched high-heel stance.
+                set_rot(&mut local_rot, bones::THIGH_L, deg(-6.0), deg(4.0), deg(2.0));
+                set_rot(&mut local_rot, bones::CALF_L, deg(10.0), 0.0, 0.0);
+                set_rot(&mut local_rot, bones::FOOT_L, deg(34.0), deg(5.0), 0.0);
+                set_rot(&mut local_rot, bones::BALL_L, deg(-32.0), 0.0, 0.0);
+
+                set_rot(&mut local_rot, bones::THIGH_R, deg(-10.0), deg(-6.0), deg(-1.5));
+                set_rot(&mut local_rot, bones::CALF_R, deg(15.0), 0.0, 0.0);
+                set_rot(&mut local_rot, bones::FOOT_R, deg(36.0), deg(-6.0), 0.0);
+                set_rot(&mut local_rot, bones::BALL_R, deg(-34.0), 0.0, 0.0);
+            }
+            PosePreset::WalkStride => {
+                pelvis_offset = Vec3::new(0.014, 0.0, 0.0);
+                set_rot(&mut local_rot, bones::PELVIS, deg(3.5), deg(9.0), deg(-4.0));
+                // Leading left leg.
+                set_rot(&mut local_rot, bones::THIGH_L, deg(-28.0), deg(2.0), deg(-2.0));
+                set_rot(&mut local_rot, bones::CALF_L, deg(16.0), 0.0, 0.0);
+                set_rot(&mut local_rot, bones::FOOT_L, deg(-8.0), deg(3.0), 0.0);
+                // Trailing right leg pushing off ball.
+                set_rot(&mut local_rot, bones::THIGH_R, deg(20.0), deg(-4.0), deg(2.0));
+                set_rot(&mut local_rot, bones::CALF_R, deg(24.0), 0.0, 0.0);
+                set_rot(&mut local_rot, bones::FOOT_R, deg(28.0), deg(-4.0), 0.0);
+                set_rot(&mut local_rot, bones::BALL_R, deg(-26.0), 0.0, 0.0);
+            }
+            PosePreset::Seated => {
+                set_rot(&mut local_rot, bones::PELVIS, deg(-6.0), deg(-4.0), 0.0);
+                // Thighs lifted forward, knees sharply flexed.
+                set_rot(&mut local_rot, bones::THIGH_L, deg(-66.0), deg(4.0), deg(2.5));
+                set_rot(&mut local_rot, bones::CALF_L, deg(72.0), 0.0, 0.0);
+                set_rot(&mut local_rot, bones::FOOT_L, deg(12.0), deg(6.0), 0.0);
+
+                set_rot(&mut local_rot, bones::THIGH_R, deg(-70.0), deg(-8.0), deg(-3.5));
+                set_rot(&mut local_rot, bones::CALF_R, deg(76.0), 0.0, 0.0);
+                set_rot(&mut local_rot, bones::FOOT_R, deg(18.0), deg(-6.0), 0.0);
+            }
+        }
+    }
+
+    // Additive user fine-tuning sliders (no-op in pure A-Pose with zero overrides).
+    let kb = pose.knee_bend.clamp(0.0, 1.0);
+    if kb > 1e-4 {
+        let extra_thigh = Quat::from_rotation_x(deg(-kb * 38.0));
+        let extra_calf = Quat::from_rotation_x(deg(kb * 56.0));
+        local_rot[bones::THIGH_L] *= extra_thigh;
+        local_rot[bones::THIGH_R] *= extra_thigh;
+        local_rot[bones::CALF_L] *= extra_calf;
+        local_rot[bones::CALF_R] *= extra_calf;
+    }
+
+    let hs = pose.hip_shift.clamp(-1.0, 1.0);
+    if hs.abs() > 1e-4 {
+        pelvis_offset.x += hs * 0.045;
+        local_rot[bones::PELVIS] *= Quat::from_rotation_z(deg(-hs * 8.0));
+        local_rot[bones::THIGH_L] *= Quat::from_rotation_z(deg(hs * 6.5));
+        local_rot[bones::THIGH_R] *= Quat::from_rotation_z(deg(hs * 6.5));
+    }
+
+    let ha = pose.heel_arch.clamp(0.0, 1.0);
+    if ha > 1e-4 {
+        let extra_foot = Quat::from_rotation_x(deg(ha * 34.0));
+        let extra_ball = Quat::from_rotation_x(deg(-ha * 30.0));
+        local_rot[bones::FOOT_L] *= extra_foot;
+        local_rot[bones::FOOT_R] *= extra_foot;
+        local_rot[bones::BALL_L] *= extra_ball;
+        local_rot[bones::BALL_R] *= extra_ball;
+    }
+
+    // Forward Kinematics traversal (parents always precede children).
+    let mut world = vec![Mat4::IDENTITY; n];
+    for (i, j) in skeleton.joints.iter().take(n).enumerate() {
+        let t = j.local_translation + if i == bones::PELVIS { pelvis_offset } else { Vec3::ZERO };
+        let local = Mat4::from_rotation_translation(local_rot[i], t);
+        world[i] = match j.parent {
+            Some(p) if p < i => world[p] * local,
+            _ => local,
+        };
+    }
+
+    // Auto floor-grounding (skip shifting for pure identity A-Pose).
+    let is_pure_apose = !pose.animate_walk
+        && matches!(pose.preset, PosePreset::APose)
+        && kb <= 1e-4
+        && hs.abs() <= 1e-4
+        && ha <= 1e-4;
+
+    let ground_shift = if is_pure_apose {
+        0.0
+    } else {
+        let foot_ys = [bones::FOOT_L, bones::BALL_L, bones::FOOT_R, bones::BALL_R]
+            .into_iter()
+            .filter(|&i| i < n)
+            .map(|i| world[i].w_axis.y);
+        let min_y = foot_ys.fold(f32::INFINITY, f32::min);
+        if min_y.is_finite() {
+            0.022 - min_y
+        } else {
+            0.0
+        }
+    };
+
+    let mut matrices = [Mat4::IDENTITY.to_cols_array_2d(); MAX_JOINTS];
+    if ground_shift.abs() > 1e-6 {
+        let shift_mat = Mat4::from_translation(Vec3::new(0.0, ground_shift, 0.0));
+        for wm in &mut world {
+            *wm = shift_mat * *wm;
+        }
+    }
+
+    for (i, j) in skeleton.joints.iter().take(n).enumerate() {
+        let skin_mat = world[i] * j.inverse_bind_matrix;
+        matrices[i] = skin_mat.to_cols_array_2d();
+    }
+
+    let foot_pos = |a: usize, b: usize| -> [f32; 2] {
+        if a < n && b < n {
+            let p = (world[a].w_axis + world[b].w_axis) * 0.5;
+            [p.x, p.z]
+        } else {
+            [0.0, 0.088]
+        }
+    };
+
+    SkinPalette {
+        matrices,
+        foot_l_xz: foot_pos(bones::FOOT_L, bones::BALL_L),
+        foot_r_xz: foot_pos(bones::FOOT_R, bones::BALL_R),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apose_produces_exact_identity_matrices() {
+        let skel = Skeleton::ue5_lower_body_reference();
+        let pose = PoseParams {
+            preset: PosePreset::APose,
+            ..Default::default()
+        };
+        let palette = evaluate_pose(&skel, &pose, 0.0);
+        for mat in palette.matrices {
+            let m = Mat4::from_cols_array_2d(&mat);
+            assert!(m.abs_diff_eq(Mat4::IDENTITY, 1e-5));
+        }
+    }
+
+    #[test]
+    fn all_presets_and_walk_cycle_produce_finite_grounded_palettes() {
+        let skel = Skeleton::ue5_lower_body_reference();
+        for preset in PosePreset::ALL {
+            let pose = PoseParams {
+                preset,
+                knee_bend: 0.15,
+                hip_shift: -0.2,
+                heel_arch: 0.1,
+                ..Default::default()
+            };
+            let p = evaluate_pose(&skel, &pose, 0.0);
+            for mat in p.matrices {
+                assert!(mat.iter().flatten().all(|v| v.is_finite()));
+            }
+            assert!(p.foot_l_xz[0].is_finite() && p.foot_r_xz[0].is_finite());
+        }
+
+        let walk = PoseParams {
+            animate_walk: true,
+            ..Default::default()
+        };
+        let p0 = evaluate_pose(&skel, &walk, 0.0);
+        let p1 = evaluate_pose(&skel, &walk, 0.25);
+        assert_ne!(p0.foot_l_xz, p1.foot_l_xz, "walk animation must move feet");
+    }
+}
