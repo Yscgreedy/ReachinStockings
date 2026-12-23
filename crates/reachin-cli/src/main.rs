@@ -1,14 +1,103 @@
 use std::{env, fs, path::PathBuf, process::ExitCode};
 
-use reachin_core::{PRESETS, Recipe, find_preset};
+use reachin_core::{NormalConvention, PRESETS, Recipe, StyleProfile, find_preset};
 use reachin_export::export_package;
 
 fn print_usage() {
     eprintln!("ReachinStockings CLI 0.1.0");
     eprintln!("Usage:");
     eprintln!("  reachin-cli list-presets");
-    eprintln!("  reachin-cli export --preset <id> --out <dir>");
-    eprintln!("  reachin-cli export --recipe <path.rsk.json> --out <dir>");
+    eprintln!(
+        "  reachin-cli export [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--style <photoreal|stylized|anime>]"
+    );
+    eprintln!(
+        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--style <photoreal|stylized|anime>]"
+    );
+}
+
+#[derive(Debug, Default)]
+struct ExportOverrides {
+    resolution: Option<u32>,
+    normal: Option<NormalConvention>,
+    style: Option<StyleProfile>,
+}
+
+impl ExportOverrides {
+    fn apply(&self, recipe: &mut Recipe) {
+        if let Some(res) = self.resolution {
+            recipe.export.macro_resolution = res;
+        }
+        if let Some(norm) = self.normal {
+            recipe.export.normal_convention = norm;
+        }
+        if let Some(style) = self.style {
+            recipe.style.profile = style;
+        }
+        recipe.sanitize();
+    }
+}
+
+fn parse_normal(val: &str) -> Result<NormalConvention, String> {
+    match val.to_ascii_lowercase().as_str() {
+        "dx" | "directx" => Ok(NormalConvention::DirectX),
+        "gl" | "opengl" => Ok(NormalConvention::OpenGL),
+        other => Err(format!(
+            "Invalid --normal value '{other}' (expected 'dx' or 'gl')"
+        )),
+    }
+}
+
+fn parse_style(val: &str) -> Result<StyleProfile, String> {
+    match val.to_ascii_lowercase().as_str() {
+        "photoreal" | "photoreal_pbr" => Ok(StyleProfile::PhotorealPbr),
+        "stylized" | "stylized_pbr" => Ok(StyleProfile::StylizedPbr),
+        "anime" | "anime_npr" => Ok(StyleProfile::AnimeNpr),
+        other => Err(format!(
+            "Invalid --style value '{other}' (expected 'photoreal', 'stylized', or 'anime')"
+        )),
+    }
+}
+
+fn parse_common_flag(
+    args: &[String],
+    i: &mut usize,
+    overrides: &mut ExportOverrides,
+) -> Result<bool, String> {
+    match args[*i].as_str() {
+        "--resolution" => {
+            let val = args
+                .get(*i + 1)
+                .ok_or_else(|| "Missing value for --resolution".to_string())?;
+            let res: u32 = val
+                .parse()
+                .map_err(|_| format!("Invalid --resolution value '{val}' (expected integer)"))?;
+            if !(256..=4096).contains(&res) {
+                return Err(format!(
+                    "Invalid --resolution value {res} (expected 256..=4096)"
+                ));
+            }
+            overrides.resolution = Some(res);
+            *i += 2;
+            Ok(true)
+        }
+        "--normal" => {
+            let val = args
+                .get(*i + 1)
+                .ok_or_else(|| "Missing value for --normal".to_string())?;
+            overrides.normal = Some(parse_normal(val)?);
+            *i += 2;
+            Ok(true)
+        }
+        "--style" => {
+            let val = args
+                .get(*i + 1)
+                .ok_or_else(|| "Missing value for --style".to_string())?;
+            overrides.style = Some(parse_style(val)?);
+            *i += 2;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 fn main() -> ExitCode {
@@ -29,9 +118,19 @@ fn main() -> ExitCode {
             let mut preset_id: Option<String> = None;
             let mut recipe_path: Option<PathBuf> = None;
             let mut out_dir: Option<PathBuf> = None;
+            let mut overrides = ExportOverrides::default();
 
             let mut i = 1;
             while i < args.len() {
+                match parse_common_flag(&args, &mut i, &mut overrides) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(e) => {
+                        eprintln!("{e}");
+                        print_usage();
+                        return ExitCode::FAILURE;
+                    }
+                }
                 match args[i].as_str() {
                     "--preset" if i + 1 < args.len() => {
                         preset_id = Some(args[i + 1].clone());
@@ -58,7 +157,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             };
 
-            let recipe = if let Some(path) = recipe_path {
+            let mut recipe = if let Some(path) = recipe_path {
                 match fs::read_to_string(&path).and_then(|s| {
                     Recipe::from_json(&s)
                         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
@@ -81,6 +180,8 @@ fn main() -> ExitCode {
                 Recipe::default()
             };
 
+            overrides.apply(&mut recipe);
+
             match export_package(&recipe, &out_dir) {
                 Ok(report) => {
                     println!(
@@ -100,9 +201,116 @@ fn main() -> ExitCode {
                 }
             }
         }
+        "export-all" => {
+            let mut out_dir: Option<PathBuf> = None;
+            let mut overrides = ExportOverrides::default();
+
+            let mut i = 1;
+            while i < args.len() {
+                match parse_common_flag(&args, &mut i, &mut overrides) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(e) => {
+                        eprintln!("{e}");
+                        print_usage();
+                        return ExitCode::FAILURE;
+                    }
+                }
+                match args[i].as_str() {
+                    "--out" if i + 1 < args.len() => {
+                        out_dir = Some(PathBuf::from(&args[i + 1]));
+                        i += 2;
+                    }
+                    other => {
+                        eprintln!("Unknown or incomplete argument: {other}");
+                        print_usage();
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+
+            let Some(out_dir) = out_dir else {
+                eprintln!("Missing required --out <dir>");
+                return ExitCode::FAILURE;
+            };
+
+            let mut total_files = 0usize;
+            for preset in PRESETS {
+                let mut recipe = match find_preset(preset.id) {
+                    Some(r) => r,
+                    None => {
+                        eprintln!("Failed to resolve preset '{}'", preset.id);
+                        return ExitCode::FAILURE;
+                    }
+                };
+                overrides.apply(&mut recipe);
+                let preset_dir = out_dir.join(preset.id);
+                match export_package(&recipe, &preset_dir) {
+                    Ok(report) => {
+                        total_files += report.files.len();
+                        println!(
+                            "Exported preset '{}' ({} files) to {}",
+                            preset.id,
+                            report.files.len(),
+                            report.out_dir.display()
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!("Export failed for preset '{}': {e}", preset.id);
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            println!(
+                "Batch export complete: {} presets, {} total files",
+                PRESETS.len(),
+                total_files
+            );
+            ExitCode::SUCCESS
+        }
         _ => {
             print_usage();
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_flag_parsers_and_overrides_work() {
+        assert_eq!(parse_normal("dx").unwrap(), NormalConvention::DirectX);
+        assert_eq!(parse_normal("gl").unwrap(), NormalConvention::OpenGL);
+        assert!(parse_normal("vulkan").is_err());
+
+        assert_eq!(parse_style("photoreal").unwrap(), StyleProfile::PhotorealPbr);
+        assert_eq!(parse_style("stylized").unwrap(), StyleProfile::StylizedPbr);
+        assert_eq!(parse_style("anime").unwrap(), StyleProfile::AnimeNpr);
+        assert!(parse_style("toon").is_err());
+
+        let args: Vec<String> = [
+            "--resolution",
+            "512",
+            "--normal",
+            "gl",
+            "--style",
+            "anime",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let mut overrides = ExportOverrides::default();
+        let mut i = 0;
+        while i < args.len() {
+            assert!(parse_common_flag(&args, &mut i, &mut overrides).unwrap());
+        }
+
+        let mut recipe = Recipe::default();
+        overrides.apply(&mut recipe);
+        assert_eq!(recipe.export.macro_resolution, 512);
+        assert_eq!(recipe.export.normal_convention, NormalConvention::OpenGL);
+        assert_eq!(recipe.style.profile, StyleProfile::AnimeNpr);
     }
 }

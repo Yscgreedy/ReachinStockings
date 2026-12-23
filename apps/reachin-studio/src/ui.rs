@@ -1,6 +1,7 @@
 use std::{
     rc::Rc,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use nsh_core::prelude::*;
@@ -35,11 +36,82 @@ fn border_subtle() -> Rgba {
     rgb(0x323743)
 }
 
+#[derive(Clone, Copy)]
+struct CameraViewpoint {
+    label: &'static str,
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+    target: [f32; 3],
+}
+
+const CAMERA_VIEWPOINTS: [CameraViewpoint; 5] = [
+    CameraViewpoint {
+        label: "Front",
+        yaw: 0.0,
+        pitch: 0.10,
+        distance: 1.52,
+        target: [0.0, 0.50, 0.02],
+    },
+    CameraViewpoint {
+        label: "3/4",
+        yaw: 0.55,
+        pitch: 0.14,
+        distance: 1.52,
+        target: [0.0, 0.50, 0.02],
+    },
+    CameraViewpoint {
+        label: "Side",
+        yaw: std::f32::consts::FRAC_PI_2,
+        pitch: 0.10,
+        distance: 1.52,
+        target: [0.0, 0.50, 0.02],
+    },
+    CameraViewpoint {
+        label: "Back",
+        yaw: std::f32::consts::PI,
+        pitch: 0.10,
+        distance: 1.52,
+        target: [0.0, 0.50, 0.02],
+    },
+    CameraViewpoint {
+        label: "Close-Up",
+        yaw: 0.28,
+        pitch: 0.06,
+        distance: 0.78,
+        target: [0.0, 0.58, 0.02],
+    },
+];
+
+const SKIN_TONES: [(&str, u32, [f32; 3]); 4] = [
+    ("Fair", 0xf5d7c6, [0.92, 0.72, 0.58]),
+    ("Natural", 0xe8c0a8, [0.89, 0.72, 0.62]),
+    ("Warm", 0xc98e68, [0.58, 0.30, 0.16]),
+    ("Deep", 0x6b402a, [0.16, 0.065, 0.032]),
+];
+
+const EXPORT_RESOLUTIONS: [u32; 3] = [512, 1024, 2048];
+
+fn apply_viewpoint(shared: &SharedViewportState, waker: &WakerHandle, vp: CameraViewpoint) {
+    {
+        let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+        guard.camera.yaw = vp.yaw;
+        guard.camera.pitch = vp.pitch;
+        guard.camera.distance = vp.distance;
+        guard.camera.target.x = vp.target[0];
+        guard.camera.target.y = vp.target[1];
+        guard.camera.target.z = vp.target[2];
+        guard.camera_revision = guard.camera_revision.wrapping_add(1);
+    }
+    waker.wake();
+}
+
 #[derive(Clone)]
 struct StudioCtx {
     shared: SharedViewportState,
     waker: WakerHandle,
     recipe: Signal<Recipe>,
+    active_preset: Signal<Option<&'static str>>,
     stats_text: Signal<String>,
     export_status: Signal<String>,
     exporting: Signal<bool>,
@@ -56,26 +128,49 @@ impl StudioCtx {
         }
     }
 
+    fn schedule_stats_refresh(&self) {
+        self.sync_stats();
+        let this = self.clone();
+        spawn(async move {
+            timer(Duration::from_millis(80)).await;
+            this.sync_stats();
+        });
+    }
+
     fn mutate(&self, f: impl FnMut(&mut Recipe)) {
         let next = {
             let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             guard.update_recipe(f);
             guard.recipe.clone()
         };
+        self.active_preset.set(None);
         self.recipe.set(next);
         self.waker.wake();
-        self.sync_stats();
+        self.schedule_stats_refresh();
     }
 
-    fn apply_preset(&self, id: &str) {
+    fn set_loaded_recipe(&self, recipe: Recipe) {
+        let next = {
+            let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            guard.set_recipe(recipe);
+            guard.recipe.clone()
+        };
+        self.active_preset.set(None);
+        self.recipe.set(next);
+        self.waker.wake();
+        self.schedule_stats_refresh();
+    }
+
+    fn apply_preset(&self, id: &'static str) {
         if let Some(r) = find_preset(id) {
             {
                 let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
                 guard.set_recipe(r.clone());
             }
+            self.active_preset.set(Some(id));
             self.recipe.set(r);
             self.waker.wake();
-            self.sync_stats();
+            self.schedule_stats_refresh();
         }
     }
 }
@@ -184,11 +279,12 @@ fn studio_slider(
             view()
                 .h(px(18.0))
                 .w_full()
-                .justify_center()
+                .flex_row()
+                .items_center()
                 .cursor_pointer()
                 .on_layout(move |b: &Bounds<Points>| {
                     let w = b.size.width.0;
-                    if w > 10.0 {
+                    if w > 12.0 {
                         track_w.set(w);
                     }
                 })
@@ -210,21 +306,24 @@ fn studio_slider(
                 .child(
                     view()
                         .h(px(6.0))
-                        .w_full()
                         .rounded(px(3.0))
-                        .bg(bg_card())
-                        .overflow_hidden()
-                        .child(
-                            view()
-                                .h(px(6.0))
-                                .rounded(px(3.0))
-                                .bg(bg_accent())
-                                .w(move || {
-                                    let t = ((g2() - min) / (max - min)).clamp(0.0, 1.0);
-                                    percentage(t * 100.0)
-                                }),
-                        ),
-                ),
+                        .bg(bg_accent())
+                        .w(move || {
+                            let t = ((g2() - min) / (max - min)).clamp(0.0, 1.0);
+                            let usable = (track_w.get() - 12.0).max(0.0);
+                            px(t * usable)
+                        }),
+                )
+                .child(
+                    view()
+                        .w(px(12.0))
+                        .h(px(12.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(0xf4f5fa))
+                        .border(px(2.0))
+                        .border_color(bg_accent()),
+                )
+                .child(view().flex_1().h(px(6.0)).rounded(px(3.0)).bg(bg_card())),
         )
 }
 
@@ -242,6 +341,34 @@ fn color_swatch(hex: u32, linear: [f32; 3], ctx: StudioCtx) -> impl IntoElement 
         })
 }
 
+fn skin_swatch(label: &'static str, hex: u32, linear: [f32; 3], ctx: StudioCtx) -> impl IntoElement {
+    let r = ctx.recipe;
+    let is_active = move || {
+        let sc = r.get().textile.skin_color;
+        (sc[0] - linear[0]).abs() < 0.02
+            && (sc[1] - linear[1]).abs() < 0.02
+            && (sc[2] - linear[2]).abs() < 0.02
+    };
+    view()
+        .flex_col()
+        .items_center()
+        .gap(px(2.0))
+        .cursor_pointer()
+        .on_press(move |_: &PressEvent| {
+            ctx.mutate(|rc| rc.textile.skin_color = linear);
+        })
+        .child(
+            view()
+                .w(px(22.0))
+                .h(px(22.0))
+                .rounded(px(11.0))
+                .border(px(2.0))
+                .border_color(move || if is_active() { bg_accent() } else { border_subtle() })
+                .bg(rgb(hex)),
+        )
+        .child(text(label).text_size(px(9.5)).text_color(text_muted()))
+}
+
 /// Root NSH desktop studio component.
 #[component]
 pub fn StudioApp() -> impl IntoElement {
@@ -253,6 +380,7 @@ pub fn StudioApp() -> impl IntoElement {
         shared: shared.clone(),
         waker: waker.clone(),
         recipe: signal(initial),
+        active_preset: signal(Some("sheer_20d_black")),
         stats_text: signal("LOD0: initializing…".to_string()),
         export_status: signal("Ready to export GLB + PBR maps.".to_string()),
         exporting: signal(false),
@@ -274,7 +402,7 @@ pub fn StudioApp() -> impl IntoElement {
     // Refresh HUD stats once first frame draws.
     let ctx_stats_tick = ctx.clone();
     spawn(async move {
-        timer(std::time::Duration::from_millis(250)).await;
+        timer(Duration::from_millis(250)).await;
         ctx_stats_tick.sync_stats();
     });
 
@@ -315,42 +443,47 @@ pub fn StudioApp() -> impl IntoElement {
                                         .text_color(text_muted()),
                                 ),
                         )
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child({
-                                    let st = ctx.stats_text;
-                                    text(move || st.get())
-                                        .text_size(px(11.0))
-                                        .text_color(text_muted())
-                                })
-                                .child({
-                                    let s_reset = shared.clone();
-                                    let w_reset = waker.clone();
-                                    view()
-                                        .px(px(9.0))
-                                        .py(px(4.0))
-                                        .rounded(px(5.0))
-                                        .bg(bg_card())
-                                        .border(px(1.0))
-                                        .border_color(border_subtle())
-                                        .cursor_pointer()
-                                        .on_press(move |_: &PressEvent| {
-                                            s_reset
-                                                .lock()
-                                                .unwrap_or_else(|e| e.into_inner())
-                                                .reset_camera();
-                                            w_reset.wake();
-                                        })
-                                        .child(
-                                            text("Reset View")
-                                                .text_size(px(11.0))
-                                                .text_color(text_primary()),
-                                        )
-                                }),
-                        ),
+                        .child({
+                            let st = ctx.stats_text;
+                            text(move || st.get())
+                                .text_size(px(11.0))
+                                .text_color(text_muted())
+                        }),
+                )
+                .child(
+                    // Camera Viewpoint Bar
+                    view()
+                        .h(px(36.0))
+                        .px(px(14.0))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .bg(bg_app())
+                        .border_b(px(1.0))
+                        .border_color(border_subtle())
+                        .child(section_title("CAMERA"))
+                        .child({
+                            let mut row = view().flex_row().items_center().gap(px(5.0));
+                            for vp in CAMERA_VIEWPOINTS {
+                                let s = shared.clone();
+                                let w = waker.clone();
+                                row = row.child(pill_button(
+                                    vp.label,
+                                    || false,
+                                    move || apply_viewpoint(&s, &w, vp),
+                                ));
+                            }
+                            let s_reset = shared.clone();
+                            let w_reset = waker.clone();
+                            row = row.child(pill_button("Reset", || false, move || {
+                                s_reset
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .reset_camera();
+                                w_reset.wake();
+                            }));
+                            row
+                        }),
                 )
                 .child(
                     // Interactive GPU Viewport surface
@@ -392,13 +525,9 @@ pub fn StudioApp() -> impl IntoElement {
                                 .zoom(dy);
                             vp_waker_wheel.wake();
                         })
-                        .child(
-                            gpu_view()
-                                .flex_1()
-                                .renderer(move || {
-                                    NshStockingAdapter::new(gpu_shared.clone(), gpu_waker.clone())
-                                }),
-                        ),
+                        .child(gpu_view().flex_1().renderer(move || {
+                            NshStockingAdapter::new(gpu_shared.clone(), gpu_waker.clone())
+                        })),
                 )
                 .child(
                     view()
@@ -411,9 +540,11 @@ pub fn StudioApp() -> impl IntoElement {
                         .border_t(px(1.0))
                         .border_color(border_subtle())
                         .child(
-                            text("Drag to orbit  ·  Scroll to zoom  ·  Core: Rust + wgpu 30 (UI-decoupled)")
-                                .text_size(px(10.5))
-                                .text_color(text_muted()),
+                            text(
+                                "Drag to orbit  ·  Scroll to zoom  ·  Core: Rust + wgpu 30 (UI-decoupled)",
+                            )
+                            .text_size(px(10.5))
+                            .text_color(text_muted()),
                         ),
                 ),
         )
@@ -429,20 +560,180 @@ pub fn StudioApp() -> impl IntoElement {
                         .flex_col()
                         .p(px(14.0))
                         .gap(px(14.0))
-                        // Presets
+                        // Presets + Recipe Load/Save
                         .child(
                             view()
                                 .flex_col()
                                 .gap(px(6.0))
-                                .child(section_title("PRESETS"))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(section_title("PRESETS"))
+                                        .child({
+                                            let c_load = ctx.clone();
+                                            let c_save = ctx.clone();
+                                            view()
+                                                .flex_row()
+                                                .gap(px(5.0))
+                                                .child(pill_button(
+                                                    "Load…",
+                                                    || false,
+                                                    move || {
+                                                        let c = c_load.clone();
+                                                        spawn(async move {
+                                                            match file_dialog()
+                                                                .title("Load Recipe")
+                                                                .button_label("Open")
+                                                                .filter(FileFilter::new(
+                                                                    "Reachin Recipe",
+                                                                    ["json"],
+                                                                ))
+                                                                .open_file()
+                                                                .await
+                                                            {
+                                                                Ok(Some(path)) => {
+                                                                    let read_res =
+                                                                        blocking(move || {
+                                                                            std::fs::read_to_string(
+                                                                                &path,
+                                                                            )
+                                                                            .map(|text| (path, text))
+                                                                        })
+                                                                        .await;
+                                                                    match read_res {
+                                                                        Ok(Ok((path, content))) => {
+                                                                            match Recipe::from_json(
+                                                                                &content,
+                                                                            ) {
+                                                                                Ok(r) => {
+                                                                                    c.set_loaded_recipe(r);
+                                                                                    let name = path
+                                                                                        .file_name()
+                                                                                        .and_then(|n| n.to_str())
+                                                                                        .unwrap_or("recipe");
+                                                                                    c.export_status.set(format!(
+                                                                                        "Loaded {name}"
+                                                                                    ));
+                                                                                }
+                                                                                Err(err) => {
+                                                                                    c.export_status.set(format!(
+                                                                                        "Invalid recipe JSON: {err}"
+                                                                                    ));
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                        Ok(Err(err)) => {
+                                                                            c.export_status.set(
+                                                                                format!(
+                                                                                    "Read error: {err}"
+                                                                                ),
+                                                                            );
+                                                                        }
+                                                                        Err(err) => {
+                                                                            c.export_status.set(
+                                                                                format!(
+                                                                                    "Task error: {err:?}"
+                                                                                ),
+                                                                            );
+                                                                        }
+                                                                    }
+                                                                }
+                                                                Ok(None) => {}
+                                                                Err(err) => {
+                                                                    c.export_status.set(format!(
+                                                                        "Dialog error: {err}"
+                                                                    ));
+                                                                }
+                                                            }
+                                                        });
+                                                    },
+                                                ))
+                                                .child(pill_button(
+                                                    "Save…",
+                                                    || false,
+                                                    move || {
+                                                        let c = c_save.clone();
+                                                        let recipe = c.recipe.get();
+                                                        spawn(async move {
+                                                            match file_dialog()
+                                                                .title("Save Recipe")
+                                                                .button_label("Save")
+                                                                .file_name("design.rsk.json")
+                                                                .filter(FileFilter::new(
+                                                                    "Reachin Recipe",
+                                                                    ["json"],
+                                                                ))
+                                                                .save_file()
+                                                                .await
+                                                            {
+                                                                Ok(Some(path)) => {
+                                                                    let write_res =
+                                                                        blocking(move || {
+                                                                            let json = recipe
+                                                                                .to_json_pretty()
+                                                                                .map_err(|e| {
+                                                                                    e.to_string()
+                                                                                })?;
+                                                                            std::fs::write(
+                                                                                &path, json,
+                                                                            )
+                                                                            .map_err(|e| {
+                                                                                e.to_string()
+                                                                            })?;
+                                                                            Ok::<_, String>(path)
+                                                                        })
+                                                                        .await;
+                                                                    match write_res {
+                                                                        Ok(Ok(path)) => {
+                                                                            let name = path
+                                                                                .file_name()
+                                                                                .and_then(|n| n.to_str())
+                                                                                .unwrap_or("recipe");
+                                                                            c.export_status.set(
+                                                                                format!(
+                                                                                    "Saved {name}"
+                                                                                ),
+                                                                            );
+                                                                        }
+                                                                        Ok(Err(err)) => {
+                                                                            c.export_status.set(
+                                                                                format!(
+                                                                                    "Save error: {err}"
+                                                                                ),
+                                                                            );
+                                                                        }
+                                                                        Err(err) => {
+                                                                            c.export_status.set(
+                                                                                format!(
+                                                                                    "Task error: {err:?}"
+                                                                                ),
+                                                                            );
+                                                                        }
+                                                                    }
+                                                                }
+                                                                Ok(None) => {}
+                                                                Err(err) => {
+                                                                    c.export_status.set(format!(
+                                                                        "Dialog error: {err}"
+                                                                    ));
+                                                                }
+                                                            }
+                                                        });
+                                                    },
+                                                ))
+                                        }),
+                                )
                                 .child({
                                     let mut row = view().flex_row().flex_wrap().gap(px(6.0));
                                     for p in PRESETS {
                                         let c = ctx.clone();
+                                        let active_sig = ctx.active_preset;
                                         let id = p.id;
                                         row = row.child(pill_button(
                                             p.label,
-                                            || false,
+                                            move || active_sig.get() == Some(id),
                                             move || c.apply_preset(id),
                                         ));
                                     }
@@ -524,6 +815,61 @@ pub fn StudioApp() -> impl IntoElement {
                                         move || {
                                             c2.mutate(|rc| {
                                                 rc.silhouette.lace_welt = !rc.silhouette.lace_welt
+                                            })
+                                        },
+                                    )
+                                })
+                                .child({
+                                    let c1 = ctx.clone();
+                                    let c2 = ctx.clone();
+                                    toggle_row(
+                                        "Open Toe",
+                                        move || c1.recipe.get().silhouette.open_toe,
+                                        move || {
+                                            c2.mutate(|rc| {
+                                                rc.silhouette.open_toe = !rc.silhouette.open_toe
+                                            })
+                                        },
+                                    )
+                                })
+                                .child({
+                                    let c1 = ctx.clone();
+                                    let c2 = ctx.clone();
+                                    toggle_row(
+                                        "Reinforced Toe",
+                                        move || c1.recipe.get().textile.reinforced_toe,
+                                        move || {
+                                            c2.mutate(|rc| {
+                                                rc.textile.reinforced_toe =
+                                                    !rc.textile.reinforced_toe
+                                            })
+                                        },
+                                    )
+                                })
+                                .child({
+                                    let c1 = ctx.clone();
+                                    let c2 = ctx.clone();
+                                    toggle_row(
+                                        "Reinforced Heel",
+                                        move || c1.recipe.get().textile.reinforced_heel,
+                                        move || {
+                                            c2.mutate(|rc| {
+                                                rc.textile.reinforced_heel =
+                                                    !rc.textile.reinforced_heel
+                                            })
+                                        },
+                                    )
+                                })
+                                .child({
+                                    let c1 = ctx.clone();
+                                    let c2 = ctx.clone();
+                                    toggle_row(
+                                        "Reinforced Gusset",
+                                        move || c1.recipe.get().textile.reinforced_gusset,
+                                        move || {
+                                            c2.mutate(|rc| {
+                                                rc.textile.reinforced_gusset =
+                                                    !rc.textile.reinforced_gusset
                                             })
                                         },
                                     )
@@ -612,11 +958,55 @@ pub fn StudioApp() -> impl IntoElement {
                                                 .text_size(px(11.5))
                                                 .text_color(text_muted()),
                                         )
-                                        .child(color_swatch(0x161418, [0.055, 0.05, 0.062], ctx.clone()))
-                                        .child(color_swatch(0x3a2a24, [0.16, 0.10, 0.08], ctx.clone()))
-                                        .child(color_swatch(0xcba896, [0.68, 0.48, 0.38], ctx.clone()))
-                                        .child(color_swatch(0xebe8ee, [0.85, 0.83, 0.87], ctx.clone()))
-                                        .child(color_swatch(0x4a1d28, [0.22, 0.055, 0.085], ctx.clone())),
+                                        .child(color_swatch(
+                                            0x161418,
+                                            [0.055, 0.05, 0.062],
+                                            ctx.clone(),
+                                        ))
+                                        .child(color_swatch(
+                                            0x3a2a24,
+                                            [0.16, 0.10, 0.08],
+                                            ctx.clone(),
+                                        ))
+                                        .child(color_swatch(
+                                            0xcba896,
+                                            [0.68, 0.48, 0.38],
+                                            ctx.clone(),
+                                        ))
+                                        .child(color_swatch(
+                                            0xebe8ee,
+                                            [0.85, 0.83, 0.87],
+                                            ctx.clone(),
+                                        ))
+                                        .child(color_swatch(
+                                            0x4a1d28,
+                                            [0.22, 0.055, 0.085],
+                                            ctx.clone(),
+                                        )),
+                                )
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .pt(px(2.0))
+                                        .child(
+                                            text("Skin")
+                                                .text_size(px(11.5))
+                                                .text_color(text_muted()),
+                                        )
+                                        .child({
+                                            let mut row = view().flex_row().items_center().gap(px(8.0));
+                                            for (label, hex, linear) in SKIN_TONES {
+                                                row = row.child(skin_swatch(
+                                                    label,
+                                                    hex,
+                                                    linear,
+                                                    ctx.clone(),
+                                                ));
+                                            }
+                                            row
+                                        }),
                                 ),
                         )
                         // Style & Debug
@@ -642,6 +1032,30 @@ pub fn StudioApp() -> impl IntoElement {
                                         ));
                                     }
                                     row
+                                })
+                                .child({
+                                    let c = ctx.clone();
+                                    let r = ctx.recipe;
+                                    studio_slider(
+                                        "NPR Steps",
+                                        2.0,
+                                        8.0,
+                                        move || r.get().style.npr_steps,
+                                        |v| format!("{:.0}", v.round()),
+                                        move |v| c.mutate(|rc| rc.style.npr_steps = v.round()),
+                                    )
+                                })
+                                .child({
+                                    let c = ctx.clone();
+                                    let r = ctx.recipe;
+                                    studio_slider(
+                                        "Rim Strength",
+                                        0.0,
+                                        1.0,
+                                        move || r.get().style.rim_strength,
+                                        |v| format!("{:.0}%", v * 100.0),
+                                        move |v| c.mutate(|rc| rc.style.rim_strength = v),
+                                    )
                                 })
                                 .child(section_title("DEBUG VIEW"))
                                 .child({
@@ -704,6 +1118,37 @@ pub fn StudioApp() -> impl IntoElement {
                                             },
                                         ))
                                 })
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            text("Map Res")
+                                                .text_size(px(11.0))
+                                                .text_color(text_muted()),
+                                        )
+                                        .child({
+                                            let mut row = view().flex_row().gap(px(5.0));
+                                            for res in EXPORT_RESOLUTIONS {
+                                                let c1 = ctx.clone();
+                                                let c2 = ctx.clone();
+                                                row = row.child(pill_button(
+                                                    res.to_string(),
+                                                    move || {
+                                                        c1.recipe.get().export.macro_resolution
+                                                            == res
+                                                    },
+                                                    move || {
+                                                        c2.mutate(|rc| {
+                                                            rc.export.macro_resolution = res
+                                                        })
+                                                    },
+                                                ));
+                                            }
+                                            row
+                                        }),
+                                )
                                 .child({
                                     let c = ctx.clone();
                                     let exporting = ctx.exporting;
@@ -736,7 +1181,9 @@ pub fn StudioApp() -> impl IntoElement {
                                                 {
                                                     Ok(Some(folder)) => {
                                                         flag.set(true);
-                                                        status.set("Exporting GLB + PBR maps…".to_string());
+                                                        status.set(
+                                                            "Exporting GLB + PBR maps…".to_string(),
+                                                        );
                                                         let res = blocking(move || {
                                                             export_package(&recipe, &folder)
                                                         })
@@ -748,12 +1195,10 @@ pub fn StudioApp() -> impl IntoElement {
                                                                 report.files.len(),
                                                                 report.lod0_tris
                                                             )),
-                                                            Ok(Err(err)) => status.set(format!(
-                                                                "Export error: {err}"
-                                                            )),
-                                                            Err(err) => status.set(format!(
-                                                                "Task error: {err:?}"
-                                                            )),
+                                                            Ok(Err(err)) => status
+                                                                .set(format!("Export error: {err}")),
+                                                            Err(err) => status
+                                                                .set(format!("Task error: {err:?}")),
                                                         }
                                                     }
                                                     Ok(None) => {}

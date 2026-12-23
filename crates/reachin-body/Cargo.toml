@@ -6,4 +6,5 @@ license.workspace = true
 
 [dependencies]
 glam.workspace = true
+serde_json.workspace = true
 reachin-core = { path = "../reachin-core" }

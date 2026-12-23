@@ -6,9 +6,11 @@
 //! `thigh_twist_01_l/r`, `calf_l/r`, `calf_twist_01_l/r`, `foot_l/r`, `ball_l/r`).
 
 pub mod mannequin;
+pub mod metahuman;
 pub mod skeleton;
 
 pub use mannequin::ReferenceMannequin;
+pub use metahuman::{BodyLandmarks, ImportedBodyMesh};
 pub use skeleton::{Joint, Skeleton};
 
 use glam::Vec3;

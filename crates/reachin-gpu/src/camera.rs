@@ -31,6 +31,50 @@ impl OrbitCamera {
         self.distance = (self.distance * factor).clamp(0.38, 3.8);
     }
 
+    pub fn pan(&mut self, dx: f32, dy: f32) {
+        let eye = self.eye_position();
+        let forward = (self.target - eye).normalize_or(Vec3::NEG_Z);
+        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+        let up = right.cross(forward).normalize_or(Vec3::Y);
+        let scale = self.distance * 0.0018;
+        self.target += (-right * dx + up * dy) * scale;
+        self.target.x = self.target.x.clamp(-1.5, 1.5);
+        self.target.y = self.target.y.clamp(0.05, 1.25);
+        self.target.z = self.target.z.clamp(-1.5, 1.5);
+    }
+
+    pub fn set_front(&mut self) {
+        self.yaw = 0.0;
+        self.pitch = 0.12;
+        self.distance = 1.55;
+        self.target = Vec3::new(0.0, 0.50, 0.02);
+    }
+
+    pub fn set_three_quarter(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn set_side(&mut self) {
+        self.yaw = std::f32::consts::FRAC_PI_2;
+        self.pitch = 0.10;
+        self.distance = 1.55;
+        self.target = Vec3::new(0.0, 0.50, 0.02);
+    }
+
+    pub fn set_back(&mut self) {
+        self.yaw = std::f32::consts::PI;
+        self.pitch = 0.14;
+        self.distance = 1.55;
+        self.target = Vec3::new(0.0, 0.50, 0.02);
+    }
+
+    pub fn set_closeup(&mut self) {
+        self.yaw = 0.28;
+        self.pitch = 0.08;
+        self.distance = 0.68;
+        self.target = Vec3::new(0.0, 0.62, 0.02);
+    }
+
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -49,5 +93,76 @@ impl OrbitCamera {
         let view = Mat4::look_at_rh(eye, self.target, Vec3::Y);
         let proj = Mat4::perspective_rh(40.0_f32.to_radians(), aspect.max(0.1), 0.05, 25.0);
         proj * view
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orbit_clamps_pitch_and_updates_eye() {
+        let mut cam = OrbitCamera::default();
+        let start = cam.eye_position();
+        cam.orbit(120.0, 5000.0);
+        assert!(cam.pitch <= 1.15);
+        assert!((cam.eye_position() - start).length() > 0.1);
+
+        cam.orbit(0.0, -5000.0);
+        assert!(cam.pitch >= -1.05);
+    }
+
+    #[test]
+    fn zoom_clamps_distance() {
+        let mut cam = OrbitCamera::default();
+        for _ in 0..40 {
+            cam.zoom(1000.0);
+        }
+        assert!((cam.distance - 0.38).abs() < 1e-4);
+
+        for _ in 0..60 {
+            cam.zoom(-1000.0);
+        }
+        assert!((cam.distance - 3.8).abs() < 1e-4);
+    }
+
+    #[test]
+    fn pan_shifts_target_and_clamps_bounds() {
+        let mut cam = OrbitCamera::default();
+        cam.set_front();
+        let orig = cam.target;
+        cam.pan(40.0, -25.0);
+        assert!(cam.target.x < orig.x, "dragging right should pan target left");
+        assert!(cam.target.y < orig.y, "dragging up should pan target down");
+
+        cam.pan(-100_000.0, 100_000.0);
+        assert!(cam.target.x <= 1.5 && cam.target.y <= 1.25);
+        cam.pan(100_000.0, -100_000.0);
+        assert!(cam.target.x >= -1.5 && cam.target.y >= 0.05);
+    }
+
+    #[test]
+    fn presets_produce_finite_view_proj_matrices() {
+        let mut cam = OrbitCamera::default();
+        let presets: [fn(&mut OrbitCamera); 5] = [
+            OrbitCamera::set_front,
+            OrbitCamera::set_three_quarter,
+            OrbitCamera::set_side,
+            OrbitCamera::set_back,
+            OrbitCamera::set_closeup,
+        ];
+        for preset in presets {
+            preset(&mut cam);
+            let m = cam.view_proj(16.0 / 9.0);
+            assert!(m.to_cols_array().iter().all(|v| v.is_finite()));
+            let dist = (cam.eye_position() - cam.target).length();
+            assert!((dist - cam.distance).abs() < 1e-4);
+        }
+        cam.set_front();
+        assert!(cam.eye_position().z > cam.target.z);
+        cam.set_back();
+        assert!(cam.eye_position().z < cam.target.z);
+        cam.set_side();
+        assert!(cam.eye_position().x > cam.target.x);
     }
 }

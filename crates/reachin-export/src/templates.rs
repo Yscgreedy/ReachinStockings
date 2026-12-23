@@ -1,5 +1,6 @@
 /// Ready-to-run Blender Python script to import the exported stocking asset and wire up
-/// Denier Fresnel transparency + MicroDetail normal tiling.
+/// Denier Fresnel transparency, MicroDetail normal tiling, BodyOcclusionMask reference,
+/// and 16-bit SubD displacement (`Displacement16.png`).
 pub const BLENDER_IMPORT_PY: &str = r#"# ReachinStockings — Blender Auto-Import & Shader Setup
 # Usage: blender --background --python import_blender.py
 import os
@@ -16,8 +17,13 @@ mat.use_nodes = True
 nodes = mat.node_tree.nodes
 links = mat.node_tree.links
 bsdf = next((n for n in nodes if n.type == "BSDF_PRINCIPLED"), None)
+output = next((n for n in nodes if n.type == "OUTPUT_MATERIAL"), None)
 
 if bsdf is not None:
+    # Subtle micro-sheen matching physical nylon fibers.
+    if "Sheen Weight" in bsdf.inputs:
+        bsdf.inputs["Sheen Weight"].default_value = 0.45
+
     micro_path = os.path.join(tex_dir, "MicroDetail_Normal.png")
     if os.path.exists(micro_path):
         uv_node = nodes.new("ShaderNodeUVMap")
@@ -33,11 +39,39 @@ if bsdf is not None:
         links.new(tex_img.outputs["Color"], nmap.inputs["Color"])
         links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
 
+    # 16-bit SubD displacement map wiring.
+    disp_path = os.path.join(tex_dir, "Displacement16.png")
+    if output is not None and os.path.exists(disp_path):
+        disp_tex = nodes.new("ShaderNodeTexImage")
+        disp_tex.image = bpy.data.images.load(disp_path)
+        disp_tex.image.colorspace_settings.name = "Non-Color"
+        disp_node = nodes.new("ShaderNodeDisplacement")
+        disp_node.inputs["Midlevel"].default_value = 0.5
+        disp_node.inputs["Scale"].default_value = 0.0015
+        links.new(disp_tex.outputs["Color"], disp_node.inputs["Height"])
+        links.new(disp_node.outputs["Displacement"], output.inputs["Displacement"])
+
+# Add non-destructive Subdivision Surface modifier hint for offline renders.
+for obj in bpy.context.selected_objects:
+    if obj.type == "MESH":
+        sub = obj.modifiers.new(name="SubD_Stocking", type="SUBSURF")
+        sub.levels = 1
+        sub.render_levels = 2
+
 print("ReachinStockings asset imported successfully:", glb_path)
 "#;
 
-/// UE5 Custom Node HLSL implementing the physical Denier + Stretch Fresnel transmittance model.
+/// UE5 Custom Node HLSL implementing the physical Denier + Stretch Fresnel transmittance model
+/// plus an optional anisotropic nylon specular & sheen helper.
 pub const UE5_STOCKING_HLSL: &str = r#"// ReachinStockings — UE5 Custom HLSL Node (Denier + Stretch Transmittance)
+// Textures:
+//   BaseColor.png            (sRGB, Alpha = baked opacity)
+//   Normal.png               (DirectX Y-, Tangent Space)
+//   ORM.png                  (R = AO, G = Roughness, B = Oiliness/Metallic)
+//   DenierStretchAlpha.png   (R = Denier/180, G = (Stretch-0.95)/1.45, B = Sheen, A = Alpha)
+//   MicroDetail_Normal.png   (Tileable 40x-120x micro-weave normal)
+//   BodyOcclusionMask.png    (Skin-culling mask for body material OpacityMask)
+//
 // Inputs:
 //   float  Denier       (5.0 .. 180.0, or DenierStretchAlpha.r * 180.0)
 //   float  Stretch      (0.95 .. 2.40, or DenierStretchAlpha.g * 1.45 + 0.95)
@@ -53,4 +87,107 @@ float lam = max(Stretch, 0.95);
 float effThickness = (K * Denier) / (pow(lam, StretchPower) * pow(ndotv, Beta));
 float transmittance = exp(-effThickness);
 return saturate(1.0 - transmittance);
+
+// --- Optional Anisotropic Nylon Specular Helper (copy into a separate Custom Node) ---
+// Inputs: float3 TangentWS, float3 HalfVectorWS, float NdotH, float NdotV, float Oiliness, float Sheen
+// float tDotH = dot(normalize(TangentWS), normalize(HalfVectorWS));
+// float aniso = pow(saturate(sqrt(max(1.0 - tDotH * tDotH, 0.0))), lerp(18.0, 73.0, Oiliness));
+// float fuzz = pow(1.0 - saturate(NdotV), 3.2) * Sheen * 0.36;
+// return aniso * saturate(NdotH) * (0.08 + 0.34 * Oiliness) + fuzz;
+"#;
+
+/// Unity URP/HDRP HLSL include implementing the ReachinStockings Denier + Stretch transmittance
+/// and anisotropic nylon fiber response.
+pub const UNITY_STOCKING_HLSL: &str = r#"// ReachinStockings — Unity URP/HDRP HLSL Include
+// Textures:
+//   _BaseMap             -> textures/BaseColor.png (sRGB)
+//   _BumpMap             -> textures/Normal.png (OpenGL Y+ recommended for Unity)
+//   _ORMMap              -> textures/ORM.png (R=AO, G=Roughness, B=Oiliness/Metal)
+//   _DenierStretchMap    -> textures/DenierStretchAlpha.png
+//   _MicroDetailNormal   -> textures/MicroDetail_Normal.png (tiled 40x-120x)
+//   _BodyOcclusionMask   -> textures/BodyOcclusionMask.png (skin-culling mask)
+
+#ifndef REACHIN_STOCKING_INCLUDED
+#define REACHIN_STOCKING_INCLUDED
+
+float ReachinEvalOpacity(
+    float denier,
+    float stretch,
+    float ndotv,
+    float stretchPower,
+    float beta,
+    float k)
+{
+    float nv = max(ndotv, 0.04);
+    float lam = max(stretch, 0.95);
+    float effThickness = (k * denier) / (pow(lam, stretchPower) * pow(nv, beta));
+    return saturate(1.0 - exp(-effThickness));
+}
+
+float ReachinEvalAnisoSpecular(
+    float3 tangentWS,
+    float3 halfVecWS,
+    float ndoth,
+    float ndotv,
+    float oiliness,
+    float sheen)
+{
+    float tDotH = dot(normalize(tangentWS), normalize(halfVecWS));
+    float anisoLobe = pow(saturate(sqrt(max(1.0 - tDotH * tDotH, 0.0))), lerp(18.0, 73.0, oiliness));
+    float specGloss = pow(saturate(ndoth), lerp(24.0, 140.0, oiliness)) * (0.14 + 0.88 * oiliness);
+    float fuzz = pow(1.0 - saturate(ndotv), 3.2) * sheen * 0.36;
+    return specGloss + anisoLobe * saturate(ndoth) * (0.08 + 0.34 * oiliness) + fuzz;
+}
+
+#endif // REACHIN_STOCKING_INCLUDED
+"#;
+
+/// Godot 4 Spatial Shader implementing the ReachinStockings Denier + Stretch Fresnel model,
+/// ORM packing, micro-detail normal tiling, and oiliness/sheen response.
+pub const GODOT4_STOCKING_GDSHADER: &str = r#"// ReachinStockings — Godot 4 Spatial Shader
+shader_type spatial;
+render_mode blend_mix, depth_draw_opaque, cull_disabled;
+
+uniform sampler2D base_color_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform sampler2D orm_tex : filter_linear_mipmap, repeat_enable;
+uniform sampler2D dsa_tex : filter_linear_mipmap, repeat_enable;
+uniform sampler2D micro_normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
+
+uniform float micro_tiling = 8.0;
+uniform float micro_strength : hint_range(0.0, 1.0) = 0.35;
+uniform float stretch_power : hint_range(0.2, 3.0) = 1.35;
+uniform float fresnel_beta : hint_range(0.2, 2.0) = 0.88;
+uniform float extinction_k : hint_range(0.001, 0.1) = 0.021;
+
+void fragment() {
+    vec4 bc = texture(base_color_tex, UV);
+    vec3 orm = texture(orm_tex, UV).rgb;
+    vec4 dsa = texture(dsa_tex, UV);
+
+    float denier = dsa.r * 180.0;
+    float stretch = max(dsa.g * 1.45 + 0.95, 0.95);
+    float sheen = dsa.b;
+
+    vec3 n_macro = texture(normal_tex, UV).rgb * 2.0 - 1.0;
+    vec3 n_micro = texture(micro_normal_tex, UV * micro_tiling).rgb * 2.0 - 1.0;
+    vec3 n_blend = normalize(vec3(
+        n_macro.xy + n_micro.xy * micro_strength,
+        max(n_macro.z, 0.05)
+    ));
+    NORMAL_MAP = n_blend * 0.5 + 0.5;
+    NORMAL_MAP_DEPTH = 1.0;
+
+    float ndotv = max(dot(NORMAL, VIEW), 0.04);
+    float eff_thick = (extinction_k * denier) / (pow(stretch, stretch_power) * pow(ndotv, fresnel_beta));
+    float fresnel_opacity = clamp(1.0 - exp(-eff_thick), 0.0, 0.99);
+
+    ALBEDO = bc.rgb;
+    ALPHA = clamp(fresnel_opacity * bc.a, 0.0, 0.99);
+    AO = orm.r;
+    ROUGHNESS = orm.g;
+    METALLIC = orm.b;
+    RIM = sheen;
+    RIM_TINT = 0.45;
+}
 "#;

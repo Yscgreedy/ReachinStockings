@@ -49,6 +49,8 @@ struct MeshBuffers {
 
 struct Pipelines {
     format: wgpu::TextureFormat,
+    backdrop: wgpu::RenderPipeline,
+    floor: wgpu::RenderPipeline,
     body: wgpu::RenderPipeline,
     stocking: wgpu::RenderPipeline,
 }
@@ -254,6 +256,62 @@ impl StockingRenderer {
             })
         };
 
+        let make_studio_pipe = |label: &str,
+                                vs_entry: &str,
+                                fs_entry: &str,
+                                blend: Option<wgpu::BlendState>,
+                                depth_compare: wgpu::CompareFunction| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some(vs_entry),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(fs_entry),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(depth_compare),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
+        let backdrop = make_studio_pipe(
+            "reachin_backdrop_pipe",
+            "vs_backdrop",
+            "fs_backdrop",
+            Some(wgpu::BlendState::REPLACE),
+            wgpu::CompareFunction::Always,
+        );
+        let floor = make_studio_pipe(
+            "reachin_floor_pipe",
+            "vs_floor",
+            "fs_floor",
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            wgpu::CompareFunction::LessEqual,
+        );
         let body = make_pipe("reachin_body_pipe", Some(wgpu::BlendState::REPLACE), true);
         let stocking = make_pipe(
             "reachin_stocking_pipe",
@@ -263,6 +321,8 @@ impl StockingRenderer {
 
         self.pipelines = Some(Pipelines {
             format,
+            backdrop,
+            floor,
             body,
             stocking,
         });
@@ -468,6 +528,15 @@ impl StockingRenderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+
+        // Procedural studio cyclorama backdrop & soft radial floor with contact shadows.
+        pass.set_pipeline(&pipes.backdrop);
+        pass.set_bind_group(0, body_bg, &[]);
+        pass.draw(0..3, 0..1);
+
+        pass.set_pipeline(&pipes.floor);
+        pass.set_bind_group(0, body_bg, &[]);
+        pass.draw(0..6, 0..1);
 
         if let Some(body) = &self.body_mesh {
             pass.set_pipeline(&pipes.body);

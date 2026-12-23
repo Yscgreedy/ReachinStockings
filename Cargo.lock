@@ -1722,6 +1722,7 @@ version = "0.1.0"
 dependencies = [
  "glam",
  "reachin-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -1736,7 +1737,6 @@ dependencies = [
 name = "reachin-core"
 version = "0.1.0"
 dependencies = [
- "glam",
  "serde",
  "serde_json",
 ]
@@ -1792,7 +1792,6 @@ dependencies = [
 name = "reachin-textile"
 version = "0.1.0"
 dependencies = [
- "glam",
  "reachin-core",
 ]
 

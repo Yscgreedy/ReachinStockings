@@ -5,5 +5,4 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
-glam.workspace = true
 reachin-core = { path = "../reachin-core" }

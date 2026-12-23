@@ -1,8 +1,10 @@
 //! Engineering asset exporter: glTF 2.0/GLB (with UE5/MetaHuman skeleton, skin weights,
-//! squish morph target & embedded PBR PNGs), all-quad SubD OBJ, standalone PNG textures,
-//! Blender import script, and UE5 Custom HLSL Material Function reference.
+//! squish morph target & embedded PBR PNGs), all-quad SubD OBJ, standalone PNG textures
+//! (including 8-bit BodyOcclusionMask and true 16-bit Displacement16), MaterialX 1.38 `.mtlx`,
+//! Blender import script, and UE5/Unity/Godot 4 shader templates.
 
 pub mod glb;
+pub mod materialx;
 pub mod obj;
 pub mod templates;
 
@@ -44,6 +46,34 @@ fn encode_png(img: &BakedImage) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
+fn encode_displacement16_png(width: u32, height: u32, data: &[u16]) -> Result<Vec<u8>, String> {
+    let expected = (width as usize) * (height as usize);
+    if data.len() != expected {
+        return Err(format!(
+            "displacement buffer size mismatch: got {}, expected {}",
+            data.len(),
+            expected
+        ));
+    }
+    let mut be_bytes = Vec::with_capacity(expected * 2);
+    for &sample in data {
+        be_bytes.extend_from_slice(&sample.to_be_bytes());
+    }
+    let mut buf = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(BufWriter::new(&mut buf), width, height);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Sixteen);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| format!("displacement png header error: {e}"))?;
+        writer
+            .write_image_data(&be_bytes)
+            .map_err(|e| format!("displacement png write error: {e}"))?;
+    }
+    Ok(buf)
+}
+
 /// Export a complete game + offline CG asset package for `recipe` into `out_dir`.
 pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, String> {
     let tex_dir = out_dir.join("textures");
@@ -59,6 +89,12 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     let orm_png = encode_png(&textures.orm)?;
     let dsa_png = encode_png(&textures.denier_stretch_alpha)?;
     let micro_png = encode_png(&textures.micro_detail_normal)?;
+    let occ_png = encode_png(&textures.body_occlusion_mask)?;
+    let disp16_png = encode_displacement16_png(
+        textures.displacement_width,
+        textures.displacement_height,
+        &textures.displacement_u16,
+    )?;
 
     let mut files = Vec::new();
 
@@ -69,6 +105,8 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         ("ORM.png", &orm_png),
         ("DenierStretchAlpha.png", &dsa_png),
         ("MicroDetail_Normal.png", &micro_png),
+        ("BodyOcclusionMask.png", &occ_png),
+        ("Displacement16.png", &disp16_png),
     ] {
         let p = tex_dir.join(name);
         fs::write(&p, bytes).map_err(|e| format!("write {name} failed: {e}"))?;
@@ -110,7 +148,12 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     fs::write(&recipe_path, recipe_json).map_err(|e| format!("write recipe failed: {e}"))?;
     files.push(recipe_path);
 
-    // 5. Engine bridge templates.
+    // 5. MaterialX 1.38 + Engine bridge templates.
+    let mtlx_path = out_dir.join("stocking.mtlx");
+    fs::write(&mtlx_path, materialx::build_materialx(recipe))
+        .map_err(|e| format!("write mtlx failed: {e}"))?;
+    files.push(mtlx_path);
+
     let blender_path = out_dir.join("import_blender.py");
     fs::write(&blender_path, templates::BLENDER_IMPORT_PY)
         .map_err(|e| format!("write blender script failed: {e}"))?;
@@ -120,6 +163,16 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     fs::write(&ue5_path, templates::UE5_STOCKING_HLSL)
         .map_err(|e| format!("write ue5 hlsl failed: {e}"))?;
     files.push(ue5_path);
+
+    let unity_path = out_dir.join("Unity_Stocking.hlsl");
+    fs::write(&unity_path, templates::UNITY_STOCKING_HLSL)
+        .map_err(|e| format!("write unity hlsl failed: {e}"))?;
+    files.push(unity_path);
+
+    let godot_path = out_dir.join("Godot4_Stocking.gdshader");
+    fs::write(&godot_path, templates::GODOT4_STOCKING_GDSHADER)
+        .map_err(|e| format!("write godot shader failed: {e}"))?;
+    files.push(godot_path);
 
     Ok(ExportReport {
         out_dir: out_dir.to_path_buf(),
@@ -136,8 +189,26 @@ mod tests {
     use super::*;
     use reachin_core::find_preset;
 
+    fn accessor_element_size(component_type: u64, acc_type: &str) -> usize {
+        let comp_bytes = match component_type {
+            5120 | 5121 => 1,
+            5122 | 5123 => 2,
+            5125 | 5126 => 4,
+            other => panic!("unexpected componentType: {other}"),
+        };
+        let components = match acc_type {
+            "SCALAR" => 1,
+            "VEC2" => 2,
+            "VEC3" => 3,
+            "VEC4" => 4,
+            "MAT4" => 16,
+            other => panic!("unexpected accessor type: {other}"),
+        };
+        comp_bytes * components
+    }
+
     #[test]
-    fn export_package_writes_valid_glb_obj_and_pngs() {
+    fn export_package_writes_valid_glb_obj_mtlx_and_pngs() {
         let mut recipe = find_preset("sheer_20d_black").unwrap();
         recipe.export.macro_resolution = 256;
         recipe.export.micro_resolution = 64;
@@ -146,11 +217,121 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let report = export_package(&recipe, &dir).expect("export must succeed");
 
-        assert!(report.files.len() >= 10);
+        assert!(report.files.len() >= 15);
+
+        // --- Strict glTF 2.0 / GLB Structural Validation ---
         let glb_bytes = fs::read(dir.join("stocking_lod0.glb")).unwrap();
         assert_eq!(&glb_bytes[0..4], b"glTF");
         let version = u32::from_le_bytes(glb_bytes[4..8].try_into().unwrap());
         assert_eq!(version, 2);
+        let declared_len = u32::from_le_bytes(glb_bytes[8..12].try_into().unwrap()) as usize;
+        assert_eq!(declared_len, glb_bytes.len());
+
+        // Chunk 0: JSON
+        let json_len = u32::from_le_bytes(glb_bytes[12..16].try_into().unwrap()) as usize;
+        let json_type = u32::from_le_bytes(glb_bytes[16..20].try_into().unwrap());
+        assert_eq!(json_type, 0x4E4F_534A, "chunk 0 must be JSON");
+        assert_eq!(json_len % 4, 0, "JSON chunk length must be 4-byte aligned");
+        let json_start = 20;
+        let json_end = json_start + json_len;
+        let gltf: serde_json::Value =
+            serde_json::from_slice(&glb_bytes[json_start..json_end]).expect("valid glTF JSON");
+
+        // Chunk 1: BIN
+        let bin_len =
+            u32::from_le_bytes(glb_bytes[json_end..json_end + 4].try_into().unwrap()) as usize;
+        let bin_type =
+            u32::from_le_bytes(glb_bytes[json_end + 4..json_end + 8].try_into().unwrap());
+        assert_eq!(bin_type, 0x004E_4942, "chunk 1 must be BIN\\0");
+        assert_eq!(bin_len % 4, 0, "BIN chunk length must be 4-byte aligned");
+        assert_eq!(json_end + 8 + bin_len, glb_bytes.len());
+
+        let buf_byte_len = gltf["buffers"][0]["byteLength"].as_u64().unwrap() as usize;
+        assert_eq!(buf_byte_len, bin_len);
+
+        // BufferView bounds validation.
+        let buffer_views = gltf["bufferViews"].as_array().unwrap();
+        for (i, bv) in buffer_views.iter().enumerate() {
+            let offset = bv["byteOffset"].as_u64().unwrap() as usize;
+            let length = bv["byteLength"].as_u64().unwrap() as usize;
+            assert!(
+                offset + length <= bin_len,
+                "bufferView[{i}] out of bounds: {offset}+{length} > {bin_len}"
+            );
+        }
+
+        // Accessor bounds & counts validation.
+        let accessors = gltf["accessors"].as_array().unwrap();
+        for (i, acc) in accessors.iter().enumerate() {
+            let bv_idx = acc["bufferView"].as_u64().unwrap() as usize;
+            let bv = &buffer_views[bv_idx];
+            let bv_len = bv["byteLength"].as_u64().unwrap() as usize;
+            let count = acc["count"].as_u64().unwrap() as usize;
+            let elem_sz = accessor_element_size(
+                acc["componentType"].as_u64().unwrap(),
+                acc["type"].as_str().unwrap(),
+            );
+            assert!(
+                count * elem_sz <= bv_len,
+                "accessor[{i}] exceeds bufferView[{bv_idx}]: {} > {bv_len}",
+                count * elem_sz
+            );
+        }
+
+        let prim = &gltf["meshes"][0]["primitives"][0];
+        let pos_count = accessors[prim["attributes"]["POSITION"].as_u64().unwrap() as usize]
+            ["count"]
+            .as_u64()
+            .unwrap();
+        for attr in ["NORMAL", "TANGENT", "TEXCOORD_0", "JOINTS_0", "WEIGHTS_0"] {
+            let acc_idx = prim["attributes"][attr].as_u64().unwrap() as usize;
+            assert_eq!(
+                accessors[acc_idx]["count"].as_u64().unwrap(),
+                pos_count,
+                "{attr} count must match POSITION"
+            );
+        }
+
+        // Skin joint count matches inverseBindMatrices accessor count.
+        let skin = &gltf["skins"][0];
+        let skin_joints = skin["joints"].as_array().unwrap().len();
+        let ibm_acc = skin["inverseBindMatrices"].as_u64().unwrap() as usize;
+        assert_eq!(
+            accessors[ibm_acc]["count"].as_u64().unwrap() as usize,
+            skin_joints
+        );
+        assert!(skin_joints >= 6);
+
+        // Morph target presence.
+        let targets = prim["targets"].as_array().expect("morph targets must exist");
+        assert!(!targets.is_empty());
+        let morph_acc = targets[0]["POSITION"].as_u64().unwrap() as usize;
+        assert_eq!(accessors[morph_acc]["count"].as_u64().unwrap(), pos_count);
+        let target_names = gltf["meshes"][0]["extras"]["targetNames"]
+            .as_array()
+            .unwrap();
+        assert_eq!(target_names[0].as_str().unwrap(), "BS_Stocking_ThighSquish");
+
+        // --- 16-bit Displacement PNG Header Verification ---
+        let disp_bytes = fs::read(dir.join("textures/Displacement16.png")).unwrap();
+        let decoder = png::Decoder::new(disp_bytes.as_slice());
+        let reader = decoder.read_info().expect("valid 16-bit PNG");
+        let info = reader.info();
+        assert_eq!(info.bit_depth, png::BitDepth::Sixteen);
+        assert_eq!(info.color_type, png::ColorType::Grayscale);
+        assert_eq!(info.width, 256);
+        assert_eq!(info.height, 256);
+
+        // --- BodyOcclusionMask, MaterialX 1.38, Shaders, OBJ ---
+        assert!(fs::metadata(dir.join("textures/BodyOcclusionMask.png")).unwrap().len() > 0);
+        let mtlx = fs::read_to_string(dir.join("stocking.mtlx")).unwrap();
+        assert!(mtlx.contains("version=\"1.38\""));
+        assert!(mtlx.contains("standard_surface"));
+        for tex in ["BaseColor.png", "Normal.png", "ORM.png", "Displacement16.png"] {
+            assert!(mtlx.contains(tex), "stocking.mtlx missing {tex}");
+        }
+        assert!(fs::read_to_string(dir.join("Unity_Stocking.hlsl")).unwrap().contains("ReachinEvalOpacity"));
+        assert!(fs::read_to_string(dir.join("Godot4_Stocking.gdshader")).unwrap().contains("shader_type spatial"));
 
         let obj_text = fs::read_to_string(dir.join("stocking_subd.obj")).unwrap();
         assert!(obj_text.lines().any(|l| l.starts_with("f ") && l.split_whitespace().count() == 5));

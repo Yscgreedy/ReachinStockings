@@ -62,6 +62,36 @@ impl ViewportState {
         self.camera_revision = self.camera_revision.wrapping_add(1);
     }
 
+    pub fn pan(&mut self, dx: f32, dy: f32) {
+        self.camera.pan(dx, dy);
+        self.camera_revision = self.camera_revision.wrapping_add(1);
+    }
+
+    pub fn set_front(&mut self) {
+        self.camera.set_front();
+        self.camera_revision = self.camera_revision.wrapping_add(1);
+    }
+
+    pub fn set_three_quarter(&mut self) {
+        self.camera.set_three_quarter();
+        self.camera_revision = self.camera_revision.wrapping_add(1);
+    }
+
+    pub fn set_side(&mut self) {
+        self.camera.set_side();
+        self.camera_revision = self.camera_revision.wrapping_add(1);
+    }
+
+    pub fn set_back(&mut self) {
+        self.camera.set_back();
+        self.camera_revision = self.camera_revision.wrapping_add(1);
+    }
+
+    pub fn set_closeup(&mut self) {
+        self.camera.set_closeup();
+        self.camera_revision = self.camera_revision.wrapping_add(1);
+    }
+
     pub fn reset_camera(&mut self) {
         self.camera.reset();
         self.camera_revision = self.camera_revision.wrapping_add(1);
@@ -69,3 +99,39 @@ impl ViewportState {
 }
 
 pub type SharedViewportState = Arc<Mutex<ViewportState>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewport_state_tracks_camera_and_recipe_revisions() {
+        let mut state = ViewportState::new(Recipe::default());
+        assert_eq!(state.recipe_revision, 1);
+        assert_eq!(state.camera_revision, 1);
+
+        state.orbit(10.0, 5.0);
+        assert_eq!(state.camera_revision, 2);
+        state.zoom(20.0);
+        assert_eq!(state.camera_revision, 3);
+        state.pan(15.0, -5.0);
+        assert_eq!(state.camera_revision, 4);
+        state.set_front();
+        assert_eq!(state.camera_revision, 5);
+        state.set_three_quarter();
+        assert_eq!(state.camera_revision, 6);
+        state.set_side();
+        assert_eq!(state.camera_revision, 7);
+        state.set_back();
+        assert_eq!(state.camera_revision, 8);
+        state.set_closeup();
+        assert_eq!(state.camera_revision, 9);
+        state.reset_camera();
+        assert_eq!(state.camera_revision, 10);
+
+        state.update_recipe(|r| r.textile.denier = 40.0);
+        assert_eq!(state.recipe_revision, 2);
+        state.set_recipe(Recipe::default());
+        assert_eq!(state.recipe_revision, 3);
+    }
+}

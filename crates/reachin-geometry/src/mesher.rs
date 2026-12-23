@@ -53,28 +53,48 @@ pub struct StockingAssetSet {
     pub body_preview: GeneratedMesh,
 }
 
+/// Parameters controlling bilateral garment/body mesh construction.
+struct MeshBuildParams<'a> {
+    name: &'a str,
+    body: &'a dyn BodyProfile,
+    s_start: f32,
+    s_end: f32,
+    rings: usize,
+    segments: usize,
+    normal_offset: f32,
+    squish_s_end: Option<f32>,
+    squish_strength: f32,
+    is_stocking: bool,
+    cap_closed_toe: bool,
+}
+
 /// Generate adaptive `s` ring positions concentrated around high-deformation zones
-/// (ankle, knee, and top welt/squish band).
+/// (toe dome, ankle, knee, pelvis blend, and top welt/squish band).
 fn build_adaptive_s_rings(s_start: f32, s_end: f32, count: usize) -> Vec<f32> {
     let n = count.max(4);
     let mut raw = Vec::with_capacity(n + 1);
     for i in 0..=n {
         let t = i as f32 / n as f32;
-        // Weight density slightly toward ankle/knee/top-band.
-        let warped = t;
-        raw.push(s_start + (s_end - s_start) * warped);
+        raw.push(s_start + (s_end - s_start) * t);
     }
 
-    // Refine with gentle relaxation toward joint landmarks (0.16 ankle, 0.50 knee, s_end-0.025 welt).
-    for _ in 0..2 {
+    // Refine with gentle relaxation toward joint and silhouette landmarks.
+    for _ in 0..3 {
         for i in 1..n {
             let s = raw[i];
             let mut pull = 0.0f32;
-            for &(landmark, radius) in &[(0.16f32, 0.08), (0.50, 0.09), (s_end - 0.02, 0.06)] {
+            for &(landmark, radius) in &[
+                (0.035f32, 0.035),
+                (0.155, 0.075),
+                (0.50, 0.09),
+                (0.86, 0.065),
+                (0.95, 0.05),
+                (s_end - 0.02, 0.06),
+            ] {
                 if landmark > s_start && landmark < s_end {
                     let d = landmark - s;
                     let w = (-0.5 * (d / radius) * (d / radius)).exp();
-                    pull += d * w * 0.18;
+                    pull += d * w * 0.20;
                 }
             }
             raw[i] = (s + pull).clamp(raw[i - 1] + 0.002, raw[i + 1] - 0.002);
@@ -84,51 +104,70 @@ fn build_adaptive_s_rings(s_start: f32, s_end: f32, count: usize) -> Vec<f32> {
 }
 
 /// Build a single bilateral garment or body mesh.
-fn build_pair_mesh(
-    name: &str,
-    body: &dyn BodyProfile,
-    s_start: f32,
-    s_end: f32,
-    rings: usize,
-    segments: usize,
-    normal_offset: f32,
-    squish_s_end: Option<f32>,
-    squish_strength: f32,
-    is_stocking: bool,
-) -> GeneratedMesh {
-    let s_rings = build_adaptive_s_rings(s_start, s_end, rings);
-    let cols = segments + 1; // Duplicate seam vertex at u=1 for clean UV wrap.
+fn build_pair_mesh(params: MeshBuildParams<'_>) -> GeneratedMesh {
+    let s_rings = build_adaptive_s_rings(params.s_start, params.s_end, params.rings);
+    let cols = params.segments + 1; // Duplicate seam vertex at u=1 for clean UV wrap.
     let rows = s_rings.len();
+    let cap_toe = params.cap_closed_toe && params.s_start <= 1e-4;
 
-    let mut vertices = Vec::with_capacity(2 * rows * cols);
-    let mut quads = Vec::with_capacity(2 * (rows - 1) * segments);
-    let mut indices = Vec::with_capacity(2 * (rows - 1) * segments * 6);
-    let mut squish_morph_deltas = Vec::with_capacity(2 * rows * cols);
+    let extra_cap_verts = if cap_toe { 2 } else { 0 };
+    let extra_cap_tris = if cap_toe { 2 * params.segments * 3 } else { 0 };
+
+    let mut vertices = Vec::with_capacity(2 * rows * cols + extra_cap_verts);
+    let mut quads = Vec::with_capacity(2 * (rows - 1) * params.segments);
+    let mut indices = Vec::with_capacity(2 * (rows - 1) * params.segments * 6 + extra_cap_tris);
+    let mut squish_morph_deltas = Vec::with_capacity(2 * rows * cols + extra_cap_verts);
 
     for side in [LegSide::Left, LegSide::Right] {
         let base_vertex = vertices.len() as u32;
 
-        for &s in &s_rings {
+        for (r_idx, &s) in s_rings.iter().enumerate() {
+            // Compute toe apex position for closed-toe ring r_idx == 0 so every vertex
+            // on the closed tip shares one exact position with zero pinhole.
+            let is_toe_ring = cap_toe && r_idx == 0;
+            let toe_apex = if is_toe_ring {
+                let apex_sample = params.body.sample_leg(
+                    side,
+                    0.0,
+                    0.0,
+                    params.squish_s_end,
+                    params.squish_strength,
+                );
+                Some(apex_sample.position + Vec3::Z * params.normal_offset)
+            } else {
+                None
+            };
+
             for c in 0..cols {
-                let u = c as f32 / segments as f32;
+                let u = c as f32 / params.segments as f32;
                 // Map u=0 -> theta=0 (front), u=0.5 -> theta=π (rear seam), u=1 -> theta=2π (front).
                 let theta = u * TAU;
 
-                let sample = body.sample_leg(side, s, theta, squish_s_end, squish_strength);
-                let unsquished = body.sample_leg(side, s, theta, None, 0.0);
+                let sample = params.body.sample_leg(
+                    side,
+                    s,
+                    theta,
+                    params.squish_s_end,
+                    params.squish_strength,
+                );
+                let unsquished = params.body.sample_leg(side, s, theta, None, 0.0);
 
                 // Slight cuff thickness roll near top welt on non-pantyhose stockings.
-                let welt_lip = if is_stocking && squish_s_end.is_some() {
-                    let dist = (s_end - s).max(0.0);
+                let welt_lip = if params.is_stocking && params.squish_s_end.is_some() {
+                    let dist = (params.s_end - s).max(0.0);
                     0.00055 * (-(dist / 0.018).powi(2)).exp()
                 } else {
                     0.0
                 };
 
-                let pos = sample.position + sample.normal * (normal_offset + welt_lip);
-                let unsquished_pos =
-                    unsquished.position + unsquished.normal * (normal_offset + welt_lip);
-                let delta = pos - unsquished_pos;
+                let (pos, normal, delta) = if let Some(apex) = toe_apex {
+                    (apex, Vec3::Z, Vec3::ZERO)
+                } else {
+                    let p = sample.position + sample.normal * (params.normal_offset + welt_lip);
+                    let up = unsquished.position
+                        + unsquished.normal * (params.normal_offset + welt_lip);
+                    (p, sample.normal, p - up)
+                };
 
                 let handedness = match side {
                     LegSide::Left => 1.0,
@@ -138,7 +177,7 @@ fn build_pair_mesh(
 
                 vertices.push(GarmentVertex {
                     position: pos.to_array(),
-                    normal: sample.normal.to_array(),
+                    normal: normal.to_array(),
                     tangent: [t.x, t.y, t.z, handedness],
                     uv: [u, s],
                     stretch: sample.stretch,
@@ -150,8 +189,11 @@ fn build_pair_mesh(
             }
         }
 
-        for r in 0..(rows - 1) {
-            for c in 0..segments {
+        // Connect adjacent rings into quads and triangles (skip degenerate r=0 when
+        // using the explicit watertight toe apex fan below).
+        let r_start = usize::from(cap_toe);
+        for r in r_start..(rows - 1) {
+            for c in 0..params.segments {
                 let i0 = base_vertex + (r * cols + c) as u32;
                 let i1 = i0 + 1;
                 let i2 = i0 + cols as u32 + 1;
@@ -169,10 +211,49 @@ fn build_pair_mesh(
                 }
             }
         }
+
+        // Explicit watertight apex fan closing the toe tip when `!open_toe`.
+        if cap_toe {
+            let apex_sample = params.body.sample_leg(
+                side,
+                0.0,
+                0.0,
+                params.squish_s_end,
+                params.squish_strength,
+            );
+            let apex_pos = apex_sample.position + Vec3::Z * params.normal_offset;
+            let apex_idx = vertices.len() as u32;
+            let handedness = match side {
+                LegSide::Left => 1.0,
+                LegSide::Right => -1.0,
+            };
+            vertices.push(GarmentVertex {
+                position: apex_pos.to_array(),
+                normal: [0.0, 0.0, 1.0],
+                tangent: [1.0, 0.0, 0.0, handedness],
+                uv: [0.5, 0.0],
+                stretch: apex_sample.stretch,
+                s_param: 0.0,
+                joints: apex_sample.joints,
+                weights: apex_sample.weights,
+            });
+            squish_morph_deltas.push([0.0, 0.0, 0.0]);
+
+            // Connect the apex vertex cleanly to ring 1 (the first non-degenerate toe ring).
+            let ring1_base = base_vertex + cols as u32;
+            for c in 0..params.segments {
+                let a = ring1_base + c as u32;
+                let b = a + 1;
+                match side {
+                    LegSide::Left => indices.extend_from_slice(&[apex_idx, b, a]),
+                    LegSide::Right => indices.extend_from_slice(&[apex_idx, a, b]),
+                }
+            }
+        }
     }
 
     GeneratedMesh {
-        name: name.to_string(),
+        name: params.name.to_string(),
         vertices,
         quads,
         indices,
@@ -191,6 +272,7 @@ pub fn generate_stocking_assets(recipe: &Recipe) -> StockingAssetSet {
         sil.s_start()
     };
     let s_end = sil.s_end();
+    let cap_closed_toe = !sil.open_toe && s_start <= 1e-4;
 
     let squish_s_end = if sil.has_welt() { Some(s_end) } else { None };
     let squish_strength = sil.thigh_squish;
@@ -204,57 +286,61 @@ pub fn generate_stocking_assets(recipe: &Recipe) -> StockingAssetSet {
     let lod2_rings = (lod0_rings / 2).max(6);
     let lod2_segs = (lod0_segs / 2).max(6);
 
-    let lod0 = build_pair_mesh(
-        "Stocking_LOD0",
-        &body,
+    let lod0 = build_pair_mesh(MeshBuildParams {
+        name: "Stocking_LOD0",
+        body: &body,
         s_start,
         s_end,
-        lod0_rings,
-        lod0_segs,
-        0.0009,
+        rings: lod0_rings,
+        segments: lod0_segs,
+        normal_offset: 0.0009,
         squish_s_end,
         squish_strength,
-        true,
-    );
+        is_stocking: true,
+        cap_closed_toe,
+    });
 
-    let lod1 = build_pair_mesh(
-        "Stocking_LOD1",
-        &body,
+    let lod1 = build_pair_mesh(MeshBuildParams {
+        name: "Stocking_LOD1",
+        body: &body,
         s_start,
         s_end,
-        lod1_rings,
-        lod1_segs,
-        0.0009,
+        rings: lod1_rings,
+        segments: lod1_segs,
+        normal_offset: 0.0009,
         squish_s_end,
         squish_strength,
-        true,
-    );
+        is_stocking: true,
+        cap_closed_toe,
+    });
 
-    let lod2 = build_pair_mesh(
-        "Stocking_LOD2",
-        &body,
+    let lod2 = build_pair_mesh(MeshBuildParams {
+        name: "Stocking_LOD2",
+        body: &body,
         s_start,
         s_end,
-        lod2_rings,
-        lod2_segs,
-        0.0010,
+        rings: lod2_rings,
+        segments: lod2_segs,
+        normal_offset: 0.0010,
         squish_s_end,
         squish_strength,
-        true,
-    );
+        is_stocking: true,
+        cap_closed_toe,
+    });
 
-    let body_preview = build_pair_mesh(
-        "ReferenceBody_Lower",
-        &body,
-        0.0,
-        1.0,
-        44,
-        28,
-        0.0,
+    let body_preview = build_pair_mesh(MeshBuildParams {
+        name: "ReferenceBody_Lower",
+        body: &body,
+        s_start: 0.0,
+        s_end: 1.0,
+        rings: 48,
+        segments: 28,
+        normal_offset: 0.0,
         squish_s_end,
         squish_strength,
-        false,
-    );
+        is_stocking: false,
+        cap_closed_toe: true,
+    });
 
     StockingAssetSet {
         lod0,
@@ -281,7 +367,7 @@ mod tests {
             assert!(assets.lod1.tri_count() > assets.lod2.tri_count());
             assert!(assets.lod0.tri_count() <= 6000);
 
-            for mesh in [&assets.lod0, &assets.lod1, &assets.lod2] {
+            for mesh in [&assets.lod0, &assets.lod1, &assets.lod2, &assets.body_preview] {
                 let vc = mesh.vertex_count() as u32;
                 assert!(vc > 0);
                 for &idx in &mesh.indices {
@@ -292,10 +378,65 @@ mod tests {
                 }
                 for v in &mesh.vertices {
                     assert!(v.position.iter().all(|c| c.is_finite()));
+                    assert!(v.normal.iter().all(|c| c.is_finite()));
                     let wsum: f32 = v.weights.iter().sum();
                     assert!((wsum - 1.0).abs() < 1e-4);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn closed_toe_has_no_pinhole_and_open_toe_starts_further_back() {
+        let mut closed = Recipe::default();
+        closed.silhouette.open_toe = false;
+        let closed_assets = generate_stocking_assets(&closed);
+
+        let toe_verts: Vec<&GarmentVertex> = closed_assets
+            .lod0
+            .vertices
+            .iter()
+            .filter(|v| v.s_param <= 1e-4 && v.position[0] > 0.0)
+            .collect();
+        assert!(!toe_verts.is_empty());
+        let p0 = Vec3::from_array(toe_verts[0].position);
+        for v in &toe_verts {
+            assert!(
+                Vec3::from_array(v.position).distance(p0) < 1e-4,
+                "closed-toe vertices on left leg must share exact apex"
+            );
+        }
+
+        let mut open = Recipe::default();
+        open.silhouette.open_toe = true;
+        let open_assets = generate_stocking_assets(&open);
+        let min_s = open_assets
+            .lod0
+            .vertices
+            .iter()
+            .map(|v| v.s_param)
+            .fold(f32::MAX, f32::min);
+        assert!(min_s >= 0.064, "open toe should start past toe box (got {min_s})");
+    }
+
+    #[test]
+    fn pantyhose_and_body_preview_close_pelvis_midline() {
+        let mut r = Recipe::default();
+        r.silhouette.cut_type = CutType::Pantyhose;
+        r.silhouette.s_end = 1.0;
+        let assets = generate_stocking_assets(&r);
+
+        for mesh in [&assets.lod0, &assets.body_preview] {
+            let waist_left_min_x = mesh
+                .vertices
+                .iter()
+                .filter(|v| v.s_param > 0.96 && v.position[0] >= -1e-4)
+                .map(|v| v.position[0])
+                .fold(f32::MAX, f32::min);
+            assert!(
+                waist_left_min_x.abs() < 1e-3,
+                "pelvis waist must reach midline x=0 (min_x={waist_left_min_x})"
+            );
         }
     }
 }

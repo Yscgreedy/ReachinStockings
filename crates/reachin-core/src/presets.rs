@@ -8,7 +8,7 @@ pub struct PresetDescriptor {
     pub description: &'static str,
 }
 
-pub const PRESETS: [PresetDescriptor; 5] = [
+pub const PRESETS: [PresetDescriptor; 7] = [
     PresetDescriptor {
         id: "sheer_20d_black",
         label: "20D Sheer",
@@ -33,6 +33,16 @@ pub const PRESETS: [PresetDescriptor; 5] = [
         id: "velvet_120d_matte",
         label: "120D Velvet",
         description: "Opaque 120D matte velvet pantyhose with soft micro-fiber sheen",
+    },
+    PresetDescriptor {
+        id: "sheer_nude_10d",
+        label: "10D Nude",
+        description: "Invisible ultra-sheer 10D nude pantyhose blending seamlessly with natural skin",
+    },
+    PresetDescriptor {
+        id: "white_lace_bridal",
+        label: "Bridal Lace",
+        description: "Sheer ivory-white bridal thigh-high with wide scalloped lace welt & back seam",
     },
 ];
 
@@ -174,6 +184,59 @@ pub fn find_preset(id: &str) -> Option<Recipe> {
             },
             ..Default::default()
         },
+        "sheer_nude_10d" => Recipe {
+            silhouette: StockingSilhouette {
+                cut_type: CutType::Pantyhose,
+                s_end: 1.0,
+                lace_welt: false,
+                back_seam: false,
+                thigh_squish: 0.0,
+                ..Default::default()
+            },
+            textile: TextileParams {
+                denier: 10.0,
+                base_color: [0.76, 0.56, 0.44],
+                weave_type: WeaveType::PlainSheerNylon,
+                micro_scale: 68.0,
+                sheen: 0.42,
+                oiliness: 0.32,
+                stretch_power: 1.45,
+                ..Default::default()
+            },
+            style: StyleParams {
+                profile: StyleProfile::PhotorealPbr,
+                rim_strength: 0.28,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        "white_lace_bridal" => Recipe {
+            silhouette: StockingSilhouette {
+                cut_type: CutType::ThighHigh,
+                s_end: 0.77,
+                welt_height: 0.075,
+                lace_welt: true,
+                back_seam: true,
+                thigh_squish: 0.36,
+                ..Default::default()
+            },
+            textile: TextileParams {
+                denier: 25.0,
+                base_color: [0.88, 0.85, 0.82],
+                weave_type: WeaveType::PlainSheerNylon,
+                micro_scale: 56.0,
+                sheen: 0.52,
+                oiliness: 0.18,
+                stretch_power: 1.3,
+                ..Default::default()
+            },
+            style: StyleParams {
+                profile: StyleProfile::PhotorealPbr,
+                rim_strength: 0.38,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
         _ => return None,
     };
     recipe.sanitize();
@@ -183,6 +246,7 @@ pub fn find_preset(id: &str) -> Option<Recipe> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn all_presets_load_and_roundtrip() {
@@ -192,5 +256,39 @@ mod tests {
             let back = Recipe::from_json(&j).expect("deserialize");
             assert_eq!(r, back);
         }
+    }
+
+    #[test]
+    fn preset_ids_are_unique_and_complete() {
+        let ids: HashSet<&str> = preset_names().into_iter().collect();
+        assert_eq!(ids.len(), PRESETS.len());
+        assert_eq!(PRESETS.len(), 7);
+        for expected in [
+            "sheer_20d_black",
+            "glossy_oil_15d",
+            "fishnet_thigh_high",
+            "anime_jk_overknee",
+            "velvet_120d_matte",
+            "sheer_nude_10d",
+            "white_lace_bridal",
+        ] {
+            assert!(ids.contains(expected), "missing preset {expected}");
+        }
+        assert!(find_preset("does_not_exist").is_none());
+    }
+
+    #[test]
+    fn new_presets_have_expected_characteristics() {
+        let nude = find_preset("sheer_nude_10d").expect("sheer_nude_10d preset");
+        assert_eq!(nude.silhouette.cut_type, CutType::Pantyhose);
+        assert_eq!(nude.textile.denier, 10.0);
+        assert!(!nude.silhouette.lace_welt);
+        assert!(!nude.silhouette.back_seam);
+
+        let bridal = find_preset("white_lace_bridal").expect("white_lace_bridal preset");
+        assert_eq!(bridal.silhouette.cut_type, CutType::ThighHigh);
+        assert!(bridal.silhouette.lace_welt);
+        assert!(bridal.silhouette.back_seam);
+        assert!(bridal.textile.base_color[0] > 0.8);
     }
 }
