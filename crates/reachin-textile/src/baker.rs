@@ -1,6 +1,6 @@
 use std::f32::consts::TAU;
 
-use reachin_core::{NormalConvention, Recipe, WeaveType};
+use reachin_core::{NormalConvention, PatternType, Recipe, WeaveType};
 
 /// Raw RGBA8 baked texture image.
 #[derive(Debug, Clone)]
@@ -129,6 +129,138 @@ fn eval_lace_mask(u: f32, v: f32, s_end: f32, welt_height: f32) -> (f32, f32) {
     (alpha, relief)
 }
 
+#[inline]
+fn hash11(p: f32) -> f32 {
+    let s = (p * 127.1).sin() * 43_758.547;
+    s - s.floor()
+}
+
+/// Evaluates procedural decorative pattern overlay matching `PatternType`.
+/// Returns `(coverage_mask, relief_height)` in `[0, 1]`.
+fn eval_pattern(pattern: PatternType, u: f32, v: f32, s_end: f32, scale: f32) -> (f32, f32) {
+    let sc = scale.clamp(0.25, 4.0);
+    match pattern {
+        PatternType::None => (0.0, 0.0),
+        PatternType::TopStripes => {
+            // Crisp athletic/JK horizontal stripes near the top cuff.
+            let dist = s_end - v;
+            let band_top = 0.045 / sc.max(0.5);
+            let band_step = 0.032 / sc.max(0.5);
+            let band_half = 0.0085 / sc.max(0.5);
+            let mut m = 0.0f32;
+            for k in 0..3 {
+                let center = band_top + k as f32 * band_step;
+                let d = (dist - center).abs();
+                let s = 1.0 - smoothstep(band_half * 0.75, band_half, d);
+                m = m.max(s);
+            }
+            (m, m * 0.85)
+        }
+        PatternType::PolkaDot => {
+            // Staggered anti-aliased polka dot grid with seamless U wrap.
+            let cols = (10.0 * sc).round().max(3.0);
+            let rows = (14.0 * sc).round().max(4.0);
+            let ry = v * rows;
+            let row_idx = ry.floor();
+            let stagger = if (row_idx as i32) % 2 == 0 { 0.0 } else { 0.5 };
+            let rx = u * cols + stagger;
+            let fx = rx.fract() - 0.5;
+            let fy = ry.fract() - 0.5;
+            let dist = (fx * fx + fy * fy).sqrt();
+            let dot = 1.0 - smoothstep(0.16, 0.21, dist);
+            (dot, dot * 0.65)
+        }
+        PatternType::Argyle => {
+            // Woven diamond blocks + fine contrasting diagonal stitch lines.
+            let cols = (6.0 * sc).round().max(2.0);
+            let rows = (9.0 * sc).round().max(3.0);
+            let fx = (u * cols).fract() - 0.5;
+            let fy = (v * rows).fract() - 0.5;
+            let manhattan = fx.abs() + fy.abs();
+            let diamond = 1.0 - smoothstep(0.46, 0.50, manhattan);
+            let stitch_d = ((fx.abs() + fy.abs()) - 0.48).abs();
+            let stitch = 1.0 - smoothstep(0.015, 0.045, stitch_d);
+            let mask = (diamond * 0.60 + stitch * 0.90).clamp(0.0, 1.0);
+            let relief = (diamond * 0.35 + stitch * 0.85).clamp(0.0, 1.0);
+            (mask, relief)
+        }
+        PatternType::HeartMotif => {
+            // Micro jacquard heart motif tiled seamlessly around U.
+            let cols = (8.0 * sc).round().max(3.0);
+            let rows = (12.0 * sc).round().max(4.0);
+            let fx = ((u * cols).fract() - 0.5) * 2.8;
+            let fy = ((v * rows).fract() - 0.5) * 2.8 + 0.15;
+            // Classic implicit heart curve: (x^2 + y^2 - 1)^3 - x^2 * y^3 <= 0
+            let q = fx * fx + fy * fy - 1.0;
+            let val = q * q * q - fx * fx * fy * fy * fy;
+            let heart = 1.0 - smoothstep(-0.08, 0.08, val);
+            (heart, heart * 0.85)
+        }
+    }
+}
+
+/// Evaluates deterministic vertical snapped-wale runs / ladders.
+/// Returns `(ladder_open, rung_mask, edge_gather, nx_offset)`.
+fn eval_damage_runs(
+    u: f32,
+    v: f32,
+    s_start: f32,
+    s_end: f32,
+    intensity: f32,
+    seed: u32,
+) -> (f32, f32, f32, f32) {
+    if intensity <= 0.001 {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let count = (1.0 + intensity * 5.0).round() as usize;
+    let seed_f = seed as f32;
+    let mut ladder_open = 0.0f32;
+    let mut rung_mask = 0.0f32;
+    let mut edge_gather = 0.0f32;
+    let mut nx_offset = 0.0f32;
+
+    for k in 0..count {
+        let kf = k as f32;
+        let u0 = hash11(kf * 13.7 + seed_f * 3.17);
+        let span_min = s_start + 0.03;
+        let span_max = (s_end - 0.03).max(span_min + 0.05);
+        let total_span = span_max - span_min;
+        let run_len = total_span * (0.28 + 0.56 * hash11(kf * 7.3 + seed_f * 5.1) * (0.5 + 0.5 * intensity));
+        let v_center = span_min + total_span * (0.15 + 0.70 * hash11(kf * 19.1 + seed_f * 1.9));
+        let v0 = (v_center - run_len * 0.5).max(span_min);
+        let v1 = (v_center + run_len * 0.5).min(span_max);
+        if v < v0 || v > v1 {
+            continue;
+        }
+
+        let tip_in = smoothstep(v0, v0 + 0.035, v);
+        let tip_out = 1.0 - smoothstep(v1 - 0.035, v1, v);
+        let tip_taper = (tip_in * tip_out).max(0.0);
+
+        let mut du = (u - u0 + 0.5).rem_euclid(1.0) - 0.5;
+        // Slight organic wobble along the run.
+        du += (v * 37.0 + kf * 2.1 + seed_f).sin() * 0.0022;
+        let abs_du = du.abs();
+        let half_w = (0.004 + 0.011 * intensity) * (0.35 + 0.65 * tip_taper);
+        let open = (1.0 - smoothstep(half_w * 0.55, half_w, abs_du)) * tip_taper;
+        let gather = (smoothstep(half_w * 0.5, half_w * 1.05, abs_du)
+            * (1.0 - smoothstep(half_w * 1.05, half_w * 2.4, abs_du)))
+            * tip_taper;
+
+        if open > ladder_open {
+            ladder_open = open;
+            let rung_wave = ((v * 230.0 + kf * 1.7 + seed_f * 0.3).sin() * 0.5 + 0.5).powi(3);
+            rung_mask = open * rung_wave;
+        }
+        if gather > edge_gather {
+            edge_gather = gather;
+            nx_offset = (if du < 0.0 { -1.0 } else { 1.0 }) * gather * 0.32;
+        }
+    }
+
+    (ladder_open, rung_mask, edge_gather, nx_offset)
+}
+
 /// Bake deterministic Macro (1K–4K) and seamless Micro (256–512) texture maps matching `Recipe`.
 pub fn bake_textile_maps(recipe: &Recipe) -> BakedTextureSet {
     let size = recipe.export.macro_resolution.clamp(256, 2048);
@@ -221,6 +353,54 @@ pub fn bake_textile_maps(recipe: &Recipe) -> BakedTextureSet {
                 }
             }
 
+            // Procedural decorative pattern overlay (stripes, dots, argyle, hearts).
+            let mut yarn_rgb = base_yarn;
+            let mut roughness_mod = 0.0f32;
+            let (pat_mask, pat_relief) =
+                eval_pattern(tex.pattern, u, v, s_end, tex.pattern_scale);
+            let pat_eff = pat_mask * tex.pattern_opacity;
+            if pat_eff > 0.001 {
+                let luma = 0.2126 * base_yarn[0] + 0.7152 * base_yarn[1] + 0.0722 * base_yarn[2];
+                let contrast_tint = if luma > 0.35 {
+                    [base_yarn[0] * 0.42, base_yarn[1] * 0.40, base_yarn[2] * 0.44]
+                } else {
+                    [
+                        (base_yarn[0] * 0.3 + 0.72).min(1.0),
+                        (base_yarn[1] * 0.3 + 0.68).min(1.0),
+                        (base_yarn[2] * 0.3 + 0.70).min(1.0),
+                    ]
+                };
+                yarn_rgb = [
+                    yarn_rgb[0] * (1.0 - pat_eff) + contrast_tint[0] * pat_eff,
+                    yarn_rgb[1] * (1.0 - pat_eff) + contrast_tint[1] * pat_eff,
+                    yarn_rgb[2] * (1.0 - pat_eff) + contrast_tint[2] * pat_eff,
+                ];
+                denier = (denier + (125.0 - denier).max(0.0) * pat_eff).min(180.0);
+                alpha = (alpha + (0.94 - alpha).max(0.0) * pat_eff).clamp(0.0, 1.0);
+                ny += pat_relief * tex.pattern_opacity * 0.14;
+                ao -= 0.08 * pat_relief * tex.pattern_opacity;
+                height += 0.12 * pat_relief * tex.pattern_opacity;
+                roughness_mod += 0.05 * pat_eff;
+            }
+
+            // Procedural vertical snapped-wale runs / ladders.
+            let (ladder_open, rung_mask, edge_gather, run_nx) =
+                eval_damage_runs(u, v, s_start, s_end, tex.damage_runs, tex.damage_seed);
+            if ladder_open > 0.001 || edge_gather > 0.001 {
+                let open_hole = (ladder_open * (1.0 - rung_mask * 0.72)).clamp(0.0, 1.0);
+                alpha = (alpha * (1.0 - 0.88 * open_hole) + 0.25 * edge_gather).clamp(0.0, 1.0);
+                denier = (denier * (1.0 - 0.85 * open_hole) + 45.0 * edge_gather).clamp(0.0, 180.0);
+                nx += run_nx;
+                ny += rung_mask * 0.18;
+                ao = (ao - 0.14 * edge_gather).clamp(0.1, 1.0);
+                height += -0.18 * open_hole + 0.12 * edge_gather + 0.05 * rung_mask;
+                roughness_mod += 0.10 * edge_gather;
+                if edge_gather > 0.01 {
+                    let g = 1.0 - 0.18 * edge_gather;
+                    yarn_rgb = [yarn_rgb[0] * g, yarn_rgb[1] * g, yarn_rgb[2] * g];
+                }
+            }
+
             let in_garment = v >= s_start && v <= s_end + 0.002;
             if !in_garment {
                 alpha = 0.0;
@@ -230,8 +410,10 @@ pub fn bake_textile_maps(recipe: &Recipe) -> BakedTextureSet {
             let occ_val = if !in_garment {
                 0.0
             } else {
-                // High coverage areas (opaque velvet, welt, reinforced toe/heel, back seam) cull skin.
-                smoothstep(0.45, 0.85, alpha)
+                // High coverage areas (opaque velvet, welt, reinforced toe/heel, back seam, patterns) cull skin.
+                // Runs/ladders open holes so underlying skin stays visible.
+                let hole = (ladder_open * (1.0 - rung_mask * 0.72)).clamp(0.0, 1.0);
+                smoothstep(0.45, 0.85, alpha) * (1.0 - 0.90 * hole)
             };
 
             let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
@@ -239,11 +421,13 @@ pub fn bake_textile_maps(recipe: &Recipe) -> BakedTextureSet {
             let nny = (if flip_y { -ny } else { ny }) * inv_len;
             let nnz = nz * inv_len;
 
-            let roughness =
-                (0.72 - 0.54 * tex.oiliness + 0.08 * (1.0 - weave_mask)).clamp(0.12, 0.92);
-            let yarn_r = linear_to_srgb(base_yarn[0]);
-            let yarn_g = linear_to_srgb(base_yarn[1]);
-            let yarn_b = linear_to_srgb(base_yarn[2]);
+            let roughness = (0.72 - 0.54 * tex.oiliness
+                + 0.08 * (1.0 - weave_mask)
+                + roughness_mod)
+                .clamp(0.12, 0.92);
+            let yarn_r = linear_to_srgb(yarn_rgb[0]);
+            let yarn_g = linear_to_srgb(yarn_rgb[1]);
+            let yarn_b = linear_to_srgb(yarn_rgb[2]);
 
             base_color[idx] = to_u8(yarn_r);
             base_color[idx + 1] = to_u8(yarn_g);
@@ -388,5 +572,115 @@ mod tests {
         let min_d = baked.displacement_u16.iter().copied().min().unwrap();
         let max_d = baked.displacement_u16.iter().copied().max().unwrap();
         assert!(max_d > min_d + 4000, "displacement must capture knot & lace relief");
+    }
+
+    #[test]
+    fn patterns_modify_base_color_occlusion_and_displacement() {
+        let mut base_recipe = Recipe::default();
+        base_recipe.export.macro_resolution = 256;
+        base_recipe.export.micro_resolution = 64;
+        base_recipe.textile.pattern = PatternType::None;
+        let baseline = bake_textile_maps(&base_recipe);
+
+        for pattern in [
+            PatternType::TopStripes,
+            PatternType::PolkaDot,
+            PatternType::Argyle,
+            PatternType::HeartMotif,
+        ] {
+            let mut r = base_recipe.clone();
+            r.textile.pattern = pattern;
+            r.textile.pattern_scale = 1.25;
+            r.textile.pattern_opacity = 0.9;
+            let baked = bake_textile_maps(&r);
+
+            let disp_diffs = baseline
+                .displacement_u16
+                .iter()
+                .zip(baked.displacement_u16.iter())
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(
+                disp_diffs > 100,
+                "{pattern:?} should alter Displacement16 buffer (diffs={disp_diffs})"
+            );
+
+            let (occ_base, _) = baseline.body_occlusion_mask.pixels.as_chunks::<4>();
+            let (occ_pat, _) = baked.body_occlusion_mask.pixels.as_chunks::<4>();
+            let occ_diffs = occ_base
+                .iter()
+                .zip(occ_pat.iter())
+                .filter(|(a, b)| a[0] != b[0])
+                .count();
+            assert!(
+                occ_diffs > 50,
+                "{pattern:?} should alter BodyOcclusionMask (diffs={occ_diffs})"
+            );
+
+            let (bc_base, _) = baseline.base_color.pixels.as_chunks::<4>();
+            let (bc_pat, _) = baked.base_color.pixels.as_chunks::<4>();
+            let bc_diffs = bc_base
+                .iter()
+                .zip(bc_pat.iter())
+                .filter(|(a, b)| a[0] != b[0] || a[1] != b[1] || a[2] != b[2])
+                .count();
+            assert!(
+                bc_diffs > 100,
+                "{pattern:?} should alter BaseColor (diffs={bc_diffs})"
+            );
+        }
+    }
+
+    #[test]
+    fn damage_runs_carve_occlusion_and_displacement() {
+        let mut base_recipe = Recipe::default();
+        base_recipe.export.macro_resolution = 256;
+        base_recipe.export.micro_resolution = 64;
+        base_recipe.textile.denier = 90.0; // high enough opacity so runs visibly drop coverage
+        base_recipe.textile.damage_runs = 0.0;
+        let baseline = bake_textile_maps(&base_recipe);
+
+        let mut damaged_recipe = base_recipe.clone();
+        damaged_recipe.textile.damage_runs = 0.85;
+        damaged_recipe.textile.damage_seed = 77;
+        let damaged = bake_textile_maps(&damaged_recipe);
+
+        let mut diff_seed_recipe = damaged_recipe.clone();
+        diff_seed_recipe.textile.damage_seed = 1234;
+        let diff_seed = bake_textile_maps(&diff_seed_recipe);
+
+        let (occ_base, _) = baseline.body_occlusion_mask.pixels.as_chunks::<4>();
+        let (occ_dmg, _) = damaged.body_occlusion_mask.pixels.as_chunks::<4>();
+        let carved_pixels = occ_base
+            .iter()
+            .zip(occ_dmg.iter())
+            .filter(|(a, b)| b[0].saturating_add(40) < a[0])
+            .count();
+        assert!(
+            carved_pixels > 20,
+            "damage runs must carve open holes in BodyOcclusionMask (carved={carved_pixels})"
+        );
+
+        let disp_diffs = baseline
+            .displacement_u16
+            .iter()
+            .zip(damaged.displacement_u16.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            disp_diffs > 50,
+            "damage runs must alter Displacement16 buffer (diffs={disp_diffs})"
+        );
+
+        let seed_diffs = damaged
+            .displacement_u16
+            .iter()
+            .zip(diff_seed.displacement_u16.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            seed_diffs > 50,
+            "different damage_seed must shift ladder placement (diffs={seed_diffs})"
+        );
     }
 }

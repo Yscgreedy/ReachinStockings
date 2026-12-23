@@ -1,8 +1,20 @@
 /// Ready-to-run Blender Python script to import the exported stocking asset and wire up
 /// Denier Fresnel transparency, MicroDetail normal tiling, BodyOcclusionMask reference,
-/// and 16-bit SubD displacement (`Displacement16.png`).
+/// vertical anisotropic softbox sheen, and 16-bit SubD displacement (`Displacement16.png`).
 pub const BLENDER_IMPORT_PY: &str = r#"# ReachinStockings — Blender Auto-Import & Shader Setup
 # Usage: blender --background --python import_blender.py
+#
+# Textures wired / available in ./textures/:
+#   BaseColor.png            (sRGB, Alpha = baked opacity incl. patterns & damage runs)
+#   Normal.png               (Tangent Space; use OpenGL Y+ export for Blender)
+#   ORM.png                  (R = AO, G = Roughness, B = Oiliness/Metallic)
+#   DenierStretchAlpha.png   (R = Denier/180, G = (Stretch-0.95)/1.45, B = Sheen, A = Alpha)
+#   MicroDetail_Normal.png   (Tileable 40x-120x micro-weave normal)
+#   BodyOcclusionMask.png    (8-bit skin-culling mask; 0 = visible skin / fishnet / ladder hole)
+#   Displacement16.png       (16-bit grayscale height map for SubD micro-displacement; mid=0.5)
+#
+# Look-dev note: place two tall vertical strip softbox area lights (left-front & right-back)
+# to capture the signature vertical anisotropic nylon highlight along the leg tangent.
 import os
 import bpy
 
@@ -70,7 +82,12 @@ pub const UE5_STOCKING_HLSL: &str = r#"// ReachinStockings — UE5 Custom HLSL N
 //   ORM.png                  (R = AO, G = Roughness, B = Oiliness/Metallic)
 //   DenierStretchAlpha.png   (R = Denier/180, G = (Stretch-0.95)/1.45, B = Sheen, A = Alpha)
 //   MicroDetail_Normal.png   (Tileable 40x-120x micro-weave normal)
-//   BodyOcclusionMask.png    (Skin-culling mask for body material OpacityMask)
+//   BodyOcclusionMask.png    (Skin-culling mask for body material OpacityMask; 0 = holes/ladders)
+//   Displacement16.png       (16-bit grayscale height map for Nanite/Tessellation/POM; mid=0.5)
+//
+// Look-dev note (Vertical Anisotropic Softbox Highlight):
+//   Pair dual vertical strip area lights (key left-front, rim right-back) with the Kajiya-Kay
+//   anisotropic helper below evaluated along the vertical leg bitangent to reproduce silk ribbons.
 //
 // Inputs:
 //   float  Denier       (5.0 .. 180.0, or DenierStretchAlpha.r * 180.0)
@@ -105,7 +122,12 @@ pub const UNITY_STOCKING_HLSL: &str = r#"// ReachinStockings — Unity URP/HDRP 
 //   _ORMMap              -> textures/ORM.png (R=AO, G=Roughness, B=Oiliness/Metal)
 //   _DenierStretchMap    -> textures/DenierStretchAlpha.png
 //   _MicroDetailNormal   -> textures/MicroDetail_Normal.png (tiled 40x-120x)
-//   _BodyOcclusionMask   -> textures/BodyOcclusionMask.png (skin-culling mask)
+//   _BodyOcclusionMask   -> textures/BodyOcclusionMask.png (skin-culling mask; 0 = holes/ladders)
+//   _DisplacementMap     -> textures/Displacement16.png (16-bit grayscale height; mid=0.5)
+//
+// Look-dev note (Vertical Anisotropic Softbox Highlight):
+//   Use ReachinEvalAnisoSpecular with the vertical leg bitangent and dual strip softbox
+//   lights (left-front & right-back) for luminous silk nylon specular ribbons.
 
 #ifndef REACHIN_STOCKING_INCLUDED
 #define REACHIN_STOCKING_INCLUDED
@@ -143,8 +165,16 @@ float ReachinEvalAnisoSpecular(
 "#;
 
 /// Godot 4 Spatial Shader implementing the ReachinStockings Denier + Stretch Fresnel model,
-/// ORM packing, micro-detail normal tiling, and oiliness/sheen response.
+/// ORM packing, micro-detail normal tiling, vertical anisotropic softbox highlight, and
+/// oiliness/sheen response.
 pub const GODOT4_STOCKING_GDSHADER: &str = r#"// ReachinStockings — Godot 4 Spatial Shader
+// Optional companion maps in ./textures/:
+//   BodyOcclusionMask.png  -> body skin-culling mask (0 = visible skin, fishnet/ladder holes)
+//   Displacement16.png     -> 16-bit grayscale height map for subdivision/parallax (mid=0.5)
+//
+// Look-dev note (Vertical Anisotropic Softbox Highlight):
+//   Enable ANISOTROPY in your material or use dual vertical strip area lights (left-front
+//   and right-back) aligned with the leg bitangent to achieve high-fashion silk ribbons.
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_disabled;
 

@@ -1,4 +1,5 @@
 use std::{
+    path::Path,
     rc::Rc,
     sync::{Arc, Mutex},
     time::Duration,
@@ -7,7 +8,8 @@ use std::{
 use nsh_core::prelude::*;
 use nsh_gpu::GpuViewExt;
 use reachin_core::{
-    CutType, DebugViewMode, NormalConvention, PRESETS, Recipe, StyleProfile, WeaveType, find_preset,
+    CutType, DebugViewMode, LightingPreset, NormalConvention, PRESETS, PatternType, Recipe,
+    StyleProfile, WeaveType, find_preset,
 };
 use reachin_export::export_package;
 use reachin_gpu::{SharedViewportState, ViewportState};
@@ -398,6 +400,10 @@ pub fn StudioApp() -> impl IntoElement {
     let dragging = signal(false);
     let last_pos = signal((0.0f32, 0.0f32));
 
+    // Turntable spin state (async loop runs only while enabled; 0 CPU/GPU cost when off).
+    let turntable_on = signal(false);
+    let turntable_gen = signal(0u64);
+
     let vp_shared_down = shared.clone();
     let vp_shared_move = shared.clone();
     let vp_shared_wheel = shared.clone();
@@ -406,6 +412,10 @@ pub fn StudioApp() -> impl IntoElement {
 
     let gpu_shared = shared.clone();
     let gpu_waker = waker.clone();
+
+    let kb_ctx = ctx.clone();
+    let kb_shared = shared.clone();
+    let kb_waker = waker.clone();
 
     // Refresh HUD stats once first frame draws.
     let ctx_stats_tick = ctx.clone();
@@ -418,6 +428,31 @@ pub fn StudioApp() -> impl IntoElement {
         .flex_1()
         .flex_row()
         .bg(bg_app())
+        .on_key_down(move |e: &KeyEvent| {
+            if e.repeat || e.modifiers.holds_shortcut() {
+                return;
+            }
+            match e.key.as_ref() {
+                "r" | "R" => {
+                    kb_shared
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .reset_camera();
+                    kb_waker.wake();
+                }
+                "1" => kb_ctx.mutate(|rc| rc.style.profile = StyleProfile::PhotorealPbr),
+                "2" => kb_ctx.mutate(|rc| rc.style.profile = StyleProfile::StylizedPbr),
+                "3" => kb_ctx.mutate(|rc| rc.style.profile = StyleProfile::AnimeNpr),
+                "w" | "W" => kb_ctx.mutate(|rc| {
+                    rc.style.debug_view = if rc.style.debug_view == DebugViewMode::QuadWireframe {
+                        DebugViewMode::Shaded
+                    } else {
+                        DebugViewMode::QuadWireframe
+                    };
+                }),
+                _ => {}
+            }
+        })
         .child(
             // Left: 3D wgpu Viewport
             view()
@@ -445,11 +480,95 @@ pub fn StudioApp() -> impl IntoElement {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(text_primary()),
                                 )
-                                .child(
-                                    text("UE5 / MetaHuman Profile")
-                                        .text_size(px(11.0))
-                                        .text_color(text_muted()),
-                                ),
+                                .child({
+                                    let r = ctx.recipe;
+                                    text(move || {
+                                        let binding = r.get();
+                                        match binding.body_mesh_path.as_deref() {
+                                            Some(p) => {
+                                                let name = Path::new(p)
+                                                    .file_name()
+                                                    .and_then(|n| n.to_str())
+                                                    .unwrap_or(p);
+                                                format!("Body: {name}")
+                                            }
+                                            None => "UE5 / MetaHuman Profile".to_string(),
+                                        }
+                                    })
+                                    .text_size(px(11.0))
+                                    .text_color(text_muted())
+                                })
+                                .child({
+                                    let c_import = ctx.clone();
+                                    let c_reset_check = ctx.clone();
+                                    let c_reset = ctx.clone();
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .child(pill_button(
+                                            "Import Body OBJ/GLB…",
+                                            || false,
+                                            move || {
+                                                let c = c_import.clone();
+                                                spawn(async move {
+                                                    match file_dialog()
+                                                        .title("Import Body Mesh")
+                                                        .button_label("Import")
+                                                        .filter(FileFilter::new(
+                                                            "3D Mesh",
+                                                            ["obj", "glb"],
+                                                        ))
+                                                        .open_file()
+                                                        .await
+                                                    {
+                                                        Ok(Some(path)) => {
+                                                            let path_str =
+                                                                path.to_string_lossy().to_string();
+                                                            let name = path
+                                                                .file_name()
+                                                                .and_then(|n| n.to_str())
+                                                                .unwrap_or("body")
+                                                                .to_string();
+                                                            c.mutate(|rc| {
+                                                                rc.body_mesh_path =
+                                                                    Some(path_str.clone());
+                                                            });
+                                                            c.export_status.set(format!(
+                                                                "Loaded body mesh: {name}"
+                                                            ));
+                                                        }
+                                                        Ok(None) => {}
+                                                        Err(err) => {
+                                                            c.export_status.set(format!(
+                                                                "Dialog error: {err}"
+                                                            ));
+                                                        }
+                                                    }
+                                                });
+                                            },
+                                        ))
+                                        .child(pill_button(
+                                            "Reset Body",
+                                            move || {
+                                                c_reset_check
+                                                    .recipe
+                                                    .get()
+                                                    .body_mesh_path
+                                                    .is_some()
+                                            },
+                                            move || {
+                                                if c_reset.recipe.get().body_mesh_path.is_some() {
+                                                    c_reset.mutate(|rc| {
+                                                        rc.body_mesh_path = None;
+                                                    });
+                                                    c_reset.export_status.set(
+                                                        "Reset to reference mannequin".to_string(),
+                                                    );
+                                                }
+                                            },
+                                        ))
+                                }),
                         )
                         .child({
                             let st = ctx.stats_text;
@@ -465,31 +584,137 @@ pub fn StudioApp() -> impl IntoElement {
                         .px(px(14.0))
                         .flex_row()
                         .items_center()
-                        .gap(px(6.0))
+                        .justify_between()
+                        .gap(px(8.0))
                         .bg(bg_app())
                         .border_b(px(1.0))
                         .border_color(border_subtle())
-                        .child(section_title("CAMERA"))
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(section_title("CAMERA"))
+                                .child({
+                                    let mut row = view().flex_row().items_center().gap(px(5.0));
+                                    for vp in CAMERA_VIEWPOINTS {
+                                        let s = shared.clone();
+                                        let w = waker.clone();
+                                        row = row.child(pill_button(
+                                            vp.label,
+                                            || false,
+                                            move || apply_viewpoint(&s, &w, vp),
+                                        ));
+                                    }
+                                    let s_reset = shared.clone();
+                                    let w_reset = waker.clone();
+                                    row = row.child(pill_button("Reset", || false, move || {
+                                        s_reset
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .reset_camera();
+                                        w_reset.wake();
+                                    }));
+                                    let s_spin = shared.clone();
+                                    let w_spin = waker.clone();
+                                    row = row.child(
+                                        view()
+                                            .px(px(9.0))
+                                            .py(px(5.0))
+                                            .rounded(px(6.0))
+                                            .border(px(1.0))
+                                            .border_color(move || {
+                                                if turntable_on.get() {
+                                                    bg_accent()
+                                                } else {
+                                                    border_subtle()
+                                                }
+                                            })
+                                            .bg(move || {
+                                                if turntable_on.get() {
+                                                    bg_accent()
+                                                } else {
+                                                    bg_card()
+                                                }
+                                            })
+                                            .cursor_pointer()
+                                            .on_press(move |_: &PressEvent| {
+                                                let next = !turntable_on.get();
+                                                let next_gen = turntable_gen.get().wrapping_add(1);
+                                                turntable_gen.set(next_gen);
+                                                turntable_on.set(next);
+                                                if next {
+                                                    let s = s_spin.clone();
+                                                    let w = w_spin.clone();
+                                                    spawn(async move {
+                                                        loop {
+                                                            timer(Duration::from_millis(33)).await;
+                                                            if !turntable_on.get()
+                                                                || turntable_gen.get() != next_gen
+                                                            {
+                                                                break;
+                                                            }
+                                                            {
+                                                                let mut guard = s
+                                                                    .lock()
+                                                                    .unwrap_or_else(|e| {
+                                                                        e.into_inner()
+                                                                    });
+                                                                guard.camera.yaw += 0.014;
+                                                                guard.camera_revision = guard
+                                                                    .camera_revision
+                                                                    .wrapping_add(1);
+                                                            }
+                                                            w.wake();
+                                                        }
+                                                    });
+                                                }
+                                            })
+                                            .child(
+                                                text(move || {
+                                                    if turntable_on.get() {
+                                                        "Spin ON"
+                                                    } else {
+                                                        "Spin OFF"
+                                                    }
+                                                })
+                                                .text_size(px(11.5))
+                                                .text_color(move || {
+                                                    if turntable_on.get() {
+                                                        rgb(0xffffff)
+                                                    } else {
+                                                        text_primary()
+                                                    }
+                                                }),
+                                            ),
+                                    );
+                                    row
+                                }),
+                        ),
+                )
+                .child(
+                    // Lighting Preset Bar
+                    view()
+                        .h(px(34.0))
+                        .px(px(14.0))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .bg(bg_panel())
+                        .border_b(px(1.0))
+                        .border_color(border_subtle())
+                        .child(section_title("LIGHTING"))
                         .child({
                             let mut row = view().flex_row().items_center().gap(px(5.0));
-                            for vp in CAMERA_VIEWPOINTS {
-                                let s = shared.clone();
-                                let w = waker.clone();
+                            for preset in LightingPreset::ALL {
+                                let c1 = ctx.clone();
+                                let c2 = ctx.clone();
                                 row = row.child(pill_button(
-                                    vp.label,
-                                    || false,
-                                    move || apply_viewpoint(&s, &w, vp),
+                                    preset.label(),
+                                    move || c1.recipe.get().style.lighting == preset,
+                                    move || c2.mutate(|rc| rc.style.lighting = preset),
                                 ));
                             }
-                            let s_reset = shared.clone();
-                            let w_reset = waker.clone();
-                            row = row.child(pill_button("Reset", || false, move || {
-                                s_reset
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .reset_camera();
-                                w_reset.wake();
-                            }));
                             row
                         }),
                 )
@@ -515,10 +740,18 @@ pub fn StudioApp() -> impl IntoElement {
                                 let dy = ny - ly;
                                 last_pos.set((nx, ny));
                                 if dx.abs() < 120.0 && dy.abs() < 120.0 {
-                                    vp_shared_move
+                                    let mut guard = vp_shared_move
                                         .lock()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .orbit(dx, dy);
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    if e.modifiers.shift {
+                                        guard.camera.target.y =
+                                            (guard.camera.target.y + dy * 0.0022).clamp(0.10, 0.95);
+                                        guard.camera_revision =
+                                            guard.camera_revision.wrapping_add(1);
+                                    } else {
+                                        guard.orbit(dx, dy);
+                                    }
+                                    drop(guard);
                                     vp_waker_move.wake();
                                 }
                             }
@@ -573,7 +806,7 @@ pub fn StudioApp() -> impl IntoElement {
                         .border_color(border_subtle())
                         .child(
                             text(
-                                "Drag to orbit  ·  Scroll to zoom  ·  Core: Rust + wgpu 30 (UI-decoupled)",
+                                "Drag orbit  ·  Shift+Drag pan  ·  Scroll zoom  ·  R reset  ·  1/2/3 style  ·  W wire",
                             )
                             .text_size(px(10.5))
                             .text_color(text_muted()),
@@ -1040,6 +1273,93 @@ pub fn StudioApp() -> impl IntoElement {
                                             row
                                         }),
                                 ),
+                        )
+                        // Pattern & Damage
+                        .child(
+                            view()
+                                .flex_col()
+                                .gap(px(8.0))
+                                .p(px(10.0))
+                                .rounded(px(8.0))
+                                .bg(bg_app())
+                                .border(px(1.0))
+                                .border_color(border_subtle())
+                                .child(section_title("PATTERN & DAMAGE"))
+                                .child({
+                                    let mut row = view().flex_row().flex_wrap().gap(px(5.0));
+                                    for pat in PatternType::ALL {
+                                        let c1 = ctx.clone();
+                                        let c2 = ctx.clone();
+                                        row = row.child(pill_button(
+                                            pat.label(),
+                                            move || c1.recipe.get().textile.pattern == pat,
+                                            move || c2.mutate(|rc| rc.textile.pattern = pat),
+                                        ));
+                                    }
+                                    row
+                                })
+                                .child({
+                                    let c = ctx.clone();
+                                    let r = ctx.recipe;
+                                    studio_slider(
+                                        "Pattern Scale",
+                                        0.25,
+                                        4.0,
+                                        move || r.get().textile.pattern_scale,
+                                        |v| format!("{v:.2}x"),
+                                        move |v| c.mutate(|rc| rc.textile.pattern_scale = v),
+                                    )
+                                })
+                                .child({
+                                    let c = ctx.clone();
+                                    let r = ctx.recipe;
+                                    studio_slider(
+                                        "Pattern Opacity",
+                                        0.0,
+                                        1.0,
+                                        move || r.get().textile.pattern_opacity,
+                                        |v| format!("{:.0}%", v * 100.0),
+                                        move |v| c.mutate(|rc| rc.textile.pattern_opacity = v),
+                                    )
+                                })
+                                .child({
+                                    let c = ctx.clone();
+                                    let r = ctx.recipe;
+                                    studio_slider(
+                                        "Runs / Ladders",
+                                        0.0,
+                                        1.0,
+                                        move || r.get().textile.damage_runs,
+                                        |v| format!("{:.0}%", v * 100.0),
+                                        move |v| c.mutate(|rc| rc.textile.damage_runs = v),
+                                    )
+                                })
+                                .child({
+                                    let c = ctx.clone();
+                                    let r = ctx.recipe;
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .pt(px(2.0))
+                                        .child(
+                                            text(move || {
+                                                format!("Seed: {}", r.get().textile.damage_seed)
+                                            })
+                                            .text_size(px(11.0))
+                                            .text_color(text_muted()),
+                                        )
+                                        .child(pill_button(
+                                            "Reseed Runs",
+                                            || false,
+                                            move || {
+                                                c.mutate(|rc| {
+                                                    rc.textile.damage_seed =
+                                                        rc.textile.damage_seed.wrapping_add(1);
+                                                });
+                                            },
+                                        ))
+                                }),
                         )
                         // Style & Debug
                         .child(

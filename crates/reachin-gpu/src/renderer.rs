@@ -1,6 +1,11 @@
+use std::path::Path;
+
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
-use reachin_geometry::{GarmentVertex, generate_stocking_assets};
+use reachin_body::ImportedBodyMesh;
+use reachin_geometry::{
+    GarmentVertex, generate_stocking_assets, generate_stocking_assets_for_body,
+};
 use wgpu::util::DeviceExt;
 
 use crate::{MeshStats, SharedViewportState};
@@ -38,7 +43,9 @@ struct Uniforms {
     skin_color: [f32; 4],
     params_a: [f32; 4],
     params_b: [f32; 4],
+    params_c: [f32; 4],
     flags: [u32; 4],
+    extra_flags: [u32; 4],
 }
 
 struct MeshBuffers {
@@ -71,6 +78,7 @@ pub struct StockingRenderer {
     depth_size: (u32, u32),
     body_mesh: Option<MeshBuffers>,
     stocking_mesh: Option<MeshBuffers>,
+    cached_body_mesh: Option<(String, ImportedBodyMesh)>,
     uploaded_recipe_rev: u64,
 }
 
@@ -90,6 +98,7 @@ impl StockingRenderer {
             depth_size: (0, 0),
             body_mesh: None,
             stocking_mesh: None,
+            cached_body_mesh: None,
             uploaded_recipe_rev: 0,
         }
     }
@@ -121,7 +130,9 @@ impl StockingRenderer {
             skin_color: [0.89, 0.72, 0.62, 48.0],
             params_a: [0.45, 0.25, 1.35, 0.78],
             params_b: [0.065, 3.0, 0.22, 0.35],
+            params_c: [1.0, 0.85, 0.0, 0.0],
             flags: [0, 0, 0, 0],
+            extra_flags: [0, 0, 42, 0],
         };
 
         let body_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -386,6 +397,41 @@ impl StockingRenderer {
         }
     }
 
+    fn build_assets(&mut self, recipe: &reachin_core::Recipe) -> reachin_geometry::StockingAssetSet {
+        let custom_path = recipe
+            .body_mesh_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if let Some(path_str) = custom_path {
+            let needs_load = self
+                .cached_body_mesh
+                .as_ref()
+                .is_none_or(|(cached, _)| cached != path_str);
+            if needs_load {
+                match ImportedBodyMesh::from_file(Path::new(path_str)) {
+                    Ok(imported) => {
+                        self.cached_body_mesh = Some((path_str.to_string(), imported));
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "reachin-gpu: failed to load body mesh '{path_str}': {err}; falling back to ReferenceMannequin"
+                        );
+                        self.cached_body_mesh = None;
+                    }
+                }
+            }
+            if let Some((_, imported)) = &self.cached_body_mesh {
+                return generate_stocking_assets_for_body(recipe, imported);
+            }
+        } else {
+            self.cached_body_mesh = None;
+        }
+
+        generate_stocking_assets(recipe)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
@@ -409,7 +455,7 @@ impl StockingRenderer {
         };
 
         if rev != self.uploaded_recipe_rev || self.body_mesh.is_none() {
-            let assets = generate_stocking_assets(&recipe);
+            let assets = self.build_assets(&recipe);
             let stats = MeshStats {
                 lod0_tris: assets.lod0.tri_count(),
                 lod0_quads: assets.lod0.quad_count(),
@@ -486,11 +532,23 @@ impl StockingRenderer {
                 recipe.style.stylized_highlight_width,
                 recipe.style.rim_strength,
             ],
+            params_c: [
+                recipe.textile.pattern_scale,
+                recipe.textile.pattern_opacity,
+                recipe.textile.damage_runs,
+                0.0,
+            ],
             flags: [
                 recipe.textile.weave_type.as_u32(),
                 recipe.style.profile.as_u32(),
                 recipe.style.debug_view.as_u32(),
                 base_flags | if is_stocking { 1 } else { 0 },
+            ],
+            extra_flags: [
+                recipe.textile.pattern.as_u32(),
+                recipe.style.lighting.as_u32(),
+                recipe.textile.damage_seed,
+                0,
             ],
         };
 
@@ -510,7 +568,6 @@ impl StockingRenderer {
             return;
         };
 
-        // Neutral dark studio slate background (already sRGB-encoded).
         let clear_color = wgpu::Color {
             r: 0.11,
             g: 0.12,
@@ -542,7 +599,6 @@ impl StockingRenderer {
             multiview_mask: None,
         });
 
-        // Procedural studio cyclorama backdrop & soft radial floor with contact shadows.
         pass.set_pipeline(&pipes.backdrop);
         pass.set_bind_group(0, body_bg, &[]);
         pass.draw(0..3, 0..1);
@@ -578,10 +634,28 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use reachin_core::find_preset;
+    use glam::Vec3;
+    use reachin_core::{LightingPreset, find_preset};
 
     use super::*;
     use crate::ViewportState;
+
+    fn request_test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .ok()?;
+
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("verify_device"),
+            ..Default::default()
+        }))
+        .ok()
+    }
 
     fn render_offscreen(
         device: &wgpu::Device,
@@ -659,25 +733,32 @@ mod tests {
         pixels
     }
 
+    fn save_rgba_png(path: &Path, width: u32, height: u32, pixels: &[u8]) {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(file) = fs::File::create(path) {
+            let mut enc = png::Encoder::new(BufWriter::new(file), width, height);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            if let Ok(mut writer) = enc.write_header() {
+                let _ = writer.write_image_data(pixels);
+            }
+        }
+    }
+
+    #[test]
+    fn uniforms_struct_is_16_byte_aligned() {
+        assert_eq!(std::mem::size_of::<Uniforms>() % 16, 0);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 192);
+    }
+
     #[test]
     fn headless_metal_render_produces_valid_shaded_pixels() {
-        let instance = wgpu::Instance::default();
-        let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            ..Default::default()
-        }))
-        .ok() else {
+        let Some((device, queue)) = request_test_device() else {
             eprintln!("No GPU adapter available; skipping headless render test");
             return;
         };
-
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("verify_device"),
-            ..Default::default()
-        }))
-        .expect("request_device");
 
         let recipe = find_preset("sheer_20d_black").expect("preset exists");
         let shared = Arc::new(Mutex::new(ViewportState::new(recipe)));
@@ -688,7 +769,6 @@ mod tests {
         let pixels = render_offscreen(&device, &queue, &mut renderer, size);
         assert_eq!(pixels.len(), (size * size * 4) as usize);
 
-        // Verify frame is non-blank and has opaque alpha + visible brightness variance.
         let mut min_luma = u8::MAX;
         let mut max_luma = 0u8;
         for px in pixels.as_chunks::<4>().0 {
@@ -702,27 +782,120 @@ mod tests {
             "viewport frame looks flat/blank: min_luma={min_luma}, max_luma={max_luma}"
         );
 
-        // Save visual verification screenshot for inspection.
         let out_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../exports/viewport_verify.png");
-        if let Some(parent) = out_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(file) = fs::File::create(&out_path) {
-            let mut enc = png::Encoder::new(BufWriter::new(file), size, size);
-            enc.set_color(png::ColorType::Rgba);
-            enc.set_depth(png::BitDepth::Eight);
-            if let Ok(mut writer) = enc.write_header() {
-                let _ = writer.write_image_data(&pixels);
-            }
-        }
+        save_rgba_png(&out_path, size, size, &pixels);
 
-        // Also smoke-render fishnet & anime NPR presets to verify zero pipeline/WGSL errors.
         for id in ["fishnet_thigh_high", "anime_jk_overknee"] {
             let r = find_preset(id).unwrap();
             shared.lock().unwrap().set_recipe(r);
             let p = render_offscreen(&device, &queue, &mut renderer, 128);
             assert!(p.iter().any(|&b| b > 20));
         }
+    }
+
+    #[test]
+    fn renders_showcase_contact_sheet_2x2() {
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("No GPU adapter available; skipping showcase contact sheet test");
+            return;
+        };
+
+        let tile = 512u32;
+        let grid_size = tile * 2;
+        let mut grid = vec![0u8; (grid_size * grid_size * 4) as usize];
+
+        let initial = find_preset("sheer_20d_black").expect("preset exists");
+        let shared = Arc::new(Mutex::new(ViewportState::new(initial)));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+
+        struct Shot {
+            tx: usize,
+            ty: usize,
+            preset_id: &'static str,
+            lighting: LightingPreset,
+            yaw: f32,
+            pitch: f32,
+            dist: f32,
+            target_y: f32,
+        }
+
+        let shots = [
+            // TL: sheer_20d_black (FashionSoftbox, 3/4 view)
+            Shot {
+                tx: 0,
+                ty: 0,
+                preset_id: "sheer_20d_black",
+                lighting: LightingPreset::FashionSoftbox,
+                yaw: 0.36,
+                pitch: 0.14,
+                dist: 1.50,
+                target_y: 0.50,
+            },
+            // TR: glossy_oil_15d (WarmRim, closer 3/4 view)
+            Shot {
+                tx: 1,
+                ty: 0,
+                preset_id: "glossy_oil_15d",
+                lighting: LightingPreset::WarmRim,
+                yaw: -0.34,
+                pitch: 0.12,
+                dist: 1.18,
+                target_y: 0.56,
+            },
+            // BL: ripped_fishnet_punk (DramaticDark, 3/4 view with runs/ladders)
+            Shot {
+                tx: 0,
+                ty: 1,
+                preset_id: "ripped_fishnet_punk",
+                lighting: LightingPreset::DramaticDark,
+                yaw: 0.38,
+                pitch: 0.12,
+                dist: 1.38,
+                target_y: 0.52,
+            },
+            // BR: jk_striped_overknee (AnimeKey, 3/4 view with top stripes & Anime NPR)
+            Shot {
+                tx: 1,
+                ty: 1,
+                preset_id: "jk_striped_overknee",
+                lighting: LightingPreset::AnimeKey,
+                yaw: -0.30,
+                pitch: 0.13,
+                dist: 1.44,
+                target_y: 0.50,
+            },
+        ];
+
+        for shot in shots {
+            let mut r = find_preset(shot.preset_id).expect("preset must exist");
+            r.style.lighting = shot.lighting;
+            {
+                let mut guard = shared.lock().unwrap();
+                guard.set_recipe(r);
+                guard.camera.yaw = shot.yaw;
+                guard.camera.pitch = shot.pitch;
+                guard.camera.distance = shot.dist;
+                guard.camera.target = Vec3::new(0.0, shot.target_y, 0.02);
+                guard.camera_revision = guard.camera_revision.wrapping_add(1);
+            }
+            let pixels = render_offscreen(&device, &queue, &mut renderer, tile);
+            assert_eq!(pixels.len(), (tile * tile * 4) as usize);
+
+            // Copy tile into 2×2 grid.
+            for row in 0..tile {
+                let src_start = (row * tile * 4) as usize;
+                let dst_row = shot.ty as u32 * tile + row;
+                let dst_start = ((dst_row * grid_size + shot.tx as u32 * tile) * 4) as usize;
+                grid[dst_start..dst_start + (tile * 4) as usize]
+                    .copy_from_slice(&pixels[src_start..src_start + (tile * 4) as usize]);
+            }
+        }
+
+        let out_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../exports/showcase_grid.png");
+        save_rgba_png(&out_path, grid_size, grid_size, &grid);
+        assert!(out_path.exists(), "showcase_grid.png must be written");
     }
 }

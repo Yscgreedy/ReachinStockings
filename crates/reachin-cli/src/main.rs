@@ -8,10 +8,10 @@ fn print_usage() {
     eprintln!("Usage:");
     eprintln!("  reachin-cli list-presets");
     eprintln!(
-        "  reachin-cli export [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--style <photoreal|stylized|anime>]"
+        "  reachin-cli export [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--runs <0.0..1.0>]"
     );
     eprintln!(
-        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--style <photoreal|stylized|anime>]"
+        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--runs <0.0..1.0>]"
     );
 }
 
@@ -20,6 +20,8 @@ struct ExportOverrides {
     resolution: Option<u32>,
     normal: Option<NormalConvention>,
     style: Option<StyleProfile>,
+    body: Option<String>,
+    runs: Option<f32>,
 }
 
 impl ExportOverrides {
@@ -32,6 +34,12 @@ impl ExportOverrides {
         }
         if let Some(style) = self.style {
             recipe.style.profile = style;
+        }
+        if let Some(ref body) = self.body {
+            recipe.body_mesh_path = Some(body.clone());
+        }
+        if let Some(runs) = self.runs {
+            recipe.textile.damage_runs = runs;
         }
         recipe.sanitize();
     }
@@ -93,6 +101,28 @@ fn parse_common_flag(
                 .get(*i + 1)
                 .ok_or_else(|| "Missing value for --style".to_string())?;
             overrides.style = Some(parse_style(val)?);
+            *i += 2;
+            Ok(true)
+        }
+        "--body" => {
+            let val = args
+                .get(*i + 1)
+                .ok_or_else(|| "Missing value for --body".to_string())?;
+            overrides.body = Some(val.clone());
+            *i += 2;
+            Ok(true)
+        }
+        "--runs" => {
+            let val = args
+                .get(*i + 1)
+                .ok_or_else(|| "Missing value for --runs".to_string())?;
+            let runs: f32 = val
+                .parse()
+                .map_err(|_| format!("Invalid --runs value '{val}' (expected 0.0..1.0)"))?;
+            if !(0.0..=1.0).contains(&runs) {
+                return Err(format!("Invalid --runs value {runs} (expected 0.0..=1.0)"));
+            }
+            overrides.runs = Some(runs);
             *i += 2;
             Ok(true)
         }
@@ -297,6 +327,10 @@ mod tests {
             "gl",
             "--style",
             "anime",
+            "--body",
+            "assets/metahuman.obj",
+            "--runs",
+            "0.65",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -312,5 +346,15 @@ mod tests {
         assert_eq!(recipe.export.macro_resolution, 512);
         assert_eq!(recipe.export.normal_convention, NormalConvention::OpenGL);
         assert_eq!(recipe.style.profile, StyleProfile::AnimeNpr);
+        assert_eq!(
+            recipe.body_mesh_path.as_deref(),
+            Some("assets/metahuman.obj")
+        );
+        assert!((recipe.textile.damage_runs - 0.65).abs() < 1e-5);
+
+        let bad_runs: Vec<String> = ["--runs", "1.5"].iter().map(|s| s.to_string()).collect();
+        let mut bad_ov = ExportOverrides::default();
+        let mut j = 0;
+        assert!(parse_common_flag(&bad_runs, &mut j, &mut bad_ov).is_err());
     }
 }

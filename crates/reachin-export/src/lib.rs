@@ -14,9 +14,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use reachin_body::{BodyProfile, ReferenceMannequin};
+use reachin_body::{BodyProfile, ImportedBodyMesh, ReferenceMannequin};
 use reachin_core::Recipe;
-use reachin_geometry::generate_stocking_assets;
+use reachin_geometry::{generate_stocking_assets, generate_stocking_assets_for_body};
 use reachin_textile::{BakedImage, bake_textile_maps};
 
 /// Summary returned after exporting a full asset package.
@@ -79,9 +79,18 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     let tex_dir = out_dir.join("textures");
     fs::create_dir_all(&tex_dir).map_err(|e| format!("create dir failed: {e}"))?;
 
-    let assets = generate_stocking_assets(recipe);
-    let body = ReferenceMannequin::new();
-    let skeleton = body.skeleton();
+    let (assets, skeleton) = if let Some(ref body_path) = recipe.body_mesh_path {
+        let imported = ImportedBodyMesh::from_file(Path::new(body_path))
+            .map_err(|e| format!("load external body '{body_path}' failed: {e}"))?;
+        let skel = imported.skeleton().clone();
+        let aset = generate_stocking_assets_for_body(recipe, &imported);
+        (aset, skel)
+    } else {
+        let body = ReferenceMannequin::new();
+        let skel = body.skeleton().clone();
+        let aset = generate_stocking_assets(recipe);
+        (aset, skel)
+    };
     let textures = bake_textile_maps(recipe);
 
     let bc_png = encode_png(&textures.base_color)?;
@@ -117,7 +126,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     let write_glb = |filename: &str, mesh| -> Result<PathBuf, String> {
         let bytes = glb::build_glb(
             mesh,
-            skeleton,
+            &skeleton,
             recipe.export.export_body_squish_morph,
             &bc_png,
             &n_png,
@@ -173,6 +182,48 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     fs::write(&godot_path, templates::GODOT4_STOCKING_GDSHADER)
         .map_err(|e| format!("write godot shader failed: {e}"))?;
     files.push(godot_path);
+
+    // 6. Engineering manifest.json summarizing budgets, conventions, skeleton, and file paths.
+    let manifest_path = out_dir.join("manifest.json");
+    let mut exported_rel: Vec<String> = files
+        .iter()
+        .map(|p| {
+            p.strip_prefix(out_dir)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    exported_rel.push("manifest.json".to_string());
+
+    let manifest = serde_json::json!({
+        "schema_version": recipe.schema_version,
+        "garment_class": recipe.garment_class,
+        "cut_type": recipe.silhouette.cut_type,
+        "weave_type": recipe.textile.weave_type,
+        "pattern": recipe.textile.pattern,
+        "damage_runs": recipe.textile.damage_runs,
+        "damage_seed": recipe.textile.damage_seed,
+        "style_profile": recipe.style.profile,
+        "lighting_preset": recipe.style.lighting,
+        "normal_convention": recipe.export.normal_convention,
+        "macro_resolution": recipe.export.macro_resolution,
+        "micro_resolution": recipe.export.micro_resolution,
+        "body_mesh_source": recipe.body_mesh_path.as_deref().unwrap_or("builtin_reference_mannequin"),
+        "skeleton_joint_count": skeleton.joints.len(),
+        "lod_budgets": {
+            "lod0_tris": assets.lod0.tri_count(),
+            "lod0_quads": assets.lod0.quad_count(),
+            "lod1_tris": assets.lod1.tri_count(),
+            "lod2_tris": assets.lod2.tri_count(),
+        },
+        "files": exported_rel,
+    });
+    let manifest_json = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| format!("serialize manifest failed: {e}"))?;
+    fs::write(&manifest_path, manifest_json)
+        .map_err(|e| format!("write manifest.json failed: {e}"))?;
+    files.push(manifest_path);
 
     Ok(ExportReport {
         out_dir: out_dir.to_path_buf(),
@@ -335,6 +386,87 @@ mod tests {
 
         let obj_text = fs::read_to_string(dir.join("stocking_subd.obj")).unwrap();
         assert!(obj_text.lines().any(|l| l.starts_with("f ") && l.split_whitespace().count() == 5));
+
+        // --- Engineering manifest.json ---
+        let manifest_text = fs::read_to_string(dir.join("manifest.json")).unwrap();
+        let manifest: serde_json::Value =
+            serde_json::from_str(&manifest_text).expect("valid manifest.json");
+        assert_eq!(manifest["schema_version"].as_str().unwrap(), recipe.schema_version);
+        assert_eq!(manifest["macro_resolution"].as_u64().unwrap(), 256);
+        assert_eq!(manifest["micro_resolution"].as_u64().unwrap(), 64);
+        assert_eq!(manifest["skeleton_joint_count"].as_u64().unwrap() as usize, skin_joints);
+        assert_eq!(
+            manifest["lod_budgets"]["lod0_tris"].as_u64().unwrap() as usize,
+            report.lod0_tris
+        );
+        assert!(
+            manifest["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some("textures/Displacement16.png"))
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_package_supports_external_body_obj() {
+        let dir = std::env::temp_dir().join("reachin_export_ext_body_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Build a minimal valid dual-leg synthetic OBJ mesh.
+        let mut obj = String::new();
+        let mut v_idx = 1usize;
+        for leg_x in [-0.095f32, 0.095f32] {
+            let start = v_idx;
+            let rings = 8usize;
+            let segs = 12usize;
+            for r in 0..=rings {
+                let t = r as f32 / rings as f32;
+                let y = t * 1.02;
+                let rad = 0.045 + 0.03 * t;
+                for s in 0..segs {
+                    let ang = s as f32 / segs as f32 * std::f32::consts::TAU;
+                    let x = leg_x + rad * ang.cos();
+                    let z = rad * ang.sin();
+                    obj.push_str(&format!("v {x:.5} {y:.5} {z:.5}\n"));
+                    v_idx += 1;
+                }
+            }
+            for r in 0..rings {
+                for s in 0..segs {
+                    let s1 = (s + 1) % segs;
+                    let a = start + r * segs + s;
+                    let b = start + r * segs + s1;
+                    let c = start + (r + 1) * segs + s1;
+                    let d = start + (r + 1) * segs + s;
+                    obj.push_str(&format!("f {a} {b} {c}\n"));
+                    obj.push_str(&format!("f {a} {c} {d}\n"));
+                }
+            }
+        }
+        let body_obj = dir.join("synthetic_body.obj");
+        fs::write(&body_obj, obj).unwrap();
+
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        recipe.body_mesh_path = Some(body_obj.to_string_lossy().into_owned());
+
+        let out_dir = dir.join("out");
+        let report = export_package(&recipe, &out_dir).expect("external body export must succeed");
+        assert!(report.lod0_tris > 0);
+
+        let manifest: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join("manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            manifest["body_mesh_source"].as_str().unwrap(),
+            body_obj.to_string_lossy().as_ref()
+        );
+        assert!(manifest["skeleton_joint_count"].as_u64().unwrap() >= 6);
 
         let _ = fs::remove_dir_all(&dir);
     }

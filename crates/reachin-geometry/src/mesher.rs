@@ -69,8 +69,13 @@ struct MeshBuildParams<'a> {
 }
 
 /// Generate adaptive `s` ring positions concentrated around high-deformation zones
-/// (toe dome, ankle, knee, pelvis blend, and top welt/squish band).
-fn build_adaptive_s_rings(s_start: f32, s_end: f32, count: usize) -> Vec<f32> {
+/// (rounded toe box, foot arch, heel/ankle curve, calf, knee, pelvis blend, and welt/squish band).
+fn build_adaptive_s_rings(
+    s_start: f32,
+    s_end: f32,
+    count: usize,
+    squish_s_end: Option<f32>,
+) -> Vec<f32> {
     let n = count.max(4);
     let mut raw = Vec::with_capacity(n + 1);
     for i in 0..=n {
@@ -78,26 +83,40 @@ fn build_adaptive_s_rings(s_start: f32, s_end: f32, count: usize) -> Vec<f32> {
         raw.push(s_start + (s_end - s_start) * t);
     }
 
-    // Refine with gentle relaxation toward joint and silhouette landmarks.
-    for _ in 0..3 {
+    let mut landmarks = vec![
+        (0.025f32, 0.028, 0.24),
+        (0.058, 0.036, 0.22),
+        (0.125, 0.048, 0.24),
+        (0.165, 0.052, 0.28),
+        (0.215, 0.050, 0.24),
+        (0.355, 0.075, 0.16),
+        (0.505, 0.068, 0.20),
+        (0.835, 0.065, 0.22),
+        (0.920, 0.055, 0.18),
+    ];
+
+    if let Some(se) = squish_s_end {
+        if se < 0.97 {
+            landmarks.push(((se - 0.012).max(0.0), 0.035, 0.30));
+            landmarks.push(((se + 0.018).min(1.0), 0.038, 0.24));
+        }
+    } else if s_end < 0.98 {
+        landmarks.push(((s_end - 0.018).max(0.0), 0.045, 0.24));
+    }
+
+    // Refine with smooth relaxation toward anatomical and cloth-contact landmarks.
+    for _ in 0..4 {
         for i in 1..n {
             let s = raw[i];
             let mut pull = 0.0f32;
-            for &(landmark, radius) in &[
-                (0.035f32, 0.035),
-                (0.155, 0.075),
-                (0.50, 0.09),
-                (0.86, 0.065),
-                (0.95, 0.05),
-                (s_end - 0.02, 0.06),
-            ] {
+            for &(landmark, radius, strength) in &landmarks {
                 if landmark > s_start && landmark < s_end {
                     let d = landmark - s;
                     let w = (-0.5 * (d / radius) * (d / radius)).exp();
-                    pull += d * w * 0.20;
+                    pull += d * w * strength;
                 }
             }
-            raw[i] = (s + pull).clamp(raw[i - 1] + 0.002, raw[i + 1] - 0.002);
+            raw[i] = (s + pull).clamp(raw[i - 1] + 0.0018, raw[i + 1] - 0.0018);
         }
     }
     raw
@@ -105,7 +124,12 @@ fn build_adaptive_s_rings(s_start: f32, s_end: f32, count: usize) -> Vec<f32> {
 
 /// Build a single bilateral garment or body mesh.
 fn build_pair_mesh(params: MeshBuildParams<'_>) -> GeneratedMesh {
-    let s_rings = build_adaptive_s_rings(params.s_start, params.s_end, params.rings);
+    let s_rings = build_adaptive_s_rings(
+        params.s_start,
+        params.s_end,
+        params.rings,
+        params.squish_s_end,
+    );
     let cols = params.segments + 1; // Duplicate seam vertex at u=1 for clean UV wrap.
     let rows = s_rings.len();
     let cap_toe = params.cap_closed_toe && params.s_start <= 1e-4;
@@ -301,7 +325,7 @@ pub fn generate_stocking_assets_for_body(
         s_end,
         rings: lod0_rings,
         segments: lod0_segs,
-        normal_offset: 0.0028,
+        normal_offset: 0.0016,
         squish_s_end,
         squish_strength,
         is_stocking: true,
@@ -315,7 +339,7 @@ pub fn generate_stocking_assets_for_body(
         s_end,
         rings: lod1_rings,
         segments: lod1_segs,
-        normal_offset: 0.0030,
+        normal_offset: 0.0020,
         squish_s_end,
         squish_strength,
         is_stocking: true,
@@ -329,7 +353,7 @@ pub fn generate_stocking_assets_for_body(
         s_end,
         rings: lod2_rings,
         segments: lod2_segs,
-        normal_offset: 0.0010,
+        normal_offset: 0.0024,
         squish_s_end,
         squish_strength,
         is_stocking: true,
@@ -341,8 +365,8 @@ pub fn generate_stocking_assets_for_body(
         body,
         s_start: 0.0,
         s_end: 1.0,
-        rings: 48,
-        segments: 28,
+        rings: 56,
+        segments: 36,
         normal_offset: 0.0,
         squish_s_end,
         squish_strength,
