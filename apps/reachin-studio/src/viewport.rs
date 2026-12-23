@@ -1,0 +1,55 @@
+use std::sync::{Arc, Mutex};
+
+use nsh_gpu::{GpuContext, GpuFrame, GpuRenderer, GpuWaker};
+use reachin_gpu::{SharedViewportState, StockingRenderer};
+
+/// Shared handle to the active viewport's `GpuWaker` so UI controls can schedule
+/// on-demand redraws without running a continuous 60–120fps busy loop.
+#[derive(Clone, Default)]
+pub struct WakerHandle(Arc<Mutex<Option<GpuWaker>>>);
+
+impl WakerHandle {
+    pub fn set(&self, waker: GpuWaker) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(waker);
+    }
+
+    pub fn wake(&self) {
+        if let Some(w) = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            w.wake();
+        }
+    }
+}
+
+/// Thin NSH `GpuRenderer` adapter around the UI-independent `reachin_gpu::StockingRenderer`.
+pub struct NshStockingAdapter {
+    inner: StockingRenderer,
+    waker: WakerHandle,
+}
+
+impl NshStockingAdapter {
+    pub fn new(state: SharedViewportState, waker: WakerHandle) -> Self {
+        Self {
+            inner: StockingRenderer::new(state),
+            waker,
+        }
+    }
+}
+
+impl GpuRenderer for NshStockingAdapter {
+    fn prepare(&mut self, cx: &GpuContext<'_>) {
+        self.waker.set(cx.waker());
+        self.inner.prepare(cx.device(), cx.queue());
+    }
+
+    fn render(&mut self, frame: &mut GpuFrame<'_>) {
+        let device = frame.device().clone();
+        let queue = frame.queue().clone();
+        let target = frame.target().clone();
+        let format = frame.format();
+        let width = frame.width();
+        let height = frame.height();
+        let encoder = frame.encoder();
+        self.inner
+            .render(&device, &queue, &target, format, width, height, encoder);
+    }
+}

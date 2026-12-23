@@ -1,0 +1,9 @@
+[package]
+name = "reachin-body"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true
+reachin-core = { path = "../reachin-core" }

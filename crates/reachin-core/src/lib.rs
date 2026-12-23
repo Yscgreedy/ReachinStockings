@@ -1,0 +1,34 @@
+//! Zero-UI-dependency domain core for ReachinStockings.
+//! Defines the declarative Recipe IR, built-in presets, and reusable
+//! garment/domain traits for generalizing beyond stockings.
+
+pub mod presets;
+pub mod recipe;
+
+pub use presets::{PRESETS, find_preset, preset_names};
+pub use recipe::{
+    CutType, DebugViewMode, ExportProfile, GarmentClass, NormalConvention, Recipe,
+    SCHEMA_VERSION, StockingSilhouette, StyleParams, StyleProfile, TextileParams, WeaveType,
+};
+
+/// Abstract parametric surface domain on a human body.
+/// Stockings use a `LimbTube` (plus pelvis blend for pantyhose); future sleeves,
+/// gloves, bodysuits, and garter straps plug into the same abstraction.
+pub trait BodySurfaceDomain {
+    /// Human-readable identifier of this domain (e.g. `"leg_tube"`).
+    fn domain_id(&self) -> &'static str;
+
+    /// Valid normalized arc-length range `[s_min, s_max]`.
+    fn arc_range(&self) -> (f32, f32);
+}
+
+/// Abstract cut template mapping a high-level recipe silhouette into parameter-space
+/// bounds `(s_start, s_end)` and opening flags.
+pub trait GarmentCutTemplate {
+    /// Normalized start coordinate along the surface domain.
+    fn s_start(&self) -> f32;
+    /// Normalized end coordinate along the surface domain.
+    fn s_end(&self) -> f32;
+    /// Whether the garment includes a top welt / cuff band.
+    fn has_welt(&self) -> bool;
+}

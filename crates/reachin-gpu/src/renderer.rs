@@ -1,0 +1,488 @@
+use bytemuck::{Pod, Zeroable};
+use glam::Mat4;
+use reachin_geometry::{GarmentVertex, generate_stocking_assets};
+use wgpu::util::DeviceExt;
+
+use crate::{MeshStats, SharedViewportState};
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct GpuVertex {
+    position: [f32; 3],
+    normal: [f32; 3],
+    tangent: [f32; 4],
+    uv: [f32; 2],
+    stretch: f32,
+    s_param: f32,
+}
+
+impl From<&GarmentVertex> for GpuVertex {
+    fn from(v: &GarmentVertex) -> Self {
+        Self {
+            position: v.position,
+            normal: v.normal,
+            tangent: v.tangent,
+            uv: v.uv,
+            stretch: v.stretch,
+            s_param: v.s_param,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct Uniforms {
+    view_proj: [[f32; 4]; 4],
+    camera_pos: [f32; 4],
+    base_color: [f32; 4],
+    skin_color: [f32; 4],
+    params_a: [f32; 4],
+    params_b: [f32; 4],
+    flags: [u32; 4],
+}
+
+struct MeshBuffers {
+    vertex: wgpu::Buffer,
+    index: wgpu::Buffer,
+    index_count: u32,
+}
+
+struct Pipelines {
+    format: wgpu::TextureFormat,
+    body: wgpu::RenderPipeline,
+    stocking: wgpu::RenderPipeline,
+}
+
+/// Pure `wgpu 30` renderer for the ReachinStockings 3D viewport.
+/// Decoupled from NSH so it can run inside `nsh-gpu`, Tauri, egui, or headless tests.
+pub struct StockingRenderer {
+    state: SharedViewportState,
+    shader: Option<wgpu::ShaderModule>,
+    bind_group_layout: Option<wgpu::BindGroupLayout>,
+    body_uniform: Option<wgpu::Buffer>,
+    stocking_uniform: Option<wgpu::Buffer>,
+    body_bg: Option<wgpu::BindGroup>,
+    stocking_bg: Option<wgpu::BindGroup>,
+    pipelines: Option<Pipelines>,
+    depth_texture: Option<wgpu::Texture>,
+    depth_view: Option<wgpu::TextureView>,
+    depth_size: (u32, u32),
+    body_mesh: Option<MeshBuffers>,
+    stocking_mesh: Option<MeshBuffers>,
+    uploaded_recipe_rev: u64,
+}
+
+impl StockingRenderer {
+    pub fn new(state: SharedViewportState) -> Self {
+        Self {
+            state,
+            shader: None,
+            bind_group_layout: None,
+            body_uniform: None,
+            stocking_uniform: None,
+            body_bg: None,
+            stocking_bg: None,
+            pipelines: None,
+            depth_texture: None,
+            depth_view: None,
+            depth_size: (0, 0),
+            body_mesh: None,
+            stocking_mesh: None,
+            uploaded_recipe_rev: 0,
+        }
+    }
+
+    pub fn prepare(&mut self, device: &wgpu::Device, _queue: &wgpu::Queue) {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("reachin_stocking_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/stocking.wgsl").into()),
+        });
+
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("reachin_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let init_u = Uniforms {
+            view_proj: Mat4::IDENTITY.to_cols_array_2d(),
+            camera_pos: [0.0, 0.5, 1.5, 1.0],
+            base_color: [0.05, 0.05, 0.06, 20.0],
+            skin_color: [0.89, 0.72, 0.62, 48.0],
+            params_a: [0.45, 0.25, 1.35, 0.78],
+            params_b: [0.065, 3.0, 0.22, 0.35],
+            flags: [0, 0, 0, 0],
+        };
+
+        let body_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("reachin_body_uniform"),
+            contents: bytemuck::bytes_of(&init_u),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let stocking_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("reachin_stocking_uniform"),
+            contents: bytemuck::bytes_of(&init_u),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        let body_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("reachin_body_bg"),
+            layout: &bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: body_uniform.as_entire_binding(),
+            }],
+        });
+        let stocking_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("reachin_stocking_bg"),
+            layout: &bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: stocking_uniform.as_entire_binding(),
+            }],
+        });
+
+        self.shader = Some(shader);
+        self.bind_group_layout = Some(bgl);
+        self.body_uniform = Some(body_uniform);
+        self.stocking_uniform = Some(stocking_uniform);
+        self.body_bg = Some(body_bg);
+        self.stocking_bg = Some(stocking_bg);
+        self.pipelines = None;
+        self.uploaded_recipe_rev = 0;
+    }
+
+    fn ensure_pipelines(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
+        if self
+            .pipelines
+            .as_ref()
+            .is_some_and(|p| p.format == format)
+        {
+            return;
+        }
+        let Some(shader) = &self.shader else { return };
+        let Some(bgl) = &self.bind_group_layout else {
+            return;
+        };
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("reachin_pipe_layout"),
+            bind_group_layouts: &[Some(bgl)],
+            immediate_size: 0,
+        });
+
+        let vertex_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<GpuVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &[
+                wgpu::VertexAttribute {
+                    offset: 0,
+                    shader_location: 0,
+                    format: wgpu::VertexFormat::Float32x3,
+                },
+                wgpu::VertexAttribute {
+                    offset: 12,
+                    shader_location: 1,
+                    format: wgpu::VertexFormat::Float32x3,
+                },
+                wgpu::VertexAttribute {
+                    offset: 24,
+                    shader_location: 2,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: 40,
+                    shader_location: 3,
+                    format: wgpu::VertexFormat::Float32x2,
+                },
+                wgpu::VertexAttribute {
+                    offset: 48,
+                    shader_location: 4,
+                    format: wgpu::VertexFormat::Float32,
+                },
+                wgpu::VertexAttribute {
+                    offset: 52,
+                    shader_location: 5,
+                    format: wgpu::VertexFormat::Float32,
+                },
+            ],
+        })];
+
+        let make_pipe = |label: &str, blend: Option<wgpu::BlendState>, depth_write: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &vertex_buffers,
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(depth_write),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
+        let body = make_pipe("reachin_body_pipe", Some(wgpu::BlendState::REPLACE), true);
+        let stocking = make_pipe(
+            "reachin_stocking_pipe",
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            true,
+        );
+
+        self.pipelines = Some(Pipelines {
+            format,
+            body,
+            stocking,
+        });
+    }
+
+    fn ensure_depth(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        let w = width.max(1);
+        let h = height.max(1);
+        if self.depth_size == (w, h) && self.depth_view.is_some() {
+            return;
+        }
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("reachin_depth"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        self.depth_texture = Some(tex);
+        self.depth_view = Some(view);
+        self.depth_size = (w, h);
+    }
+
+    fn upload_mesh(device: &wgpu::Device, verts: &[GarmentVertex], indices: &[u32]) -> MeshBuffers {
+        let gpu_verts: Vec<GpuVertex> = verts.iter().map(GpuVertex::from).collect();
+        let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("reachin_vb"),
+            contents: bytemuck::cast_slice(&gpu_verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let index = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("reachin_ib"),
+            contents: bytemuck::cast_slice(indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        MeshBuffers {
+            vertex,
+            index,
+            index_count: indices.len() as u32,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        if self.shader.is_none() {
+            self.prepare(device, queue);
+        }
+        self.ensure_pipelines(device, format);
+        self.ensure_depth(device, width, height);
+
+        let (recipe, camera, rev) = {
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (guard.recipe.clone(), guard.camera, guard.recipe_revision)
+        };
+
+        if rev != self.uploaded_recipe_rev || self.body_mesh.is_none() {
+            let assets = generate_stocking_assets(&recipe);
+            let stats = MeshStats {
+                lod0_tris: assets.lod0.tri_count(),
+                lod0_quads: assets.lod0.quad_count(),
+                lod1_tris: assets.lod1.tri_count(),
+                lod2_tris: assets.lod2.tri_count(),
+            };
+            self.body_mesh = Some(Self::upload_mesh(
+                device,
+                &assets.body_preview.vertices,
+                &assets.body_preview.indices,
+            ));
+            self.stocking_mesh = Some(Self::upload_mesh(
+                device,
+                &assets.lod0.vertices,
+                &assets.lod0.indices,
+            ));
+            self.uploaded_recipe_rev = rev;
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.stats = stats;
+        }
+
+        let aspect = width.max(1) as f32 / height.max(1) as f32;
+        let view_proj = camera.view_proj(aspect).to_cols_array_2d();
+        let eye = camera.eye_position();
+        let encode_srgb = !format.is_srgb();
+
+        let mut base_flags = 0u32;
+        if recipe.silhouette.cut_type.has_welt() && recipe.silhouette.s_end < 0.98 {
+            base_flags |= 2;
+        }
+        if recipe.silhouette.lace_welt {
+            base_flags |= 4;
+        }
+        if recipe.silhouette.back_seam {
+            base_flags |= 8;
+        }
+        if recipe.textile.reinforced_toe {
+            base_flags |= 16;
+        }
+        if recipe.textile.reinforced_heel {
+            base_flags |= 32;
+        }
+        if recipe.textile.reinforced_gusset {
+            base_flags |= 64;
+        }
+        if encode_srgb {
+            base_flags |= 128;
+        }
+
+        let make_uniform = |is_stocking: bool| Uniforms {
+            view_proj,
+            camera_pos: [eye.x, eye.y, eye.z, 1.0],
+            base_color: [
+                recipe.textile.base_color[0],
+                recipe.textile.base_color[1],
+                recipe.textile.base_color[2],
+                recipe.textile.denier,
+            ],
+            skin_color: [
+                recipe.textile.skin_color[0],
+                recipe.textile.skin_color[1],
+                recipe.textile.skin_color[2],
+                recipe.textile.micro_scale,
+            ],
+            params_a: [
+                recipe.textile.sheen,
+                recipe.textile.oiliness,
+                recipe.textile.stretch_power,
+                recipe.silhouette.s_end,
+            ],
+            params_b: [
+                recipe.silhouette.welt_height,
+                recipe.style.npr_steps,
+                recipe.style.stylized_highlight_width,
+                recipe.style.rim_strength,
+            ],
+            flags: [
+                recipe.textile.weave_type.as_u32(),
+                recipe.style.profile.as_u32(),
+                recipe.style.debug_view.as_u32(),
+                base_flags | if is_stocking { 1 } else { 0 },
+            ],
+        };
+
+        if let Some(buf) = &self.body_uniform {
+            queue.write_buffer(buf, 0, bytemuck::bytes_of(&make_uniform(false)));
+        }
+        if let Some(buf) = &self.stocking_uniform {
+            queue.write_buffer(buf, 0, bytemuck::bytes_of(&make_uniform(true)));
+        }
+
+        let (Some(pipes), Some(depth_view), Some(body_bg), Some(stock_bg)) = (
+            &self.pipelines,
+            &self.depth_view,
+            &self.body_bg,
+            &self.stocking_bg,
+        ) else {
+            return;
+        };
+
+        // Neutral dark studio slate background (already sRGB-encoded).
+        let clear_color = wgpu::Color {
+            r: 0.11,
+            g: 0.12,
+            b: 0.145,
+            a: 1.0,
+        };
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("reachin_viewport_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear_color),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        if let Some(body) = &self.body_mesh {
+            pass.set_pipeline(&pipes.body);
+            pass.set_bind_group(0, body_bg, &[]);
+            pass.set_vertex_buffer(0, body.vertex.slice(..));
+            pass.set_index_buffer(body.index.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..body.index_count, 0, 0..1);
+        }
+
+        if let Some(stocking) = &self.stocking_mesh {
+            pass.set_pipeline(&pipes.stocking);
+            pass.set_bind_group(0, stock_bg, &[]);
+            pass.set_vertex_buffer(0, stocking.vertex.slice(..));
+            pass.set_index_buffer(stocking.index.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..stocking.index_count, 0, 0..1);
+        }
+    }
+}

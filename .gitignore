@@ -1,0 +1,5 @@
+/target
+/exports
+.DS_Store
+*.swp
+*.swo

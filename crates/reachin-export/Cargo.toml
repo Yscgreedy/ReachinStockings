@@ -1,0 +1,15 @@
+[package]
+name = "reachin-export"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+glam.workspace = true
+png.workspace = true
+reachin-body = { path = "../reachin-body" }
+reachin-core = { path = "../reachin-core" }
+reachin-geometry = { path = "../reachin-geometry" }
+reachin-textile = { path = "../reachin-textile" }
+serde_json.workspace = true

@@ -1,0 +1,296 @@
+use std::f32::consts::TAU;
+
+use reachin_core::{NormalConvention, Recipe, WeaveType};
+
+/// Raw RGBA8 baked texture image.
+#[derive(Debug, Clone)]
+pub struct BakedImage {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// Complete Macro + Micro PBR/NPR baked texture set.
+#[derive(Debug, Clone)]
+pub struct BakedTextureSet {
+    pub base_color: BakedImage,
+    pub normal: BakedImage,
+    pub orm: BakedImage,
+    pub denier_stretch_alpha: BakedImage,
+    pub micro_detail_normal: BakedImage,
+}
+
+#[inline]
+fn to_u8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+#[inline]
+fn linear_to_srgb(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if x <= 0.003_130_8 {
+        x * 12.92
+    } else {
+        1.055 * x.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+#[inline]
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Evaluates seamless micro-weave height, tangent normal `(nx, ny, nz)`, and fiber mask.
+fn eval_micro_weave(weave: WeaveType, u: f32, v: f32, scale: f32, stretch: f32) -> (f32, f32, f32, f32) {
+    match weave {
+        WeaveType::PlainSheerNylon => {
+            let fx = (u * scale * TAU).sin();
+            let fy = (v * scale * 1.35 * TAU).cos();
+            let nx = (u * scale * TAU).cos() * 0.10;
+            let ny = -(v * scale * 1.35 * TAU).sin() * 0.08;
+            let mask = 0.92 + 0.08 * fx * fy;
+            (nx, ny, 1.0, mask)
+        }
+        WeaveType::MicroRib => {
+            let rib_phase = u * scale * 0.8 * TAU;
+            let rib = rib_phase.sin();
+            let nx = rib_phase.cos() * 0.36;
+            let ny = (v * scale * 1.6 * TAU).cos() * 0.05;
+            let mask = 0.78 + 0.22 * (rib * 0.5 + 0.5);
+            (nx, ny, 1.0, mask)
+        }
+        WeaveType::Fishnet => {
+            let s_x = scale * 0.55 / stretch.clamp(1.0, 2.2);
+            let s_y = scale * 0.75;
+            let d1 = ((u * s_x + v * s_y).rem_euclid(1.0) - 0.5).abs();
+            let d2 = ((u * s_x - v * s_y).rem_euclid(1.0) - 0.5).abs();
+            let rope = 1.0 - smoothstep(0.045, 0.095, d1.min(d2));
+            let nx = if d1 < d2 { 0.45 * rope } else { -0.45 * rope };
+            let ny = 0.35 * rope;
+            (nx, ny, 1.0, rope)
+        }
+        WeaveType::OpaqueVelvet => {
+            let fx = (u * scale * 1.5 * TAU).sin();
+            let fy = (v * scale * 1.5 * TAU).sin();
+            let nx = fx * 0.12;
+            let ny = fy * 0.12;
+            (nx, ny, 1.0, 1.0)
+        }
+    }
+}
+
+/// Evaluates scalloped lace alpha mask inside the top welt band.
+fn eval_lace_mask(u: f32, v: f32, s_end: f32, welt_height: f32) -> (f32, f32) {
+    let dist_from_top = s_end - v;
+    if dist_from_top < 0.0 || dist_from_top > welt_height {
+        return (0.0, 0.0);
+    }
+    let t = dist_from_top / welt_height; // 0 = top edge, 1 = bottom of welt
+    let scallops = (u * 14.0 * TAU).sin().abs();
+    let floral = ((u * 28.0 * TAU).sin() * (t * 6.0 * TAU).cos()).abs();
+    let eyelet = smoothstep(0.28, 0.48, floral);
+    let edge_cut = 1.0 - smoothstep(0.82 - 0.12 * scallops, 0.96 - 0.08 * scallops, t);
+    let solid_band = 1.0 - smoothstep(0.22, 0.34, t);
+    let alpha = (solid_band + edge_cut * (0.45 + 0.55 * eyelet)).clamp(0.0, 1.0);
+    let relief = floral * 0.28 * alpha;
+    (alpha, relief)
+}
+
+/// Bake deterministic Macro (1K–4K) and seamless Micro (256–512) texture maps matching `Recipe`.
+pub fn bake_textile_maps(recipe: &Recipe) -> BakedTextureSet {
+    let size = recipe.export.macro_resolution.clamp(256, 2048);
+    let micro_size = recipe.export.micro_resolution.clamp(64, 1024);
+    let flip_y = matches!(recipe.export.normal_convention, NormalConvention::DirectX);
+
+    let len = (size * size * 4) as usize;
+    let mut base_color = vec![0u8; len];
+    let mut normal = vec![0u8; len];
+    let mut orm = vec![0u8; len];
+    let mut dsa = vec![0u8; len];
+
+    let sil = &recipe.silhouette;
+    let tex = &recipe.textile;
+    let base_yarn = tex.base_color;
+    let s_end = sil.s_end;
+
+    for y in 0..size {
+        // v = 1 at top row (y=0), v = 0 at bottom (y=size-1) for standard UV orientation.
+        let v = 1.0 - (y as f32 + 0.5) / size as f32;
+        let approx_stretch = 1.08 + 0.72 * smoothstep(0.18, 0.80, v);
+
+        for x in 0..size {
+            let u = (x as f32 + 0.5) / size as f32;
+            let idx = ((y * size + x) * 4) as usize;
+
+            let (mut nx, mut ny, nz, weave_mask) =
+                eval_micro_weave(tex.weave_type, u, v, tex.micro_scale, approx_stretch);
+
+            let mut denier = tex.denier;
+            let mut alpha = match tex.weave_type {
+                WeaveType::Fishnet => weave_mask,
+                WeaveType::OpaqueVelvet => 0.99,
+                _ => {
+                    let base_op = 1.0 - (-0.022 * denier / approx_stretch.powf(tex.stretch_power)).exp();
+                    (base_op * weave_mask).clamp(0.12, 0.98)
+                }
+            };
+
+            // Structural reinforcements.
+            let mut ao = 1.0f32;
+            if tex.reinforced_toe && v < 0.085 {
+                denier = (denier * 2.1).min(180.0);
+                alpha = alpha.max(0.86);
+            }
+            if tex.reinforced_heel && (0.095..0.165).contains(&v) && (u - 0.5).abs() < 0.19 {
+                denier = (denier * 1.9).min(180.0);
+                alpha = alpha.max(0.84);
+            }
+            if tex.reinforced_gusset && v > 0.90 && (u - 0.5).abs() < 0.14 {
+                denier = (denier * 1.7).min(180.0);
+                alpha = alpha.max(0.82);
+            }
+
+            // Back seam (locked to u = 0.5 / theta = π).
+            if sil.back_seam {
+                let d_seam = (u - 0.5).abs();
+                let seam = 1.0 - smoothstep(0.0025, 0.006, d_seam);
+                if seam > 0.01 {
+                    denier = (denier + 90.0 * seam).min(180.0);
+                    alpha = alpha.max(0.95 * seam);
+                    nx += (if u < 0.5 { -0.55 } else { 0.55 }) * seam;
+                    ao -= 0.18 * seam;
+                }
+            }
+
+            // Top welt / scalloped lace band.
+            if sil.cut_type.has_welt() && v > (s_end - sil.welt_height) && v <= s_end {
+                if sil.lace_welt {
+                    let (lace_a, lace_relief) = eval_lace_mask(u, v, s_end, sil.welt_height);
+                    alpha = lace_a.max(alpha * 0.25);
+                    denier = denier.max(110.0 * lace_a);
+                    ny += lace_relief;
+                    ao -= 0.12 * lace_relief;
+                } else {
+                    denier = (denier * 2.2).min(180.0);
+                    alpha = alpha.max(0.94);
+                }
+            }
+
+            let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
+            let nnx = nx * inv_len;
+            let nny = (if flip_y { -ny } else { ny }) * inv_len;
+            let nnz = nz * inv_len;
+
+            let roughness = (0.72 - 0.54 * tex.oiliness + 0.08 * (1.0 - weave_mask)).clamp(0.12, 0.92);
+            let yarn_r = linear_to_srgb(base_yarn[0]);
+            let yarn_g = linear_to_srgb(base_yarn[1]);
+            let yarn_b = linear_to_srgb(base_yarn[2]);
+
+            base_color[idx] = to_u8(yarn_r);
+            base_color[idx + 1] = to_u8(yarn_g);
+            base_color[idx + 2] = to_u8(yarn_b);
+            base_color[idx + 3] = to_u8(alpha);
+
+            normal[idx] = to_u8(nnx * 0.5 + 0.5);
+            normal[idx + 1] = to_u8(nny * 0.5 + 0.5);
+            normal[idx + 2] = to_u8(nnz * 0.5 + 0.5);
+            normal[idx + 3] = 255;
+
+            orm[idx] = to_u8(ao);
+            orm[idx + 1] = to_u8(roughness);
+            orm[idx + 2] = to_u8(tex.oiliness * 0.35);
+            orm[idx + 3] = 255;
+
+            dsa[idx] = to_u8(denier / 180.0);
+            dsa[idx + 1] = to_u8((approx_stretch - 0.95) / 1.45);
+            dsa[idx + 2] = to_u8(tex.sheen);
+            dsa[idx + 3] = to_u8(alpha);
+        }
+    }
+
+    // Seamless tileable micro detail normal map (for 40x–120x tiling in UE5/Unity/Godot).
+    let mlen = (micro_size * micro_size * 4) as usize;
+    let mut micro = vec![0u8; mlen];
+    let tile_freq = match tex.weave_type {
+        WeaveType::Fishnet => 4.0,
+        WeaveType::MicroRib => 12.0,
+        _ => 16.0,
+    };
+    for y in 0..micro_size {
+        let v = (y as f32 + 0.5) / micro_size as f32;
+        for x in 0..micro_size {
+            let u = (x as f32 + 0.5) / micro_size as f32;
+            let idx = ((y * micro_size + x) * 4) as usize;
+            let (nx, ny, nz, _) = eval_micro_weave(tex.weave_type, u, v, tile_freq, 1.0);
+            let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
+            let nnx = nx * inv_len;
+            let nny = (if flip_y { -ny } else { ny }) * inv_len;
+            let nnz = nz * inv_len;
+            micro[idx] = to_u8(nnx * 0.5 + 0.5);
+            micro[idx + 1] = to_u8(nny * 0.5 + 0.5);
+            micro[idx + 2] = to_u8(nnz * 0.5 + 0.5);
+            micro[idx + 3] = 255;
+        }
+    }
+
+    BakedTextureSet {
+        base_color: BakedImage {
+            width: size,
+            height: size,
+            pixels: base_color,
+        },
+        normal: BakedImage {
+            width: size,
+            height: size,
+            pixels: normal,
+        },
+        orm: BakedImage {
+            width: size,
+            height: size,
+            pixels: orm,
+        },
+        denier_stretch_alpha: BakedImage {
+            width: size,
+            height: size,
+            pixels: dsa,
+        },
+        micro_detail_normal: BakedImage {
+            width: micro_size,
+            height: micro_size,
+            pixels: micro,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bake_produces_expected_sizes_and_normal_flip() {
+        let mut r_dx = Recipe::default();
+        r_dx.export.macro_resolution = 256;
+        r_dx.export.micro_resolution = 64;
+        r_dx.export.normal_convention = NormalConvention::DirectX;
+
+        let mut r_gl = r_dx.clone();
+        r_gl.export.normal_convention = NormalConvention::OpenGL;
+
+        let b_dx = bake_textile_maps(&r_dx);
+        let b_gl = bake_textile_maps(&r_gl);
+
+        assert_eq!(b_dx.base_color.width, 256);
+        assert_eq!(b_dx.micro_detail_normal.width, 64);
+
+        // Find at least one micro-normal pixel where Y differs between DirectX and OpenGL.
+        let diff_count = b_dx
+            .micro_detail_normal
+            .pixels
+            .chunks_exact(4)
+            .zip(b_gl.micro_detail_normal.pixels.chunks_exact(4))
+            .filter(|(a, b)| a[1] != b[1])
+            .count();
+        assert!(diff_count > 100, "DirectX and OpenGL normal Y must differ");
+    }
+}

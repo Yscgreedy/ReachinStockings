@@ -1,0 +1,15 @@
+[package]
+name = "reachin-studio"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+nsh-core.workspace = true
+nsh-gpu.workspace = true
+reachin-core = { path = "../../crates/reachin-core" }
+reachin-export = { path = "../../crates/reachin-export" }
+reachin-gpu = { path = "../../crates/reachin-gpu" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos.workspace = true

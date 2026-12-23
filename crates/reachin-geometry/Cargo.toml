@@ -1,0 +1,11 @@
+[package]
+name = "reachin-geometry"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+glam.workspace = true
+reachin-body = { path = "../reachin-body" }
+reachin-core = { path = "../reachin-core" }

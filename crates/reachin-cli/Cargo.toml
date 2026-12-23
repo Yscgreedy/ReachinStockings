@@ -1,0 +1,9 @@
+[package]
+name = "reachin-cli"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+reachin-core = { path = "../reachin-core" }
+reachin-export = { path = "../reachin-export" }
