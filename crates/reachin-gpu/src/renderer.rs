@@ -3,6 +3,7 @@ use std::path::Path;
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
 use reachin_body::ImportedBodyMesh;
+use reachin_core::OpenPbrSurface;
 use reachin_geometry::{
     GarmentVertex, generate_stocking_assets, generate_stocking_assets_for_body,
 };
@@ -44,6 +45,10 @@ struct Uniforms {
     params_a: [f32; 4],
     params_b: [f32; 4],
     params_c: [f32; 4],
+    pbr_spec: [f32; 4],
+    pbr_coat: [f32; 4],
+    pbr_fuzz: [f32; 4],
+    pbr_ext: [f32; 4],
     flags: [u32; 4],
     extra_flags: [u32; 4],
 }
@@ -131,6 +136,10 @@ impl StockingRenderer {
             params_a: [0.45, 0.25, 1.35, 0.78],
             params_b: [0.065, 3.0, 0.22, 0.35],
             params_c: [1.0, 0.85, 0.0, 0.0],
+            pbr_spec: [0.45, 0.35, 0.65, 1.54],
+            pbr_coat: [0.21, 0.24, 0.46, 1.50],
+            pbr_fuzz: [0.51, 0.48, 0.50, 0.25],
+            pbr_ext: [0.52, 0.030, 1.05, 0.0],
             flags: [0, 0, 0, 0],
             extra_flags: [0, 0, 42, 0],
         };
@@ -505,14 +514,16 @@ impl StockingRenderer {
             base_flags |= 128;
         }
 
+        let pbr = OpenPbrSurface::from_recipe(&recipe);
+
         let make_uniform = |is_stocking: bool| Uniforms {
             view_proj,
             camera_pos: [eye.x, eye.y, eye.z, 1.0],
             base_color: [
-                recipe.textile.base_color[0],
-                recipe.textile.base_color[1],
-                recipe.textile.base_color[2],
-                recipe.textile.denier,
+                pbr.base_color[0],
+                pbr.base_color[1],
+                pbr.base_color[2],
+                pbr.stocking_ext.denier,
             ],
             skin_color: [
                 recipe.textile.skin_color[0],
@@ -523,7 +534,7 @@ impl StockingRenderer {
             params_a: [
                 recipe.textile.sheen,
                 recipe.textile.oiliness,
-                recipe.textile.stretch_power,
+                pbr.stocking_ext.stretch_power,
                 recipe.silhouette.s_end,
             ],
             params_b: [
@@ -536,6 +547,30 @@ impl StockingRenderer {
                 recipe.textile.pattern_scale,
                 recipe.textile.pattern_opacity,
                 recipe.textile.damage_runs,
+                0.0,
+            ],
+            pbr_spec: [
+                pbr.base_diffuse_roughness,
+                pbr.specular_roughness,
+                pbr.specular_roughness_anisotropy,
+                pbr.specular_ior,
+            ],
+            pbr_coat: [
+                pbr.coat_weight,
+                pbr.coat_roughness,
+                pbr.coat_darkening,
+                pbr.coat_ior,
+            ],
+            pbr_fuzz: [
+                pbr.fuzz_color[0],
+                pbr.fuzz_color[1],
+                pbr.fuzz_color[2],
+                pbr.fuzz_weight,
+            ],
+            pbr_ext: [
+                pbr.fuzz_roughness,
+                pbr.stocking_ext.absorption_k,
+                pbr.stocking_ext.fresnel_beta,
                 0.0,
             ],
             flags: [
@@ -750,7 +785,8 @@ mod tests {
     #[test]
     fn uniforms_struct_is_16_byte_aligned() {
         assert_eq!(std::mem::size_of::<Uniforms>() % 16, 0);
-        assert_eq!(std::mem::size_of::<Uniforms>(), 192);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 256);
+        assert_eq!(std::mem::align_of::<Uniforms>(), 4);
     }
 
     #[test]

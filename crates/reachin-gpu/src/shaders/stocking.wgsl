@@ -6,6 +6,10 @@ struct Uniforms {
     params_a: vec4<f32>,      // x = sheen, y = oiliness, z = stretch_power, w = s_end
     params_b: vec4<f32>,      // x = welt_height, y = npr_steps, z = highlight_width, w = rim_strength
     params_c: vec4<f32>,      // x = pattern_scale, y = pattern_opacity, z = damage_runs, w = 0.0
+    pbr_spec: vec4<f32>,      // x = base_diffuse_roughness, y = specular_roughness, z = specular_roughness_anisotropy, w = specular_ior
+    pbr_coat: vec4<f32>,      // x = coat_weight, y = coat_roughness, z = coat_darkening, w = coat_ior
+    pbr_fuzz: vec4<f32>,      // rgb = fuzz_color, w = fuzz_weight
+    pbr_ext: vec4<f32>,       // x = fuzz_roughness, y = absorption_k, z = fresnel_beta, w = 0.0
     flags: vec4<u32>,         // x = weave_type, y = style_profile, z = debug_view, w = pass_flags
     extra_flags: vec4<u32>,   // x = pattern_type, y = lighting_preset, z = damage_seed, w = 0
     // pass_flags bitmask: 1=is_stocking, 2=has_welt, 4=lace_welt, 8=back_seam, 16=reinf_toe, 32=reinf_heel, 64=reinf_gusset, 128=srgb_encode
@@ -244,6 +248,83 @@ fn get_studio_rig(lighting: u32) -> StudioRig {
 // ============================================================================
 // Vertical Strip Softbox Area-Light Reflection & Shared Skin Shading
 // ============================================================================
+
+fn sqr(x: f32) -> f32 {
+    return x * x;
+}
+
+// ============================================================================
+// OpenPBR 1.0 BRDF Building Blocks (Fujii Oren-Nayar, Aniso GGX, Charlie Fuzz)
+// ============================================================================
+
+fn eval_oren_nayar_fujii(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32) -> f32 {
+    let ndotl = max(dot(n, l), 0.0);
+    let ndotv = max(dot(n, v), 0.0);
+    if (ndotl <= 0.0 || ndotv <= 0.0) {
+        return 0.0;
+    }
+    let r = clamp(roughness, 0.0, 1.0);
+    let s = dot(l, v) - ndotl * ndotv;
+    let t = select(1.0, max(ndotl, ndotv), s > 0.0);
+    let a = 1.0 - 0.5 * (r / (r + 0.33));
+    let b = 0.45 * (r / (r + 0.09));
+    return ndotl * max(a + b * (s / max(t, 0.001)), 0.0);
+}
+
+fn eval_ggx_aniso(
+    n: vec3<f32>,
+    t: vec3<f32>,
+    b: vec3<f32>,
+    v: vec3<f32>,
+    l: vec3<f32>,
+    roughness: f32,
+    aniso: f32,
+    f0: f32,
+) -> f32 {
+    let ndotl = max(dot(n, l), 0.0);
+    let ndotv = max(dot(n, v), 0.001);
+    if (ndotl <= 0.0) {
+        return 0.0;
+    }
+    let h = normalize(l + v);
+    let ndoth = max(dot(n, h), 0.0);
+    let vdoth = max(dot(v, h), 0.0);
+    let tdoth = dot(t, h);
+    let bdoth = dot(b, h);
+
+    let r = clamp(roughness, 0.04, 1.0);
+    let alpha = max(r * r, 0.0016);
+    let aspect = sqrt(max(1.0 - 0.9 * clamp(aniso, 0.0, 1.0), 0.1));
+    // Nylon fibers align along b_dir (vertical), stretching the highlight along the leg cylinder.
+    let ax = max(alpha / aspect, 0.004);
+    let ay = max(alpha * aspect, 0.004);
+
+    let denom_d = sqr(tdoth / ax) + sqr(bdoth / ay) + sqr(ndoth);
+    let d = 1.0 / (3.14159265 * ax * ay * max(denom_d * denom_d, 1e-6));
+
+    let lv = length(vec3<f32>(ax * dot(t, v), ay * dot(b, v), ndotv));
+    let ll = length(vec3<f32>(ax * dot(t, l), ay * dot(b, l), ndotl));
+    let vis = 0.5 / max(ndotl * lv + ndotv * ll, 1e-4);
+
+    let f = f0 + (1.0 - f0) * safe_pow(1.0 - vdoth, 5.0);
+    return min(d * vis * f * ndotl, 6.0);
+}
+
+fn eval_charlie_fuzz(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32) -> f32 {
+    let ndotl = max(dot(n, l), 0.0);
+    let ndotv = max(dot(n, v), 0.0);
+    if (ndotl <= 0.0 || ndotv <= 0.0) {
+        return 0.0;
+    }
+    let h = normalize(l + v);
+    let ndoth = clamp(dot(n, h), 0.0, 1.0);
+    let r = clamp(roughness, 0.05, 1.0);
+    let inv_alpha = 1.0 / max(r * r, 0.0025);
+    let sin2h = max(1.0 - ndoth * ndoth, 0.0);
+    let d = (2.0 + inv_alpha) * safe_pow(sin2h, inv_alpha * 0.5) / TAU;
+    let v_ash = 1.0 / max(4.0 * (ndotl + ndotv - ndotl * ndotv), 0.02);
+    return min(d * v_ash * ndotl, 2.5);
+}
 
 fn eval_strip_softbox(
     r_dir: vec3<f32>,
@@ -540,7 +621,7 @@ fn eval_pattern(
     let lum = dot(yarn_lin, vec3<f32>(0.2126, 0.7152, 0.0722));
     let accent = select(
         vec3<f32>(0.025, 0.025, 0.032),
-        vec3<f32>(0.90, 0.90, 0.93),
+        vec3<f32>(0.84, 0.85, 0.88),
         lum < 0.25,
     );
     let sc = max(p_scale, 0.25);
@@ -940,9 +1021,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // 1. Exact same studio-lit skin color inside stocking pass (no grey muddy blending!).
     let skin_lit = eval_studio_skin(n_geo, v_dir, in.world_pos, skin_lin, style, rig, under_welt_shadow);
 
-    // 2. Physical Beer-Lambert Denier × Stretch × Fresnel optical attenuation.
-    let k = 0.052;
-    let beta = 1.15;
+    // 2. Physical Beer-Lambert Denier × Stretch × Fresnel optical attenuation (OpenPBR StockingOpticalExt).
+    let k = max(u.pbr_ext.y, 0.015);
+    let beta = max(u.pbr_ext.z, 0.5);
     let eff_thick = (k * denier) / (safe_pow(stretch, stretch_power) * safe_pow(ndotv, beta));
     var transmittance = exp(-eff_thick);
 
@@ -957,9 +1038,35 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let dye_tint = mix(yarn, vec3<f32>(1.0), 0.14);
     let transmitted_skin = skin_lit * mix(dye_tint, vec3<f32>(1.0), transmittance) * transmittance;
 
-    // 3. Direct yarn shading + energy-conserving dual-lobe silk specular + vertical strip softboxes.
+    // 3. Unified OpenPBR Surface BRDF Evaluation.
+    let base_diff_rough = u.pbr_spec.x;
+    let spec_rough = u.pbr_spec.y;
+    let spec_aniso = u.pbr_spec.z;
+    let spec_ior = u.pbr_spec.w;
+    let coat_weight = clamp(u.pbr_coat.x + silicone_band * 0.45, 0.0, 1.0);
+    let coat_rough = u.pbr_coat.y;
+    let coat_darkening = u.pbr_coat.z;
+    let coat_ior = u.pbr_coat.w;
+    let fuzz_color = srgb_to_linear_vec(u.pbr_fuzz.rgb);
+    let fuzz_weight = u.pbr_fuzz.w;
+    let fuzz_rough = u.pbr_ext.x;
+
+    let spec_f0 = sqr((spec_ior - 1.0) / (spec_ior + 1.0));
+    let coat_f0 = sqr((coat_ior - 1.0) / (coat_ior + 1.0));
+
+    // OpenPBR physical coat darkening: internal reflection darkens base albedo beneath dielectric coat.
+    let base_color_darkened = clamp(safe_pow3(yarn, vec3<f32>(1.85)) * 0.88, vec3<f32>(0.0), vec3<f32>(1.0));
+    let coat_darken_tint = mix(
+        vec3<f32>(1.0),
+        base_color_darkened / max(yarn, vec3<f32>(0.01)),
+        clamp(coat_weight * coat_darkening, 0.0, 1.0),
+    );
+    let coated_yarn = yarn * coat_darken_tint;
+
+    // Fujii Oren-Nayar rough diffuse driven by base_diffuse_roughness.
     let diff_k = max(dot(n, rig.l_key), 0.0);
-    let diff_f = max(dot(n, rig.l_fill), 0.0);
+    let on_k = eval_oren_nayar_fujii(n, v_dir, rig.l_key, base_diff_rough);
+    let on_f = eval_oren_nayar_fujii(n, v_dir, rig.l_fill, base_diff_rough);
     let hemi = n.y * 0.5 + 0.5;
     let ambient = mix(rig.ambient_ground, rig.ambient_sky, hemi);
     let wrap_k = clamp((dot(n, rig.l_key) + 0.35) / 1.35, 0.0, 1.0);
@@ -971,61 +1078,65 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let r_dir = reflect(-v_dir, n);
 
     let yarn_cover = clamp(1.0 - transmittance, 0.0, 1.0);
+    let yarn_luma = dot(yarn, vec3<f32>(0.2126, 0.7152, 0.0722));
     var lit_composite = vec3<f32>(0.0);
 
     if (style == 0u) {
-        // Photoreal PBR: dual-lobe Kajiya-Kay silk specular + dual vertical strip softbox ribbons.
-        let t_primary = normalize(b_dir + n * 0.06);
-        let t_secondary = normalize(b_dir - n * 0.10);
-        let td1 = dot(t_primary, h_k);
-        let td2 = dot(t_secondary, h_k);
-        let sin_th1 = sqrt(max(1.0 - td1 * td1, 0.0));
-        let sin_th2 = sqrt(max(1.0 - td2 * td2, 0.0));
+        // Photoreal PBR (OpenPBR 1.0): Oren-Nayar diffuse + Aniso GGX + strip softbox + coat + Charlie fuzz.
+        let spec_k = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0);
+        let spec_f = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_fill, spec_rough, spec_aniso, spec_f0);
+        let coat_k = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_key, coat_rough, 0.25, coat_f0) * coat_weight;
 
-        let lobe1 = safe_pow(sin_th1, mix(24.0, 92.0, oiliness)) * ndoth;
-        let lobe2 = safe_pow(sin_th2, mix(9.0, 26.0, oiliness)) * ndoth;
-        let clearcoat = safe_pow(ndoth, mix(36.0, 180.0, oiliness)) * (0.14 + 0.85 * oiliness);
-
-        // Dual vertical strip softbox reflections (sleek high-fashion silk ribbons).
-        let sb_rough = mix(0.48, 0.14, oiliness);
-        let sb_l = eval_strip_softbox(r_dir, n, v_dir, rig.sb_left_dir, mix(0.11, 0.18, sheen), sb_rough);
-        let sb_r = eval_strip_softbox(r_dir, n, v_dir, rig.sb_right_dir, mix(0.09, 0.15, sheen), sb_rough);
+        // Dual vertical strip softbox reflections driven by OpenPBR specular & coat roughness.
+        let sb_rough = mix(spec_rough, coat_rough, coat_weight * 0.65);
+        let sb_w = mix(0.10, 0.18, clamp(spec_aniso, 0.0, 1.0));
+        let sb_l = eval_strip_softbox(r_dir, n, v_dir, rig.sb_left_dir, sb_w, sb_rough);
+        let sb_r = eval_strip_softbox(r_dir, n, v_dir, rig.sb_right_dir, sb_w * 0.85, sb_rough);
         let strip_energy = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r)
-            * mix(0.06, 0.28, oiliness + sheen * 0.25)
-            * mix(0.25, 1.0, yarn_cover);
+            * mix(0.08, 0.30, coat_weight * 0.7 + sheen * 0.3)
+            * mix(0.28, 1.0, yarn_cover);
 
-        let fuzz = safe_pow(1.0 - ndotv, 3.2) * sheen * 0.22 * yarn_cover;
+        // Top-layer Zeltner/Charlie fuzz sheen.
+        let fuzz_k = eval_charlie_fuzz(n, v_dir, rig.l_key, fuzz_rough);
+        let fuzz_rim = safe_pow(1.0 - ndotv, 2.8) * mix(0.35, 1.0, fuzz_rough);
+        let fuzz_energy = fuzz_color * fuzz_weight * (rig.c_key * fuzz_k * 0.35 + rig.c_rim * fuzz_rim * 0.22) * yarn_cover;
+
         let sss_bleed = skin_lin * vec3<f32>(1.08, 0.48, 0.30) * rig.c_key * sss_term * transmittance * 0.22;
         let extra_spec = safe_pow(ndoth, 56.0) * (silicone_band * 0.18 + knot_highlight * 0.24);
 
-        let direct_yarn = yarn * (ambient + rig.c_key * diff_k * 0.72 + rig.c_fill * diff_f * 0.32) * rig.exposure;
+        let direct_yarn = coated_yarn * (ambient + rig.c_key * on_k * 0.76 + rig.c_fill * on_f * 0.34) * rig.exposure;
         let spec_total = (
-            rig.c_key * (clearcoat * 0.48 + lobe1 * (0.14 + 0.34 * oiliness) + extra_spec)
+            rig.c_key * (spec_k * 0.85 + coat_k * 0.72 + extra_spec)
+            + rig.c_fill * spec_f * 0.35
             + rig.c_rim * rim * rim_strength * 0.26
             + strip_energy
-            + mix(yarn, vec3<f32>(0.90, 0.85, 0.88), 0.45) * (lobe2 * 0.12 + fuzz)
+            + fuzz_energy
         ) * rig.exposure;
 
         lit_composite = transmitted_skin + direct_yarn * yarn_cover + sss_bleed + spec_total;
     } else if (style == 1u) {
-        // Stylized PBR: sculpted satin vertical ribbon + boosted rim silhouette.
+        // Stylized PBR (OpenPBR 1.0 + sculpted satin ribbon + boosted rim silhouette).
+        let spec_k = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0);
+        let coat_k = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_key, coat_rough, 0.22, coat_f0) * coat_weight;
         let band = smoothstep(1.0 - hi_width * 0.65, 1.0 - hi_width * 0.2, ndoth);
-        let bh_s = dot(b_dir, h_k);
-        let v_sin = sqrt(max(1.0 - bh_s * bh_s, 0.0));
-        let v_ribbon = safe_pow(v_sin, 20.0) * ndoth * 0.24;
-        let sb_l = eval_strip_softbox(r_dir, n, v_dir, rig.sb_left_dir, 0.095, mix(0.42, 0.12, oiliness));
-        let sb_r = eval_strip_softbox(r_dir, n, v_dir, rig.sb_right_dir, 0.085, mix(0.42, 0.12, oiliness));
-        let strip_energy = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r) * (0.18 + 0.30 * oiliness);
+        let sb_rough = mix(spec_rough, coat_rough, coat_weight * 0.60);
+        let sb_l = eval_strip_softbox(r_dir, n, v_dir, rig.sb_left_dir, 0.095, sb_rough);
+        let sb_r = eval_strip_softbox(r_dir, n, v_dir, rig.sb_right_dir, 0.085, sb_rough);
+        let strip_energy = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r) * (0.16 + 0.28 * coat_weight);
 
-        let soft_spec = safe_pow(ndoth, mix(18.0, 64.0, oiliness)) * (0.20 + 0.48 * oiliness);
+        let fuzz_k = eval_charlie_fuzz(n, v_dir, rig.l_key, fuzz_rough);
+        let fuzz_rim = safe_pow(1.0 - ndotv, 2.6) * fuzz_weight;
+        let fuzz_energy = fuzz_color * (rig.c_key * fuzz_k * 0.28 + rig.c_rim * fuzz_rim * 0.20) * yarn_cover;
+
         let extra_spec = safe_pow(ndoth, 34.0) * (silicone_band * 0.34 + knot_highlight * 0.24);
         let cover_s = smoothstep(0.06, 0.94, yarn_cover);
 
-        let direct_yarn = yarn * (ambient + rig.c_key * diff_k * 0.72 + rig.c_fill * diff_f * 0.34) * rig.exposure;
+        let direct_yarn = coated_yarn * (ambient + rig.c_key * on_k * 0.76 + rig.c_fill * on_f * 0.36) * rig.exposure;
         let trans_s = skin_lit * mix(dye_tint, vec3<f32>(1.0), 1.0 - cover_s) * (1.0 - cover_s);
         let spec_total = (
-            rig.c_key * (band * 0.22 + v_ribbon + soft_spec * 0.62 + extra_spec)
+            rig.c_key * (band * 0.18 + spec_k * 0.65 + coat_k * 0.62 + extra_spec)
             + strip_energy
+            + fuzz_energy
             + rig.c_rim * rim * rim_strength * 0.46
         ) * rig.exposure;
 
@@ -1041,22 +1152,34 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
         let cel = smoothstep(0.24, 0.30, diff_k);
         let shd_col = yarn * vec3<f32>(0.68, 0.64, 0.88) + vec3<f32>(0.015, 0.012, 0.032);
-        let lit_col = yarn * 1.24 + vec3<f32>(0.028, 0.024, 0.038);
+        // Keep bright white TopStripes legible without clipping under the Anime NPR lit ramp.
+        let lit_gain = mix(1.24, 0.98, smoothstep(0.35, 0.85, yarn_luma));
+        let lit_col = yarn * lit_gain + vec3<f32>(0.024, 0.020, 0.032) * (1.0 - smoothstep(0.45, 0.85, yarn_luma));
         let direct_yarn = mix(shd_col, lit_col, cel) * rig.exposure;
 
-        // Crisp vertical anime leg ribbon + subtle softbox catchlight.
+        // Crisp vertical anime leg ribbon attenuated gently over bright white stripes
+        // and inside the TopStripes band so the dark gaps stay distinct and stripes stay crisp.
+        var stripe_band_atten = 1.0;
+        if (pattern_type == 1u && pattern_opacity > 0.001) {
+            let band_top = s_end - welt_h * 0.55;
+            let band_span = 0.135 / max(pattern_scale, 0.25);
+            let t_band = (band_top - in.s_param) / max(band_span, 0.02);
+            let in_band = smoothstep(-0.04, 0.06, t_band) * (1.0 - smoothstep(0.94, 1.04, t_band));
+            stripe_band_atten = mix(1.0, 0.18, in_band * pattern_opacity);
+        }
+        let spec_atten = mix(1.0, 0.14, smoothstep(0.30, 0.78, yarn_luma)) * stripe_band_atten;
         let bh_n = dot(b_dir, h_k);
         let v_align = sqrt(max(1.0 - bh_n * bh_n, 0.0));
         let ridge = v_align * max(dot(n, v_dir), 0.0);
         let ribbon = smoothstep(0.84 - hi_width * 0.28, 0.865 - hi_width * 0.28, ridge);
         let crisp_hi = smoothstep(0.88 - hi_width * 0.22, 0.905 - hi_width * 0.22, ndoth);
-        let ribbon_mask = max(ribbon * 0.88, crisp_hi);
+        let ribbon_mask = max(ribbon * 0.88, crisp_hi) * spec_atten;
 
         let sb_l = eval_strip_softbox(r_dir, n, v_dir, rig.sb_left_dir, 0.14, 0.22);
         let anime_spec = (
             rig.c_key * (ribbon_mask * (0.28 + 0.36 * oiliness) + silicone_band * 0.12)
-            + rig.sb_left_col * smoothstep(0.45, 0.68, sb_l) * 0.12
-            + rig.c_rim * rim * rim_strength * 0.48
+            + rig.sb_left_col * smoothstep(0.45, 0.68, sb_l) * 0.12 * spec_atten
+            + rig.c_rim * rim * rim_strength * 0.48 * mix(1.0, 0.35, smoothstep(0.35, 0.85, yarn_luma))
         ) * rig.exposure;
 
         let trans_n = skin_lit * mix(dye_tint, vec3<f32>(1.0), 1.0 - cover_n) * (1.0 - cover_n);

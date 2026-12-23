@@ -1,25 +1,41 @@
-//! MaterialX 1.38 (`.mtlx`) `standard_surface` shader graph emitter for offline CG pipelines
+//! MaterialX 1.39 (`.mtlx`) `open_pbr_surface` shader graph emitter for offline CG pipelines
 //! (Arnold, Karma, RenderMan, Blender/Hydra, USD/OpenUSD).
 
-use reachin_core::Recipe;
+use reachin_core::{OpenPbrSurface, Recipe, WeaveType};
 
-/// Emit a valid MaterialX 1.38 document linking `textures/BaseColor.png`, `textures/Normal.png`,
-/// `textures/ORM.png`, and `textures/Displacement16.png`.
-pub fn build_materialx(recipe: &Recipe) -> String {
-    let sheen = recipe.textile.sheen.clamp(0.0, 1.0);
-    let oiliness = recipe.textile.oiliness.clamp(0.0, 1.0);
-    let coat = (oiliness * 0.65).clamp(0.0, 1.0);
-    let coat_roughness = (0.45 - 0.35 * oiliness).clamp(0.06, 0.50);
+/// Emit a valid MaterialX 1.39 OpenPBR document linking `textures/BaseColor.png`,
+/// `textures/Normal.png`, `textures/ORM.png`, `textures/DenierStretchAlpha.png`,
+/// and `textures/Displacement16.png`.
+pub fn build_materialx(recipe: &Recipe, pbr: &OpenPbrSurface) -> String {
     let disp_scale = match recipe.textile.weave_type {
-        reachin_core::WeaveType::Fishnet => 0.0025,
-        reachin_core::WeaveType::MicroRib => 0.0014,
-        reachin_core::WeaveType::OpaqueVelvet => 0.0010,
-        reachin_core::WeaveType::PlainSheerNylon => 0.0008,
+        WeaveType::Fishnet => 0.0025,
+        WeaveType::MicroRib => 0.0014,
+        WeaveType::OpaqueVelvet => 0.0010,
+        WeaveType::PlainSheerNylon => 0.0008,
+    };
+
+    let base_weight = pbr.base_weight.clamp(0.0, 1.0);
+    let base_diffuse_roughness = pbr.base_diffuse_roughness.clamp(0.0, 1.0);
+    let specular_weight = pbr.specular_weight.clamp(0.0, 1.0);
+    let specular_anisotropy = pbr.specular_roughness_anisotropy.clamp(0.0, 1.0);
+    let specular_ior = pbr.specular_ior.clamp(1.0, 2.5);
+    let coat_weight = pbr.coat_weight.clamp(0.0, 1.0);
+    let coat_roughness = pbr.coat_roughness.clamp(0.0, 1.0);
+    let coat_darkening = pbr.coat_darkening.clamp(0.0, 1.0);
+    let fuzz_weight = pbr.fuzz_weight.clamp(0.0, 1.0);
+    let fuzz_roughness = pbr.fuzz_roughness.clamp(0.0, 1.0);
+    let fuzz_color_r = pbr.fuzz_color[0].clamp(0.0, 1.0);
+    let fuzz_color_g = pbr.fuzz_color[1].clamp(0.0, 1.0);
+    let fuzz_color_b = pbr.fuzz_color[2].clamp(0.0, 1.0);
+    let thin_walled = if pbr.geometry_thin_walled {
+        "true"
+    } else {
+        "false"
     };
 
     format!(
         r#"<?xml version="1.0"?>
-<materialx version="1.38" colorspace="lin_rec709">
+<materialx version="1.39" colorspace="lin_rec709">
   <nodegraph name="NG_ReachinStocking">
     <image name="img_base_color" type="color4">
       <input name="file" type="filename" value="textures/BaseColor.png" colorspace="srgb_texture" />
@@ -34,6 +50,15 @@ pub fn build_materialx(recipe: &Recipe) -> String {
       <input name="in2" type="float" nodename="sep_base_color" output="outg" />
       <input name="in3" type="float" nodename="sep_base_color" output="outb" />
     </combine3>
+
+    <image name="img_dsa" type="color4">
+      <input name="file" type="filename" value="textures/DenierStretchAlpha.png" colorspace="Raw" />
+      <input name="uaddressmode" type="string" value="periodic" />
+      <input name="vaddressmode" type="string" value="clamp" />
+    </image>
+    <separate4 name="sep_dsa" type="multioutput">
+      <input name="in" type="color4" nodename="img_dsa" />
+    </separate4>
 
     <image name="img_normal" type="vector3">
       <input name="file" type="filename" value="textures/Normal.png" colorspace="Raw" />
@@ -65,7 +90,7 @@ pub fn build_materialx(recipe: &Recipe) -> String {
     </subtract>
 
     <output name="out_color" type="color3" nodename="comb_base_rgb" />
-    <output name="out_opacity" type="float" nodename="sep_base_color" output="outa" />
+    <output name="out_opacity" type="float" nodename="sep_dsa" output="outa" />
     <output name="out_normal" type="vector3" nodename="nm_stocking" />
     <output name="out_ao" type="float" nodename="sep_orm" output="outr" />
     <output name="out_roughness" type="float" nodename="sep_orm" output="outg" />
@@ -73,28 +98,32 @@ pub fn build_materialx(recipe: &Recipe) -> String {
     <output name="out_displacement" type="float" nodename="disp_centered" />
   </nodegraph>
 
-  <standard_surface name="SR_Stocking_Procedural" type="surfaceshader">
-    <input name="base" type="float" value="1.0" />
+  <open_pbr_surface name="SR_Stocking_OpenPBR" type="surfaceshader">
+    <input name="base_weight" type="float" value="{base_weight:.3}" />
     <input name="base_color" type="color3" nodegraph="NG_ReachinStocking" output="out_color" />
-    <input name="metalness" type="float" nodegraph="NG_ReachinStocking" output="out_metalness" />
-    <input name="specular" type="float" value="1.0" />
+    <input name="base_diffuse_roughness" type="float" value="{base_diffuse_roughness:.3}" />
+    <input name="specular_weight" type="float" value="{specular_weight:.3}" />
     <input name="specular_roughness" type="float" nodegraph="NG_ReachinStocking" output="out_roughness" />
-    <input name="specular_anisotropy" type="float" value="0.45" />
-    <input name="coat" type="float" value="{coat:.3}" />
+    <input name="specular_roughness_anisotropy" type="float" value="{specular_anisotropy:.3}" />
+    <input name="specular_ior" type="float" value="{specular_ior:.3}" />
+    <input name="coat_weight" type="float" value="{coat_weight:.3}" />
     <input name="coat_roughness" type="float" value="{coat_roughness:.3}" />
-    <input name="sheen" type="float" value="{sheen:.3}" />
-    <input name="sheen_roughness" type="float" value="0.55" />
-    <input name="opacity" type="color3" nodegraph="NG_ReachinStocking" output="out_opacity" />
-    <input name="normal" type="vector3" nodegraph="NG_ReachinStocking" output="out_normal" />
-  </standard_surface>
+    <input name="coat_darkening" type="float" value="{coat_darkening:.3}" />
+    <input name="fuzz_weight" type="float" value="{fuzz_weight:.3}" />
+    <input name="fuzz_color" type="color3" value="{fuzz_color_r:.3}, {fuzz_color_g:.3}, {fuzz_color_b:.3}" />
+    <input name="fuzz_roughness" type="float" value="{fuzz_roughness:.3}" />
+    <input name="geometry_thin_walled" type="boolean" value="{thin_walled}" />
+    <input name="geometry_opacity" type="float" nodegraph="NG_ReachinStocking" output="out_opacity" />
+    <input name="geometry_normal" type="vector3" nodegraph="NG_ReachinStocking" output="out_normal" />
+  </open_pbr_surface>
 
   <displacement name="DISP_Stocking_SubD" type="displacementshader">
     <input name="displacement" type="float" nodegraph="NG_ReachinStocking" output="out_displacement" />
     <input name="scale" type="float" value="{disp_scale:.4}" />
   </displacement>
 
-  <surfacematerial name="MI_Stocking_Procedural" type="material">
-    <input name="surfaceshader" type="surfaceshader" nodename="SR_Stocking_Procedural" />
+  <surfacematerial name="MI_Stocking_OpenPBR" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="SR_Stocking_OpenPBR" />
     <input name="displacementshader" type="displacementshader" nodename="DISP_Stocking_SubD" />
   </surfacematerial>
 </materialx>

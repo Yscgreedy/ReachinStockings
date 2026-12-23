@@ -1,4 +1,5 @@
 use reachin_body::Skeleton;
+use reachin_core::OpenPbrSurface;
 use reachin_geometry::GeneratedMesh;
 use serde_json::json;
 
@@ -37,9 +38,12 @@ fn min_max_vec3(iter: impl Iterator<Item = [f32; 3]>) -> ([f32; 3], [f32; 3]) {
 /// - UE5/MetaHuman-compatible skeleton hierarchy & `inverseBindMatrices`
 /// - optional `BS_Stocking_ThighSquish` morph target
 /// - embedded `BaseColor`, `Normal`, and `ORM` PNG textures
+/// - OpenPBR 1.0 material mapping via `KHR_materials_sheen`, `KHR_materials_clearcoat`,
+///   and `KHR_materials_anisotropy`
 pub fn build_glb(
     mesh: &GeneratedMesh,
     skeleton: &Skeleton,
+    pbr: &OpenPbrSurface,
     include_squish_morph: bool,
     base_color_png: &[u8],
     normal_png: &[u8],
@@ -175,6 +179,11 @@ pub fn build_glb(
             "version": "2.0",
             "generator": "ReachinStockings 0.1.0"
         },
+        "extensionsUsed": [
+            "KHR_materials_sheen",
+            "KHR_materials_clearcoat",
+            "KHR_materials_anisotropy"
+        ],
         "scene": 0,
         "scenes": [{
             "name": "ReachinStockingsScene",
@@ -195,11 +204,29 @@ pub fn build_glb(
             "pbrMetallicRoughness": {
                 "baseColorTexture": { "index": 0 },
                 "metallicRoughnessTexture": { "index": 2 },
-                "metallicFactor": 0.25,
-                "roughnessFactor": 1.0
+                "metallicFactor": pbr.base_metalness.clamp(0.0, 1.0),
+                "roughnessFactor": pbr.specular_roughness.clamp(0.0, 1.0)
             },
             "normalTexture": { "index": 1, "scale": 1.0 },
-            "occlusionTexture": { "index": 2, "strength": 1.0 }
+            "occlusionTexture": { "index": 2, "strength": 1.0 },
+            "extensions": {
+                "KHR_materials_sheen": {
+                    "sheenColorFactor": [
+                        pbr.fuzz_color[0].clamp(0.0, 1.0),
+                        pbr.fuzz_color[1].clamp(0.0, 1.0),
+                        pbr.fuzz_color[2].clamp(0.0, 1.0)
+                    ],
+                    "sheenRoughnessFactor": pbr.fuzz_roughness.clamp(0.0, 1.0)
+                },
+                "KHR_materials_clearcoat": {
+                    "clearcoatFactor": pbr.coat_weight.clamp(0.0, 1.0),
+                    "clearcoatRoughnessFactor": pbr.coat_roughness.clamp(0.0, 1.0)
+                },
+                "KHR_materials_anisotropy": {
+                    "anisotropyStrength": pbr.specular_roughness_anisotropy.clamp(0.0, 1.0),
+                    "anisotropyRotation": std::f32::consts::FRAC_PI_2
+                }
+            }
         }],
         "textures": [
             { "source": 0 },

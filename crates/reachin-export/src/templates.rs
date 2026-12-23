@@ -1,8 +1,12 @@
 /// Ready-to-run Blender Python script to import the exported stocking asset and wire up
-/// Denier Fresnel transparency, MicroDetail normal tiling, BodyOcclusionMask reference,
-/// vertical anisotropic softbox sheen, and 16-bit SubD displacement (`Displacement16.png`).
-pub const BLENDER_IMPORT_PY: &str = r#"# ReachinStockings — Blender Auto-Import & Shader Setup
+/// canonical OpenPBR 1.0 parameters (`openpbr_material.json`) onto Blender 4.3+ Principled BSDF,
+/// MicroDetail normal tiling, BodyOcclusionMask reference, and 16-bit SubD displacement
+/// (`Displacement16.png`).
+pub const BLENDER_IMPORT_PY: &str = r#"# ReachinStockings — Blender 4.3+ Auto-Import & OpenPBR 1.0 Shader Setup
 # Usage: blender --background --python import_blender.py
+#
+# Material IR:
+#   openpbr_material.json    (Canonical OpenPBR 1.0 / MaterialX 1.39 parameters)
 #
 # Textures wired / available in ./textures/:
 #   BaseColor.png            (sRGB, Alpha = baked opacity incl. patterns & damage runs)
@@ -15,12 +19,19 @@ pub const BLENDER_IMPORT_PY: &str = r#"# ReachinStockings — Blender Auto-Impor
 #
 # Look-dev note: place two tall vertical strip softbox area lights (left-front & right-back)
 # to capture the signature vertical anisotropic nylon highlight along the leg tangent.
+import json
 import os
 import bpy
 
 here = os.path.dirname(os.path.abspath(__file__))
 glb_path = os.path.join(here, "stocking_lod0.glb")
 tex_dir = os.path.join(here, "textures")
+openpbr_path = os.path.join(here, "openpbr_material.json")
+
+openpbr = {}
+if os.path.exists(openpbr_path):
+    with open(openpbr_path, "r", encoding="utf-8") as f:
+        openpbr = json.load(f)
 
 bpy.ops.import_scene.gltf(filepath=glb_path)
 
@@ -32,9 +43,26 @@ bsdf = next((n for n in nodes if n.type == "BSDF_PRINCIPLED"), None)
 output = next((n for n in nodes if n.type == "OUTPUT_MATERIAL"), None)
 
 if bsdf is not None:
-    # Subtle micro-sheen matching physical nylon fibers.
-    if "Sheen Weight" in bsdf.inputs:
-        bsdf.inputs["Sheen Weight"].default_value = 0.45
+    # Wire OpenPBR 1.0 parameters directly onto Blender 4.3+ Principled BSDF.
+    def set_input(name, value):
+        if name in bsdf.inputs:
+            bsdf.inputs[name].default_value = value
+
+    set_input("Diffuse Roughness", float(openpbr.get("base_diffuse_roughness", 0.45)))
+    set_input("Anisotropic", float(openpbr.get("specular_roughness_anisotropy", 0.65)))
+    set_input("IOR", float(openpbr.get("specular_ior", 1.54)))
+    set_input("Coat Weight", float(openpbr.get("coat_weight", 0.0)))
+    set_input("Coat Roughness", float(openpbr.get("coat_roughness", 0.25)))
+    set_input("Sheen Weight", float(openpbr.get("fuzz_weight", 0.45)))
+    set_input("Sheen Roughness", float(openpbr.get("fuzz_roughness", 0.55)))
+    fuzz_color = openpbr.get("fuzz_color")
+    if isinstance(fuzz_color, list) and len(fuzz_color) == 3 and "Sheen Tint" in bsdf.inputs:
+        bsdf.inputs["Sheen Tint"].default_value = (
+            float(fuzz_color[0]),
+            float(fuzz_color[1]),
+            float(fuzz_color[2]),
+            1.0,
+        )
 
     micro_path = os.path.join(tex_dir, "MicroDetail_Normal.png")
     if os.path.exists(micro_path):
@@ -76,6 +104,10 @@ print("ReachinStockings asset imported successfully:", glb_path)
 /// UE5 Custom Node HLSL implementing the physical Denier + Stretch Fresnel transmittance model
 /// plus an optional anisotropic nylon specular & sheen helper.
 pub const UE5_STOCKING_HLSL: &str = r#"// ReachinStockings — UE5 Custom HLSL Node (Denier + Stretch Transmittance)
+// OpenPBR 1.0 (MaterialX 1.39) parameter mapping (see openpbr_material.json):
+//   fuzz                -> fuzz_weight / fuzz_color / fuzz_roughness (UE5 Cloth/Fuzz or grazing sheen)
+//   coat_darkening      -> coat_darkening (darken base_color under oil-shine/glossy coat by coat_weight * coat_darkening)
+//   specular_anisotropy -> specular_roughness_anisotropy (Substrate / Kajiya-Kay vertical fiber lobe)
 // Textures:
 //   BaseColor.png            (sRGB, Alpha = baked opacity)
 //   Normal.png               (DirectX Y-, Tangent Space)
@@ -116,6 +148,10 @@ return saturate(1.0 - transmittance);
 /// Unity URP/HDRP HLSL include implementing the ReachinStockings Denier + Stretch transmittance
 /// and anisotropic nylon fiber response.
 pub const UNITY_STOCKING_HLSL: &str = r#"// ReachinStockings — Unity URP/HDRP HLSL Include
+// OpenPBR 1.0 (MaterialX 1.39) parameter mapping (see openpbr_material.json):
+//   fuzz                -> fuzz_weight / fuzz_color / fuzz_roughness (grazing microfiber sheen)
+//   coat_darkening      -> coat_darkening (darken albedo beneath clear coat by coat_weight * coat_darkening)
+//   specular_anisotropy -> specular_roughness_anisotropy (HDRP Anisotropy / ReachinEvalAnisoSpecular)
 // Textures:
 //   _BaseMap             -> textures/BaseColor.png (sRGB)
 //   _BumpMap             -> textures/Normal.png (OpenGL Y+ recommended for Unity)
@@ -168,6 +204,10 @@ float ReachinEvalAnisoSpecular(
 /// ORM packing, micro-detail normal tiling, vertical anisotropic softbox highlight, and
 /// oiliness/sheen response.
 pub const GODOT4_STOCKING_GDSHADER: &str = r#"// ReachinStockings — Godot 4 Spatial Shader
+// OpenPBR 1.0 (MaterialX 1.39) parameter mapping (see openpbr_material.json):
+//   fuzz                -> fuzz_weight / fuzz_color / fuzz_roughness (RIM / sheen grazing lift)
+//   coat_darkening      -> coat_darkening (darken ALBEDO beneath clearcoat by coat_weight * coat_darkening)
+//   specular_anisotropy -> specular_roughness_anisotropy (ANISOTROPY along vertical leg bitangent)
 // Optional companion maps in ./textures/:
 //   BodyOcclusionMask.png  -> body skin-culling mask (0 = visible skin, fishnet/ladder holes)
 //   Displacement16.png     -> 16-bit grayscale height map for subdivision/parallax (mid=0.5)

@@ -1,7 +1,8 @@
 //! Engineering asset exporter: glTF 2.0/GLB (with UE5/MetaHuman skeleton, skin weights,
-//! squish morph target & embedded PBR PNGs), all-quad SubD OBJ, standalone PNG textures
-//! (including 8-bit BodyOcclusionMask and true 16-bit Displacement16), MaterialX 1.38 `.mtlx`,
-//! Blender import script, and UE5/Unity/Godot 4 shader templates.
+//! squish morph target, embedded PBR PNGs & OpenPBR KHR extensions), all-quad SubD OBJ,
+//! standalone PNG textures (including 8-bit BodyOcclusionMask and true 16-bit Displacement16),
+//! `openpbr_material.json`, MaterialX 1.39 `.mtlx` (`open_pbr_surface`), Blender import script,
+//! and UE5/Unity/Godot 4 shader templates.
 
 pub mod glb;
 pub mod materialx;
@@ -15,7 +16,7 @@ use std::{
 };
 
 use reachin_body::{BodyProfile, ImportedBodyMesh, ReferenceMannequin};
-use reachin_core::Recipe;
+use reachin_core::{OpenPbrSurface, Recipe};
 use reachin_geometry::{generate_stocking_assets, generate_stocking_assets_for_body};
 use reachin_textile::{BakedImage, bake_textile_maps};
 
@@ -92,6 +93,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         (aset, skel)
     };
     let textures = bake_textile_maps(recipe);
+    let pbr = OpenPbrSurface::from_recipe(recipe);
 
     let bc_png = encode_png(&textures.base_color)?;
     let n_png = encode_png(&textures.normal)?;
@@ -122,11 +124,12 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         files.push(p);
     }
 
-    // 2. Rigged GLB files with embedded PBR textures & squish morph target.
+    // 2. Rigged GLB files with embedded PBR textures, OpenPBR KHR extensions & squish morph target.
     let write_glb = |filename: &str, mesh| -> Result<PathBuf, String> {
         let bytes = glb::build_glb(
             mesh,
             &skeleton,
+            &pbr,
             recipe.export.export_body_squish_morph,
             &bc_png,
             &n_png,
@@ -149,7 +152,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         .map_err(|e| format!("write obj failed: {e}"))?;
     files.push(obj_path);
 
-    // 4. Deterministic Recipe IR snapshot.
+    // 4. Deterministic Recipe IR snapshot & canonical OpenPBR 1.0 material JSON.
     let recipe_path = out_dir.join("recipe.rsk.json");
     let recipe_json = recipe
         .to_json_pretty()
@@ -157,9 +160,17 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     fs::write(&recipe_path, recipe_json).map_err(|e| format!("write recipe failed: {e}"))?;
     files.push(recipe_path);
 
-    // 5. MaterialX 1.38 + Engine bridge templates.
+    let openpbr_path = out_dir.join("openpbr_material.json");
+    let openpbr_json = pbr
+        .to_json_pretty()
+        .map_err(|e| format!("serialize openpbr_material failed: {e}"))?;
+    fs::write(&openpbr_path, openpbr_json)
+        .map_err(|e| format!("write openpbr_material.json failed: {e}"))?;
+    files.push(openpbr_path);
+
+    // 5. MaterialX 1.39 OpenPBR + Engine bridge templates.
     let mtlx_path = out_dir.join("stocking.mtlx");
-    fs::write(&mtlx_path, materialx::build_materialx(recipe))
+    fs::write(&mtlx_path, materialx::build_materialx(recipe, &pbr))
         .map_err(|e| format!("write mtlx failed: {e}"))?;
     files.push(mtlx_path);
 
@@ -198,6 +209,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
 
     let manifest = serde_json::json!({
         "schema_version": recipe.schema_version,
+        "material_standard": "OpenPBR 1.0 (MaterialX 1.39)",
         "garment_class": recipe.garment_class,
         "cut_type": recipe.silhouette.cut_type,
         "weave_type": recipe.textile.weave_type,
@@ -373,16 +385,110 @@ mod tests {
         assert_eq!(info.width, 256);
         assert_eq!(info.height, 256);
 
-        // --- BodyOcclusionMask, MaterialX 1.38, Shaders, OBJ ---
+        // --- BodyOcclusionMask, MaterialX 1.39 OpenPBR, openpbr_material.json, Shaders, OBJ ---
         assert!(fs::metadata(dir.join("textures/BodyOcclusionMask.png")).unwrap().len() > 0);
+        let expected_pbr = OpenPbrSurface::from_recipe(&recipe);
+
+        // openpbr_material.json round-trip
+        let openpbr_text = fs::read_to_string(dir.join("openpbr_material.json")).unwrap();
+        let parsed_pbr: OpenPbrSurface =
+            serde_json::from_str(&openpbr_text).expect("valid openpbr_material.json");
+        assert_eq!(parsed_pbr, expected_pbr);
+
+        // GLB extensionsUsed & material OpenPBR KHR extensions
+        let ext_used = gltf["extensionsUsed"]
+            .as_array()
+            .expect("extensionsUsed must exist");
+        for ext in [
+            "KHR_materials_sheen",
+            "KHR_materials_clearcoat",
+            "KHR_materials_anisotropy",
+        ] {
+            assert!(
+                ext_used.iter().any(|v| v.as_str() == Some(ext)),
+                "GLB extensionsUsed missing {ext}"
+            );
+        }
+        let mat_ext = &gltf["materials"][0]["extensions"];
+        assert!(
+            (mat_ext["KHR_materials_sheen"]["sheenRoughnessFactor"]
+                .as_f64()
+                .unwrap() as f32
+                - expected_pbr.fuzz_roughness)
+                .abs()
+                < 1e-5
+        );
+        let sheen_color = mat_ext["KHR_materials_sheen"]["sheenColorFactor"]
+            .as_array()
+            .unwrap();
+        assert_eq!(sheen_color.len(), 3);
+        assert!(
+            (mat_ext["KHR_materials_clearcoat"]["clearcoatFactor"]
+                .as_f64()
+                .unwrap() as f32
+                - expected_pbr.coat_weight)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            (mat_ext["KHR_materials_clearcoat"]["clearcoatRoughnessFactor"]
+                .as_f64()
+                .unwrap() as f32
+                - expected_pbr.coat_roughness)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            (mat_ext["KHR_materials_anisotropy"]["anisotropyStrength"]
+                .as_f64()
+                .unwrap() as f32
+                - expected_pbr.specular_roughness_anisotropy)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            mat_ext["KHR_materials_anisotropy"]["anisotropyRotation"]
+                .as_f64()
+                .is_some()
+        );
+
+        // MaterialX 1.39 open_pbr_surface
         let mtlx = fs::read_to_string(dir.join("stocking.mtlx")).unwrap();
-        assert!(mtlx.contains("version=\"1.38\""));
-        assert!(mtlx.contains("standard_surface"));
-        for tex in ["BaseColor.png", "Normal.png", "ORM.png", "Displacement16.png"] {
+        assert!(mtlx.contains("version=\"1.39\""));
+        assert!(mtlx.contains("<open_pbr_surface name=\"SR_Stocking_OpenPBR\" type=\"surfaceshader\">"));
+        for param in [
+            "base_weight",
+            "base_color",
+            "base_diffuse_roughness",
+            "specular_weight",
+            "specular_roughness",
+            "specular_roughness_anisotropy",
+            "specular_ior",
+            "coat_weight",
+            "coat_roughness",
+            "coat_darkening",
+            "fuzz_weight",
+            "fuzz_color",
+            "fuzz_roughness",
+            "geometry_thin_walled",
+            "geometry_opacity",
+            "geometry_normal",
+            "<displacement",
+        ] {
+            assert!(mtlx.contains(param), "stocking.mtlx missing {param}");
+        }
+        for tex in [
+            "BaseColor.png",
+            "Normal.png",
+            "ORM.png",
+            "DenierStretchAlpha.png",
+            "Displacement16.png",
+        ] {
             assert!(mtlx.contains(tex), "stocking.mtlx missing {tex}");
         }
         assert!(fs::read_to_string(dir.join("Unity_Stocking.hlsl")).unwrap().contains("ReachinEvalOpacity"));
         assert!(fs::read_to_string(dir.join("Godot4_Stocking.gdshader")).unwrap().contains("shader_type spatial"));
+        assert!(fs::read_to_string(dir.join("import_blender.py")).unwrap().contains("openpbr_material.json"));
 
         let obj_text = fs::read_to_string(dir.join("stocking_subd.obj")).unwrap();
         assert!(obj_text.lines().any(|l| l.starts_with("f ") && l.split_whitespace().count() == 5));
@@ -392,6 +498,10 @@ mod tests {
         let manifest: serde_json::Value =
             serde_json::from_str(&manifest_text).expect("valid manifest.json");
         assert_eq!(manifest["schema_version"].as_str().unwrap(), recipe.schema_version);
+        assert_eq!(
+            manifest["material_standard"].as_str().unwrap(),
+            "OpenPBR 1.0 (MaterialX 1.39)"
+        );
         assert_eq!(manifest["macro_resolution"].as_u64().unwrap(), 256);
         assert_eq!(manifest["micro_resolution"].as_u64().unwrap(), 64);
         assert_eq!(manifest["skeleton_joint_count"].as_u64().unwrap() as usize, skin_joints);
@@ -405,6 +515,13 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|v| v.as_str() == Some("textures/Displacement16.png"))
+        );
+        assert!(
+            manifest["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some("openpbr_material.json"))
         );
 
         let _ = fs::remove_dir_all(&dir);

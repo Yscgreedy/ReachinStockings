@@ -8,8 +8,8 @@ use std::{
 use nsh_core::prelude::*;
 use nsh_gpu::GpuViewExt;
 use reachin_core::{
-    CutType, DebugViewMode, LightingPreset, NormalConvention, PRESETS, PatternType, Recipe,
-    StyleProfile, WeaveType, find_preset,
+    CutType, DebugViewMode, LightingPreset, NormalConvention, OpenPbrSurface, PRESETS, PatternType,
+    Recipe, StyleProfile, WeaveType, find_preset,
 };
 use reachin_export::export_package;
 use reachin_gpu::{SharedViewportState, ViewportState};
@@ -182,6 +182,21 @@ fn section_title(label: &'static str) -> impl IntoElement {
         .text_size(px(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(text_muted())
+}
+
+fn openpbr_row(label: &'static str, value: impl Fn() -> String + 'static) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .py(px(1.5))
+        .child(text(label).text_size(px(11.0)).text_color(text_muted()))
+        .child(
+            text(value)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(text_primary()),
+        )
 }
 
 fn pill_button(
@@ -806,7 +821,7 @@ pub fn StudioApp() -> impl IntoElement {
                         .border_color(border_subtle())
                         .child(
                             text(
-                                "Drag orbit  ·  Shift+Drag pan  ·  Scroll zoom  ·  R reset  ·  1/2/3 style  ·  W wire",
+                                "Drag orbit  ·  Shift+Drag pan  ·  Scroll zoom  ·  R reset  ·  1/2/3 style  ·  W wire  ·  OpenPBR 1.39",
                             )
                             .text_size(px(10.5))
                             .text_color(text_muted()),
@@ -1424,6 +1439,136 @@ pub fn StudioApp() -> impl IntoElement {
                                     row
                                 }),
                         )
+                        // OpenPBR Surface (live read-only IR)
+                        .child({
+                            let r1 = ctx.recipe;
+                            let r2 = ctx.recipe;
+                            let r3 = ctx.recipe;
+                            let r4 = ctx.recipe;
+                            let r5 = ctx.recipe;
+                            let r6 = ctx.recipe;
+                            let r7 = ctx.recipe;
+                            let r8 = ctx.recipe;
+                            let r9 = ctx.recipe;
+                            let r10 = ctx.recipe;
+                            view()
+                                .flex_col()
+                                .gap(px(5.0))
+                                .p(px(10.0))
+                                .rounded(px(8.0))
+                                .bg(bg_app())
+                                .border(px(1.0))
+                                .border_color(border_subtle())
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .pb(px(2.0))
+                                        .child(section_title("OPENPBR SURFACE"))
+                                        .child(
+                                            text("1.39")
+                                                .text_size(px(10.0))
+                                                .text_color(bg_accent()),
+                                        ),
+                                )
+                                .child(openpbr_row("Base Roughness", move || {
+                                    let m = OpenPbrSurface::from_recipe(&r1.get());
+                                    format!("{:.2}", m.base_diffuse_roughness)
+                                }))
+                                .child(openpbr_row("Spec Rough / Aniso", move || {
+                                    let m = OpenPbrSurface::from_recipe(&r2.get());
+                                    format!(
+                                        "{:.2} / {:.2}",
+                                        m.specular_roughness, m.specular_roughness_anisotropy
+                                    )
+                                }))
+                                .child(openpbr_row("Coat / Darkening", move || {
+                                    let m = OpenPbrSurface::from_recipe(&r3.get());
+                                    format!("{:.2} / {:.2}", m.coat_weight, m.coat_darkening)
+                                }))
+                                .child(openpbr_row("Fuzz / Roughness", move || {
+                                    let m = OpenPbrSurface::from_recipe(&r4.get());
+                                    format!("{:.2} / {:.2}", m.fuzz_weight, m.fuzz_roughness)
+                                }))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .pt(px(4.0))
+                                        .border_t(px(1.0))
+                                        .border_color(border_subtle())
+                                        .child(
+                                            text(move || {
+                                                let m = OpenPbrSurface::from_recipe(&r5.get());
+                                                format!("IOR (Nylon) {:.2}", m.specular_ior)
+                                            })
+                                            .text_size(px(10.5))
+                                            .text_color(text_muted()),
+                                        )
+                                        .child(
+                                            view()
+                                                .px(px(7.0))
+                                                .py(px(2.0))
+                                                .rounded(px(4.0))
+                                                .border(px(1.0))
+                                                .border_color(move || {
+                                                    if OpenPbrSurface::from_recipe(&r6.get())
+                                                        .geometry_thin_walled
+                                                    {
+                                                        bg_accent()
+                                                    } else {
+                                                        border_subtle()
+                                                    }
+                                                })
+                                                .bg(move || {
+                                                    if OpenPbrSurface::from_recipe(&r7.get())
+                                                        .geometry_thin_walled
+                                                    {
+                                                        rgb(0x2a2740)
+                                                    } else {
+                                                        bg_card()
+                                                    }
+                                                })
+                                                .child(
+                                                    text(move || {
+                                                        if OpenPbrSurface::from_recipe(&r8.get())
+                                                            .geometry_thin_walled
+                                                        {
+                                                            "Thin-Walled: ON"
+                                                        } else {
+                                                            "Thin-Walled: OFF"
+                                                        }
+                                                    })
+                                                    .text_size(px(10.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(move || {
+                                                        if OpenPbrSurface::from_recipe(&r9.get())
+                                                            .geometry_thin_walled
+                                                        {
+                                                            text_primary()
+                                                        } else {
+                                                            text_muted()
+                                                        }
+                                                    }),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    text(move || {
+                                        let m = OpenPbrSurface::from_recipe(&r10.get());
+                                        format!(
+                                            "Opacity {:.0}%  ·  k={:.3}  ·  β={:.2}",
+                                            m.geometry_opacity * 100.0,
+                                            m.stocking_ext.absorption_k,
+                                            m.stocking_ext.fresnel_beta
+                                        )
+                                    })
+                                    .text_size(px(10.0))
+                                    .text_color(text_muted()),
+                                )
+                        })
                         // Export
                         .child(
                             view()
