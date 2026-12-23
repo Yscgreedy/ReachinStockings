@@ -1,0 +1,222 @@
+//! Canonical OpenPBR 1.0 (MaterialX 1.39 `open_pbr_surface`) material IR.
+//!
+//! All ReachinStockings backends—real-time `wgpu` preview (`stocking.wgsl`),
+//! MaterialX 1.39 `.mtlx` export, glTF 2.0 extensions (`KHR_materials_sheen`,
+//! `KHR_materials_clearcoat`, `KHR_materials_anisotropy`), Blender 4.3+
+//! Principled BSDF, UE5 Substrate/Custom HLSL, Unity, and Godot—compile from
+//! this single deterministic parameter contract.
+
+use serde::{Deserialize, Serialize};
+
+use crate::recipe::{Recipe, StyleProfile, WeaveType};
+
+/// Domain-specific optical thickness extension layered underneath OpenPBR's
+/// standard BRDF stack to model dynamic Denier × Stretch × Fresnel skin
+/// bleed-through.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct StockingOpticalExt {
+    pub denier: f32,
+    pub stretch_power: f32,
+    pub fresnel_beta: f32,
+    pub absorption_k: f32,
+}
+
+/// Standardized ASWF OpenPBR 1.0 (`open_pbr_surface`) material parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenPbrSurface {
+    // Base layer
+    pub base_weight: f32,
+    pub base_color: [f32; 3],
+    pub base_diffuse_roughness: f32,
+    pub base_metalness: f32,
+
+    // Specular layer (dielectric nylon / silk fiber lobe)
+    pub specular_weight: f32,
+    pub specular_color: [f32; 3],
+    pub specular_roughness: f32,
+    pub specular_roughness_anisotropy: f32,
+    pub specular_ior: f32,
+
+    // Coat layer (oil-shine / glossy finish / silicone stay-up band)
+    pub coat_weight: f32,
+    pub coat_color: [f32; 3],
+    pub coat_roughness: f32,
+    pub coat_roughness_anisotropy: f32,
+    pub coat_ior: f32,
+    pub coat_darkening: f32,
+
+    // Fuzz layer (top micro-fiber velvet / nylon grazing sheen)
+    pub fuzz_weight: f32,
+    pub fuzz_color: [f32; 3],
+    pub fuzz_roughness: f32,
+
+    // Geometry modifiers
+    pub geometry_thin_walled: bool,
+    pub geometry_opacity: f32,
+
+    // ReachinStockings domain optical extension
+    pub stocking_ext: StockingOpticalExt,
+}
+
+impl OpenPbrSurface {
+    /// Compile a deterministic [`Recipe`] into a physically grounded [`OpenPbrSurface`].
+    pub fn from_recipe(recipe: &Recipe) -> Self {
+        let tex = &recipe.textile;
+        let oil = tex.oiliness.clamp(0.0, 1.0);
+        let sheen = tex.sheen.clamp(0.0, 1.0);
+        let denier = tex.denier.clamp(5.0, 180.0);
+        let base_color = [
+            tex.base_color[0].clamp(0.0, 1.0),
+            tex.base_color[1].clamp(0.0, 1.0),
+            tex.base_color[2].clamp(0.0, 1.0),
+        ];
+
+        // Lift fuzz tint gently toward neutral warm fiber sheen.
+        let fuzz_color = [
+            (base_color[0] * 0.45 + 0.55 * 0.88).clamp(0.0, 1.0),
+            (base_color[1] * 0.45 + 0.55 * 0.84).clamp(0.0, 1.0),
+            (base_color[2] * 0.45 + 0.55 * 0.87).clamp(0.0, 1.0),
+        ];
+
+        let (
+            base_diffuse_roughness,
+            specular_roughness,
+            specular_roughness_anisotropy,
+            coat_weight,
+            coat_roughness,
+            coat_darkening,
+            fuzz_weight,
+            fuzz_roughness,
+            absorption_k,
+            fresnel_beta,
+        ) = match tex.weave_type {
+            WeaveType::PlainSheerNylon => (
+                0.45,
+                (0.42 - 0.28 * oil).clamp(0.08, 0.90),
+                0.65,
+                (oil * 0.85).clamp(0.0, 1.0),
+                (0.30 - 0.22 * oil).clamp(0.04, 0.65),
+                (0.35 + 0.45 * oil).clamp(0.0, 1.0),
+                (sheen * 0.55).clamp(0.0, 1.0),
+                0.52,
+                0.030,
+                1.05,
+            ),
+            WeaveType::MicroRib => (
+                0.62,
+                (0.46 - 0.24 * oil).clamp(0.10, 0.90),
+                0.78,
+                (oil * 0.65).clamp(0.0, 1.0),
+                (0.34 - 0.20 * oil).clamp(0.06, 0.68),
+                (0.30 + 0.40 * oil).clamp(0.0, 1.0),
+                (sheen * 0.62).clamp(0.0, 1.0),
+                0.58,
+                0.034,
+                1.10,
+            ),
+            WeaveType::Fishnet => (
+                0.50,
+                (0.48 - 0.16 * oil).clamp(0.12, 0.90),
+                0.42,
+                (oil * 0.40).clamp(0.0, 1.0),
+                (0.32 - 0.16 * oil).clamp(0.08, 0.70),
+                (0.20 + 0.35 * oil).clamp(0.0, 1.0),
+                (sheen * 0.35).clamp(0.0, 1.0),
+                0.60,
+                0.042,
+                0.95,
+            ),
+            WeaveType::OpaqueVelvet => (
+                0.85,
+                (0.58 - 0.16 * oil).clamp(0.24, 0.95),
+                0.30,
+                (oil * 0.25).clamp(0.0, 1.0),
+                (0.42 - 0.14 * oil).clamp(0.12, 0.78),
+                0.20,
+                (0.55 + sheen * 0.45).clamp(0.0, 1.0),
+                0.72,
+                0.048,
+                1.18,
+            ),
+        };
+
+        // Stylized / Anime profiles slightly tighten fuzz and boost crispness.
+        let style_spec_scale = match recipe.style.profile {
+            StyleProfile::PhotorealPbr => 1.0,
+            StyleProfile::StylizedPbr => 0.92,
+            StyleProfile::AnimeNpr => 0.85,
+        };
+
+        // Nominal mid-leg opacity estimate (static fallback for engines without dynamic Fresnel).
+        let nominal_opacity = (1.0 - (-absorption_k * denier / 1.32_f32.powf(tex.stretch_power)).exp())
+            .clamp(0.12, 0.99);
+
+        Self {
+            base_weight: 1.0,
+            base_color,
+            base_diffuse_roughness,
+            base_metalness: 0.0,
+
+            specular_weight: 1.0,
+            specular_color: [1.0, 1.0, 1.0],
+            specular_roughness: (specular_roughness * style_spec_scale).clamp(0.06, 0.95),
+            specular_roughness_anisotropy,
+            specular_ior: 1.54, // Nylon 6,6 fiber refractive index.
+
+            coat_weight,
+            coat_color: [1.0, 1.0, 1.0],
+            coat_roughness,
+            coat_roughness_anisotropy: 0.35,
+            coat_ior: 1.50,
+            coat_darkening,
+
+            fuzz_weight,
+            fuzz_color,
+            fuzz_roughness,
+
+            geometry_thin_walled: true,
+            geometry_opacity: nominal_opacity,
+
+            stocking_ext: StockingOpticalExt {
+                denier,
+                stretch_power: tex.stretch_power.clamp(0.2, 3.0),
+                fresnel_beta,
+                absorption_k,
+            },
+        }
+    }
+
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::presets::{PRESETS, find_preset};
+
+    #[test]
+    fn all_presets_compile_to_valid_openpbr_and_roundtrip() {
+        for p in PRESETS {
+            let recipe = find_preset(p.id).expect("preset exists");
+            let mat = OpenPbrSurface::from_recipe(&recipe);
+
+            assert!(mat.geometry_thin_walled);
+            assert!((0.0..=1.0).contains(&mat.base_diffuse_roughness));
+            assert!((0.0..=1.0).contains(&mat.specular_roughness));
+            assert!((0.0..=1.0).contains(&mat.specular_roughness_anisotropy));
+            assert!((1.0..=2.5).contains(&mat.specular_ior));
+            assert!((0.0..=1.0).contains(&mat.coat_weight));
+            assert!((0.0..=1.0).contains(&mat.coat_roughness));
+            assert!((0.0..=1.0).contains(&mat.coat_darkening));
+            assert!((0.0..=1.0).contains(&mat.fuzz_weight));
+            assert!((0.0..=1.0).contains(&mat.fuzz_roughness));
+            assert!((0.0..=1.0).contains(&mat.geometry_opacity));
+
+            let json = mat.to_json_pretty().expect("serialize openpbr");
+            let back: OpenPbrSurface = serde_json::from_str(&json).expect("deserialize openpbr");
+            assert_eq!(mat, back);
+        }
+    }
+}

@@ -157,7 +157,8 @@ fn build_pair_mesh(params: MeshBuildParams<'_>) -> GeneratedMesh {
                     params.squish_s_end,
                     params.squish_strength,
                 );
-                Some(apex_sample.position + Vec3::Z * params.normal_offset)
+                let apex_off = params.normal_offset + if params.is_stocking { 0.0014 } else { 0.0 };
+                Some(apex_sample.position + Vec3::Z * apex_off)
             } else {
                 None
             };
@@ -184,12 +185,20 @@ fn build_pair_mesh(params: MeshBuildParams<'_>) -> GeneratedMesh {
                     0.0
                 };
 
+                // Extra curvature clearance around the tight toe box so low-poly chords never poke through skin.
+                let toe_clearance = if params.is_stocking && s < 0.14 {
+                    let t = (1.0 - s / 0.14).clamp(0.0, 1.0);
+                    0.0014 * t * t
+                } else {
+                    0.0
+                };
+
                 let (pos, normal, delta) = if let Some(apex) = toe_apex {
                     (apex, Vec3::Z, Vec3::ZERO)
                 } else {
-                    let p = sample.position + sample.normal * (params.normal_offset + welt_lip);
-                    let up = unsquished.position
-                        + unsquished.normal * (params.normal_offset + welt_lip);
+                    let off = params.normal_offset + welt_lip + toe_clearance;
+                    let p = sample.position + sample.normal * off;
+                    let up = unsquished.position + unsquished.normal * off;
                     (p, sample.normal, p - up)
                 };
 
@@ -245,7 +254,8 @@ fn build_pair_mesh(params: MeshBuildParams<'_>) -> GeneratedMesh {
                 params.squish_s_end,
                 params.squish_strength,
             );
-            let apex_pos = apex_sample.position + Vec3::Z * params.normal_offset;
+            let apex_off = params.normal_offset + if params.is_stocking { 0.0014 } else { 0.0 };
+            let apex_pos = apex_sample.position + Vec3::Z * apex_off;
             let apex_idx = vertices.len() as u32;
             let handedness = match side {
                 LegSide::Left => 1.0,
