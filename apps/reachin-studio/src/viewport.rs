@@ -48,7 +48,7 @@ impl GpuRenderer for NshStockingAdapter {
     fn animating(&self) -> bool {
         self.state
             .lock()
-            .map(|g| g.recipe.pose.animate_walk)
+            .map(|g| g.needs_animation())
             .unwrap_or(false)
     }
 

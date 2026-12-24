@@ -2,7 +2,7 @@ use std::path::Path;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
-use reachin_body::{ImportedBodyMesh, Skeleton, pose::evaluate_pose};
+use reachin_body::{BodyProfile, ImportedBodyMesh, Skeleton, pose::evaluate_pose_blended};
 use reachin_core::OpenPbrSurface;
 use reachin_geometry::{
     GarmentVertex, generate_stocking_assets, generate_stocking_assets_for_body,
@@ -49,6 +49,7 @@ impl From<&GarmentVertex> for GpuVertex {
 struct SkinUniforms {
     joints: [[[f32; 4]; 4]; 16],
     feet_xz: [f32; 4],
+    joint_flex: [f32; 4],
     mannequin_flags: [u32; 4],
 }
 
@@ -179,6 +180,7 @@ impl StockingRenderer {
         let init_skin = SkinUniforms {
             joints: [Mat4::IDENTITY.to_cols_array_2d(); 16],
             feet_xz: [0.098, 0.065, -0.098, 0.065],
+            joint_flex: [0.0; 4],
             mannequin_flags: [0, 0, 0, 0],
         };
 
@@ -472,22 +474,45 @@ impl StockingRenderer {
         }
     }
 
+    fn resolve_cc0_mannequin_path() -> Option<String> {
+        let candidates = [
+            "./assets/mannequins/cc0_female_lower.obj",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/mannequins/cc0_female_lower.obj"
+            ),
+        ];
+        candidates
+            .iter()
+            .find(|p| Path::new(p).exists())
+            .map(|p| (*p).to_string())
+    }
+
     fn build_assets(&mut self, recipe: &reachin_core::Recipe) -> reachin_geometry::StockingAssetSet {
         let custom_path = recipe
             .body_mesh_path
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
 
-        if let Some(path_str) = custom_path {
+        let target_path = custom_path.or_else(|| {
+            if recipe.pose.use_cc0_mannequin {
+                Self::resolve_cc0_mannequin_path()
+            } else {
+                None
+            }
+        });
+
+        if let Some(path_str) = target_path {
             let needs_load = self
                 .cached_body_mesh
                 .as_ref()
-                .is_none_or(|(cached, _)| cached != path_str);
+                .is_none_or(|(cached, _)| cached != &path_str);
             if needs_load {
-                match ImportedBodyMesh::from_file(Path::new(path_str)) {
+                match ImportedBodyMesh::from_file(Path::new(&path_str)) {
                     Ok(imported) => {
-                        self.cached_body_mesh = Some((path_str.to_string(), imported));
+                        self.cached_body_mesh = Some((path_str, imported));
                     }
                     Err(err) => {
                         eprintln!(
@@ -498,12 +523,14 @@ impl StockingRenderer {
                 }
             }
             if let Some((_, imported)) = &self.cached_body_mesh {
+                self.skeleton = imported.skeleton().clone();
                 return generate_stocking_assets_for_body(recipe, imported);
             }
         } else {
             self.cached_body_mesh = None;
         }
 
+        self.skeleton = Skeleton::ue5_lower_body_reference();
         generate_stocking_assets(recipe)
     }
 
@@ -544,9 +571,19 @@ impl StockingRenderer {
         self.ensure_pipelines(device, format);
         self.ensure_depth(device, width, height);
 
-        let (recipe, camera, rev) = {
-            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            (guard.recipe.clone(), guard.camera, guard.recipe_revision)
+        let (recipe, camera, rev, from_pose, blend_t) = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let blend_t = guard.transition_blend(time_sec);
+            if blend_t >= 1.0 && guard.transition_start_sec.is_some() {
+                guard.snap_pose();
+            }
+            (
+                guard.recipe.clone(),
+                guard.camera,
+                guard.recipe_revision,
+                guard.prev_pose.clone(),
+                blend_t,
+            )
         };
 
         if rev != self.uploaded_recipe_rev || self.body_mesh.is_none() {
@@ -572,7 +609,7 @@ impl StockingRenderer {
             guard.stats = stats;
         }
 
-        let palette = evaluate_pose(&self.skeleton, &recipe.pose, time_sec);
+        let palette = evaluate_pose_blended(&self.skeleton, &from_pose, &recipe.pose, blend_t, time_sec);
         let skin_u = SkinUniforms {
             joints: palette.matrices,
             feet_xz: [
@@ -581,6 +618,7 @@ impl StockingRenderer {
                 palette.foot_r_xz[0],
                 palette.foot_r_xz[1],
             ],
+            joint_flex: palette.joint_flex,
             mannequin_flags: [recipe.pose.mannequin_finish.as_u32(), 0, 0, 0],
         };
         if let Some(buf) = &self.skin_uniform {
@@ -889,7 +927,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Uniforms>(), 256);
         assert_eq!(std::mem::align_of::<Uniforms>(), 4);
         assert_eq!(std::mem::size_of::<SkinUniforms>() % 16, 0);
-        assert_eq!(std::mem::size_of::<SkinUniforms>(), 1056);
+        assert_eq!(std::mem::size_of::<SkinUniforms>(), 1072);
     }
 
     #[test]
@@ -1107,14 +1145,14 @@ mod tests {
             PoseShot {
                 tx: 1,
                 ty: 1,
-                preset_id: "jk_striped_overknee",
-                pose: PosePreset::Seated,
-                lighting: LightingPreset::AnimeKey,
+                preset_id: "sheer_20d_black",
+                pose: PosePreset::Squat,
+                lighting: LightingPreset::FashionSoftbox,
                 finish: MannequinFinish::NaturalSkin,
-                yaw: 0.62,
+                yaw: 0.68,
                 pitch: 0.16,
-                dist: 1.85,
-                target_y: 0.40,
+                dist: 1.62,
+                target_y: 0.36,
             },
         ];
 
@@ -1123,10 +1161,12 @@ mod tests {
             r.pose.preset = shot.pose;
             r.pose.mannequin_finish = shot.finish;
             r.pose.animate_walk = false;
+            r.pose.use_cc0_mannequin = true;
             r.style.lighting = shot.lighting;
             {
                 let mut guard = shared.lock().unwrap();
                 guard.set_recipe(r);
+                guard.snap_pose();
                 guard.anim_time_sec = 0.0;
                 guard.camera.yaw = shot.yaw;
                 guard.camera.pitch = shot.pitch;

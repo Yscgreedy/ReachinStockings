@@ -1064,6 +1064,39 @@ pub fn StudioApp() -> impl IntoElement {
                                         },
                                     )
                                 })
+                                .child({
+                                    let c = ctx.clone();
+                                    let r = ctx.recipe;
+                                    studio_slider(
+                                        "Pose Transition",
+                                        0.0,
+                                        1.2,
+                                        move || r.get().pose.transition_duration,
+                                        |v| format!("{v:.2}s"),
+                                        move |v| c.mutate(|rc| rc.pose.transition_duration = v),
+                                    )
+                                })
+                                .child(section_title("MANNEQUIN MODEL"))
+                                .child({
+                                    let c1 = ctx.clone();
+                                    let c2 = ctx.clone();
+                                    let c3 = ctx.clone();
+                                    let c4 = ctx.clone();
+                                    view()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .gap(px(5.0))
+                                        .child(pill_button(
+                                            "CC0 Sculpted",
+                                            move || c1.recipe.get().pose.use_cc0_mannequin,
+                                            move || c2.mutate(|r| r.pose.use_cc0_mannequin = true),
+                                        ))
+                                        .child(pill_button(
+                                            "Procedural",
+                                            move || !c3.recipe.get().pose.use_cc0_mannequin,
+                                            move || c4.mutate(|r| r.pose.use_cc0_mannequin = false),
+                                        ))
+                                })
                                 .child(section_title("MANNEQUIN FINISH"))
                                 .child({
                                     let mut row = view().flex_row().flex_wrap().gap(px(5.0));

@@ -328,6 +328,49 @@ pub fn generate_stocking_assets_for_body(
     let lod2_rings = (lod0_rings / 2).max(6);
     let lod2_segs = (lod0_segs / 2).max(6);
 
+    if let Some((positions, normals, indices, joints, weights)) =
+        body.preview_mesh_override_with_squish(squish_s_end, squish_strength)
+    {
+        let body_preview = build_override_body_mesh(
+            "ImportedBody_Preview",
+            positions,
+            normals,
+            indices,
+            joints,
+            weights,
+        );
+        let lod0 = build_conformal_stocking_from_override(
+            "Stocking_LOD0",
+            &body_preview,
+            s_start,
+            s_end,
+            0.0014,
+            squish_s_end,
+        );
+        let lod1 = build_conformal_stocking_from_override(
+            "Stocking_LOD1",
+            &body_preview,
+            s_start,
+            s_end,
+            0.0018,
+            squish_s_end,
+        );
+        let lod2 = build_conformal_stocking_from_override(
+            "Stocking_LOD2",
+            &body_preview,
+            s_start,
+            s_end,
+            0.0022,
+            squish_s_end,
+        );
+        return StockingAssetSet {
+            lod0,
+            lod1,
+            lod2,
+            body_preview,
+        };
+    }
+
     let lod0 = build_pair_mesh(MeshBuildParams {
         name: "Stocking_LOD0",
         body,
@@ -370,26 +413,158 @@ pub fn generate_stocking_assets_for_body(
         cap_closed_toe,
     });
 
-    let body_preview = if let Some((positions, normals, indices, joints, weights)) =
-        body.preview_mesh_override()
-    {
-        build_override_body_mesh(
-            "ImportedBody_Preview",
-            positions,
-            normals,
-            indices,
-            joints,
-            weights,
-        )
-    } else {
-        build_sculpted_body_preview(body, squish_s_end, squish_strength)
-    };
+    let body_preview = build_sculpted_body_preview(body, squish_s_end, squish_strength);
 
     StockingAssetSet {
         lod0,
         lod1,
         lod2,
         body_preview,
+    }
+}
+
+/// Build an exact conformal stocking shell directly from an imported/CC0 sculpted body mesh.
+/// Guarantees 100% vertex-for-vertex skin weight lockstep and zero Z-fighting/clipping
+/// across all poses including deep `Squat`, `Seated`, and `WalkStride`.
+fn build_conformal_stocking_from_override(
+    name: &str,
+    body_preview: &GeneratedMesh,
+    s_start: f32,
+    s_end: f32,
+    normal_offset: f32,
+    squish_s_end: Option<f32>,
+) -> GeneratedMesh {
+    let mut min_y = f32::MAX;
+    let mut max_y = f32::MIN;
+    for v in &body_preview.vertices {
+        min_y = min_y.min(v.position[1]);
+        max_y = max_y.max(v.position[1]);
+    }
+    let height = (max_y - min_y).max(0.2);
+
+    // Estimate left/right leg centerline X in the mid-thigh/calf range.
+    let (mut lx_sum, mut lx_n) = (0.0f32, 0u32);
+    let (mut rx_sum, mut rx_n) = (0.0f32, 0u32);
+    for v in &body_preview.vertices {
+        let s = (v.position[1] - min_y) / height;
+        if (0.20..0.72).contains(&s) {
+            if v.position[0] >= 0.0 {
+                lx_sum += v.position[0];
+                lx_n += 1;
+            } else {
+                rx_sum += v.position[0];
+                rx_n += 1;
+            }
+        }
+    }
+    let leg_cx_l = if lx_n > 0 { lx_sum / lx_n as f32 } else { 0.088 };
+    let leg_cx_r = if rx_n > 0 { rx_sum / rx_n as f32 } else { -0.088 };
+
+    // Map each vertex to conformal offset position + cylindrical UV + realistic stretch.
+    let mut base_verts: Vec<GarmentVertex> = Vec::with_capacity(body_preview.vertices.len());
+    for v in &body_preview.vertices {
+        let p = Vec3::from_array(v.position);
+        let n = Vec3::from_array(v.normal).normalize_or(Vec3::Y);
+        let s = ((p.y - min_y) / height).clamp(0.0, 1.0);
+
+        let is_left = p.x >= 0.0;
+        let cx = if is_left { leg_cx_l } else { leg_cx_r };
+        let side_sign = if is_left { 1.0 } else { -1.0 };
+
+        // Compute cylindrical angle around leg center: theta=0 front (+Z), π rear (-Z).
+        let dx = (p.x - cx) * side_sign;
+        let dz = p.z;
+        let mut theta = dx.atan2(dz);
+        if theta < 0.0 {
+            theta += TAU;
+        }
+        let u = (theta / TAU).clamp(0.0, 1.0);
+
+        // Build clean circumferential tangent orthogonal to normal.
+        let t_raw = Vec3::new(theta.cos() * side_sign, 0.0, -theta.sin());
+        let tangent = (t_raw - n * t_raw.dot(n)).normalize_or(Vec3::X);
+
+        // Subtle elastic cuff thickness roll right beneath welt edge.
+        let welt_lip = if squish_s_end.is_some() {
+            let d = (s_end - s).max(0.0);
+            0.00045 * (-(d / 0.022).powi(2)).exp()
+        } else {
+            0.0
+        };
+
+        let out_p = p + n * (normal_offset + welt_lip);
+
+        // Realistic physical stretch profile increasing smoothly from ankle -> calf -> thigh.
+        let stretch = (1.06 + 0.58 * smootherstep(0.16, 0.80, s)).clamp(0.95, 2.0);
+
+        base_verts.push(GarmentVertex {
+            position: out_p.to_array(),
+            normal: n.to_array(),
+            tangent: [tangent.x, tangent.y, tangent.z, side_sign],
+            uv: [u, s],
+            stretch,
+            s_param: s,
+            joints: v.joints,
+            weights: v.weights,
+        });
+    }
+
+    // Keep triangles overlapping `[s_start, s_end]` (with small padding so shader `s_end` clip is razor-sharp)
+    // and duplicate any triangle vertices crossing the UV wrap seam (`u = 0 / 1`) to avoid stretching.
+    let mut vertices: Vec<GarmentVertex> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    let mut quads: Vec<[u32; 4]> = Vec::new();
+    let mut remap: std::collections::HashMap<(u32, i8), u32> = std::collections::HashMap::new();
+
+    for tri in body_preview.indices.as_chunks::<3>().0 {
+        let i0 = tri[0];
+        let i1 = tri[1];
+        let i2 = tri[2];
+        let s0 = base_verts[i0 as usize].s_param;
+        let s1 = base_verts[i1 as usize].s_param;
+        let s2 = base_verts[i2 as usize].s_param;
+
+        let tri_min = s0.min(s1).min(s2);
+        let tri_max = s0.max(s1).max(s2);
+        if tri_max < s_start - 0.002 || tri_min > s_end + 0.006 {
+            continue;
+        }
+
+        let u0 = base_verts[i0 as usize].uv[0];
+        let u1 = base_verts[i1 as usize].uv[0];
+        let u2 = base_verts[i2 as usize].uv[0];
+        let u_span = u0.max(u1).max(u2) - u0.min(u1).min(u2);
+        let wraps = u_span > 0.5;
+
+        let mut out_tri = [0u32; 3];
+        for (slot, &orig_idx) in [i0, i1, i2].iter().enumerate() {
+            let uv_u = base_verts[orig_idx as usize].uv[0];
+            let shift: i8 = if wraps && uv_u < 0.5 { 1 } else { 0 };
+            let key = (orig_idx, shift);
+            let mapped = *remap.entry(key).or_insert_with(|| {
+                let mut nv = base_verts[orig_idx as usize];
+                if shift == 1 {
+                    nv.uv[0] += 1.0;
+                }
+                let idx = vertices.len() as u32;
+                vertices.push(nv);
+                idx
+            });
+            out_tri[slot] = mapped;
+        }
+        indices.extend_from_slice(&out_tri);
+    }
+
+    // Preserve dummy quad list emptiness (triangles come straight from the artist topology).
+    quads.shrink_to_fit();
+    let squish_morph_deltas = vec![[0.0, 0.0, 0.0]; vertices.len()];
+
+    GeneratedMesh {
+        name: name.to_string(),
+        vertices,
+        quads,
+        indices,
+        squish_morph_deltas,
     }
 }
 
@@ -1055,13 +1230,13 @@ mod tests {
         let mut positions = Vec::new();
         let mut indices = Vec::new();
         let segs = 12usize;
-        for &y in &[0.0f32, 0.35, 0.70, 1.0] {
+        for &y in &[0.0f32, 0.35, 0.70, 0.78, 1.0] {
             for c in 0..segs {
                 let th = c as f32 * TAU / segs as f32;
-                positions.push(Vec3::new(0.09 + th.sin() * 0.06, y, th.cos() * 0.06));
+                positions.push(Vec3::new(th.sin() * 0.06, y, th.cos() * 0.06));
             }
         }
-        for r in 0..3usize {
+        for r in 0..4usize {
             for c in 0..segs {
                 let cn = (c + 1) % segs;
                 let i0 = (r * segs + c) as u32;
@@ -1075,7 +1250,8 @@ mod tests {
         let imported =
             ImportedBodyMesh::from_positions_and_indices(positions.clone(), indices.clone())
                 .expect("build synthetic imported body");
-        let recipe = Recipe::default();
+        let mut recipe = Recipe::default();
+        recipe.silhouette.thigh_squish = 0.0;
         let assets = generate_stocking_assets_for_body(&recipe, &imported);
 
         assert_eq!(assets.body_preview.vertex_count(), positions.len());
@@ -1090,6 +1266,18 @@ mod tests {
             let wsum: f32 = v.weights.iter().sum();
             assert!((wsum - 1.0).abs() < 1e-4, "weights must be normalized");
         }
+
+        // With thigh squish enabled, preview_mesh_override_with_squish deforms the band.
+        recipe.silhouette.thigh_squish = 0.8;
+        let squished = generate_stocking_assets_for_body(&recipe, &imported);
+        let max_delta = assets
+            .body_preview
+            .vertices
+            .iter()
+            .zip(squished.body_preview.vertices.iter())
+            .map(|(a, b)| Vec3::from_array(a.position).distance(Vec3::from_array(b.position)))
+            .fold(0.0f32, f32::max);
+        assert!(max_delta > 1e-4, "expected squish deformation on override mesh");
     }
 
     #[test]

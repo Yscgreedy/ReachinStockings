@@ -33,20 +33,29 @@ pub struct BodyLandmarks {
     pub heel_z: f32,
 }
 
+/// Number of vertical acceleration buckets for triangle raycasting.
+const Y_BUCKETS: usize = 64;
+
 /// Imported external body mesh (Wavefront OBJ or GLB) conforming to [`BodyProfile`].
 #[derive(Debug, Clone)]
 pub struct ImportedBodyMesh {
     positions: Vec<Vec3>,
     indices: Vec<u32>,
     triangle_normals: Vec<Vec3>,
+    y_buckets: Vec<Vec<u32>>,
+    y_min: f32,
+    y_inv_span: f32,
+    leg_centers_l: Vec<Vec3>,
+    leg_centers_r: Vec<Vec3>,
     landmarks: BodyLandmarks,
     skeleton: Skeleton,
 }
 
 impl ImportedBodyMesh {
-    /// Construct from raw positions and triangle indices, running automatic landmark calibration.
+    /// Construct from raw positions and triangle indices, applying automatic
+    /// orientation/scale normalization, landmark calibration, and spatial indexing.
     pub fn from_positions_and_indices(
-        positions: Vec<Vec3>,
+        mut positions: Vec<Vec3>,
         indices: Vec<u32>,
     ) -> Result<Self, String> {
         if positions.is_empty() {
@@ -65,6 +74,8 @@ impl ImportedBodyMesh {
             ));
         }
 
+        normalize_positions(&mut positions);
+
         let mut triangle_normals = Vec::with_capacity(indices.len() / 3);
         for tri in indices.as_chunks::<3>().0 {
             let p0 = positions[tri[0] as usize];
@@ -76,11 +87,20 @@ impl ImportedBodyMesh {
 
         let landmarks = calibrate_landmarks(&positions);
         let skeleton = build_calibrated_skeleton(&landmarks);
+        let (y_buckets, y_min, y_inv_span) = build_y_buckets(&positions, &indices);
+        let y_max = landmarks.waist_y;
+        let (leg_centers_l, leg_centers_r) =
+            build_leg_centers(&positions, &landmarks, y_min, y_max);
 
         Ok(Self {
             positions,
             indices,
             triangle_normals,
+            y_buckets,
+            y_min,
+            y_inv_span,
+            leg_centers_l,
+            leg_centers_r,
             landmarks,
             skeleton,
         })
@@ -210,20 +230,10 @@ impl ImportedBodyMesh {
         let json: Value =
             serde_json::from_slice(json_bytes).map_err(|e| format!("invalid GLB JSON: {e}"))?;
 
-        let prim = json
+        let meshes = json
             .get("meshes")
-            .and_then(|m| m.get(0))
-            .and_then(|m| m.get("primitives"))
-            .and_then(|p| p.get(0))
-            .ok_or_else(|| "GLB contains no mesh primitives".to_string())?;
-
-        let pos_accessor_idx = prim
-            .get("attributes")
-            .and_then(|a| a.get("POSITION"))
-            .and_then(Value::as_u64)
-            .ok_or_else(|| "GLB primitive missing POSITION attribute".to_string())?
-            as usize;
-
+            .and_then(Value::as_array)
+            .ok_or_else(|| "GLB contains no meshes array".to_string())?;
         let accessors = json
             .get("accessors")
             .and_then(Value::as_array)
@@ -233,15 +243,46 @@ impl ImportedBodyMesh {
             .and_then(Value::as_array)
             .ok_or_else(|| "GLB missing bufferViews array".to_string())?;
 
-        let positions = read_glb_positions(accessors, buffer_views, bin, pos_accessor_idx)?;
+        let mut all_positions: Vec<Vec3> = Vec::new();
+        let mut all_indices: Vec<u32> = Vec::new();
 
-        let indices = if let Some(idx_acc) = prim.get("indices").and_then(Value::as_u64) {
-            read_glb_indices(accessors, buffer_views, bin, idx_acc as usize)?
-        } else {
-            (0..positions.len() as u32).collect()
-        };
+        for mesh in meshes {
+            let Some(primitives) = mesh.get("primitives").and_then(Value::as_array) else {
+                continue;
+            };
+            for prim in primitives {
+                let Some(pos_accessor_idx) = prim
+                    .get("attributes")
+                    .and_then(|a| a.get("POSITION"))
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize)
+                else {
+                    continue;
+                };
 
-        Self::from_positions_and_indices(positions, indices)
+                let base_vertex = all_positions.len() as u32;
+                let prim_positions =
+                    read_glb_positions(accessors, buffer_views, bin, pos_accessor_idx)?;
+                let prim_indices =
+                    if let Some(idx_acc) = prim.get("indices").and_then(Value::as_u64) {
+                        read_glb_indices(accessors, buffer_views, bin, idx_acc as usize)?
+                            .into_iter()
+                            .map(|i| i + base_vertex)
+                            .collect::<Vec<u32>>()
+                    } else {
+                        (base_vertex..base_vertex + prim_positions.len() as u32).collect()
+                    };
+
+                all_positions.extend(prim_positions);
+                all_indices.extend(prim_indices);
+            }
+        }
+
+        if all_positions.is_empty() || all_indices.is_empty() {
+            return Err("GLB contains no mesh primitives with POSITION data".to_string());
+        }
+
+        Self::from_positions_and_indices(all_positions, all_indices)
     }
 
     /// Load a glTF 2.0 binary (`.glb`) mesh from disk.
@@ -279,19 +320,23 @@ impl ImportedBodyMesh {
         self.indices.len() / 3
     }
 
-    fn leg_center_at_y(&self, side: LegSide, y: f32) -> Vec3 {
-        let lm = &self.landmarks;
-        let x = match side {
-            LegSide::Left => lm.left_leg_x,
-            LegSide::Right => lm.right_leg_x,
-        };
-        Vec3::new(x, y, 0.0)
+    fn y_bucket_index(&self, y: f32) -> usize {
+        let t = ((y - self.y_min) * self.y_inv_span).clamp(0.0, 0.999_99);
+        (t * Y_BUCKETS as f32) as usize
     }
 
-    /// Cast a horizontal radial ray from `origin` in unit direction `dir` (with `dir.y == 0`)
-    /// against triangles belonging roughly to the requested side, returning the closest
-    /// outward hit `(distance, normal)`.
-    fn cast_cylindrical_ray(
+    fn leg_center_at_y(&self, side: LegSide, y: f32) -> Vec3 {
+        let b = self.y_bucket_index(y);
+        let c = match side {
+            LegSide::Left => self.leg_centers_l[b],
+            LegSide::Right => self.leg_centers_r[b],
+        };
+        Vec3::new(c.x, y, c.z)
+    }
+
+    /// Cast a ray from `origin` in unit direction `dir` using the 64-slice Y-bucket
+    /// acceleration structure, returning the closest outward hit `(distance, normal)`.
+    fn cast_ray(
         &self,
         side: LegSide,
         origin: Vec3,
@@ -299,34 +344,40 @@ impl ImportedBodyMesh {
         max_dist: f32,
     ) -> Option<(f32, Vec3)> {
         let side_sign = side.sign();
+        let pad = 0.015;
+        let end_y = origin.y + dir.y * max_dist;
+        let y_lo = origin.y.min(end_y) - pad;
+        let y_hi = origin.y.max(end_y) + pad;
+        let b_lo = self.y_bucket_index(y_lo);
+        let b_hi = self.y_bucket_index(y_hi);
+
         let mut best: Option<(f32, Vec3)> = None;
+        let tris = self.indices.as_chunks::<3>().0;
 
-        for (tri_idx, tri) in self.indices.as_chunks::<3>().0.iter().enumerate() {
-            let p0 = self.positions[tri[0] as usize];
-            let p1 = self.positions[tri[1] as usize];
-            let p2 = self.positions[tri[2] as usize];
+        for bucket in b_lo..=b_hi {
+            for &tri_id in &self.y_buckets[bucket] {
+                let tri_idx = tri_id as usize;
+                let tri = tris[tri_idx];
+                let p0 = self.positions[tri[0] as usize];
+                let p1 = self.positions[tri[1] as usize];
+                let p2 = self.positions[tri[2] as usize];
 
-            // Quick vertical & hemisphere rejection.
-            let min_y = p0.y.min(p1.y).min(p2.y);
-            let max_y = p0.y.max(p1.y).max(p2.y);
-            if origin.y < min_y - 0.015 || origin.y > max_y + 0.015 {
-                continue;
-            }
-            let cx = (p0.x + p1.x + p2.x) / 3.0;
-            if cx * side_sign < -0.025 {
-                continue;
-            }
-
-            if let Some(t) = ray_triangle_intersect(origin, dir, p0, p1, p2)
-                && t > 0.005
-                && t <= max_dist
-                && best.is_none_or(|(best_t, _)| t < best_t)
-            {
-                let mut n = self.triangle_normals[tri_idx];
-                if n.dot(dir) < 0.0 {
-                    n = -n;
+                let cx = (p0.x + p1.x + p2.x) / 3.0;
+                if cx * side_sign < -0.025 {
+                    continue;
                 }
-                best = Some((t, n));
+
+                if let Some(t) = ray_triangle_intersect(origin, dir, p0, p1, p2)
+                    && t > 0.004
+                    && t <= max_dist
+                    && best.is_none_or(|(best_t, _)| t < best_t)
+                {
+                    let mut n = self.triangle_normals[tri_idx];
+                    if n.dot(dir) < 0.0 {
+                        n = -n;
+                    }
+                    best = Some((t, n));
+                }
             }
         }
         best
@@ -413,16 +464,34 @@ impl BodyProfile for ImportedBodyMesh {
         let lm = &self.landmarks;
         let sx = side.sign();
 
-        // Map s in [0, 1] across calibrated vertical height (sole -> waist).
-        let y = lerp(lm.sole_y + 0.01, lm.waist_y, s);
-        let center = self.leg_center_at_y(side, y);
+        let (center, dir, max_dist) = if s < 0.16 {
+            // Foot/toe centerline raycasting: march along the horizontal foot axis (+Z)
+            // from toe tip toward ankle, casting radially around Z and smoothly rotating
+            // into the vertical leg axis near s = 0.16.
+            let ft = (s / 0.16).clamp(0.0, 1.0);
+            let ankle_y = lerp(lm.sole_y + 0.01, lm.waist_y, 0.16).max(lm.ankle_y);
+            let ankle_center = self.leg_center_at_y(side, ankle_y);
+            let foot_origin_y = lerp(lm.sole_y + 0.018, ankle_y, smoothstep(0.55, 1.0, ft));
+            let foot_origin_z = lerp(lm.toe_z - 0.014, ankle_center.z, ft);
+            let origin = Vec3::new(ankle_center.x, foot_origin_y, foot_origin_z);
 
-        let dir = Vec3::new(theta.sin() * sx, 0.0, theta.cos()).normalize_or(Vec3::Z);
-        let max_dist = ((lm.left_leg_x - lm.right_leg_x).abs() * 0.95).max(0.22);
+            let dir_foot = Vec3::new(theta.sin() * sx, theta.cos(), 0.0);
+            let dir_leg = Vec3::new(theta.sin() * sx, 0.0, theta.cos());
+            let bend = smoothstep(0.10, 0.16, s);
+            let dir = dir_foot.lerp(dir_leg, bend).normalize_or(Vec3::Z);
+            (origin, dir, 0.12)
+        } else {
+            // Map s in [0.16, 1] across calibrated vertical height (sole -> waist).
+            let y = lerp(lm.sole_y + 0.01, lm.waist_y, s);
+            let center = self.leg_center_at_y(side, y);
+            let dir = Vec3::new(theta.sin() * sx, 0.0, theta.cos()).normalize_or(Vec3::Z);
+            let max_dist = ((lm.left_leg_x - lm.right_leg_x).abs() * 0.95).max(0.22);
+            (center, dir, max_dist)
+        };
 
-        let (mut pos, normal) = match self.cast_cylindrical_ray(side, center, dir, max_dist) {
+        let (mut pos, normal) = match self.cast_ray(side, center, dir, max_dist) {
             Some((t, n)) => (center + dir * t, n),
-            None => self.nearest_surface_fallback(side, center + dir * 0.055),
+            None => self.nearest_surface_fallback(side, center + dir * 0.045),
         };
 
         // Optional thigh squish around welt band matching ReferenceMannequin behavior.
@@ -436,12 +505,16 @@ impl BodyProfile for ImportedBodyMesh {
             pos += normal * ((indent + bulge) * squish_strength.clamp(0.0, 1.0));
         }
 
-        let r_est = Vec3::new(pos.x - center.x, 0.0, pos.z - center.z).length().max(0.02);
+        let r_est = (pos - center).length().max(0.02);
         let circumference = 2.0 * PI * r_est;
         let rest_circumference = lerp(0.19, 0.295, s.powf(0.85));
         let stretch = (circumference / rest_circumference).clamp(0.95, 2.4);
 
-        let tangent = Vec3::Y.cross(normal).normalize_or(Vec3::X);
+        let tangent = if s < 0.16 {
+            Vec3::Z.cross(normal).normalize_or(Vec3::X)
+        } else {
+            Vec3::Y.cross(normal).normalize_or(Vec3::X)
+        };
         let (joints, weights) = Self::skin_weights(side, s);
 
         SurfaceSample {
@@ -459,32 +532,44 @@ impl BodyProfile for ImportedBodyMesh {
     fn preview_mesh_override(
         &self,
     ) -> Option<(Vec<Vec3>, Vec<Vec3>, Vec<u32>, Vec<[u16; 4]>, Vec<[f32; 4]>)> {
-        let vcount = self.positions.len();
-        let mut normals = vec![Vec3::ZERO; vcount];
+        self.preview_mesh_override_with_squish(None, 0.0)
+    }
 
-        // Accumulate area-weighted vertex normals (unnormalized cross product is proportional to area).
-        for tri in self.indices.as_chunks::<3>().0 {
-            let i0 = tri[0] as usize;
-            let i1 = tri[1] as usize;
-            let i2 = tri[2] as usize;
-            let p0 = self.positions[i0];
-            let p1 = self.positions[i1];
-            let p2 = self.positions[i2];
-            let area_n = (p1 - p0).cross(p2 - p0);
-            normals[i0] += area_n;
-            normals[i1] += area_n;
-            normals[i2] += area_n;
-        }
-        for n in &mut normals {
-            *n = n.normalize_or(Vec3::Y);
-        }
+    fn preview_mesh_override_with_squish(
+        &self,
+        squish_s_end: Option<f32>,
+        squish_strength: f32,
+    ) -> Option<(Vec<Vec3>, Vec<Vec3>, Vec<u32>, Vec<[u16; 4]>, Vec<[f32; 4]>)> {
+        let mut positions = self.positions.clone();
+        let mut normals = compute_vertex_normals(&positions, &self.indices);
 
         let lm = &self.landmarks;
         let height = (lm.waist_y - lm.sole_y).max(0.2);
+
+        // Apply subtle real-time radial thigh-squish indentation/bulge right around squish_s_end.
+        if let Some(s_end) = squish_s_end
+            && s_end < 0.97
+            && squish_strength > 0.001
+        {
+            let strength = squish_strength.clamp(0.0, 1.0);
+            for (p, &n) in positions.iter_mut().zip(normals.iter()) {
+                let rel_y = ((p.y - lm.sole_y) / height).clamp(0.0, 1.0);
+                let d = rel_y - s_end;
+                let indent = -0.0068 * (-0.5 * ((d + 0.012) / 0.022).powi(2)).exp();
+                let bulge = 0.0052 * (-0.5 * ((d - 0.028) / 0.026).powi(2)).exp();
+                let disp = (indent + bulge) * strength;
+                if disp.abs() > 1e-6 {
+                    *p += n * disp;
+                }
+            }
+            normals = compute_vertex_normals(&positions, &self.indices);
+        }
+
+        let vcount = positions.len();
         let mut joints = Vec::with_capacity(vcount);
         let mut weights = Vec::with_capacity(vcount);
 
-        for &p in &self.positions {
+        for &p in &positions {
             let rel_y = ((p.y - lm.sole_y) / height).clamp(0.0, 1.0);
             // Smoothly blend pelvis weights across midline near and above crotch.
             if p.y >= lm.crotch_y - 0.04 {
@@ -529,14 +614,160 @@ impl BodyProfile for ImportedBodyMesh {
             }
         }
 
-        Some((
-            self.positions.clone(),
-            normals,
-            self.indices.clone(),
-            joints,
-            weights,
-        ))
+        Some((positions, normals, self.indices.clone(), joints, weights))
     }
+}
+
+/// Auto-normalize imported coordinates:
+/// - Rotate Z-up -> Y-up (`-90°` around X) when `z_span > 1.3 * y_span`.
+/// - Convert cm -> m (`height > 10.0`) or dm -> m (`3.0..=10.0`).
+/// - Shift `y_min = 0.0` and center X around `0.0`.
+fn normalize_positions(positions: &mut [Vec3]) {
+    let bbox = |pts: &[Vec3]| -> (Vec3, Vec3) {
+        let mut mn = Vec3::splat(f32::MAX);
+        let mut mx = Vec3::splat(f32::MIN);
+        for &p in pts {
+            mn = mn.min(p);
+            mx = mx.max(p);
+        }
+        (mn, mx)
+    };
+
+    let (mn, mx) = bbox(positions);
+    let y_span = (mx.y - mn.y).max(1e-5);
+    let z_span = mx.z - mn.z;
+    if z_span > 1.3 * y_span {
+        for p in positions.iter_mut() {
+            // Rotate -90 degrees around X: (x, y, z) -> (x, z, -y).
+            *p = Vec3::new(p.x, p.z, -p.y);
+        }
+    }
+
+    let (mn, mx) = bbox(positions);
+    let height = mx.y - mn.y;
+    let scale: f32 = if height > 10.0 {
+        0.01
+    } else if (3.0..=10.0).contains(&height) {
+        0.1
+    } else {
+        1.0
+    };
+    if (scale - 1.0).abs() > 1e-6 {
+        for p in positions.iter_mut() {
+            *p *= scale;
+        }
+    }
+
+    let (mn, mx) = bbox(positions);
+    let shift = Vec3::new(0.5 * (mn.x + mx.x), mn.y, 0.0);
+    for p in positions.iter_mut() {
+        *p -= shift;
+    }
+}
+
+/// Compute area-weighted smooth vertex normals.
+fn compute_vertex_normals(positions: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
+    let mut normals = vec![Vec3::ZERO; positions.len()];
+    for tri in indices.as_chunks::<3>().0 {
+        let i0 = tri[0] as usize;
+        let i1 = tri[1] as usize;
+        let i2 = tri[2] as usize;
+        let area_n = (positions[i1] - positions[i0]).cross(positions[i2] - positions[i0]);
+        normals[i0] += area_n;
+        normals[i1] += area_n;
+        normals[i2] += area_n;
+    }
+    for n in &mut normals {
+        *n = n.normalize_or(Vec3::Y);
+    }
+    normals
+}
+
+/// Partition triangle indices into `Y_BUCKETS` vertical slices for fast raycasting.
+fn build_y_buckets(positions: &[Vec3], indices: &[u32]) -> (Vec<Vec<u32>>, f32, f32) {
+    let mut y_min = f32::MAX;
+    let mut y_max = f32::MIN;
+    for p in positions {
+        y_min = y_min.min(p.y);
+        y_max = y_max.max(p.y);
+    }
+    let span = (y_max - y_min).max(1e-4);
+    let y_inv_span = 1.0 / span;
+    let mut buckets = vec![Vec::new(); Y_BUCKETS];
+
+    for (tri_idx, tri) in indices.as_chunks::<3>().0.iter().enumerate() {
+        let p0 = positions[tri[0] as usize];
+        let p1 = positions[tri[1] as usize];
+        let p2 = positions[tri[2] as usize];
+        let lo = p0.y.min(p1.y).min(p2.y);
+        let hi = p0.y.max(p1.y).max(p2.y);
+        let b0 = (((lo - y_min) * y_inv_span).clamp(0.0, 0.999_99) * Y_BUCKETS as f32) as usize;
+        let b1 = (((hi - y_min) * y_inv_span).clamp(0.0, 0.999_99) * Y_BUCKETS as f32) as usize;
+        for bucket in &mut buckets[b0..=b1] {
+            bucket.push(tri_idx as u32);
+        }
+    }
+
+    (buckets, y_min, y_inv_span)
+}
+
+/// Compute per-Y-bucket leg centerline `(cx, y, cz)` for each leg side so raycasting
+/// always originates inside slanted A-pose legs rather than at a fixed vertical axis.
+fn build_leg_centers(
+    positions: &[Vec3],
+    lm: &BodyLandmarks,
+    y_min: f32,
+    y_max: f32,
+) -> (Vec<Vec3>, Vec<Vec3>) {
+    let span = (y_max - y_min).max(1e-4);
+    let inv_span = 1.0 / span;
+    let mut sum_l = vec![Vec3::ZERO; Y_BUCKETS];
+    let mut cnt_l = vec![0u32; Y_BUCKETS];
+    let mut sum_r = vec![Vec3::ZERO; Y_BUCKETS];
+    let mut cnt_r = vec![0u32; Y_BUCKETS];
+
+    for &p in positions {
+        let b = (((p.y - y_min) * inv_span).clamp(0.0, 0.999_99) * Y_BUCKETS as f32) as usize;
+        if p.x > 0.005 {
+            sum_l[b] += p;
+            cnt_l[b] += 1;
+        } else if p.x < -0.005 {
+            sum_r[b] += p;
+            cnt_r[b] += 1;
+        }
+    }
+
+    let resolve = |sums: &[Vec3], cnts: &[u32], fallback_x: f32| -> Vec<Vec3> {
+        let mut out = vec![Vec3::new(fallback_x, y_min, 0.0); Y_BUCKETS];
+        let mut last_valid: Option<Vec3> = None;
+        for b in 0..Y_BUCKETS {
+            let y = y_min + ((b as f32 + 0.5) / Y_BUCKETS as f32) * span;
+            if cnts[b] > 0 {
+                let c = sums[b] / cnts[b] as f32;
+                let v = Vec3::new(c.x, y, c.z);
+                out[b] = v;
+                last_valid = Some(v);
+            } else if let Some(prev) = last_valid {
+                out[b] = Vec3::new(prev.x, y, prev.z);
+            } else {
+                out[b] = Vec3::new(fallback_x, y, 0.0);
+            }
+        }
+        // Backfill leading empty buckets from first valid bucket.
+        if let Some(first_idx) = cnts.iter().position(|&c| c > 0) {
+            let first = out[first_idx];
+            for (b, slot) in out.iter_mut().take(first_idx).enumerate() {
+                let y = y_min + ((b as f32 + 0.5) / Y_BUCKETS as f32) * span;
+                *slot = Vec3::new(first.x, y, first.z);
+            }
+        }
+        out
+    };
+
+    (
+        resolve(&sum_l, &cnt_l, lm.left_leg_x),
+        resolve(&sum_r, &cnt_r, lm.right_leg_x),
+    )
 }
 
 /// Automatic lower-body landmark calibration from vertex distribution.
@@ -1045,5 +1276,150 @@ mod tests {
         let sample = body.sample_leg(LegSide::Left, 0.5, 0.0, None, 0.0);
         assert!(sample.position.is_finite());
         assert!(sample.position.x > 0.02);
+    }
+
+    #[test]
+    fn normalizes_cm_scale_and_z_up_orientation() {
+        // Synthetic leg cylinder in centimeters, Z-up (height ~100 cm).
+        let mut obj = String::new();
+        let segs = 10usize;
+        for &z in &[10.0f32, 60.0, 110.0] {
+            for c in 0..segs {
+                let th = c as f32 * TAU / segs as f32;
+                let x = 20.0 + th.sin() * 6.0;
+                let y = th.cos() * 6.0;
+                obj.push_str(&format!("v {x:.3} {y:.3} {z:.3}\n"));
+            }
+        }
+        for r in 0..2usize {
+            for c in 0..segs {
+                let cn = (c + 1) % segs;
+                let i0 = 1 + r * segs + c;
+                let i1 = 1 + r * segs + cn;
+                let i2 = 1 + (r + 1) * segs + cn;
+                let i3 = 1 + (r + 1) * segs + c;
+                obj.push_str(&format!("f {i0} {i1} {i2} {i3}\n"));
+            }
+        }
+        let body = ImportedBodyMesh::from_obj(&obj).expect("parse cm Z-up OBJ");
+        let lm = body.landmarks();
+        assert!(lm.sole_y.abs() < 1e-4, "sole_y should be 0.0, got {}", lm.sole_y);
+        assert!(
+            (lm.waist_y - 1.0).abs() < 1e-3,
+            "height should normalize to 1.0m, got {}",
+            lm.waist_y
+        );
+    }
+
+    #[test]
+    fn loads_cc0_female_lower_and_samples_quickly() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/mannequins/cc0_female_lower.obj");
+        let body = ImportedBodyMesh::from_obj_file(&path).expect("load cc0_female_lower.obj");
+        let lm = body.landmarks();
+
+        assert!(body.vertex_count() > 3000);
+        assert!(body.triangle_count() > 3000);
+        assert!(lm.sole_y.abs() < 1e-3);
+        assert!(lm.waist_y > 1.0 && lm.waist_y < 1.2);
+        assert!(lm.ankle_y < lm.calf_apex_y);
+        assert!(lm.calf_apex_y < lm.knee_y);
+        assert!(lm.knee_y < lm.crotch_y);
+        assert!(lm.left_leg_x > 0.05 && lm.right_leg_x < -0.05);
+
+        // Sample a representative 28x24x2 grid (1344 samples) including foot/toe region.
+        let t0 = std::time::Instant::now();
+        for side in [LegSide::Left, LegSide::Right] {
+            for r in 0..28 {
+                let s = r as f32 / 27.0;
+                for c in 0..24 {
+                    let theta = c as f32 * TAU / 24.0;
+                    let sample = body.sample_leg(side, s, theta, Some(0.76), 0.35);
+                    assert!(sample.position.is_finite());
+                    assert!(sample.normal.is_finite());
+                    let wsum: f32 = sample.weights.iter().sum();
+                    assert!((wsum - 1.0).abs() < 1e-4);
+                }
+            }
+        }
+        let elapsed_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        eprintln!("cc0_female_lower 1344 samples elapsed: {elapsed_ms:.2} ms");
+        assert!(
+            elapsed_ms < 250.0,
+            "sampling should be accelerated (got {elapsed_ms:.2} ms)"
+        );
+
+        // Verify preview_mesh_override_with_squish displaces vertices near squish_s_end.
+        let (base_pos, _, _, _, _) = body.preview_mesh_override().unwrap();
+        let (squish_pos, _, _, _, _) = body
+            .preview_mesh_override_with_squish(Some(0.76), 0.8)
+            .unwrap();
+        let max_delta = base_pos
+            .iter()
+            .zip(squish_pos.iter())
+            .map(|(a, b)| a.distance(*b))
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_delta > 0.001,
+            "expected squish displacement > 1mm, got {max_delta}"
+        );
+    }
+
+    #[test]
+    fn glb_import_merges_multiple_primitives() {
+        // Two triangles in two separate primitives within one mesh.
+        let mut bin = Vec::new();
+        let verts: [[f32; 3]; 6] = [
+            [0.05, 0.0, 0.0],
+            [0.15, 0.0, 0.0],
+            [0.10, 0.5, 0.0],
+            [-0.15, 0.5, 0.0],
+            [-0.05, 0.5, 0.0],
+            [-0.10, 1.0, 0.0],
+        ];
+        for v in verts {
+            for f in v {
+                bin.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        let pos_len = 3 * 12;
+        let json_str = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": pos_len },
+                { "buffer": 0, "byteOffset": pos_len, "byteLength": pos_len }
+            ],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3" }
+            ],
+            "meshes": [{
+                "primitives": [
+                    { "attributes": { "POSITION": 0 } },
+                    { "attributes": { "POSITION": 1 } }
+                ]
+            }]
+        })
+        .to_string();
+
+        let mut json_bytes = json_str.into_bytes();
+        while !json_bytes.len().is_multiple_of(4) {
+            json_bytes.push(b' ');
+        }
+        let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total_len);
+        glb.extend_from_slice(&0x4654_6C67u32.to_le_bytes());
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total_len as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+        glb.extend_from_slice(&bin);
+
+        let body = ImportedBodyMesh::from_glb(&glb).expect("parse multi-primitive GLB");
+        assert_eq!(body.vertex_count(), 6);
+        assert_eq!(body.triangle_count(), 2);
     }
 }

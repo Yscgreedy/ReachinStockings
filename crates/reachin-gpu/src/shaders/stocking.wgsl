@@ -21,6 +21,7 @@ var<uniform> u: Uniforms;
 struct SkinUniforms {
     joints: array<mat4x4<f32>, 16>,
     feet_xz: vec4<f32>,          // xy = left foot XZ, zw = right foot XZ
+    joint_flex: vec4<f32>,       // x = knee_l, y = knee_r, z = hip_l, w = hip_r
     mannequin_flags: vec4<u32>,  // x = mannequin_finish (0 = NaturalSkin, 1 = StudioClay)
 };
 
@@ -574,13 +575,30 @@ fn vs_main(in: VertexIn) -> VertexOut {
     let posed_n = select(normalize(in.normal), normalize(posed_n_raw), dot(posed_n_raw, posed_n_raw) > 1e-8);
     let posed_t = select(normalize(in.tangent.xyz), normalize(posed_t_raw), dot(posed_t_raw, posed_t_raw) > 1e-8);
 
+    let is_left = in.position.x >= 0.0;
+    let knee_flex = select(skin.joint_flex.y, skin.joint_flex.x, is_left);
+    let hip_flex = select(skin.joint_flex.w, skin.joint_flex.z, is_left);
+    let s = in.s_param;
+    let theta_cos = cos(in.uv.x * TAU);
+    let front = max(theta_cos, 0.0);
+    let back = max(-theta_cos, 0.0);
+
+    let dk_front = (s - 0.50) / 0.075;
+    let dk_back = (s - 0.50) / 0.065;
+    let dh_back = (s - 0.85) / 0.09;
+
+    let knee_stretch = 0.62 * knee_flex * front * exp(-dk_front * dk_front);
+    let knee_compress = -0.30 * knee_flex * back * exp(-dk_back * dk_back);
+    let glute_stretch = 0.42 * hip_flex * back * exp(-dh_back * dh_back);
+    let dyn_stretch = clamp(in.stretch + knee_stretch + knee_compress + glute_stretch, 0.75, 2.8);
+
     var out: VertexOut;
     out.clip_pos = u.view_proj * vec4<f32>(posed_pos, 1.0);
     out.world_pos = posed_pos;
     out.normal = posed_n;
     out.tangent = vec4<f32>(posed_t, in.tangent.w);
     out.uv = in.uv;
-    out.stretch = in.stretch;
+    out.stretch = dyn_stretch;
     out.s_param = in.s_param;
     return out;
 }
@@ -826,6 +844,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         return finish_output(skin_col, 1.0, encode_srgb);
     }
 
+    // Razor-sharp procedural clip along top hem `s_end` (eliminates triangle stair-stepping on sculpted body meshes).
+    if (in.s_param > s_end) {
+        discard;
+    }
+
     // --- Stocking Debug Modes ---
     if (debug_view == 1u) {
         let t = (in.stretch - 0.95) / 1.15;
@@ -866,7 +889,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // --- Procedural Micro-Weave with fwidth Anti-Aliasing ---
     let weave_type = u.flags.x;
     let micro_scale = u.skin_color.w;
-    let stretch = max(in.stretch, 0.95);
+    let stretch = clamp(in.stretch, 0.75, 2.8);
     let sheen = u.params_a.x;
     let oiliness = u.params_a.y;
     let stretch_power = u.params_a.z;
