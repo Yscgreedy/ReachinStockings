@@ -2174,4 +2174,49 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn export_package_with_accessories_and_static_contact() {
+        use reachin_core::{find_accessory_kit, industrial::IndustrialSpec};
+
+        let dir = std::env::temp_dir().join(format!(
+            "reachin_export_acc_contact_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        recipe.industrial =
+            Some(IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap());
+        let mut garter = find_accessory_kit("french_garter").unwrap().accessories;
+        garter.extend(find_accessory_kit("tech_harness_chain").unwrap().accessories);
+        recipe.accessories = garter;
+        let expected_count = recipe.accessories.len();
+
+        let report =
+            export_package(&recipe, &dir).expect("export with accessories and contact must succeed");
+        assert!(report.accessory_lod0_tris > 0);
+        assert!(dir.join("stocking_lod0.glb").exists());
+        assert!(dir.join("accessories_lod0.glb").exists());
+        assert!(dir.join("stocking.mtlx").exists());
+        assert!(dir.join("recipe.rsk.json").exists());
+
+        let manifest: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+        assert!(manifest["static_contact_lod0"]["max_gap_m"].as_f64().unwrap() > 0.0);
+        assert_eq!(manifest["accessories"]["count"], expected_count);
+        assert!(manifest["strain"].is_object());
+        assert!(manifest["scy"].is_object());
+
+        let reloaded =
+            Recipe::from_json(&fs::read_to_string(dir.join("recipe.rsk.json")).unwrap())
+                .expect("recipe.rsk.json must reload cleanly");
+        assert_eq!(reloaded.industrial, recipe.industrial);
+        assert_eq!(reloaded.accessories.len(), expected_count);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -223,4 +223,110 @@ mod tests {
         assert!(max > 1e-5 && max <= 0.012);
         assert_eq!(c.gap.len(), assets.lod0.vertices.len());
     }
+
+    #[test]
+    fn contact_external_obj_mesh_and_fallback() {
+        use reachin_core::{BodyInputOrientation, BodyInputUnits, ExternalBodyInput};
+
+        // Build a synthetic closed two-leg lower-body OBJ mesh with an explicit
+        // concave groove along the ankle/shin so static contact bridges the recess.
+        let rings = 20usize;
+        let segs = 18usize;
+        let mut obj = String::new();
+        let mut v_offset = 1usize;
+        for center_x in [0.10_f32, -0.10_f32] {
+            for r in 0..=rings {
+                let t = r as f32 / rings as f32;
+                let y = t * 0.98;
+                let base_rad = 0.048 + 0.036 * t;
+                // Smooth longitudinal concave channel along the front of the shin/ankle
+                // so hoop tension bridges cleanly across the recess.
+                let axial_env = (-0.5 * ((y - 0.38) / 0.16).powi(2)).exp();
+                for s in 0..segs {
+                    let theta = s as f32 / segs as f32 * std::f32::consts::TAU;
+                    let ang = if theta > std::f32::consts::PI {
+                        theta - std::f32::consts::TAU
+                    } else {
+                        theta
+                    };
+                    let groove = (-0.5 * (ang / 0.35).powi(2)).exp();
+                    let rad = base_rad - 0.014 * axial_env * groove;
+                    let x = center_x + theta.sin() * rad;
+                    let z = theta.cos() * rad;
+                    obj.push_str(&format!("v {x:.6} {y:.6} {z:.6}\n"));
+                }
+            }
+            for r in 0..rings {
+                for s in 0..segs {
+                    let next = (s + 1) % segs;
+                    let a = v_offset + r * segs + s;
+                    let b = v_offset + r * segs + next;
+                    let c = v_offset + (r + 1) * segs + next;
+                    let d = v_offset + (r + 1) * segs + s;
+                    obj.push_str(&format!("f {a} {b} {c}\nf {a} {c} {d}\n"));
+                }
+            }
+            // Close bottom and top caps.
+            let bot_center = v_offset + (rings + 1) * segs;
+            obj.push_str(&format!("v {center_x:.6} 0.000000 0.000000\n"));
+            let top_center = bot_center + 1;
+            obj.push_str(&format!("v {center_x:.6} 0.980000 0.000000\n"));
+            for s in 0..segs {
+                let next = (s + 1) % segs;
+                obj.push_str(&format!("f {bot_center} {} {}\n", v_offset + next, v_offset + s));
+                let top_ring = v_offset + rings * segs;
+                obj.push_str(&format!("f {top_center} {} {}\n", top_ring + s, top_ring + next));
+            }
+            v_offset += (rings + 1) * segs + 2;
+        }
+
+        let body = reachin_body::ImportedBodyMesh::from_obj_with_input(
+            &obj,
+            Some(ExternalBodyInput {
+                orientation: BodyInputOrientation::YUpPositiveZ,
+                units: BodyInputUnits::M,
+            }),
+        )
+        .expect("synthetic external OBJ mesh must load");
+
+        let mut r = reachin_core::find_preset("sheer_20d_black").unwrap();
+        r.industrial = Some(
+            reachin_core::industrial::IndustrialSpec::parse(include_str!(
+                "../../../docs/tension-v1.json"
+            ))
+            .unwrap(),
+        );
+        let assets = crate::generate_stocking_assets_for_body(&r, &body);
+        let c = assets.contact.expect("static contact must solve on external OBJ");
+        let max_gap = c.gap.iter().copied().fold(0., f32::max);
+        assert!(c.iterations <= 256);
+        assert!(max_gap > 1e-5 && max_gap <= 0.012, "unexpected max_gap={max_gap}");
+        assert_eq!(c.gap.len(), assets.lod0.vertices.len());
+
+        for mesh in [&assets.lod0, &assets.lod1, &assets.lod2] {
+            assert!(
+                mesh.vertices
+                    .iter()
+                    .all(|v| Vec3::from_array(v.position).is_finite()
+                        && Vec3::from_array(v.normal).is_normalized())
+            );
+        }
+
+        // UV-seam copies sharing the same quantized 3D position must have matching gaps.
+        let mut seam_gaps: HashMap<[i32; 3], f32> = HashMap::new();
+        for (v, &gap) in assets.lod0.vertices.iter().zip(&c.gap) {
+            let key = v.position.map(|x| (x * 1e6).round() as i32);
+            if let Some(&prev) = seam_gaps.get(&key) {
+                assert!((prev - gap).abs() < 1e-6, "seam gap mismatch: {prev} vs {gap}");
+            } else {
+                seam_gaps.insert(key, gap);
+            }
+        }
+
+        // Disabling contact or removing industrial spec falls back cleanly.
+        r.industrial.as_mut().unwrap().tension.as_mut().unwrap().contact = false;
+        assert!(crate::generate_stocking_assets_for_body(&r, &body).contact.is_none());
+        r.industrial = None;
+        assert!(crate::generate_stocking_assets_for_body(&r, &body).contact.is_none());
+    }
 }

@@ -9,6 +9,15 @@ use std::sync::{Arc, Mutex};
 use reachin_body::BodySource;
 use reachin_core::{AccessoryGeometryKey, PoseParams, Recipe, StockingSilhouette};
 
+pub(crate) type ContactMeshKey = Option<(reachin_core::tension::Profile, [f32; 2])>;
+
+pub(crate) fn contact_mesh_key(recipe: &Recipe) -> ContactMeshKey {
+    reachin_core::strain::Reference::from_recipe(recipe).and_then(|r| {
+        let p = recipe.industrial.as_ref()?.tension.as_ref()?;
+        p.contact.then(|| (p.clone(), r.metres))
+    })
+}
+
 pub use camera::OrbitCamera;
 pub use renderer::StockingRenderer;
 
@@ -105,12 +114,14 @@ impl ViewportState {
         self.mark_mesh_pending();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn publish_mesh_result(
         &mut self,
         body_revision: u64,
         source: &Result<BodySource, String>,
         silhouette: &StockingSilhouette,
         accessories_geo: &[AccessoryGeometryKey],
+        contact: &ContactMeshKey,
         stats: MeshStats,
         error: Option<String>,
     ) -> bool {
@@ -118,6 +129,7 @@ impl ViewportState {
             || &self.recipe.silhouette != silhouette
             || &BodySource::from_recipe(&self.recipe) != source
             || self.recipe.accessories_geometry_key().as_slice() != accessories_geo
+            || &contact_mesh_key(&self.recipe) != contact
         {
             return false;
         }
@@ -132,12 +144,14 @@ impl ViewportState {
         let old_source = BodySource::from_recipe(&self.recipe);
         let old_silhouette = self.recipe.silhouette.clone();
         let old_acc_geo = self.recipe.accessories_geometry_key();
+        let old_contact = contact_mesh_key(&self.recipe);
         f(&mut self.recipe);
         self.recipe.sanitize();
         if BodySource::from_recipe(&self.recipe) != old_source {
             self.mark_body_reload();
         } else if self.recipe.silhouette != old_silhouette
             || self.recipe.accessories_geometry_key() != old_acc_geo
+            || contact_mesh_key(&self.recipe) != old_contact
         {
             self.mark_mesh_pending();
         }
@@ -148,6 +162,7 @@ impl ViewportState {
     pub fn set_recipe(&mut self, mut recipe: Recipe) {
         let old_pose = self.recipe.pose.clone();
         let old_acc_geo = self.recipe.accessories_geometry_key();
+        let old_contact = contact_mesh_key(&self.recipe);
         recipe.sanitize();
         if recipe.body_mesh_path.is_some()
             || BodySource::from_recipe(&self.recipe) != BodySource::from_recipe(&recipe)
@@ -155,6 +170,7 @@ impl ViewportState {
             self.mark_body_reload();
         } else if self.recipe.silhouette != recipe.silhouette
             || recipe.accessories_geometry_key() != old_acc_geo
+            || contact_mesh_key(&recipe) != old_contact
         {
             self.mark_mesh_pending();
         }
@@ -288,7 +304,7 @@ impl ViewportState {
 pub type SharedViewportState = Arc<Mutex<ViewportState>>;
 
 #[cfg(test)]
-mod tests {
+mod viewport_state_tests {
     use super::*;
 
     #[test]
@@ -331,7 +347,7 @@ mod tests {
         let cut = state.recipe.silhouette.clone();
         let stats = MeshStats { lod0_tris: 12, ..Default::default() };
         assert!(state.body_mesh_pending);
-        assert!(state.publish_mesh_result(0, &initial_source, &cut, &[], stats, None));
+        assert!(state.publish_mesh_result(0, &initial_source, &cut, &[], &None, stats, None));
         assert!(!state.body_mesh_pending);
 
         state.update_recipe(|r| r.textile.denier = 30.0);
@@ -357,11 +373,11 @@ mod tests {
         let explicit_source = BodySource::from_recipe(&state.recipe);
         assert_ne!(explicit_revision, auto_revision);
         assert_ne!(explicit_source, auto_source);
-        assert!(!state.publish_mesh_result(auto_revision, &auto_source, &cut, &[], stats, None));
-        assert!(!state.publish_mesh_result(explicit_revision, &auto_source, &cut, &[], stats, None));
+        assert!(!state.publish_mesh_result(auto_revision, &auto_source, &cut, &[], &None, stats, None));
+        assert!(!state.publish_mesh_result(explicit_revision, &auto_source, &cut, &[], &None, stats, None));
         let mut old_cut = cut.clone();
         old_cut.s_end = 0.2;
-        assert!(!state.publish_mesh_result(explicit_revision, &explicit_source, &old_cut, &[], stats, None));
+        assert!(!state.publish_mesh_result(explicit_revision, &explicit_source, &old_cut, &[], &None, stats, None));
         assert!(state.body_mesh_pending);
         assert_eq!(state.stats, MeshStats::default());
 
@@ -370,6 +386,7 @@ mod tests {
             &explicit_source,
             &cut,
             &[],
+            &None,
             MeshStats::default(),
             Some("invalid external mesh".to_string()),
         ));
@@ -383,8 +400,8 @@ mod tests {
         assert_ne!(retry_revision, explicit_revision);
         assert!(state.body_mesh_pending);
         assert!(state.body_mesh_error.is_none());
-        assert!(!state.publish_mesh_result(explicit_revision, &explicit_source, &cut, &[], stats, None));
-        assert!(state.publish_mesh_result(retry_revision, &explicit_source, &cut, &[], stats, None));
+        assert!(!state.publish_mesh_result(explicit_revision, &explicit_source, &cut, &[], &None, stats, None));
+        assert!(state.publish_mesh_result(retry_revision, &explicit_source, &cut, &[], &None, stats, None));
         assert!(!state.body_mesh_pending);
         assert_eq!(state.stats, stats);
 
@@ -395,7 +412,7 @@ mod tests {
         state.set_recipe(builtin);
         assert!(state.body_mesh_pending);
         assert_ne!(state.body_revision, retry_revision);
-        assert!(!state.publish_mesh_result(retry_revision, &explicit_source, &cut, &[], stats, None));
+        assert!(!state.publish_mesh_result(retry_revision, &explicit_source, &cut, &[], &None, stats, None));
 
         state.update_recipe(|r| r.pose.use_cc0_mannequin = false);
         assert!(state.body_mesh_pending);
@@ -409,7 +426,7 @@ mod tests {
         let source = BodySource::from_recipe(&state.recipe);
         let cut_a = state.recipe.silhouette.clone();
         let stats = MeshStats { lod0_tris: 12, ..Default::default() };
-        assert!(state.publish_mesh_result(body_revision, &source, &cut_a, &[], stats, None));
+        assert!(state.publish_mesh_result(body_revision, &source, &cut_a, &[], &None, stats, None));
         assert!(!state.body_mesh_pending);
 
         let mut b = state.recipe.clone();
@@ -423,7 +440,7 @@ mod tests {
         state.update_recipe(|r| r.silhouette.s_end = 0.64);
         let cut_c = state.recipe.silhouette.clone();
         assert_ne!(cut_b, cut_c);
-        assert!(!state.publish_mesh_result(body_revision, &source, &cut_b, &[], stats, None));
+        assert!(!state.publish_mesh_result(body_revision, &source, &cut_b, &[], &None, stats, None));
         assert!(state.body_mesh_pending);
         assert_eq!(state.stats, MeshStats::default());
 
@@ -431,7 +448,7 @@ mod tests {
         assert_eq!(state.body_revision, body_revision);
         assert!(state.body_mesh_pending);
         assert!(state.publish_mesh_result(
-            body_revision, &source, &cut_c, &[], MeshStats::default(), Some("cut failed".to_string()),
+            body_revision, &source, &cut_c, &[], &None, MeshStats::default(), Some("cut failed".to_string()),
         ));
         assert!(!state.body_mesh_pending);
         assert!(state.body_mesh_error.is_some());
@@ -441,8 +458,8 @@ mod tests {
         assert_eq!(state.body_revision, body_revision);
         assert!(state.body_mesh_pending);
         assert!(state.body_mesh_error.is_none());
-        assert!(!state.publish_mesh_result(body_revision, &source, &cut_c, &[], stats, None));
-        assert!(state.publish_mesh_result(body_revision, &source, &cut_a, &[], stats, None));
+        assert!(!state.publish_mesh_result(body_revision, &source, &cut_c, &[], &None, stats, None));
+        assert!(state.publish_mesh_result(body_revision, &source, &cut_a, &[], &None, stats, None));
 
         state.update_recipe(|r| r.textile.denier = 40.0);
         assert!(!state.body_mesh_pending);
@@ -499,5 +516,42 @@ mod tests {
         state.update_recipe(|r| r.pose.animate_walk = true);
         assert!(state.needs_animation());
         assert_eq!(state.transition, PoseTransition::Idle);
+    }
+
+    #[test]
+    fn static_contact_toggle_marks_mesh_pending_and_rejects_stale_results() {
+        let mut recipe = Recipe::default();
+        let spec = reachin_core::industrial::IndustrialSpec::parse(include_str!(
+            "../../../docs/tension-v1.json"
+        ))
+        .unwrap();
+        let mut state = ViewportState::new(recipe.clone());
+        let body_rev = state.body_revision;
+        let source = BodySource::from_recipe(&state.recipe);
+        let cut = state.recipe.silhouette.clone();
+        let stats = MeshStats { lod0_tris: 24, ..Default::default() };
+        assert!(state.publish_mesh_result(body_rev, &source, &cut, &[], &None, stats, None));
+        assert!(!state.body_mesh_pending);
+
+        recipe.industrial = Some(spec.clone());
+        state.set_recipe(recipe.clone());
+        assert!(state.body_mesh_pending);
+        assert_eq!(state.body_revision, body_rev);
+        let contact_on = contact_mesh_key(&state.recipe);
+        assert!(contact_on.is_some());
+        assert!(!state.publish_mesh_result(body_rev, &source, &cut, &[], &None, stats, None));
+        assert!(state.publish_mesh_result(body_rev, &source, &cut, &[], &contact_on, stats, None));
+        assert!(!state.body_mesh_pending);
+
+        // Toggle static contact off via update_recipe: must mark pending and reject old contact key.
+        state.update_recipe(|r| {
+            r.industrial.as_mut().unwrap().tension.as_mut().unwrap().contact = false;
+        });
+        assert!(state.body_mesh_pending);
+        assert_eq!(state.body_revision, body_rev);
+        assert!(contact_mesh_key(&state.recipe).is_none());
+        assert!(!state.publish_mesh_result(body_rev, &source, &cut, &[], &contact_on, stats, None));
+        assert!(state.publish_mesh_result(body_rev, &source, &cut, &[], &None, stats, None));
+        assert!(!state.body_mesh_pending);
     }
 }

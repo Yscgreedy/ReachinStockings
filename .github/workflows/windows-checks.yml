@@ -8,6 +8,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+
 jobs:
   windows-studio-and-exports:
     runs-on: windows-latest
@@ -15,7 +24,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-checks
       - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-cli -p reachin-studio
+      - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib -- camera::tests:: viewport_state_tests:: renderer::tests::uniforms_struct_is_16_byte_aligned renderer::tests::selecting_same_external_path_reloads_the_preview_profile
       - run: cargo +stable-x86_64-pc-windows-msvc build --locked -p reachin-studio -p reachin-cli
       - run: .\Launch-Studio.cmd --help
       - name: Export and replay from a Windows path with Unicode and spaces
