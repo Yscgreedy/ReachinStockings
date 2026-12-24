@@ -9,15 +9,40 @@ mod ui;
 mod viewport;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+const STUDIO_TITLE: &str = "ReachinStockings Studio";
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const STUDIO_SIZE: (i32, i32) = (1360, 860);
+
+#[cfg(target_os = "windows")]
+mod windows_studio {
+    use nsh_core::{element::desktop, prelude::*};
+
+    use super::{STUDIO_SIZE, STUDIO_TITLE, ui};
+
+    #[component]
+    pub(super) fn StudioWindow() -> impl IntoElement {
+        desktop::window()
+            .id("main")
+            .title(STUDIO_TITLE)
+            .default_size(size(px(STUDIO_SIZE.0 as f32), px(STUDIO_SIZE.1 as f32)))
+            .content(ui::studio_app)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn main() -> std::process::ExitCode {
     use studio_host::{AppOptions, AppSource, Root, run_app};
-    use ui::StudioApp;
+
+    #[cfg(target_os = "macos")]
+    let root = Root::of::<ui::StudioApp>();
+    #[cfg(target_os = "windows")]
+    let root = Root::of::<windows_studio::StudioWindow>();
 
     run_app(
-        AppSource::Rust(Root::of::<StudioApp>()),
+        AppSource::Rust(root),
         AppOptions {
-            title: "ReachinStockings Studio".into(),
-            size: (1360, 860),
+            title: STUDIO_TITLE.into(),
+            size: STUDIO_SIZE,
             #[cfg(target_os = "windows")]
             app_id: "com.reachinstockings.studio".into(),
             ..Default::default()
