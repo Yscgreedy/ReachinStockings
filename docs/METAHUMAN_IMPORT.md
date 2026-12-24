@@ -2,6 +2,8 @@
 
 本指南说明如何在 **ReachinStockings Studio** 中使用本地导出的 Epic MetaHuman 素体进行丝袜设计与实时试穿，并将导出的 OpenPBR GLB 与 PBR 贴图重新导入 Unreal Engine 5 MetaHuman Wardrobe。
 
+这里的外部人台导入仅取网格几何：GLB 节点变换、角色原骨架与原蒙皮权重不会继承。导出的 GLB 是可独立使用的 Reachin 参考骨架，不能按同名骨骼自动视为原角色的原生 Wardrobe 资产。对于未做配对压痕的原人台，先关闭 `silhouette.thigh_squish`，确认静态贴合，再在 Blender/UE 中对齐坐标、重绑/转移权重并验收姿态。勒紧与拉伸预览不是布料求解或防穿透保证。
+
 ---
 
 ## 一、版权说明：为什么不内置 MetaHuman？
