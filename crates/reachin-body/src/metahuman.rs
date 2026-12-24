@@ -61,6 +61,9 @@ impl ImportedBodyMesh {
         if positions.is_empty() {
             return Err("imported body mesh has no vertices".to_string());
         }
+        if positions.iter().any(|position| !position.is_finite()) {
+            return Err("imported body mesh contains a non-finite position".to_string());
+        }
         if indices.len() < 3 || !indices.len().is_multiple_of(3) {
             return Err(format!(
                 "imported body mesh must have a non-empty multiple-of-3 triangle index list (got {})",
@@ -1372,13 +1375,11 @@ mod tests {
 
     #[test]
     fn loads_cc0_female_lower_and_samples_quickly() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/mannequins/cc0_female_lower.obj");
-        let body = ImportedBodyMesh::from_obj_file(&path).expect("load cc0_female_lower.obj");
+        let body = crate::source::bundled_cc0_mannequin().expect("load embedded CC0 mannequin");
         let lm = body.landmarks();
 
-        assert!(body.vertex_count() > 3000);
-        assert!(body.triangle_count() > 3000);
+        assert_eq!(body.vertex_count(), 3900);
+        assert_eq!(body.triangle_count(), 7796);
         assert!(lm.sole_y.abs() < 1e-3);
         assert!(lm.waist_y > 1.0 && lm.waist_y < 1.2);
         assert!(lm.ankle_y < lm.calf_apex_y);
@@ -1426,9 +1427,7 @@ mod tests {
 
     #[test]
     fn cc0_female_lower_hip_knee_rig_and_midthigh_weights() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/mannequins/cc0_female_lower.obj");
-        let body = ImportedBodyMesh::from_obj_file(&path).expect("load cc0_female_lower.obj");
+        let body = crate::source::bundled_cc0_mannequin().expect("load embedded CC0 mannequin");
         let lm = body.landmarks();
         let skel = body.skeleton();
         let thigh_l = skel.joints[bones::THIGH_L].world_position;

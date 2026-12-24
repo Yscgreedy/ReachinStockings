@@ -7,13 +7,12 @@ pub mod renderer;
 use std::sync::{Arc, Mutex};
 
 use reachin_core::{PoseParams, Recipe};
-use reachin_geometry::generate_stocking_assets;
 
 pub use camera::OrbitCamera;
 pub use renderer::StockingRenderer;
 
 /// Live mesh budget stats reported back to the UI HUD.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MeshStats {
     pub lod0_tris: usize,
     pub lod0_quads: usize,
@@ -42,34 +41,31 @@ pub struct ViewportState {
     pub recipe: Recipe,
     pub camera: OrbitCamera,
     pub recipe_revision: u64,
+    pub body_revision: u64,
     pub camera_revision: u64,
     pub anim_time_sec: f32,
     pub prev_pose: PoseParams,
     pub transition: PoseTransition,
     pub transition_id: u64,
     pub stats: MeshStats,
+    pub body_mesh_error: Option<String>,
 }
 
 impl ViewportState {
     pub fn new(recipe: Recipe) -> Self {
-        let assets = generate_stocking_assets(&recipe);
-        let stats = MeshStats {
-            lod0_tris: assets.lod0.tri_count(),
-            lod0_quads: assets.lod0.quad_count(),
-            lod1_tris: assets.lod1.tri_count(),
-            lod2_tris: assets.lod2.tri_count(),
-        };
         let prev_pose = recipe.pose.clone();
         Self {
             recipe,
             camera: OrbitCamera::default(),
             recipe_revision: 1,
+            body_revision: 0,
             camera_revision: 1,
             anim_time_sec: 0.0,
             prev_pose,
             transition: PoseTransition::Idle,
             transition_id: 0,
-            stats,
+            stats: MeshStats::default(),
+            body_mesh_error: None,
         }
     }
 
@@ -101,6 +97,9 @@ impl ViewportState {
     pub fn set_recipe(&mut self, mut recipe: Recipe) {
         let old_pose = self.recipe.pose.clone();
         recipe.sanitize();
+        if recipe.body_mesh_path.is_some() {
+            self.body_revision = self.body_revision.wrapping_add(1);
+        }
         self.recipe = recipe;
         self.record_pose_transition(&old_pose);
         self.recipe_revision = self.recipe_revision.wrapping_add(1);

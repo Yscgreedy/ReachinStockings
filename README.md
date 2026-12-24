@@ -16,12 +16,16 @@ cargo run --release -p reachin-cli -- export --preset sheer_20d_black --out expo
 cargo run --release -p reachin-cli -- export --recipe exports/sheer/recipe.rsk.json --out exports/rebake
 ```
 
-导出使用服装网格各高度的平均拉伸。Studio 根据姿态和观察距离动态着色，静态贴图只记录烘焙时的材质。第三方渲染器需自行处理动态拉伸与纹理过滤。
+Studio 和 CLI 使用相同的人台选择：显式指定的 OBJ/GLB 优先，其次按配方选择内置 CC0 人台（默认）或程序化人台。以前 CLI 默认导出程序化网格；如需保留旧几何，请将配方的 `pose.use_cc0_mannequin` 设为 `false`。`manifest.json` 记录实际人台类型，不包含本地路径。
 
-导出的 `stocking_subd.obj` 保留生成网格的四边面和其余三角面（例如闭合袜尖）。从导入人台生成的贴合网格沿用原三角拓扑，不转成四边面；实际面数见 `manifest.json` 的 `obj_topology`。
+导出使用同一人台的静止绑定姿态及服装网格各高度的平均拉伸，不烘入 Studio 当前的动画姿态。Studio 根据姿态和观察距离动态着色，静态贴图只记录烘焙时的材质。第三方渲染器需自行处理动态拉伸与纹理过滤。
+
+导出包不包含外部人台或其本地路径。回烘这类配方时，CLI 须重新传入 `--body <mesh.obj|mesh.glb>`，Studio 须重新导入对应人台。Studio 会缓存已加载的外部网格供预览；若原文件在其他程序中被修改，请在导出前重新选择该文件。
+
+导出的 `stocking_subd.obj` 保留生成网格的四边面和其余三角面（例如闭合袜尖）。从内置 CC0 或外部人台生成的贴合网格沿用人物三角拓扑，不转成四边面；目前这类网格的三个 LOD 只改变表面偏移，不减少面数。程序化人台的 LOD 会降低采样密度。实际 OBJ 面数见 `manifest.json` 的 `obj_topology`。
 
 ## 验证
 
 运行 `cargo test --workspace` 和 `cargo clippy --workspace --all-targets -- -D warnings`。有可用 Metal 设备时，运行 `cargo test -p reachin-gpu sheer_detail_is_reserved_for_macro_views` 可生成三档视距的对照图 `exports/sheer_distance.png`。无可用设备时会跳过离屏渲染验证。
 
-[架构设计](docs/ARCHITECTURE.md) · [导入自定义人台](docs/METAHUMAN_IMPORT.md) · [内置人台授权](assets/mannequins/LICENSE_CC0.txt)
+[架构设计](docs/ARCHITECTURE.md) · [导入自定义人台](docs/METAHUMAN_IMPORT.md) · [内置人台授权](crates/reachin-body/assets/mannequins/LICENSE_CC0.txt)

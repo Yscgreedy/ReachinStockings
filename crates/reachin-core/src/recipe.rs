@@ -606,6 +606,10 @@ impl Default for PoseParams {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 /// Complete deterministic garment recipe IR (`.rsk.json`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Recipe {
@@ -618,6 +622,9 @@ pub struct Recipe {
     /// Optional path to an external MetaHuman/custom lower-body `.obj` or `.glb` mesh.
     #[serde(default)]
     pub body_mesh_path: Option<String>,
+    /// Portable export snapshots require the external mannequin to be supplied again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub body_mesh_required: bool,
     #[serde(default)]
     pub pose: PoseParams,
 }
@@ -632,6 +639,7 @@ impl Default for Recipe {
             style: StyleParams::default(),
             export: ExportProfile::default(),
             body_mesh_path: None,
+            body_mesh_required: false,
             pose: PoseParams::default(),
         }
     }
