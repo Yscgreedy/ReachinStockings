@@ -4,6 +4,7 @@
 //! `openpbr_material.json`, MaterialX 1.39 `.mtlx` (`open_pbr_surface`), Blender import script,
 //! and UE5/Unity/Godot 4 shader templates.
 
+pub mod dynamics;
 pub mod glb;
 pub mod materialx;
 pub mod obj;

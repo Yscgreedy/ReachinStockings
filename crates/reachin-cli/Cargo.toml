@@ -7,3 +7,6 @@ license.workspace = true
 [dependencies]
 reachin-core = { path = "../reachin-core" }
 reachin-export = { path = "../reachin-export" }
+
+[dev-dependencies]
+serde_json.workspace = true

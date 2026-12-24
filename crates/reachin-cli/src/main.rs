@@ -16,6 +16,9 @@ fn print_usage() {
     eprintln!("  reachin-cli yarn-sample --spec <spec.json> --out <dir> [--stretch <0.75..2.75>]");
     eprintln!("  reachin-cli validate-industrial (--spec <spec.json> | --recipe <path.rsk.json>)");
     eprintln!(
+        "  reachin-cli dynamic-experiment --spec <spec.json> --out <dir> [--preset <id>] [--region <knee|ankle>] [--dt <sec>] [--ablation]"
+    );
+    eprintln!(
         "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology]"
     );
     eprintln!(
@@ -329,6 +332,115 @@ fn load_industrial(path: &str) -> Result<IndustrialSpec, String> {
     IndustrialSpec::parse(&json)
 }
 
+fn run_dynamic_experiment(args: &[String]) -> Result<(), String> {
+    use reachin_core::dynamics::DynamicRegion;
+
+    let mut spec_path: Option<String> = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut preset_id = "sheer_20d_black".to_owned();
+    let mut region = DynamicRegion::Knee;
+    let mut dt_sec = 1.0_f32 / 60.0;
+    let mut ablation = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--spec" => {
+                spec_path = Some(args.get(i + 1).ok_or("Missing value for --spec")?.clone());
+                i += 2;
+            }
+            "--out" => {
+                out_dir = Some(PathBuf::from(
+                    args.get(i + 1).ok_or("Missing value for --out")?,
+                ));
+                i += 2;
+            }
+            "--preset" => {
+                preset_id = args
+                    .get(i + 1)
+                    .ok_or("Missing value for --preset")?
+                    .clone();
+                i += 2;
+            }
+            "--region" => {
+                let raw = args.get(i + 1).ok_or("Missing value for --region")?;
+                region = match raw.as_str() {
+                    "knee" => DynamicRegion::Knee,
+                    "ankle" => DynamicRegion::Ankle,
+                    _ => return Err(format!("Unknown --region '{raw}' (expected knee|ankle)")),
+                };
+                i += 2;
+            }
+            "--dt" => {
+                let raw = args.get(i + 1).ok_or("Missing value for --dt")?;
+                dt_sec = raw
+                    .parse::<f32>()
+                    .map_err(|_| format!("Invalid --dt value '{raw}'"))?;
+                i += 2;
+            }
+            "--ablation" => {
+                ablation = true;
+                i += 1;
+            }
+            other => return Err(format!("Unknown flag '{other}' for dynamic-experiment")),
+        }
+    }
+
+    let spec_path = spec_path.ok_or("Missing --spec <spec.json>")?;
+    let out_dir = out_dir.ok_or("Missing --out <dir>")?;
+    let mut spec = load_industrial(&spec_path)?;
+    let mut dyn_cfg = spec.dynamics.unwrap_or_default();
+    dyn_cfg.enabled = true;
+    dyn_cfg.region = region;
+    dyn_cfg.validate()?;
+    spec.dynamics = Some(dyn_cfg);
+
+    let mut recipe =
+        find_preset(&preset_id).ok_or_else(|| format!("Unknown preset '{preset_id}'"))?;
+    recipe.industrial = Some(spec);
+
+    let report = reachin_export::dynamics::export_dynamic_experiment(
+        &recipe,
+        &preset_id,
+        region,
+        dt_sec,
+        ablation,
+        &out_dir,
+    )?;
+
+    let b = &report.baseline;
+    println!(
+        "Dynamic experiment ({:?}, preset={}): {} free / {} total verts, {} stretch, {} bend, {} collider tris",
+        report.region,
+        report.preset,
+        b.active_free_vertices,
+        b.total_vertices,
+        b.stretch_edges,
+        b.bending_edges,
+        b.collider_triangles
+    );
+    for run in [&report.baseline, &report.primary].into_iter()
+        .chain(report.ablations.iter())
+        .chain(report.timestep_sweep.iter())
+    {
+        println!(
+            "  {:<22} dt={:.4}s mu={:.2} hyst={} damp={:.2} | {:.2} ms/frame | slip={:.2} mm | wrinkle={:.2} mm | pen={:.3} mm | residual={:.2} mm",
+            run.label,
+            run.dt_sec,
+            run.friction,
+            run.hysteresis,
+            run.damping,
+            run.ms_per_frame,
+            run.peak_max_slip_mm,
+            run.peak_compression_wrinkle_mm,
+            run.worst_penetration_mm,
+            run.return_residual_mean_mm
+        );
+    }
+    println!("Wrote report to {}", out_dir.join("report.json").display());
+    Ok(())
+}
+
 fn validate_industrial(args: &[String]) -> Result<(), String> {
     let [flag, path] = args else {
         return Err("Expected --spec <file> or --recipe <file>".into());
@@ -397,6 +509,13 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("Invalid industrial specification: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        "dynamic-experiment" => match run_dynamic_experiment(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
                 ExitCode::FAILURE
             }
         },

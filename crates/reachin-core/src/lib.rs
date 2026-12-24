@@ -4,6 +4,7 @@
 
 pub mod accessory;
 pub mod covered;
+pub mod dynamics;
 pub mod industrial;
 pub mod knit;
 pub mod openpbr;

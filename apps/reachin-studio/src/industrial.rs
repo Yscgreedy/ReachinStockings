@@ -56,6 +56,8 @@ pub struct Draft {
     pub tension_enabled: bool,
     pub profile: Option<reachin_core::tension::Profile>,
     pub response: [String; 8],
+    pub dynamics: reachin_core::dynamics::DynamicConfig,
+    pub dynamics_fields: [String; 3],
 }
 
 pub const WINDING: [&str; 5] = [
@@ -100,6 +102,11 @@ impl Draft {
             tension_enabled: spec.is_some_and(|s| s.tension.is_some()),
             profile: spec.and_then(|s| s.tension.clone()),
             response: Default::default(),
+            dynamics: spec.and_then(|s| s.dynamics).unwrap_or_default(),
+            dynamics_fields: {
+                let d = spec.and_then(|s| s.dynamics).unwrap_or_default();
+                [d.friction, d.bending_stiffness, d.damping].map(|v| v.to_string())
+            },
         };
         if let Some(t) = &draft.profile {
             draft.response = [
@@ -190,9 +197,20 @@ impl Draft {
             t.shear_n_m = number(&f[6], "剪切刚度")?;
             t.poisson = number(&f[7], "泊松比")?;
         }
+        let dynamics = if self.dynamics.enabled {
+            let mut d = self.dynamics;
+            d.friction = number(&self.dynamics_fields[0], "摩擦系数 μ")?;
+            d.bending_stiffness = number(&self.dynamics_fields[1], "弯曲刚度")?;
+            d.damping = number(&self.dynamics_fields[2], "数值阻尼")?;
+            d.validate()?;
+            Some(d)
+        } else {
+            None
+        };
         let spec = IndustrialSpec {
             filament_optics: self.filament_optics,
             tension,
+            dynamics,
             scy,
             version: 1,
             covering: self.covering,
@@ -234,6 +252,30 @@ mod tests {
         assert_eq!(t.previous_peak, [2.1, 1.]);
         assert_eq!(t.hoop, s.tension.unwrap().hoop);
         draft.response[2] = "NaN".into();
+        assert!(draft.parse().is_err());
+    }
+
+    #[test]
+    fn dynamics_draft_roundtrip() {
+        let s = IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
+        let mut draft = Draft::new(Some(&s));
+        assert!(!draft.dynamics.enabled);
+        assert!(draft.parse().unwrap().dynamics.is_none());
+
+        draft.dynamics.enabled = true;
+        draft.dynamics.region = reachin_core::dynamics::DynamicRegion::Ankle;
+        draft.dynamics.hysteresis = false;
+        draft.dynamics_fields = ["0.55".into(), "0.001".into(), "0.04".into()];
+        let parsed = draft.parse().unwrap();
+        let back = Draft::new(Some(&parsed));
+        assert!(back.dynamics.enabled);
+        assert_eq!(back.dynamics.region, reachin_core::dynamics::DynamicRegion::Ankle);
+        assert!(!back.dynamics.hysteresis);
+        assert_eq!(back.dynamics.friction, 0.55);
+        assert_eq!(back.dynamics.bending_stiffness, 0.001);
+        assert_eq!(back.dynamics.damping, 0.04);
+
+        draft.dynamics_fields[0] = "9.0".into();
         assert!(draft.parse().is_err());
     }
 
