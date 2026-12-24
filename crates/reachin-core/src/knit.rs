@@ -63,7 +63,7 @@ fn encode(v: f32) -> u8 {
 // A course advances one pitch per period. The lateral return creates the
 // neck, the vertical excursion catches the next course and the Z excursion
 // passes the loop head behind the legs of its neighbour.
-fn center(t: f32, width: f32) -> [f32; 3] {
+pub fn center(t: f32, width: f32) -> [f32; 3] {
     let p = TAU * t;
     [
         width * t + 0.215 * width.sqrt() * (2.0 * p).sin(),

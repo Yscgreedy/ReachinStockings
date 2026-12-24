@@ -1,0 +1,234 @@
+use super::*;
+use crate::industrial::FIELDS;
+use reachin_core::industrial::{Covering, IndustrialSpec, Source, Unit};
+
+fn field(
+    draft: Signal<Draft>,
+    label: &'static str,
+    access: impl Fn(&mut Draft) -> &mut String + Copy + 'static,
+) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .child(subtle_label(label))
+        .child(
+            nsh_core::element::input()
+                .w(px(128.0))
+                .h(px(26.0))
+                .px(px(6.0))
+                .rounded(px(4.0))
+                .bg(bg_well())
+                .text_size(px(12.0))
+                .text_color(text_primary())
+                .value(move || access(&mut draft.get()).clone())
+                .on_change(move |v: &str| {
+                    let mut d = draft.get();
+                    *access(&mut d) = v.to_owned();
+                    draft.set(d);
+                }),
+        )
+}
+
+fn component_row(d: Signal<Draft>, i: usize) -> impl IntoElement {
+    let mut units = segmented_well();
+    for (label, unit) in [("D", Unit::D), ("dtex", Unit::Dtex)] {
+        units = units.child(seg_item(
+            label,
+            move || d.get().yarns[i].unit == unit,
+            move || {
+                let mut draft = d.get();
+                draft.yarns[i].switch_unit(unit);
+                d.set(draft);
+            },
+        ));
+    }
+    view()
+        .flex_col()
+        .gap(px(5.0))
+        .child(card_title(["主纱 / 芯丝", "外包丝 1", "外包丝 2"][i]))
+        .child(field(d, "材料", move |s| &mut s.yarns[i].material))
+        .child(units)
+        .child(field(d, "线密度", move |s| &mut s.yarns[i].density))
+        .child(field(d, "单丝数 F", move |s| &mut s.yarns[i].filaments))
+        .child(
+            text(move || {
+                d.get()
+                    .parse()
+                    .ok()
+                    .and_then(|s| s.components.get(i).map(|y| y.summary()))
+                    .unwrap_or_default()
+            })
+            .text_color(text_secondary())
+            .text_size(px(11.0)),
+        )
+}
+
+pub(super) fn build(ctx: StudioCtx) -> impl IntoElement {
+    let d = ctx.industrial_draft;
+    let r = ctx.recipe;
+    let mut covers = segmented_well();
+    for (label, kind) in [
+        ("无包覆", Covering::Plain),
+        ("SCY", Covering::SCY),
+        ("DCY", Covering::DCY),
+        ("ACY", Covering::ACY),
+    ] {
+        covers = covers.child(seg_item(
+            label,
+            move || d.get().covering == kind,
+            move || {
+                let mut next = d.get();
+                next.covering = kind;
+                d.set(next);
+            },
+        ));
+    }
+    let mut source = segmented_well();
+    for (label, kind) in [("标称", Source::Nominal), ("实测", Source::Measured)] {
+        source = source.child(seg_item(
+            label,
+            move || d.get().source == kind,
+            move || {
+                let mut next = d.get();
+                next.source = kind;
+                d.set(next);
+            },
+        ));
+    }
+    let mut body = view()
+        .flex_col()
+        .gap(px(7.0))
+        .child(subtle_label("平纹与罗纹按松弛尺寸和密度计算应变"))
+        .child(action_button(
+            "填入示例 · 仅草稿",
+            || false,
+            move || {
+                let sample =
+                    IndustrialSpec::parse(include_str!("../../../../docs/industrial-v1.json"))
+                        .expect("bundled example");
+                d.set(Draft::new(Some(&sample)));
+            },
+        ))
+        .child(covers);
+    for i in 0..3 {
+        body = body.child(when(
+            move || d.get().covering.count() > i,
+            move || component_row(d, i),
+        ));
+    }
+    body = body
+        .child(when(
+            move || d.get().covering == Covering::SCY,
+            move || {
+                switch_row(
+                    "模拟单包覆纱",
+                    move || d.get().scy_enabled,
+                    move || {
+                        let mut draft = d.get();
+                        draft.scy_enabled = !draft.scy_enabled;
+                        d.set(draft);
+                    },
+                )
+            },
+        ))
+        .child(when(
+            move || d.get().covering == Covering::SCY && d.get().scy_enabled,
+            move || {
+                use reachin_core::covered::{Bundle, Hand};
+                let mut panel = view().flex_col().gap(px(6.));
+                for (i, label) in crate::industrial::WINDING.into_iter().enumerate() {
+                    panel = panel.child(field(d, label, move |s| &mut s.winding[i]));
+                }
+                let mut hands = segmented_well();
+                for (label, hand) in [("S 捻", Hand::S), ("Z 捻", Hand::Z)] {
+                    hands = hands.child(seg_item(
+                        label,
+                        move || d.get().hand == hand,
+                        move || {
+                            let mut draft = d.get();
+                            draft.hand = hand;
+                            d.set(draft);
+                        },
+                    ));
+                }
+                panel
+                    .child(hands)
+                    .child(openpbr_row("成纱估算 / 螺距", move || {
+                        d.get()
+                            .parse()
+                            .ok()
+                            .and_then(|s| Bundle::from_spec(&s))
+                            .map(|b| {
+                                format!("{:.2} D · {:.3} mm", b.finished_denier(), b.pitch(1.))
+                            })
+                            .unwrap_or_else(|| "—".into())
+                    }))
+                    .child(subtle_label("材料密度为输入假设，成纱估算不覆盖光学旦数"))
+            },
+        ));
+    body = body.child(card_title("松弛态织物")).child(source);
+    for (i, label) in FIELDS.into_iter().enumerate() {
+        if i == 5 {
+            body = body.child(card_title("针织机"));
+        }
+        body = body.child(field(d, label, move |s| &mut s.fabric[i]));
+    }
+    let clear = ctx.clone();
+    body.child(openpbr_row("推导机号", move || {
+        d.get()
+            .parse()
+            .ok()
+            .and_then(|s| s.machine_gauge())
+            .map(|g| format!("{g:.2} 针/in"))
+            .unwrap_or_else(|| "—".into())
+    }))
+    .child(
+        text(move || {
+            let saved = r.get().industrial;
+            let draft = d.get();
+            if draft == Draft::new(saved.as_ref()) {
+                if saved.is_some() {
+                    "已应用".to_owned()
+                } else {
+                    "未启用".to_owned()
+                }
+            } else {
+                match draft.parse() {
+                    Ok(_) => "草稿待应用".to_owned(),
+                    Err(e) => e,
+                }
+            }
+        })
+        .text_color(text_secondary())
+        .text_size(px(11.0)),
+    )
+    .child(
+        view()
+            .flex_row()
+            .gap(px(6.0))
+            .child(action_button(
+                "应用",
+                move || d.get().parse().is_ok(),
+                move || {
+                    if let Ok(spec) = d.get().parse() {
+                        ctx.mutate(|rc| rc.industrial = Some(spec.clone()));
+                        d.set(Draft::new(Some(&spec)));
+                    }
+                },
+            ))
+            .child(action_button(
+                "撤销草稿",
+                || false,
+                move || d.set(Draft::new(r.get().industrial.as_ref())),
+            ))
+            .child(action_button(
+                "移除规格",
+                || false,
+                move || {
+                    clear.mutate(|rc| rc.industrial = None);
+                    d.set(Draft::new(None));
+                },
+            )),
+    )
+}

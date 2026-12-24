@@ -4,14 +4,17 @@ use reachin_core::{
     BodyInputOrientation, BodyInputUnits, ExportFitBasis, ExternalBodyInput, NormalConvention,
     PRESETS, Recipe, StyleProfile, find_preset, find_preset_with_nominal_cut,
 };
+use reachin_core::industrial::IndustrialSpec;
 use reachin_export::export_package;
 
 fn print_usage() {
     eprintln!("ReachinStockings CLI 0.1.0");
     eprintln!("Usage:");
     eprintln!("  reachin-cli list-presets");
+    eprintln!("  reachin-cli yarn-sample --spec <spec.json> --out <dir> [--stretch <0.75..2.75>]");
+    eprintln!("  reachin-cli validate-industrial (--spec <spec.json> | --recipe <path.rsk.json>)");
     eprintln!(
-        "  reachin-cli export [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology]"
+        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology]"
     );
     eprintln!(
         "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology]"
@@ -290,6 +293,58 @@ fn parse_common_flag(
     }
 }
 
+fn load_industrial(path: &str) -> Result<IndustrialSpec, String> {
+    let json = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    IndustrialSpec::parse(&json)
+}
+
+fn validate_industrial(args: &[String]) -> Result<(), String> {
+    let [flag, path] = args else {
+        return Err("Expected --spec <file> or --recipe <file>".into());
+    };
+    let spec = match flag.as_str() {
+        "--spec" => load_industrial(path)?,
+        "--recipe" => {
+            let json = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+            Recipe::from_json(&json)
+                .map_err(|e| e.to_string())?
+                .industrial
+                .ok_or("Recipe has no industrial specification")?
+        }
+        _ => return Err("Expected --spec or --recipe".into()),
+    };
+    println!("Industrial V1 · {:?} · {:?}", spec.covering, spec.fabric_source);
+    for (i, yarn) in spec.components.iter().enumerate() {
+        println!("Component {} ({}F) {}", i + 1, yarn.filaments, yarn.summary());
+    }
+    println!("Relaxed {} mm circumference x {} mm length, {} wales/cm, {} courses/cm, loop {} mm",
+        spec.relaxed_circumference_mm, spec.relaxed_length_mm, spec.wales_per_cm,
+        spec.courses_per_cm, spec.loop_length_mm);
+    if let Some(b) = reachin_core::covered::Bundle::from_spec(&spec) {
+        println!("SCY {:?}, draft {:.2}, {:.1} turns/m, pitch {:.4} mm, estimated finished {:.2} D",
+            b.process.hand, b.process.draft, b.process.turns_per_m, b.pitch(1.), b.finished_denier());
+    }
+    if let Some(gauge) = spec.machine_gauge() {
+        println!("Machine gauge {gauge:.2} needles/in");
+    }
+    Ok(())
+}
+
+fn yarn_sample(args:&[String])->Result<(),String>{
+    let (mut path,mut out,mut stretch)=(None,None,None);
+    for pair in args.chunks(2){
+        let [key,value]=pair else{return Err("Missing argument value".into());};
+        match key.as_str(){
+            "--spec" if path.is_none()=>path=Some(value),
+            "--out" if out.is_none()=>out=Some(PathBuf::from(value)),
+            "--stretch" if stretch.is_none()=>stretch=Some(value.parse::<f64>().map_err(|_|"Invalid stretch")?),
+            _=>return Err(format!("Unknown or duplicate option {key}")),
+        }
+    }
+    let spec=load_industrial(path.ok_or("Missing --spec")?)?;
+    reachin_export::yarn::export_sample(&spec,stretch.unwrap_or(1.),&out.ok_or("Missing --out")?)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
@@ -298,6 +353,17 @@ fn main() -> ExitCode {
     }
 
     match args[0].as_str() {
+        "yarn-sample" => match yarn_sample(&args[1..]){
+            Ok(())=>ExitCode::SUCCESS,
+            Err(e)=>{eprintln!("{e}");ExitCode::FAILURE}
+        },
+        "validate-industrial" => match validate_industrial(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("Invalid industrial specification: {e}");
+                ExitCode::FAILURE
+            }
+        },
         "list-presets" => {
             for p in PRESETS {
                 println!("{:<22} {:<14} {}", p.id, p.label, p.description);
@@ -306,6 +372,7 @@ fn main() -> ExitCode {
         }
         "export" => {
             let mut preset_id: Option<String> = None;
+            let mut industrial_path = None;
             let mut recipe_path: Option<PathBuf> = None;
             let mut out_dir: Option<PathBuf> = None;
             let mut overrides = ExportOverrides::default();
@@ -322,6 +389,10 @@ fn main() -> ExitCode {
                     }
                 }
                 match args[i].as_str() {
+                    "--industrial" if i + 1 < args.len() && industrial_path.is_none() => {
+                        industrial_path = Some(&args[i + 1]);
+                        i += 2;
+                    }
                     "--preset" if i + 1 < args.len() => {
                         preset_id = Some(args[i + 1].clone());
                         i += 2;
@@ -370,6 +441,15 @@ fn main() -> ExitCode {
                 overrides.new_recipe(None).unwrap()
             };
 
+            if let Some(path) = industrial_path {
+                match load_industrial(path) {
+                    Ok(spec) => recipe.industrial = Some(spec),
+                    Err(e) => {
+                        eprintln!("Invalid industrial specification: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             if let Err(err) = overrides.apply(&mut recipe) {
                 eprintln!("{err}");
                 return ExitCode::FAILURE;

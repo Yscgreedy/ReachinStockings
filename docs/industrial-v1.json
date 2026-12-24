@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "fabric_source": "nominal",
+  "covering": "SCY",
+  "scy": {
+    "draft": 3.0,
+    "turns_per_m": 1800,
+    "hand": "Z",
+    "reference_mm": 5,
+    "core_kg_m3": 1200,
+    "cover_kg_m3": 1140
+  },
+  "components": [
+    { "material": "PU", "linear_density": 17, "unit": "dtex", "filaments": 1 },
+    { "material": "PA66", "linear_density": 20, "unit": "D", "filaments": 24 }
+  ],
+  "relaxed_circumference_mm": 160,
+  "relaxed_length_mm": 600,
+  "wales_per_cm": 25,
+  "courses_per_cm": 36,
+  "loop_length_mm": 1.8,
+  "needle_count": 400,
+  "cylinder_diameter_in": 4
+}
