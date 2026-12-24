@@ -568,6 +568,9 @@ mod tests {
     #[test]
     fn optics_v1_adds_only_a_linear_rgb8_map_and_manifest_metadata() {
         let mut recipe = find_preset("ripped_fishnet_punk").unwrap();
+        recipe.silhouette.lace_welt = true;
+        recipe.textile.damage_runs = 0.42;
+        recipe.textile.damage_seed = 17;
         recipe.export.macro_resolution = 256;
         recipe.export.micro_resolution = 64;
         let root =

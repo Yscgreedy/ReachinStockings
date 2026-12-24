@@ -218,8 +218,8 @@ impl Default for StockingSilhouette {
             s_end: 0.78,
             open_toe: false,
             welt_height: 0.065,
-            lace_welt: true,
-            back_seam: true,
+            lace_welt: false,
+            back_seam: false,
             thigh_squish: 0.35,
             lod0_rings: 32,
             lod0_segments: 20,
@@ -744,6 +744,24 @@ impl Recipe {
         serde_json::from_str(s)
     }
 
+    /// Whether a recipe contains any of the original decoration settings.
+    pub fn has_legacy_decoration(&self) -> bool {
+        self.silhouette.lace_welt
+            || self.silhouette.back_seam
+            || self.textile.pattern != PatternType::None
+            || self.textile.pattern_color.is_some()
+            || self.textile.damage_runs > 0.0
+    }
+
+    /// Remove decoration without changing garment construction, dye or weave.
+    pub fn clear_legacy_decoration(&mut self) {
+        self.silhouette.lace_welt = false;
+        self.silhouette.back_seam = false;
+        self.textile.pattern = PatternType::None;
+        self.textile.pattern_color = None;
+        self.textile.damage_runs = 0.0;
+    }
+
     /// Clamp all numeric sliders to safe engineering ranges.
     pub fn sanitize(&mut self) {
         self.silhouette.s_start = self.silhouette.s_start.clamp(0.0, 0.85);
@@ -796,6 +814,32 @@ impl Recipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_legacy_decoration_preserves_construction_and_dye() {
+        let mut plain = Recipe::default();
+        plain.textile.weave_type = WeaveType::Fishnet;
+        plain.textile.top_color = Some([0.5, 0.2, 0.1]);
+        plain.textile.pattern_scale = 1.25;
+        plain.textile.pattern_opacity = 0.7;
+        plain.textile.damage_seed = 17;
+
+        let mut decorated = plain.clone();
+        decorated.silhouette.lace_welt = true;
+        decorated.silhouette.back_seam = true;
+        decorated.textile.pattern = PatternType::TopStripes;
+        decorated.textile.pattern_color = Some([0.8, 0.3, 0.1]);
+        decorated.textile.damage_runs = 0.42;
+
+        let saved = decorated.to_json_pretty().unwrap();
+        let mut loaded = Recipe::from_json(&saved).unwrap();
+        loaded.sanitize();
+        assert_eq!(loaded, decorated);
+        assert!(loaded.has_legacy_decoration());
+        loaded.clear_legacy_decoration();
+        assert_eq!(loaded, plain);
+        assert!(!loaded.has_legacy_decoration());
+    }
 
     #[test]
     fn coverage_editing_keeps_edges_independent_and_open_toe_floor() {
