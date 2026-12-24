@@ -8,13 +8,16 @@ use std::{
 use nsh_core::prelude::*;
 use nsh_gpu::GpuViewExt;
 use reachin_core::{
-    CutType, DebugViewMode, ExportFitBasis, ExportProfile, GarmentCutTemplate, LightingPreset,
-    MannequinFinish, NormalConvention, OpenPbrSurface, PRESETS, PosePreset, Recipe, StyleProfile,
-    WeaveType, find_preset,
+    BodyInputOrientation, BodyInputUnits, CutType, DebugViewMode, ExportFitBasis, ExportProfile,
+    ExternalBodyInput, GarmentCutTemplate, LightingPreset, MannequinFinish, NormalConvention,
+    OpenPbrSurface, PRESETS, PosePreset, Recipe, StyleProfile, WeaveType, find_preset,
 };
 use reachin_export::{export_package, validate_optics_v1_resolution};
 use reachin_gpu::{SharedViewportState, ViewportState};
 
+use crate::body_input::{
+    BodyInputDraft, external_selected, has_external_path, select_builtin, set_external_path,
+};
 use crate::viewport::{NshStockingAdapter, WakerHandle};
 
 // ── Refined Studio Dark Palette ───────────────────────────────────────────────
@@ -117,6 +120,31 @@ fn finish_label(f: MannequinFinish) -> &'static str {
     match f {
         MannequinFinish::NaturalSkin => "自然肤质",
         MannequinFinish::StudioClay => "素模灰泥",
+    }
+}
+
+fn body_axes_label(orientation: BodyInputOrientation) -> &'static str {
+    match orientation {
+        BodyInputOrientation::YUpPositiveZ => "Y 上 / +Z 前",
+        BodyInputOrientation::YUpNegativeZ => "Y 上 / −Z 前",
+        BodyInputOrientation::ZUpPositiveY => "Z 上 / +Y 前",
+        BodyInputOrientation::ZUpNegativeY => "Z 上 / −Y 前",
+    }
+}
+
+fn body_unit_label(units: BodyInputUnits) -> &'static str {
+    match units {
+        BodyInputUnits::M => "m",
+        BodyInputUnits::Dm => "dm",
+        BodyInputUnits::Cm => "cm",
+        BodyInputUnits::Mm => "mm",
+    }
+}
+
+fn body_input_label(input: Option<ExternalBodyInput>) -> String {
+    match input {
+        Some(input) => format!("{} · {}", body_axes_label(input.orientation), body_unit_label(input.units)),
+        None => "自动推断".to_string(),
     }
 }
 
@@ -276,29 +304,37 @@ struct StudioCtx {
     stats_compact: Signal<String>,
     stats_detail: Signal<String>,
     body_mesh_error: Signal<Option<String>>,
+    body_mesh_pending: Signal<bool>,
+    body_input_draft: Signal<BodyInputDraft>,
     export_status: Signal<String>,
     exporting: Signal<bool>,
 }
 
 impl StudioCtx {
     fn sync_stats(&self) {
-        let (s, body_mesh_error) = {
+        let (s, body_mesh_error, body_mesh_pending) = {
             let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            (guard.stats, guard.body_mesh_error.clone())
+            (guard.stats, guard.body_mesh_error.clone(), guard.body_mesh_pending)
         };
-        self.body_mesh_error.set(body_mesh_error);
-        if s.lod0_tris > 0 {
+        self.body_mesh_pending.set(body_mesh_pending);
+        self.body_mesh_error.set(body_mesh_error.clone());
+        if body_mesh_pending {
+            self.stats_compact.set("网格更新中…".to_string());
+            self.stats_detail.set("等待当前网格生成".to_string());
+        } else if body_mesh_error.is_some() {
+            self.stats_compact.set("人台未加载".to_string());
+            self.stats_detail.set("人台加载失败，请检查人台面板".to_string());
+        } else {
             self.stats_compact
                 .set(format!("LOD0 {}", format_compact_tris(s.lod0_tris)));
             self.stats_detail.set(format!(
-                "LOD0: {} tris ({} quads)  ·  LOD1: {}  ·  LOD2: {}",
+                "LOD0: {} tris ({} quads)  ·  LOD1: {} tris  ·  LOD2: {} tris",
                 s.lod0_tris, s.lod0_quads, s.lod1_tris, s.lod2_tris
             ));
         }
     }
 
     fn schedule_stats_refresh(&self) {
-        self.sync_stats();
         let this = self.clone();
         spawn(async move {
             timer(Duration::from_millis(80)).await;
@@ -312,6 +348,7 @@ impl StudioCtx {
             guard.update_recipe(f);
             guard.recipe.clone()
         };
+        self.sync_stats();
         self.active_preset.set(None);
         self.recipe.set(next);
         self.waker.wake();
@@ -324,7 +361,9 @@ impl StudioCtx {
             guard.set_recipe(recipe);
             guard.recipe.clone()
         };
+        self.sync_stats();
         self.active_preset.set(None);
+        self.body_input_draft.set(BodyInputDraft::from_recipe(&next));
         self.recipe.set(next);
         self.waker.wake();
         self.schedule_stats_refresh();
@@ -332,15 +371,50 @@ impl StudioCtx {
 
     fn apply_preset(&self, id: &'static str) {
         if let Some(r) = find_preset(id) {
-            {
-                let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-                guard.set_recipe(r.clone());
-            }
+            self.set_loaded_recipe(r);
             self.active_preset.set(Some(id));
-            self.recipe.set(r);
-            self.waker.wake();
-            self.schedule_stats_refresh();
         }
+    }
+
+    fn choose_builtin(&self, use_cc0: bool) {
+        let mut recipe = self.recipe.get();
+        select_builtin(&mut recipe, use_cc0);
+        self.set_loaded_recipe(recipe);
+        self.export_status.set(if use_cc0 {
+            "已选择 CC0 内置人台".to_string()
+        } else {
+            "已选择程序化人台".to_string()
+        });
+    }
+
+    fn stage_body_orientation(&self, orientation: Option<BodyInputOrientation>) {
+        if has_external_path(&self.recipe.get()) {
+            self.body_input_draft
+                .set(self.body_input_draft.get().choose_orientation(orientation));
+        }
+    }
+
+    fn stage_body_units(&self, units: BodyInputUnits) {
+        if has_external_path(&self.recipe.get()) {
+            self.body_input_draft
+                .set(self.body_input_draft.get().choose_units(units));
+        }
+    }
+
+    fn apply_body_input(&self) {
+        let mut recipe = self.recipe.get();
+        match self.body_input_draft.get().apply(&mut recipe) {
+            Ok(()) => {
+                self.set_loaded_recipe(recipe);
+                self.export_status.set("坐标与单位已写入配方，载入结果见人台面板".to_string());
+            }
+            Err(error) => self.export_status.set(error.to_string()),
+        }
+    }
+
+    fn cancel_body_input_draft(&self) {
+        self.body_input_draft
+            .set(BodyInputDraft::from_recipe(&self.recipe.get()));
     }
 
     fn open_body_import_dialog(&self) {
@@ -362,7 +436,7 @@ impl StudioCtx {
                         .to_string();
                     let mut recipe = c.recipe.get();
                     let explicit = recipe.body_input.is_some();
-                    recipe.body_mesh_path = Some(path_str);
+                    set_external_path(&mut recipe, path_str);
                     c.set_loaded_recipe(recipe);
                     let note = if explicit { "（保留配方指定的坐标与单位）" } else { "" };
                     c.export_status.set(format!("已选外部人台：{name}{note}"));
@@ -1426,6 +1500,115 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
     panel
 }
 
+fn build_external_body_controls(ctx: StudioCtx) -> impl IntoElement {
+    let actual = ctx.recipe;
+    let draft = ctx.body_input_draft;
+    let auto_ctx = ctx.clone();
+    let mut axes = view()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            segmented_well()
+                .w_full()
+                .child(seg_item(
+                    "自动推断",
+                    move || draft.get().orientation.is_none(),
+                    move || auto_ctx.stage_body_orientation(None),
+                )),
+        );
+    for pair in [
+        [BodyInputOrientation::YUpPositiveZ, BodyInputOrientation::YUpNegativeZ],
+        [BodyInputOrientation::ZUpPositiveY, BodyInputOrientation::ZUpNegativeY],
+    ] {
+        let mut row = segmented_well().w_full();
+        for orientation in pair {
+            let select = ctx.clone();
+            row = row.child(seg_item(
+                body_axes_label(orientation),
+                move || draft.get().orientation == Some(orientation),
+                move || select.stage_body_orientation(Some(orientation)),
+            ));
+        }
+        axes = axes.child(row);
+    }
+
+    let unit_ctx = ctx.clone();
+    let apply_ctx = ctx.clone();
+    let cancel_ctx = ctx.clone();
+    card()
+        .child(card_title("外部人台坐标与单位"))
+        .child(
+            text(move || format!("配方当前设置：{}", body_input_label(actual.get().body_input)))
+                .text_size(px(10.5))
+                .text_color(text_secondary()),
+        )
+        .child(subtle_label("原始坐标朝向（右手系）"))
+        .child(axes)
+        .child(subtle_label("原始长度单位"))
+        .child(when(
+            move || draft.get().orientation.is_some(),
+            move || {
+                let mut units = segmented_well().w_full();
+                for unit in [BodyInputUnits::M, BodyInputUnits::Dm, BodyInputUnits::Cm, BodyInputUnits::Mm] {
+                    let select = unit_ctx.clone();
+                    units = units.child(seg_item(
+                        body_unit_label(unit),
+                        move || draft.get().units == Some(unit),
+                        move || select.stage_body_units(unit),
+                    ));
+                }
+                units
+            },
+        ))
+        .child(when(
+            move || draft.get().orientation.is_none(),
+            move || subtle_label("单位随 Auto 自动推断"),
+        ))
+        .child(
+            text(move || {
+                let recipe = actual.get();
+                let current = draft.get();
+                if !current.can_apply(&recipe) {
+                    "请先选择朝向与单位。尚未改变配方。"
+                } else if current != BodyInputDraft::from_recipe(&recipe) {
+                    "草稿尚未应用；预览与导出仍用当前配方设置。"
+                } else {
+                    "与当前配方一致；可重新载入以重试。"
+                }
+            })
+            .text_size(px(10.0))
+            .text_color(text_muted()),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap(px(6.0))
+                .child(when(
+                    move || draft.get().can_apply(&actual.get()),
+                    move || {
+                        let apply = apply_ctx.clone();
+                        action_button(
+                            "应用并重新载入",
+                            move || draft.get() != BodyInputDraft::from_recipe(&actual.get()),
+                            move || apply.apply_body_input(),
+                        )
+                    },
+                ))
+                .child(when(
+                    move || draft.get() != BodyInputDraft::from_recipe(&actual.get()),
+                    move || {
+                        let cancel = cancel_ctx.clone();
+                        action_button("取消草稿", || false, move || cancel.cancel_body_input_draft())
+                    },
+                )),
+        )
+        .child(
+            text("GLB：设置解释原始 POSITION，不含节点变换。")
+                .text_size(px(10.0))
+                .text_color(text_muted()),
+        )
+}
+
 fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
     let mut panel = view().flex_col().gap(px(10.0));
 
@@ -1449,6 +1632,9 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
     let c_reset_body = ctx.clone();
     let r_body_name = ctx.recipe;
     let body_mesh_error = ctx.body_mesh_error;
+    let body_mesh_pending = ctx.body_mesh_pending;
+    let external_controls = ctx.clone();
+    let external_recipe = ctx.recipe;
 
     panel = panel.child(
         card()
@@ -1458,13 +1644,19 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
                     .w_full()
                     .child(seg_item(
                         "CC0 精雕",
-                        move || c_m1.recipe.get().pose.use_cc0_mannequin,
-                        move || c_m2.mutate(|r| r.pose.use_cc0_mannequin = true),
+                        move || {
+                            let r = c_m1.recipe.get();
+                            !external_selected(&r) && r.pose.use_cc0_mannequin
+                        },
+                        move || c_m2.choose_builtin(true),
                     ))
                     .child(seg_item(
                         "程序化",
-                        move || !c_m3.recipe.get().pose.use_cc0_mannequin,
-                        move || c_m4.mutate(|r| r.pose.use_cc0_mannequin = false),
+                        move || {
+                            let r = c_m3.recipe.get();
+                            !external_selected(&r) && !r.pose.use_cc0_mannequin
+                        },
+                        move || c_m4.choose_builtin(false),
                     )),
             )
             .child(subtle_label("表面材质"))
@@ -1494,38 +1686,32 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
                             ),
                     )
                     .child(when(
-                        move || {
-                            let recipe = r_custom_check.get();
-                            recipe.body_mesh_path.is_some()
-                                || recipe.body_mesh_required
-                                || recipe.body_input.is_some()
-                        },
+                        move || external_selected(&r_custom_check.get()),
                         move || {
                             let cr = c_reset_body.clone();
                             action_button("恢复默认", || false, move || {
-                                cr.mutate(|rc| {
-                                    rc.body_mesh_path = None;
-                                    rc.body_mesh_required = false;
-                                    rc.body_input = None;
-                                });
-                                cr.export_status.set("已恢复默认内置人台".to_string());
+                                let use_cc0 = cr.recipe.get().pose.use_cc0_mannequin;
+                                cr.choose_builtin(use_cc0);
                             })
                         },
                     )),
             )
             .child(
                 text(move || {
+                    let rc = r_body_name.get();
+                    if external_selected(&rc) && !has_external_path(&rc) {
+                        return format!("请重新导入外部人台（配方：{}）", body_input_label(rc.body_input));
+                    }
+                    if body_mesh_pending.get() {
+                        return "正在更新预览网格…".to_string();
+                    }
                     if let Some(error) = body_mesh_error.get() {
                         return format!("人台未加载：{error}");
                     }
-                    let rc = r_body_name.get();
                     match rc.body_mesh_path.as_deref() {
                         Some(p) => {
                             let name = Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p);
-                            match rc.body_input {
-                                Some(input) => format!("所选人台：{name}（{:?}/{:?}）", input.orientation, input.units),
-                                None => format!("所选人台：{name}（自动坐标与单位）"),
-                            }
+                            format!("所选人台：{name}（{}）", body_input_label(rc.body_input))
                         }
                         None if rc.body_mesh_required || rc.body_input.is_some() => {
                             "请重新导入外部人台".to_string()
@@ -1540,6 +1726,11 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
                 .text_color(text_muted()),
             ),
     );
+
+    panel = panel.child(when(
+        move || has_external_path(&external_recipe.get()),
+        move || build_external_body_controls(external_controls.clone()),
+    ));
 
     // 2. Animation & Transition
     let c_w1 = ctx.clone();
@@ -1971,6 +2162,7 @@ pub fn StudioApp() -> impl IntoElement {
         )
     };
 
+    let draft_initial = BodyInputDraft::from_recipe(&initial);
     let ctx = StudioCtx {
         shared: shared.clone(),
         waker: waker.clone(),
@@ -1980,6 +2172,8 @@ pub fn StudioApp() -> impl IntoElement {
         stats_compact: signal(init_compact),
         stats_detail: signal(init_detail),
         body_mesh_error: signal(None),
+        body_mesh_pending: signal(true),
+        body_input_draft: signal(draft_initial),
         export_status: signal("就绪：选择文件夹后一键导出工程资产。".to_string()),
         exporting: signal(false),
     };
@@ -2086,6 +2280,7 @@ pub fn StudioApp() -> impl IntoElement {
     let ctx_hdr_import = ctx.clone();
     let r_hdr_body = ctx.recipe;
     let r_hdr_body_error = ctx.body_mesh_error;
+    let r_hdr_body_pending = ctx.body_mesh_pending;
     let ctx_hdr_export = ctx.clone();
     let stats_hdr = ctx.stats_compact;
 
@@ -2184,9 +2379,13 @@ pub fn StudioApp() -> impl IntoElement {
                                         .child(
                                             text(move || {
                                                 let rc = r_hdr_body.get();
-                                                if r_hdr_body_error.get().is_some()
-                                                    || ((rc.body_mesh_required || rc.body_input.is_some()) && rc.body_mesh_path.is_none())
-                                                {
+                                                if external_selected(&rc) && !has_external_path(&rc) {
+                                                    return "人台未加载".to_string();
+                                                }
+                                                if r_hdr_body_pending.get() {
+                                                    return "网格更新中…".to_string();
+                                                }
+                                                if r_hdr_body_error.get().is_some() {
                                                     return "人台未加载".to_string();
                                                 }
                                                 match rc.body_mesh_path.as_deref() {
@@ -2340,35 +2539,16 @@ pub fn StudioApp() -> impl IntoElement {
                             vp_waker_wheel.wake();
                         })
                         .child({
-                            let stats_c = ctx.stats_compact;
-                            let stats_d = ctx.stats_detail;
-                            let body_mesh_error = ctx.body_mesh_error;
+                            let stats_ctx = ctx.clone();
                             gpu_view()
                                 .flex_1()
                                 .w_full()
                                 .h_full()
                                 .on_native_event(move |ev: &NativeEvent| {
-                                    if ev.name.as_ref() == "stats"
-                                        && let (Some(l0), Some(q0), Some(l1), Some(l2)) = (
-                                            ev.data.get("lod0_tris").and_then(|v| v.as_u64()),
-                                            ev.data.get("lod0_quads").and_then(|v| v.as_u64()),
-                                            ev.data.get("lod1_tris").and_then(|v| v.as_u64()),
-                                            ev.data.get("lod2_tris").and_then(|v| v.as_u64()),
-                                        )
-                                    {
-                                        body_mesh_error.set(
-                                            ev.data
-                                                .get("body_mesh_error")
-                                                .and_then(|v| v.as_str())
-                                                .map(str::to_owned),
-                                        );
-                                        stats_c.set(format!(
-                                            "LOD0 {}",
-                                            format_compact_tris(l0 as usize)
-                                        ));
-                                        stats_d.set(format!(
-                                            "LOD0: {l0} tris ({q0} quads)  ·  LOD1: {l1}  ·  LOD2: {l2}"
-                                        ));
+                                    if ev.name.as_ref() == "stats" {
+                                        // The event may precede a newer body selection.
+                                        // Read the current guarded state, not its stale payload.
+                                        stats_ctx.sync_stats();
                                     }
                                 })
                                 .renderer(move || {

@@ -25,7 +25,7 @@ Studio 和 CLI 使用相同的人台选择：显式指定的 OBJ/GLB 优先，�
 ```sh
 cargo run --release -p reachin-cli -- export --preset sheer_20d_black --body body.obj --body-axes z_up_positive_y --body-units mm --out exports/body
 ```
-支持四种右手轴向 `y_up_positive_z`、`y_up_negative_z`、`z_up_positive_y`、`z_up_negative_y` 及 `m/dm/cm/mm`。二者须同时指定；`--body-axes auto`（不带单位）重置外部配方为 Auto。显式设置保存在配方的 `body_input` 中，回烘和 Studio 加载配方时会复用；`manifest.json` 记录实际变换及逆矩阵。GLB 的设置只解释原始 POSITION，显式模式拒绝无可靠静态实例放置的 GLB。详见[坐标和单位选择](docs/METAHUMAN_IMPORT.md#三reachinstockings-自动坐标系与尺度校准)。
+支持四种右手轴向 `y_up_positive_z`、`y_up_negative_z`、`z_up_positive_y`、`z_up_negative_y` 及 `m/dm/cm/mm`。二者须同时指定；`--body-axes auto`（不带单位）重置外部配方为 Auto。显式设置保存在配方的 `body_input` 中，回烘和 Studio 加载配方时会复用。Studio 导入外部网格后，可在人台面板先选择朝向和单位，再点击「应用并重新载入」；仅修改草稿不会改变预览或导出。`manifest.json` 记录实际变换及逆矩阵。GLB 的设置只解释原始 POSITION，显式模式拒绝无可靠静态实例放置的 GLB。详见[坐标和单位选择](docs/METAHUMAN_IMPORT.md#三reachinstockings-自动坐标系与尺度校准)。
 
 导出使用同一人台的静止绑定姿态及服装网格各高度的平均拉伸，不烘入 Studio 当前的动画姿态。Studio 根据姿态和观察距离动态着色，静态贴图只记录烘焙时的材质。第三方渲染器需自行处理动态拉伸与纹理过滤。
 
