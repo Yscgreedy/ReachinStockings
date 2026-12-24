@@ -18,6 +18,11 @@ pub(crate) fn contact_mesh_key(recipe: &Recipe) -> ContactMeshKey {
     })
 }
 
+pub(crate) fn dynamic_config(recipe: &Recipe) -> Option<reachin_core::dynamics::DynamicConfig> {
+    let cfg = recipe.industrial.as_ref()?.dynamics?;
+    cfg.enabled.then_some(cfg)
+}
+
 pub use camera::OrbitCamera;
 pub use renderer::StockingRenderer;
 
@@ -64,6 +69,12 @@ pub struct ViewportState {
     /// The current body source and garment cut have not completed a matching mesh build.
     pub body_mesh_pending: bool,
     pub body_mesh_error: Option<String>,
+    /// Opt-in local knee/ankle dynamic playback state (#24).
+    pub dynamic_playing: bool,
+    pub dynamic_paused: bool,
+    pub dynamic_time_sec: f32,
+    pub dynamic_reset_rev: u64,
+    pub dynamic_status: String,
 }
 
 impl ViewportState {
@@ -83,7 +94,35 @@ impl ViewportState {
             selected_accessory_id: None,
             body_mesh_pending: true,
             body_mesh_error: None,
+            dynamic_playing: false,
+            dynamic_paused: false,
+            dynamic_time_sec: 0.0,
+            dynamic_reset_rev: 0,
+            dynamic_status: String::new(),
         }
+    }
+
+    pub fn play_dynamic_sequence(&mut self) {
+        if dynamic_config(&self.recipe).is_none() {
+            return;
+        }
+        self.reset_dynamic_simulation();
+        self.dynamic_playing = true;
+        self.dynamic_paused = false;
+    }
+
+    pub fn toggle_dynamic_pause(&mut self) {
+        if self.dynamic_playing {
+            self.dynamic_paused = !self.dynamic_paused;
+        }
+    }
+
+    pub fn reset_dynamic_simulation(&mut self) {
+        self.dynamic_playing = false;
+        self.dynamic_paused = false;
+        self.dynamic_time_sec = 0.0;
+        self.dynamic_reset_rev = self.dynamic_reset_rev.wrapping_add(1);
+        self.dynamic_status.clear();
     }
 
     fn record_pose_transition(&mut self, old_pose: &PoseParams) {
@@ -145,15 +184,21 @@ impl ViewportState {
         let old_silhouette = self.recipe.silhouette.clone();
         let old_acc_geo = self.recipe.accessories_geometry_key();
         let old_contact = contact_mesh_key(&self.recipe);
+        let old_dyn = dynamic_config(&self.recipe);
         f(&mut self.recipe);
         self.recipe.sanitize();
+        let new_dyn = dynamic_config(&self.recipe);
         if BodySource::from_recipe(&self.recipe) != old_source {
             self.mark_body_reload();
+            self.reset_dynamic_simulation();
         } else if self.recipe.silhouette != old_silhouette
             || self.recipe.accessories_geometry_key() != old_acc_geo
             || contact_mesh_key(&self.recipe) != old_contact
         {
             self.mark_mesh_pending();
+            self.reset_dynamic_simulation();
+        } else if new_dyn != old_dyn {
+            self.reset_dynamic_simulation();
         }
         self.record_pose_transition(&old_pose);
         self.recipe_revision = self.recipe_revision.wrapping_add(1);
@@ -163,16 +208,22 @@ impl ViewportState {
         let old_pose = self.recipe.pose.clone();
         let old_acc_geo = self.recipe.accessories_geometry_key();
         let old_contact = contact_mesh_key(&self.recipe);
+        let old_dyn = dynamic_config(&self.recipe);
         recipe.sanitize();
+        let new_dyn = dynamic_config(&recipe);
         if recipe.body_mesh_path.is_some()
             || BodySource::from_recipe(&self.recipe) != BodySource::from_recipe(&recipe)
         {
             self.mark_body_reload();
+            self.reset_dynamic_simulation();
         } else if self.recipe.silhouette != recipe.silhouette
             || recipe.accessories_geometry_key() != old_acc_geo
             || contact_mesh_key(&recipe) != old_contact
         {
             self.mark_mesh_pending();
+            self.reset_dynamic_simulation();
+        } else if new_dyn != old_dyn {
+            self.reset_dynamic_simulation();
         }
         self.recipe = recipe;
         self.record_pose_transition(&old_pose);
@@ -285,9 +336,12 @@ impl ViewportState {
         self.camera_revision = self.camera_revision.wrapping_add(1);
     }
 
-    /// Returns `true` when continuous GPU frames are needed (walk cycle or pose transition).
+    /// Returns `true` when continuous GPU frames are needed (walk cycle, pose transition, or active dynamics).
     pub fn needs_animation(&self) -> bool {
         if self.recipe.pose.animate_walk {
+            return true;
+        }
+        if self.dynamic_playing && !self.dynamic_paused && dynamic_config(&self.recipe).is_some() {
             return true;
         }
         match self.transition {
@@ -553,5 +607,49 @@ mod viewport_state_tests {
         assert!(!state.publish_mesh_result(body_rev, &source, &cut, &[], &contact_on, stats, None));
         assert!(state.publish_mesh_result(body_rev, &source, &cut, &[], &None, stats, None));
         assert!(!state.body_mesh_pending);
+    }
+
+    #[test]
+    fn dynamic_playback_pause_replay_and_recipe_switch_reset() {
+        let mut recipe = Recipe::default();
+        let mut state = ViewportState::new(recipe.clone());
+        // Disabled by default: play does nothing.
+        state.play_dynamic_sequence();
+        assert!(!state.dynamic_playing);
+        assert!(!state.needs_animation());
+
+        let mut spec = reachin_core::industrial::IndustrialSpec::parse(include_str!(
+            "../../../docs/tension-v1.json"
+        ))
+        .unwrap();
+        spec.dynamics = Some(reachin_core::dynamics::DynamicConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        recipe.industrial = Some(spec);
+        state.set_recipe(recipe.clone());
+        assert_eq!(state.dynamic_reset_rev, 1);
+
+        state.play_dynamic_sequence();
+        assert!(state.dynamic_playing && !state.dynamic_paused);
+        assert!(state.needs_animation());
+        let rev_after_play = state.dynamic_reset_rev;
+
+        state.toggle_dynamic_pause();
+        assert!(state.dynamic_paused);
+        assert!(!state.needs_animation());
+
+        state.toggle_dynamic_pause();
+        assert!(!state.dynamic_paused);
+        assert!(state.needs_animation());
+
+        // Switching recipe / disabling dynamics must reliably reset playback state.
+        state.update_recipe(|r| {
+            r.industrial.as_mut().unwrap().dynamics.as_mut().unwrap().enabled = false;
+        });
+        assert!(!state.dynamic_playing);
+        assert!(!state.dynamic_paused);
+        assert_eq!(state.dynamic_time_sec, 0.0);
+        assert!(state.dynamic_reset_rev > rev_after_play);
     }
 }

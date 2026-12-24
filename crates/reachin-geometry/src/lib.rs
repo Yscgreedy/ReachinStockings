@@ -4,6 +4,7 @@
 pub mod accessories;
 mod conformal_cut;
 pub mod contact;
+pub mod dynamics;
 pub mod mesher;
 pub mod yarn;
 pub mod strain;

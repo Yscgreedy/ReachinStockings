@@ -253,6 +253,105 @@ pub(super) fn build(ctx: StudioCtx) -> impl IntoElement {
             },
         ));
     let clear = ctx.clone();
+    let dyn_shared = ctx.shared.clone();
+    let dyn_waker = ctx.waker.clone();
+    let dyn_status_text = signal(String::new());
+    let mut region_seg = segmented_well();
+    for (label, region) in [
+        ("膝部", reachin_core::dynamics::DynamicRegion::Knee),
+        ("脚踝", reachin_core::dynamics::DynamicRegion::Ankle),
+    ] {
+        region_seg = region_seg.child(seg_item(
+            label,
+            move || d.get().dynamics.region == region,
+            move || {
+                let mut draft = d.get();
+                draft.dynamics.region = region;
+                d.set(draft);
+            },
+        ));
+    }
+    let play_shared = dyn_shared.clone();
+    let play_waker = dyn_waker.clone();
+    let pause_shared = dyn_shared.clone();
+    let pause_waker = dyn_waker.clone();
+    let reset_shared = dyn_shared.clone();
+    let reset_waker = dyn_waker.clone();
+    body = body
+        .child(card_title("局部动态仿真"))
+        .child(switch_row(
+            "启用局部动态仿真",
+            move || d.get().dynamics.enabled,
+            move || {
+                let mut draft = d.get();
+                draft.dynamics.enabled = !draft.dynamics.enabled;
+                d.set(draft);
+            },
+        ))
+        .child(when(
+            move || d.get().dynamics.enabled,
+            move || {
+                let p_s = play_shared.clone();
+                let p_w = play_waker.clone();
+                let pa_s = pause_shared.clone();
+                let pa_w = pause_waker.clone();
+                let r_s = reset_shared.clone();
+                let r_w = reset_waker.clone();
+                view()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(region_seg.clone())
+                    .child(field(d, "摩擦系数 μ", move |s| &mut s.dynamics_fields[0]))
+                    .child(field(d, "弯曲刚度", move |s| &mut s.dynamics_fields[1]))
+                    .child(field(d, "数值阻尼", move |s| &mut s.dynamics_fields[2]))
+                    .child(switch_row(
+                        "材料迟滞",
+                        move || d.get().dynamics.hysteresis,
+                        move || {
+                            let mut draft = d.get();
+                            draft.dynamics.hysteresis = !draft.dynamics.hysteresis;
+                            d.set(draft);
+                        },
+                    ))
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .child(action_button(
+                                "播放序列",
+                                || true,
+                                move || {
+                                    p_s.lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .play_dynamic_sequence();
+                                    p_w.wake();
+                                },
+                            ))
+                            .child(action_button(
+                                "暂停 / 继续",
+                                || false,
+                                move || {
+                                    pa_s.lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .toggle_dynamic_pause();
+                                    pa_w.wake();
+                                },
+                            ))
+                            .child(action_button(
+                                "重置",
+                                || false,
+                                move || {
+                                    r_s.lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .reset_dynamic_simulation();
+                                    dyn_status_text.set(String::new());
+                                    r_w.wake();
+                                },
+                            )),
+                    )
+                    .child(subtle_label("仅实时局部预览 · 关闭可恢复静态预览与导出"))
+            },
+        ));
     body.child(openpbr_row("推导机号", move || {
         d.get()
             .parse()

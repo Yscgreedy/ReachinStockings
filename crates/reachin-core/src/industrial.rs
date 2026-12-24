@@ -79,6 +79,9 @@ pub struct IndustrialSpec {
     pub filament_optics: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tension: Option<crate::tension::Profile>,
+    /// Optional local knee/ankle XPBD dynamic simulation settings (#24).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamics: Option<crate::dynamics::DynamicConfig>,
     /// Provenance of the relaxed fabric data, not of the machine settings.
     pub fabric_source: Source,
     pub covering: Covering,
@@ -111,6 +114,9 @@ impl IndustrialSpec {
     pub fn validate(&self) -> Result<(), String> {
         if let Some(profile) = &self.tension {
             profile.validate()?;
+        }
+        if let Some(dynamics) = &self.dynamics {
+            dynamics.validate()?;
         }
         if self.version != 1 {
             return Err(format!("unsupported industrial.version {}", self.version));

@@ -629,21 +629,27 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
 
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
-    let j = min(in.joints, vec4<u32>(15u));
-    let w_sum = in.weights.x + in.weights.y + in.weights.z + in.weights.w;
-    let w = select(vec4<f32>(1.0, 0.0, 0.0, 0.0), in.weights / w_sum, w_sum > 0.0001);
+    let pre_posed = (u.flags.w & 256u) != 0u;
+    var posed_pos = in.position;
+    var posed_n = normalize(in.normal);
+    var posed_t = normalize(in.tangent.xyz);
+    if (!pre_posed) {
+        let j = min(in.joints, vec4<u32>(15u));
+        let w_sum = in.weights.x + in.weights.y + in.weights.z + in.weights.w;
+        let w = select(vec4<f32>(1.0, 0.0, 0.0, 0.0), in.weights / w_sum, w_sum > 0.0001);
 
-    let m_skin = w.x * skin.joints[j.x]
-        + w.y * skin.joints[j.y]
-        + w.z * skin.joints[j.z]
-        + w.w * skin.joints[j.w];
+        let m_skin = w.x * skin.joints[j.x]
+            + w.y * skin.joints[j.y]
+            + w.z * skin.joints[j.z]
+            + w.w * skin.joints[j.w];
 
-    let posed_pos = (m_skin * vec4<f32>(in.position, 1.0)).xyz;
-    let posed_n_raw = (m_skin * vec4<f32>(in.normal, 0.0)).xyz;
-    let posed_t_raw = (m_skin * vec4<f32>(in.tangent.xyz, 0.0)).xyz;
+        posed_pos = (m_skin * vec4<f32>(in.position, 1.0)).xyz;
+        let posed_n_raw = (m_skin * vec4<f32>(in.normal, 0.0)).xyz;
+        let posed_t_raw = (m_skin * vec4<f32>(in.tangent.xyz, 0.0)).xyz;
 
-    let posed_n = select(normalize(in.normal), normalize(posed_n_raw), dot(posed_n_raw, posed_n_raw) > 1e-8);
-    let posed_t = select(normalize(in.tangent.xyz), normalize(posed_t_raw), dot(posed_t_raw, posed_t_raw) > 1e-8);
+        posed_n = select(normalize(in.normal), normalize(posed_n_raw), dot(posed_n_raw, posed_n_raw) > 1e-8);
+        posed_t = select(normalize(in.tangent.xyz), normalize(posed_t_raw), dot(posed_t_raw, posed_t_raw) > 1e-8);
+    }
 
     let is_left = in.position.x >= 0.0;
     let knee_flex = select(skin.joint_flex.y, skin.joint_flex.x, is_left);
@@ -867,14 +873,19 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let lighting_preset = u.extra_flags.y;
     let damage_seed = u.extra_flags.z;
 
+    let pre_posed = (pf & 256u) != 0u;
     let uv_fw = fwidth(in.uv);
     let a = dpdx(in.uv) * u.fabric.xy;
     let b = dpdy(in.uv) * u.fabric.xy;
     let raw = fabric_strain(dpdx(in.world_pos), dpdy(in.world_pos), a, b);
     let rest = fabric_strain(dpdx(in.rest_pos), dpdy(in.rest_pos), a, b);
-    let measured = raw.w > 0.0 && rest.w > 0.0 && in.metric.w > 0.0;
+    let measured = select(
+        raw.w > 0.0 && rest.w > 0.0 && in.metric.w > 0.0,
+        raw.w > 0.0 && in.metric.w > 0.0,
+        pre_posed,
+    );
     var strain = raw;
-    if (measured) {
+    if (measured && !pre_posed) {
         // Smooth only the rest chart. Apply the relative pose change once.
         let avg_rest = in.metric / vec4<f32>(u.fabric.xy, 1.0, u.fabric.x * u.fabric.y);
         strain = vec4<f32>(avg_rest.xy * raw.xy / rest.xy,

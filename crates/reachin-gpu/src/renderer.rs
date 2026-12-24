@@ -141,6 +141,12 @@ pub struct StockingRenderer {
     last_local_pose: Option<LocalPose>,
     transition_from_local: Option<LocalPose>,
     active_transition_id: u64,
+    dynamic_assets: Option<reachin_geometry::StockingAssetSet>,
+    dynamic_solver: Option<reachin_geometry::dynamics::LocalDynamicSolver>,
+    dynamic_mesh_scratch: Option<reachin_geometry::GeneratedMesh>,
+    dynamic_reset_rev: u64,
+    dynamic_config: Option<reachin_core::dynamics::DynamicConfig>,
+    dynamic_last_wall_sec: Option<f32>,
 }
 
 impl StockingRenderer {
@@ -173,6 +179,12 @@ impl StockingRenderer {
             last_local_pose: None,
             transition_from_local: None,
             active_transition_id: 0,
+            dynamic_assets: None,
+            dynamic_solver: None,
+            dynamic_mesh_scratch: None,
+            dynamic_reset_rev: 0,
+            dynamic_config: None,
+            dynamic_last_wall_sec: None,
         }
     }
 
@@ -674,6 +686,10 @@ impl StockingRenderer {
         self.body_mesh = None;
         self.stocking_mesh = None;
         self.accessory_batches.clear();
+        self.dynamic_assets = None;
+        self.dynamic_solver = None;
+        self.dynamic_mesh_scratch = None;
+        self.dynamic_last_wall_sec = None;
     }
 
     fn upload_accessory_batches(
@@ -823,6 +839,9 @@ impl StockingRenderer {
             blend_t,
             transition_id,
             selected_acc_id,
+            dyn_playing,
+            dyn_paused,
+            dyn_reset_rev,
         ) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let blend_t = guard.advance_transition(time_sec);
@@ -836,6 +855,9 @@ impl StockingRenderer {
                 blend_t,
                 guard.transition_id,
                 guard.selected_accessory_id.clone(),
+                guard.dynamic_playing,
+                guard.dynamic_paused,
+                guard.dynamic_reset_rev,
             )
         };
 
@@ -879,16 +901,18 @@ impl StockingRenderer {
                         .map(|p| p.mesh.tri_count())
                         .sum();
                     self.upload_accessory_batches(device, &assets.accessories_lod0);
-                    (
-                        MeshStats {
-                            lod0_tris: assets.lod0.tri_count(),
-                            lod0_quads: assets.lod0.quad_count(),
-                            lod1_tris: assets.lod1.tri_count(),
-                            lod2_tris: assets.lod2.tri_count(),
-                            accessory_tris,
-                        },
-                        None,
-                    )
+                    let stats = MeshStats {
+                        lod0_tris: assets.lod0.tri_count(),
+                        lod0_quads: assets.lod0.quad_count(),
+                        lod1_tris: assets.lod1.tri_count(),
+                        lod2_tris: assets.lod2.tri_count(),
+                        accessory_tris,
+                    };
+                    self.dynamic_solver = None;
+                    self.dynamic_mesh_scratch = None;
+                    self.dynamic_last_wall_sec = None;
+                    self.dynamic_assets = Some(assets);
+                    (stats, None)
                 }
                 Err(err) => {
                     self.discard_draw_meshes();
@@ -917,6 +941,112 @@ impl StockingRenderer {
         }
         self.uploaded_recipe_rev = rev;
 
+        // Opt-in local knee/ankle XPBD dynamic solver (#24).
+        let active_dyn_cfg = crate::dynamic_config(&recipe);
+        let mut dynamic_pre_posed = false;
+        let mut dynamic_override_pose: Option<reachin_core::PoseParams> = None;
+        if let Some(cfg) = active_dyn_cfg {
+            let need_init = self.dynamic_solver.is_none()
+                || self.dynamic_config != Some(cfg)
+                || self.dynamic_reset_rev != dyn_reset_rev;
+            if need_init
+                && let Some(assets) = &self.dynamic_assets
+            {
+                let solver = reachin_geometry::dynamics::LocalDynamicSolver::new(
+                    assets,
+                    &self.skeleton,
+                    &recipe,
+                    cfg,
+                );
+                self.dynamic_mesh_scratch = Some(assets.lod0.clone());
+                self.dynamic_solver = Some(solver);
+                self.dynamic_config = Some(cfg);
+                self.dynamic_reset_rev = dyn_reset_rev;
+                self.dynamic_last_wall_sec = None;
+            }
+            if let (Some(solver), Some(scratch)) =
+                (&mut self.dynamic_solver, &mut self.dynamic_mesh_scratch)
+            {
+                let mut finished = false;
+                let phase = if dyn_playing && !dyn_paused {
+                    let dt = self
+                        .dynamic_last_wall_sec
+                        .map_or(1.0 / 60.0, |prev| (time_sec - prev).clamp(1.0 / 240.0, 0.05));
+                    self.dynamic_last_wall_sec = Some(time_sec);
+                    let phase = solver.step(dt);
+                    if solver.time_sec() >= reachin_geometry::dynamics::SEQUENCE_DURATION_SEC - 1e-4
+                    {
+                        finished = true;
+                    }
+                    phase
+                } else {
+                    self.dynamic_last_wall_sec = None;
+                    let (_, p) = reachin_geometry::dynamics::sequence_pose(
+                        &recipe.pose,
+                        cfg.region,
+                        solver.time_sec(),
+                    );
+                    p
+                };
+                let gaps = solver.write_posed_mesh(scratch);
+                let mut gpu_verts: Vec<GpuVertex> =
+                    scratch.vertices.iter().map(GpuVertex::from).collect();
+                let metrics = reachin_geometry::strain::vertex_metrics(
+                    &scratch.vertices,
+                    &scratch.indices,
+                );
+                for ((v, metric), gap) in gpu_verts.iter_mut().zip(metrics).zip(gaps) {
+                    v.metric = metric;
+                    v.gap = gap;
+                }
+                let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("reachin_dyn_vb"),
+                    contents: bytemuck::cast_slice(&gpu_verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                let index = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("reachin_dyn_ib"),
+                    contents: bytemuck::cast_slice(&scratch.indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+                self.stocking_mesh = Some(MeshBuffers {
+                    vertex,
+                    index,
+                    index_count: scratch.indices.len() as u32,
+                });
+                let summary = solver.summarize("live", phase);
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.dynamic_time_sec = solver.time_sec();
+                if finished {
+                    guard.dynamic_paused = true;
+                }
+                guard.dynamic_status = format!(
+                    "{} · {:.2}s · 滑移 {:.2}mm · 穿透 {:.3}mm · 褶皱 {:.2}mm",
+                    phase.label(),
+                    solver.time_sec(),
+                    summary.max_slip_mm,
+                    summary.max_penetration_mm,
+                    summary.compression_wrinkle_max_mm,
+                );
+                dynamic_override_pose = Some(solver.current_pose().clone());
+                dynamic_pre_posed = true;
+            }
+        } else if self.dynamic_solver.is_some() {
+            self.dynamic_solver = None;
+            self.dynamic_mesh_scratch = None;
+            self.dynamic_config = None;
+            self.dynamic_last_wall_sec = None;
+            if let Some(assets) = &self.dynamic_assets {
+                self.stocking_mesh = Some(Self::upload_mesh(
+                    device,
+                    &assets.lod0.vertices,
+                    &assets.lod0.indices,
+                    true,
+                    assets.contact.as_ref(),
+                ));
+            }
+        }
+
         if transition_id != self.active_transition_id {
             self.active_transition_id = transition_id;
             if blend_t < 1.0 {
@@ -932,8 +1062,12 @@ impl StockingRenderer {
             }
         }
 
-        let to_local = sample_local_pose(&self.skeleton, &recipe.pose, time_sec);
-        let current_local = if blend_t < 1.0 {
+        let to_local = if let Some(ref dyn_pose) = dynamic_override_pose {
+            sample_local_pose(&self.skeleton, dyn_pose, 0.0)
+        } else {
+            sample_local_pose(&self.skeleton, &recipe.pose, time_sec)
+        };
+        let current_local = if !dynamic_pre_posed && blend_t < 1.0 {
             let from_local = self
                 .transition_from_local
                 .as_ref()
@@ -1072,7 +1206,9 @@ impl StockingRenderer {
                 recipe.textile.weave_type.as_u32(),
                 recipe.style.profile.as_u32(),
                 recipe.style.debug_view.as_u32(),
-                base_flags | if is_stocking { 1 } else { 0 },
+                base_flags
+                    | if is_stocking { 1 } else { 0 }
+                    | if is_stocking && dynamic_pre_posed { 256 } else { 0 },
             ],
             extra_flags: [
                 recipe.textile.pattern.as_u32(),
@@ -2509,5 +2645,47 @@ mod tests {
             .join("../../exports/verify_accessories_showcase.png");
         save_rgba_png(&out_path, width, tile, &strip);
         assert!(out_path.exists());
+    }
+
+    #[test]
+    fn dynamic_preview_and_disabled_fallback() {
+        use reachin_core::{dynamics::DynamicConfig, industrial::IndustrialSpec};
+
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("skipping GPU test: no adapter available");
+            return;
+        };
+
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        let mut spec =
+            IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
+        spec.dynamics = Some(DynamicConfig {
+            enabled: false,
+            ..Default::default()
+        });
+        recipe.industrial = Some(spec);
+        recipe.pose.transition_duration = 0.0;
+
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+
+        let static_frame = render_offscreen(&device, &queue, &mut renderer, 256);
+
+        recipe.industrial.as_mut().unwrap().dynamics.as_mut().unwrap().enabled = true;
+        {
+            let mut guard = shared.lock().unwrap();
+            guard.set_recipe(recipe.clone());
+            guard.play_dynamic_sequence();
+        }
+        let dyn_frame = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert!(dyn_frame.iter().any(|&b| b > 20));
+        assert!(!shared.lock().unwrap().dynamic_status.is_empty());
+
+        // Disabling dynamics restores the original static preview path cleanly.
+        recipe.industrial.as_mut().unwrap().dynamics.as_mut().unwrap().enabled = false;
+        shared.lock().unwrap().set_recipe(recipe);
+        let restored = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert_frames_match(&restored, &static_frame, 1, 64, "dynamics disabled fallback");
     }
 }
