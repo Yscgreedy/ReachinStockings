@@ -5,6 +5,8 @@ use glam::Vec3;
 use reachin_body::{BodyProfile, LegSide, ReferenceMannequin, skeleton::bones};
 use reachin_core::{GarmentCutTemplate, Recipe};
 
+use crate::conformal_cut::clip_conformal_mesh;
+
 /// Interleaved garment/body vertex format used by both `reachin-gpu` and `reachin-export`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -19,7 +21,7 @@ pub struct GarmentVertex {
     pub weights: [f32; 4],
 }
 
-/// Generated all-quad mesh with pre-triangulated index buffer and morph target deltas.
+/// Generated mesh with triangle indices, optional authored quads, and morph target deltas.
 #[derive(Debug, Clone)]
 pub struct GeneratedMesh {
     pub name: String,
@@ -320,12 +322,7 @@ pub fn generate_stocking_assets_for_body(
     body: &dyn BodyProfile,
 ) -> StockingAssetSet {
     let sil = &recipe.silhouette;
-    let s_start = if sil.open_toe {
-        sil.s_start().max(0.065)
-    } else {
-        sil.s_start()
-    };
-    let s_end = sil.s_end();
+    let [s_start, s_end] = sil.coverage_bounds();
     let cap_closed_toe = !sil.open_toe && s_start <= 1e-4;
 
     let squish_s_end = if sil.has_welt() { Some(s_end) } else { None };
@@ -435,9 +432,7 @@ pub fn generate_stocking_assets_for_body(
     }
 }
 
-/// Build an exact conformal stocking shell directly from an imported/CC0 sculpted body mesh.
-/// Guarantees 100% vertex-for-vertex skin weight lockstep and zero Z-fighting/clipping
-/// across all poses including deep `Squat`, `Seated`, and `WalkStride`.
+/// Offset an imported body surface and clip it at the requested longitudinal bounds.
 fn build_conformal_stocking_from_override(
     name: &str,
     body_preview: &GeneratedMesh,
@@ -560,60 +555,14 @@ fn build_conformal_stocking_from_override(
         });
     }
 
-    // Keep triangles overlapping `[s_start, s_end]` (with small padding so shader `s_end` clip is razor-sharp)
-    // and duplicate any triangle vertices crossing the UV wrap seam (`u = 0 / 1`) to avoid stretching.
-    let mut vertices: Vec<GarmentVertex> = Vec::new();
-    let mut indices: Vec<u32> = Vec::new();
-    let mut quads: Vec<[u32; 4]> = Vec::new();
-    let mut remap: std::collections::HashMap<(u32, i8), u32> = std::collections::HashMap::new();
-
-    for tri in body_preview.indices.as_chunks::<3>().0 {
-        let i0 = tri[0];
-        let i1 = tri[1];
-        let i2 = tri[2];
-        let s0 = base_verts[i0 as usize].s_param;
-        let s1 = base_verts[i1 as usize].s_param;
-        let s2 = base_verts[i2 as usize].s_param;
-
-        let tri_min = s0.min(s1).min(s2);
-        let tri_max = s0.max(s1).max(s2);
-        if tri_max < s_start - 0.002 || tri_min > s_end + 0.006 {
-            continue;
-        }
-
-        let u0 = base_verts[i0 as usize].uv[0];
-        let u1 = base_verts[i1 as usize].uv[0];
-        let u2 = base_verts[i2 as usize].uv[0];
-        let u_span = u0.max(u1).max(u2) - u0.min(u1).min(u2);
-        let wraps = u_span > 0.5;
-
-        let mut out_tri = [0u32; 3];
-        for (slot, &orig_idx) in [i0, i1, i2].iter().enumerate() {
-            let uv_u = base_verts[orig_idx as usize].uv[0];
-            let shift: i8 = if wraps && uv_u < 0.5 { 1 } else { 0 };
-            let key = (orig_idx, shift);
-            let mapped = *remap.entry(key).or_insert_with(|| {
-                let mut nv = base_verts[orig_idx as usize];
-                if shift == 1 {
-                    nv.uv[0] += 1.0;
-                }
-                let idx = vertices.len() as u32;
-                vertices.push(nv);
-                idx
-            });
-            out_tri[slot] = mapped;
-        }
-        indices.extend_from_slice(&out_tri);
-    }
-
-    // Preserve dummy quad list emptiness (triangles come straight from the artist topology).
-    quads.shrink_to_fit();
+    let (vertices, indices) =
+        clip_conformal_mesh(&base_verts, &body_preview.indices, [s_start, s_end]);
     let squish_morph_deltas = vec![[0.0, 0.0, 0.0]; vertices.len()];
 
     GeneratedMesh {
         name: name.to_string(),
         vertices,
-        quads,
+        quads: Vec::new(),
         indices,
         squish_morph_deltas,
     }
@@ -1376,6 +1325,36 @@ mod tests {
             .map(|(a, b)| Vec3::from_array(a.position).distance(Vec3::from_array(b.position)))
             .fold(0.0f32, f32::max);
         assert!(max_delta > 1e-4, "expected squish deformation on override mesh");
+    }
+
+    #[test]
+    fn bundled_mannequin_garment_uses_exact_cut_bounds_at_all_lods() {
+        let body = reachin_body::BodySource::BundledCc0.load().unwrap();
+        for (open_toe, s_end) in [(false, 0.78), (true, 0.78), (true, 0.08)] {
+            let mut recipe = Recipe::default();
+            recipe.silhouette.open_toe = open_toe;
+            recipe.silhouette.s_end = s_end;
+            let [lo, hi] = recipe.silhouette.coverage_bounds();
+            let assets = generate_stocking_assets_for_body(&recipe, body.as_ref());
+            for mesh in [assets.lod0, assets.lod1, assets.lod2] {
+                assert!(!mesh.indices.is_empty());
+                assert!(mesh.quads.is_empty());
+                assert!(mesh.vertices.iter().any(|v| v.s_param == lo));
+                assert!(mesh.vertices.iter().any(|v| v.s_param == hi));
+                for v in &mesh.vertices {
+                    assert!((lo..=hi).contains(&v.s_param));
+                    assert_eq!(v.s_param, v.uv[1]);
+                    assert!((v.weights.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+                    assert!(
+                        v.joints.iter().all(|&j| usize::from(j) < body.skeleton().joint_count())
+                    );
+                }
+                for tri in mesh.indices.as_chunks::<3>().0 {
+                    let [a, b, c] = tri.map(|i| Vec3::from_array(mesh.vertices[i as usize].position));
+                    assert!((b - a).cross(c - a).length_squared() > 0.0);
+                }
+            }
+        }
     }
 
     #[test]

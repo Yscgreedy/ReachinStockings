@@ -120,6 +120,12 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     let body_source = BodySource::from_recipe(recipe)?;
     let body = body_source.load()?;
     let assets = generate_stocking_assets_for_body(recipe, body.as_ref());
+    if assets.lod0.indices.is_empty()
+        || (recipe.export.export_lods
+            && (assets.lod1.indices.is_empty() || assets.lod2.indices.is_empty()))
+    {
+        return Err("No garment triangles at this cut range on the selected body".to_owned());
+    }
     let skeleton = body.skeleton();
 
     let tex_dir = out_dir.join("textures");
@@ -698,6 +704,29 @@ mod tests {
         assert_eq!(manifest["body_mesh_source"], "builtin_cc0_female_lower");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_rejects_a_cut_between_disconnected_body_surfaces_without_writes() {
+        let root = std::env::temp_dir()
+            .join(format!("reachin_export_empty_cut_{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let body = root.join("disconnected.obj");
+        fs::write(
+            &body,
+            "v 0 0 0\nv 0.1 0 0\nv 0 0 0.1\nv 0 1 0\nv 0.1 1 0\nv 0 1 0.1\nf 1 2 3\nf 4 5 6\n",
+        )
+        .unwrap();
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.body_mesh_path = Some(body.to_string_lossy().into_owned());
+        recipe.silhouette.s_start = 0.1;
+        recipe.silhouette.s_end = 0.8;
+        let out = root.join("out");
+        let result = export_package(&recipe, &out);
+        let wrote_output = out.exists();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(result.unwrap_err().contains("No garment triangles"));
+        assert!(!wrote_output);
     }
 
     #[test]

@@ -304,8 +304,7 @@ pub fn bake_textile_maps_with_stretch(
     let pbr = OpenPbrSurface::from_recipe(recipe);
     let contrast_tint = tex.motif_dye();
     let top = tex.top_color.unwrap_or(pbr.base_color);
-    let s_start = sil.s_start;
-    let s_end = sil.s_end;
+    let [s_start, s_end] = sil.coverage_bounds();
     let has_welt = sil.has_welt();
 
     for y in 0..size {
@@ -444,7 +443,7 @@ pub fn bake_textile_maps_with_stretch(
                 }
             }
 
-            let in_garment = v >= s_start && v <= s_end + 0.002;
+            let in_garment = v >= s_start && v <= s_end;
             if !in_garment {
                 alpha = 0.0;
                 height = 0.5;
@@ -617,6 +616,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn texture_coverage_uses_the_same_open_toe_and_hem_as_the_mesh() {
+        let mut recipe = reachin_core::find_preset("sheer_20d_black").unwrap();
+        recipe.silhouette.open_toe = true;
+        recipe.silhouette.s_start = 0.0;
+        recipe.silhouette.s_end = 0.08;
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        let [lo, hi] = recipe.silhouette.coverage_bounds();
+        let maps = bake_textile_maps(&recipe);
+        let size = maps.base_color.width as usize;
+        let mut visible = false;
+        for (y, row) in maps.base_color.pixels.chunks_exact(size * 4).enumerate() {
+            let v = 1.0 - (y as f32 + 0.5) / size as f32;
+            for rgba in row.as_chunks::<4>().0 {
+                if (lo..=hi).contains(&v) {
+                    visible |= rgba[3] > 0;
+                } else {
+                    assert_eq!(rgba[3], 0, "coverage outside the cut at v={v}");
+                }
+            }
+        }
+        assert!(visible);
     }
 
     #[test]

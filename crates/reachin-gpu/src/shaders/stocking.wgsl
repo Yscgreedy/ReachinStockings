@@ -819,8 +819,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         return finish_output(skin_col, 1.0, encode_srgb);
     }
 
-    // Razor-sharp procedural clip along top hem `s_end` (eliminates triangle stair-stepping on sculpted body meshes).
-    if (in.s_param > s_end) {
+    if (in.s_param < u.params_c.w || in.s_param > s_end) {
         discard;
     }
 

@@ -1,6 +1,7 @@
 //! Conformal all-quad garment mesher, adaptive joint loop distributor,
 //! multi-LOD generator, physical stretch attribute writer, and squish morph builder.
 
+mod conformal_cut;
 pub mod mesher;
 
 pub use mesher::{
