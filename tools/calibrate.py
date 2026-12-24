@@ -509,7 +509,7 @@ def _fit_poisson_csv(path):
         "max_elongation": float(e_arr.max()),
         "max_compression": float(c_arr.max()),
         "raw_poisson": nu_raw,
-        "clamped_poisson": float(np.clip(nu_raw, 0.0, 0.49)),
+        "clamped_poisson": float(np.clip(nu_raw, 0.0, 0.95)),
         "mae_compression": mae,
     }
 
@@ -662,7 +662,7 @@ def yarn_level(folder, out, *, fabrics_arg=None, all_fabrics=False, run_replay=T
                     ]
                 ),
                 0.0,
-                0.49,
+                0.95,
             )
         )
         candidate_spec = {

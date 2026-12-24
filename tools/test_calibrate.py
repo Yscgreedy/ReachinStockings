@@ -160,6 +160,14 @@ class CalibrationTests(unittest.TestCase):
         rep2 = calibrate.yarn_level(self.folder, out_dir, run_replay=False)
         self.assertEqual(sj1["weft"]["springs"], rep2["fabrics"]["SJ_TEST"]["weft"]["springs"])
 
+        # High measured knit Poisson ratio (e.g. SJ10) must stay unclamped within [0, 0.95]; >0.95 clamps to 0.95.
+        for d, nu in (("weft", 0.75), ("warp", 1.10), ("bias", 0.35)):
+            p_rows = ["elongation,compression"] + [f"{e:.3f},{nu * e:.6f}" for e in np.linspace(0.0, 0.8, 5)]
+            (fab_dir / f"poisson-{d}.csv").write_text("\n".join(p_rows) + "\n", encoding="utf-8")
+        rep_nu = calibrate.yarn_level(self.folder, out_dir, run_replay=False)
+        self.assertAlmostEqual(rep_nu["fabrics"]["SJ_TEST"]["poisson"]["weft"]["clamped_poisson"], 0.75, places=6)
+        self.assertAlmostEqual(rep_nu["fabrics"]["SJ_TEST"]["poisson"]["warp"]["clamped_poisson"], 0.95, places=6)
+
         # Validate generated candidate IndustrialSpec via reachin-cli.
         profile_path = out_dir / "profiles" / "SJ_TEST.industrial.json"
         self.assertTrue(profile_path.is_file())

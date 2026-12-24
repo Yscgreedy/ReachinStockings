@@ -131,11 +131,11 @@ impl Profile {
                 .iter()
                 .any(|v| !(0.001..=1000.).contains(v))
             || !(0.0..=1e6).contains(&self.shear_n_m)
-            || !(0.0..=0.49).contains(&self.poisson)
+            || !(0.0..=0.95).contains(&self.poisson)
             || !(0.0..=1e6).contains(&self.coupling_n_m)
             || !(0.001..=1e6).contains(&self.half_response_n_m)
         {
-            return Err("请检查刚度、峰值（1–3）、耦合、泊松比（0–0.49）及光学响应".into());
+            return Err("请检查刚度、峰值（1–3）、耦合、泊松比（0–0.95）及光学响应".into());
         }
         Ok(())
     }
@@ -195,7 +195,7 @@ impl Table {
         if self.0[1][2] == 0. {
             return 1.;
         }
-        1. - self.0[1][3] * (axial - 1.).clamp(0., 2.)
+        (1. - self.0[1][3] * (axial - 1.).clamp(0., 2.)).max(0.05)
     }
 
     /// Integral of the tabulated branch plus the elastic coupling potential.
@@ -283,6 +283,36 @@ mod tests {
         assert_eq!(returned.loads([2.5, 1.]), t.loads([2.5, 1.]));
         p.hoop.width_mm = 0.;
         assert!(p.table().is_none());
+    }
+
+    #[test]
+    fn high_poisson_knit_plane_stress_is_valid_and_positive() {
+        let mut p =
+            crate::industrial::IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json"))
+                .unwrap()
+                .tension
+                .unwrap();
+        p.poisson = 0.80;
+        assert!(p.validate().is_ok());
+        let t = p.table().unwrap();
+        let free = t.free_transverse(1.6);
+        assert!(free > 0.05 && t.stress([free, 1.6], 0.)[0].abs() < 1e-5);
+        assert_eq!(t.free_transverse(3.0), 0.05);
+        let state = [1.34, 1.53, -0.23];
+        for (j, expected) in t
+            .stress([state[0], state[1]], state[2])
+            .into_iter()
+            .enumerate()
+        {
+            let work = |h| {
+                let mut a = state;
+                a[j] += h;
+                t.branch_work([a[0], a[1]], a[2])
+            };
+            assert!(((work(0.001) - work(-0.001)) / 0.002 - expected).abs() < 0.02);
+        }
+        p.poisson = 0.96;
+        assert!(p.validate().is_err());
     }
 
     #[test]

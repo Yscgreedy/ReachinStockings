@@ -221,7 +221,7 @@ pub(super) fn build(ctx: StudioCtx) -> impl IntoElement {
                     "耦合 N/m",
                     "半响应张力 N/m",
                     "剪切刚度 N/m",
-                    "泊松比 0–0.49",
+                    "泊松比 0–0.95",
                 ]
                 .into_iter()
                 .enumerate()

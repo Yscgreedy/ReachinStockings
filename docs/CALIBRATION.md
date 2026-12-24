@@ -52,7 +52,7 @@ uv run --python 3.14 tools/calibrate.py optics ../measurements/optics --out ../r
 从 [YarnLevelFabrics](https://mslab.es/projects/YarnLevelFabrics/)（MIT 许可）获取 `dataset.zip` 并解压到仓库外（如 `../measurements/yarn-level-fabrics/dataset`）。脚本按论文第 4.3 节固定试样尺寸（标距 `100 mm`、宽度 `60 mm`）对含氨纶/莱卡单面平针面料（默认 `SJ1`–`SJ10`、`SJ12`，共 11 款；支持 `--fabrics` 或 `--all-fabrics`）执行：
 
 - 纬向（`weft` → `hoop`）与经向（`warp` → `axial`）单循环加载/卸载迟滞拟合：剔除中间 `[40%, 60%]` 开区间作为留出集，不进入 `nnls`；连续推进完整位移序列并用 Rust `tension_probe` 逐点核对到 `1e-9 N` 以内。
-- 泊松收缩（`poisson-{weft,warp}.csv`）：零截距线性拟合原始收缩斜率 `raw_poisson`，同时给出限幅至 `[0, 0.49]` 的兼容值。
+- 泊松收缩（`poisson-{weft,warp}.csv`）：零截距线性拟合原始收缩斜率 `raw_poisson`，同时给出限幅至 `[0, 0.95]` 的兼容值。
 - 45° 斜向剪切估算（`stretch-bias.csv`）：在舒适拉伸区间 `5%–30%` 估算等效面内剪切刚度 `shear_n_m`（N/m）。
 - 梨形环弯曲统计（`pearloop-{weft,warp,bias}.csv`）：汇总参考夹距（最近 `0.06 m`）下的高宽比 `h/p` 与面密度，供 `#24` 弯曲刚度参考。
 - 在仓库外输出目录生成通过 schema 校验的候选 `profiles/<FABRIC>.industrial.json`。
@@ -78,7 +78,7 @@ cargo run --locked --release -p reachin-cli -- validate-industrial --spec ../rep
 | `SJ10` | 144 | 2.239 / 0.024 | 2.230 / 0.067 | 1.240 / 0.087 | 1.340 / 0.030 | **0.613 / 0.799** | 31.19 | 1.67 / 1.56 |
 | `SJ12` | 182 | 1.542 / 0.039 | 1.589 / 0.039 | 1.566 / 0.062 | 1.645 / 0.039 | 0.297 / 0.352 | 14.80 | 1.69 / 1.70 |
 
-局限：`YarnLevelFabrics` 属于运动服/成衣单面平针（140–250 g/m²），不含超薄丝袜透光与光学测量，且 `SJ10` 实测泊松收缩率超过当前 `Profile::validate()` 上限 `0.49`。后续在 `#20` / `#23` 升级本构模型时需考虑放宽该限制。
+局限：`YarnLevelFabrics` 属于运动服/成衣单面平针（140–250 g/m²），不含超薄丝袜透光与光学测量；结合 `SJ10` 实测结果，`Profile::validate()` 的二维针织泊松比上限已放宽至 `0..=0.95`，可直接表达 `0.613 / 0.799` 而无需截断。
 
 ## #22 实测反射对照（UBOFAB19 多样本弹性尼龙）
 
