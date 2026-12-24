@@ -843,13 +843,16 @@ impl Recipe {
         }
     }
 
-    /// Initial cut height for this recipe's selected mannequin, not a constraint on an authored cut.
-    pub fn default_s_end_for_cut(&self, cut: CutType) -> f32 {
-        let bundled_cc0 = self.body_mesh_path.is_none()
+    pub fn uses_bundled_cc0(&self) -> bool {
+        self.body_mesh_path.is_none()
             && !self.body_mesh_required
             && self.body_input.is_none()
-            && self.pose.use_cc0_mannequin;
-        if bundled_cc0 {
+            && self.pose.use_cc0_mannequin
+    }
+
+    /// Initial cut height for this recipe's selected mannequin, not a constraint on an authored cut.
+    pub fn default_s_end_for_cut(&self, cut: CutType) -> f32 {
+        if self.uses_bundled_cc0() {
             match cut {
                 CutType::ThighHigh => 0.66,
                 CutType::Pantyhose => 0.90,
