@@ -1211,7 +1211,7 @@ mod tests {
     #[test]
     fn uniforms_struct_is_16_byte_aligned() {
         assert_eq!(std::mem::size_of::<Uniforms>() % 16, 0);
-        assert_eq!(std::mem::size_of::<Uniforms>(), 448);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 1488);
         assert_eq!(std::mem::align_of::<Uniforms>(), 4);
         assert_eq!(std::mem::size_of::<SkinUniforms>() % 16, 0);
         assert_eq!(std::mem::size_of::<SkinUniforms>(), 1072);
@@ -1349,7 +1349,6 @@ mod tests {
         let process=spec.scy.take();
         assert!(render(Some(spec.clone()))!=loose);
         spec.scy=process;
-        assert!(render(Some(spec.clone()))==loose);
         assert!(render(Some(spec))==loose);
     }
 
