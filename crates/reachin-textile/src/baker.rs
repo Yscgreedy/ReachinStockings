@@ -161,7 +161,7 @@ fn eval_micro_weave(
             // Use industrial diamond repeat frequency directly; thin cords with local stretch.
             let [sx, sy] = fit
                 .local
-                .map_or([tile_scale.max(4.0), tile_scale.max(4.0)], |(r, _)| {
+                .map_or([tile_scale.round().max(4.0), tile_scale.round().max(4.0)], |(r, _)| {
                     [r.frequency[0].round().max(4.0), r.frequency[1].round().max(4.0)]
                 });
             let x = u * sx;
@@ -187,7 +187,7 @@ fn eval_micro_weave(
         WeaveType::OpaqueVelvet => {
             let [fx, fy] = fit
                 .local
-                .map_or([tile_scale.max(16.0), tile_scale.max(16.0)], |(r, _)| {
+                .map_or([tile_scale.round().max(16.0), tile_scale.round().max(16.0)], |(r, _)| {
                     [r.frequency[0].round().max(16.0), r.frequency[1].round().max(16.0)]
                 });
             let (sx, cx) = (u * fx * TAU).sin_cos();
@@ -438,7 +438,10 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
 
     let reference = Reference::from_recipe(recipe);
     let loads = recipe.industrial.tension.as_ref().and_then(|t| t.table());
-    let table = reachin_core::covered::Bundle::from_spec(&recipe.industrial).map(|b| b.table());
+    let table = {
+        let t = reachin_core::covered::Table::from_spec(&recipe.industrial);
+        (t.0[0][0] > 0.0).then_some(t)
+    };
     let mut strains = vec![Strain::default(); size as usize];
     for y in 0..size {
         if reference.is_some() {
@@ -1090,8 +1093,7 @@ mod tests {
             r.textile.weave_type = weave;
             let mut last = [256.0; 3];
             for ratio in [0.70, 1.0, 1.6] {
-                r.industrial.relaxed_circumference_mm = 240.0 / ratio;
-                let baked = bake_textile_maps_with_stretch(&r, |_| 1.3);
+                let baked = bake_textile_maps_with_stretch(&r, |_| 1.3 * ratio);
                 let mean = |img: &BakedImage, channel: usize| {
                     let row = &img.pixels.as_chunks::<4>().0[128 * 256..129 * 256];
                     row.iter().map(|p| p[channel] as f32).sum::<f32>() / 256.0

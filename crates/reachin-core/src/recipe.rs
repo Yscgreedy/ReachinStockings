@@ -881,6 +881,14 @@ impl Recipe {
         self.textile.damage_runs = 0.0;
     }
 
+    /// Synchronize optical `textile.denier` from the current industrial yarn specification.
+    pub fn sync_denier_from_industrial(&mut self) {
+        if let Some(d) = self.industrial.estimated_denier() {
+            self.textile.denier = d;
+            self.sanitize();
+        }
+    }
+
     /// Clamp all numeric sliders to safe engineering ranges.
     pub fn sanitize(&mut self) {
         self.silhouette.s_start = self.silhouette.s_start.clamp(0.0, 0.85);
@@ -1198,5 +1206,22 @@ mod tests {
         let json = recipe.to_json_pretty().expect("serialize recipe");
         let decoded = Recipe::from_json(&json).expect("deserialize recipe");
         assert_eq!(recipe, decoded);
+    }
+
+    #[test]
+    fn sync_denier_from_industrial_tracks_yarn_spec() {
+        for id in [
+            "sheer_20d_black",
+            "anime_jk_overknee",
+            "velvet_120d_matte",
+            "fishnet_thigh_high",
+            "ripped_fishnet_punk",
+        ] {
+            let mut r = crate::find_preset(id).unwrap();
+            let expected = r.industrial.estimated_denier().unwrap();
+            r.textile.denier = 5.0;
+            r.sync_denier_from_industrial();
+            assert!((r.textile.denier - expected).abs() < 1e-4, "{id}");
+        }
     }
 }

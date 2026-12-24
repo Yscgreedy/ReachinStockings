@@ -573,6 +573,44 @@ impl Bundle {
 #[derive(Default, Copy, Clone)]
 pub struct Table(pub [[f32; 4]; 9]);
 impl Table {
+    /// Build a physical projection/dispersion table for covered yarns (`SCY`/`DCY`/`ACY`)
+    /// and uncovered multifilament `Plain` yarns so far-distance rendering always responds
+    /// to yarn linear density, filament count, loop length, and fabric density.
+    pub fn from_spec(s: &IndustrialSpec) -> Self {
+        if let Some(b) = Bundle::from_spec(s) {
+            return b.table();
+        }
+        if s.validate().is_err() {
+            return Self::default();
+        }
+        let Some(y) = s.components.first() else {
+            return Self::default();
+        };
+        let rho = crate::industrial::polymer_kg_m3(&y.material);
+        let dpf = y.dpf().max(1e-6);
+        let r_f = (dpf / (9.0 * PI * rho)).sqrt();
+        let n_fil = (y.filaments.max(1)) as usize;
+        let (_, outer_r) = if n_fil == 1 {
+            (Vec::new(), r_f)
+        } else {
+            pack_ring_layer(n_fil, r_f, 0.0)
+        };
+        let base_width = 2.0 * outer_r;
+        let length_per_area = s.loop_length_mm * s.wales_per_cm * s.courses_per_cm / 100.0;
+        let sin2 = 0.04 * (1.0 - 1.0 / (n_fil as f64).sqrt());
+        let rms_rough = 0.35 / (1.0 + dpf.sqrt());
+        Self(std::array::from_fn(|i| {
+            let stretch = 0.75 + i as f64 * 0.25;
+            let width = base_width / stretch.sqrt();
+            [
+                (width * length_per_area * stretch) as f32,
+                sin2 as f32,
+                0.0,
+                rms_rough as f32,
+            ]
+        }))
+    }
+
     pub fn sample(&self, stretch: f32) -> [f32; 4] {
         let index = ((stretch - 0.75) * 4.).clamp(0., 8.);
         let i = index as usize;
@@ -712,5 +750,30 @@ mod tests {
         assert_eq!(m_high[2], 0.0);
         assert!(m_high[1] > m_low[1]);
         assert!(high.finished_denier() > low.finished_denier());
+    }
+
+    #[test]
+    fn plain_table_responds_to_denier_filaments_and_density() {
+        let base = IndustrialSpec::for_weave_default(crate::WeaveType::MicroRib);
+        let t_base = Table::from_spec(&base);
+        assert!(t_base.0[0][0] > 0.0);
+
+        let mut heavier = base.clone();
+        heavier.components[0].linear_density = 100.0;
+        assert!(Table::from_spec(&heavier).0[1][0] > t_base.0[1][0]);
+
+        let mut denser = base.clone();
+        denser.wales_per_cm = 32.0;
+        assert!(Table::from_spec(&denser).0[1][0] > t_base.0[1][0]);
+
+        let mut longer = base.clone();
+        longer.loop_length_mm = 4.0;
+        assert!(Table::from_spec(&longer).0[1][0] > t_base.0[1][0]);
+
+        let mut mono = base.clone();
+        mono.components[0].filaments = 1;
+        let t_mono = Table::from_spec(&mono);
+        assert_eq!(t_mono.0[1][1], 0.0);
+        assert!(t_base.0[1][3] > t_mono.0[1][3]);
     }
 }

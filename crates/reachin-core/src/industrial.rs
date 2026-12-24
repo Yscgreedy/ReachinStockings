@@ -18,6 +18,15 @@ impl Unit {
     }
 }
 
+/// Nominal polymer density (kg/m³) by common hosiery material label.
+pub fn polymer_kg_m3(material: &str) -> f64 {
+    match material.trim().to_ascii_uppercase().as_str() {
+        "PU" | "SPANDEX" | "ELASTANE" => 1200.0,
+        "PET" | "POLYESTER" => 1380.0,
+        _ => 1140.0,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Yarn {
@@ -225,6 +234,28 @@ impl IndustrialSpec {
         Some(self.needle_count? as f64 / (std::f64::consts::PI * self.cylinder_diameter_in?))
     }
 
+    /// Estimated finished yarn denier clamped to optical range `[5, 180]`.
+    pub fn estimated_denier(&self) -> Option<f32> {
+        let d = if let Some(b) = crate::covered::Bundle::from_spec(self) {
+            b.finished_denier()
+        } else {
+            self.components.first()?.denier()
+        };
+        (d.is_finite() && d > 0.0).then_some((d as f32).clamp(5.0, 180.0))
+    }
+
+    /// Denier per filament (DPF) of the outermost yarn component.
+    pub fn outer_dpf(&self) -> Option<f32> {
+        let dpf = self.components.last()?.dpf();
+        (dpf.is_finite() && dpf > 0.0).then_some(dpf as f32)
+    }
+
+    /// Normalized DPF softness factor in `[0.05, 0.95]` (higher = finer/softer filaments).
+    pub fn dpf_softness(&self) -> f32 {
+        self.outer_dpf()
+            .map_or(0.0, |dpf| (1.0 / (1.0 + dpf.max(0.05).sqrt())).clamp(0.05, 0.95))
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if let Some(profile) = &self.tension {
             profile.validate()?;
@@ -335,5 +366,22 @@ mod tests {
         r.industrial = spec;
         assert!(r.to_json_pretty().is_err());
         assert!(Recipe::from_json(&serde_json::to_string(&r).unwrap()).is_err());
+    }
+
+    #[test]
+    fn estimated_denier_and_dpf_softness_work_across_coverings() {
+        let scy = IndustrialSpec::parse(SAMPLE).unwrap();
+        let scy_d = scy.estimated_denier().unwrap();
+        assert!(scy_d > 20.0 && scy_d <= 180.0);
+        let mut fine = scy.clone();
+        fine.components[1].filaments = 72;
+        let mut coarse = scy;
+        coarse.components[1].filaments = 1;
+        assert!(fine.outer_dpf().unwrap() < coarse.outer_dpf().unwrap());
+        assert!(fine.dpf_softness() > coarse.dpf_softness());
+
+        let rib = IndustrialSpec::for_weave_default(crate::WeaveType::MicroRib);
+        assert_eq!(rib.covering, Covering::Plain);
+        assert!((rib.estimated_denier().unwrap() - 36.0).abs() < 1e-4);
     }
 }

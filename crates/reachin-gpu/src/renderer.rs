@@ -1125,9 +1125,7 @@ impl StockingRenderer {
             [r.metres[0], r.metres[1], r.frequency[0], r.frequency[1]]
         });
         if self.yarn_spec.as_ref() != Some(&recipe.industrial) {
-            self.winding = reachin_core::covered::Bundle::from_spec(&recipe.industrial)
-                .map(|b| b.table())
-                .unwrap_or_default();
+            self.winding = reachin_core::covered::Table::from_spec(&recipe.industrial);
             self.loads = recipe
                 .industrial
                 .tension
@@ -1152,7 +1150,7 @@ impl StockingRenderer {
                 recipe.textile.skin_color[0],
                 recipe.textile.skin_color[1],
                 recipe.textile.skin_color[2],
-                0.0,
+                recipe.industrial.dpf_softness(),
             ],
             params_a: [
                 recipe.textile.sheen,
@@ -1648,6 +1646,63 @@ mod tests {
     }
 
     #[test]
+    fn far_distance_reflects_plain_fishnet_and_dpf_changes() {
+        let Some((device, queue)) = request_test_device() else {
+            assert!(std::env::var_os("REACHIN_REQUIRE_TEST_GPU").is_none());
+            return;
+        };
+        let size = 384;
+        let diff_count = |a: &[u8], b: &[u8]| {
+            a.iter()
+                .zip(b)
+                .filter(|(x, y)| x.abs_diff(**y) > 3)
+                .count()
+        };
+
+        // 1. Plain yarn linear density + denier linkage changes far-distance view.
+        let mut plain = find_preset("anime_jk_overknee").unwrap();
+        plain.style.profile = reachin_core::StyleProfile::PhotorealPbr;
+        plain.sync_denier_from_industrial();
+        let mut state = ViewportState::new(plain.clone());
+        state.camera.distance = 1.52;
+        let shared = Arc::new(Mutex::new(state));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+        let p_light = render_offscreen(&device, &queue, &mut renderer, size);
+        plain.industrial.components[0].linear_density = 110.0;
+        plain.sync_denier_from_industrial();
+        shared.lock().unwrap().set_recipe(plain);
+        let p_heavy = render_offscreen(&device, &queue, &mut renderer, size);
+        let plain_diff = diff_count(&p_light, &p_heavy);
+        assert!(plain_diff > 500, "Plain density change invisible at 1.52 m (diff={plain_diff})");
+
+        // 2. Fishnet cover yarn density changes far-distance coverage/roughness.
+        let mut fish = find_preset("fishnet_thigh_high").unwrap();
+        fish.style.profile = reachin_core::StyleProfile::PhotorealPbr;
+        shared.lock().unwrap().set_recipe(fish.clone());
+        let f_heavy = render_offscreen(&device, &queue, &mut renderer, size);
+        fish.industrial.components[1].linear_density = 15.0;
+        fish.sync_denier_from_industrial();
+        shared.lock().unwrap().set_recipe(fish);
+        let f_light = render_offscreen(&device, &queue, &mut renderer, size);
+        let fish_diff = diff_count(&f_heavy, &f_light);
+        assert!(fish_diff > 500, "Fishnet cover change invisible at 1.52 m (diff={fish_diff})");
+
+        // 3. SCY filament count (DPF) changes far-distance specular softness.
+        let mut scy = find_preset("sheer_20d_black").unwrap();
+        scy.textile.oiliness = 0.55;
+        scy.textile.sheen = 0.7;
+        scy.industrial.components[1].filaments = 1;
+        shared.lock().unwrap().set_recipe(scy.clone());
+        let s_mono = render_offscreen(&device, &queue, &mut renderer, size);
+        scy.industrial.components[1].filaments = 72;
+        shared.lock().unwrap().set_recipe(scy);
+        let s_micro = render_offscreen(&device, &queue, &mut renderer, size);
+        let dpf_diff = diff_count(&s_mono, &s_micro);
+        assert!(dpf_diff > 200, "SCY DPF change invisible at 1.52 m (diff={dpf_diff})");
+    }
+
+    #[test]
     fn sheer_detail_is_reserved_for_macro_views() {
         let Some((device, queue)) = request_test_device() else {
             eprintln!("No GPU adapter available; skipping distance comparison");
@@ -1673,6 +1728,7 @@ mod tests {
                 }
                 recipe.industrial.wales_per_cm = 11.0;
                 recipe.industrial.courses_per_cm = 10.5;
+                recipe.industrial.loop_length_mm = 1.8;
                 state.set_recipe(recipe.clone());
             }
             let pixels = render_offscreen(&device, &queue, &mut renderer, size);
@@ -1684,8 +1740,10 @@ mod tests {
             }
 
             // A coarse gauge makes unresolved yarn aliasing especially visible.
+            // Scale loop_length_mm to keep total yarn length/cm² constant at far distance.
             recipe.industrial.wales_per_cm = 3.5;
             recipe.industrial.courses_per_cm = 3.4;
+            recipe.industrial.loop_length_mm = 1.8 * (11.0 * 10.5) / (3.5 * 3.4);
             shared.lock().unwrap().set_recipe(recipe.clone());
             let coarse = render_offscreen(&device, &queue, &mut renderer, size);
             let delta = pixels
@@ -1702,6 +1760,7 @@ mod tests {
                 let mut matte = recipe.clone();
                 matte.industrial.wales_per_cm = 11.0;
                 matte.industrial.courses_per_cm = 10.5;
+                matte.industrial.loop_length_mm = 1.8;
                 matte.textile.sheen = 0.0;
                 shared.lock().unwrap().set_recipe(matte);
                 let dull = render_offscreen(&device, &queue, &mut renderer, size);

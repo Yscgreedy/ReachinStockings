@@ -1103,7 +1103,19 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let f_diag = uv_fw.x * sx + uv_fw.y * sy;
         if (use_filaments) { tilt = filament_tilt(in.uv * vec2<f32>(sx, sy), f_diag); }
 
-        let rope_half = 0.082 / sqrt(lambda);
+        var rope_half = 0.082 / sqrt(lambda);
+        var phys_cover = 0.0;
+        var has_phys_cover = false;
+        if (measured && u.winding[0].x > 0.0) {
+            let f = clamp((sqrt(strain.w) - 0.75) * 4.0, 0.0, 8.0);
+            let i = u32(f);
+            let twist = mix(u.winding[i], u.winding[min(i + 1u, 8u)], fract(f));
+            winding_roughness = 0.12 * twist.w;
+            coherence *= 1.0 - twist.y;
+            phys_cover = clamp(1.0 - exp(-twist.x / stretch), 0.10, 0.85);
+            rope_half = clamp(0.082 * mix(0.65, 1.65, phys_cover) / sqrt(lambda), 0.035, 0.22);
+            has_phys_cover = true;
+        }
         let aa = max(f_diag * 0.75, 0.018);
         let r1 = 1.0 - smoothstep(rope_half - aa, rope_half + aa, d1);
         let r2 = 1.0 - smoothstep(rope_half - aa, rope_half + aa, d2);
@@ -1115,7 +1127,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let combined = clamp(max(rope, knot), 0.0, 1.0);
 
         let far_fade = smoothstep(0.24, 0.78, f_diag);
-        let avg_density = clamp(rope_half * 4.4, 0.22, 0.42);
+        let base_avg_density = clamp(rope_half * 4.4, 0.22, 0.42);
+        let avg_density = select(base_avg_density, clamp(mix(rope_half * 4.4, phys_cover, 0.55), 0.12, 0.78), has_phys_cover);
         weave_alpha = mix(combined, avg_density, far_fade);
         cutout_alpha = weave_alpha;
 
@@ -1336,7 +1349,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // Fold the variance of unresolved fiber normals into the highlight
     // width so the relief control still works without resolving stitches.
     let fiber_variance = silk * (1.0 - overlay) * sqr(0.14 * u.top_dye.w) / stretch;
+    let dpf_delta = select(0.0, u.skin_color.w - 0.50, u.skin_color.w > 0.0);
     let rough = u.pbr_spec.y * (1.06 - 0.30 * tension) + 0.06 * grain + winding_roughness
+        + 0.10 * dpf_delta
         + 0.03 * (1.0 - weave_alpha) + 0.05 * pat;
     let spec_rough = clamp(sqrt(sqr(rough) + fiber_variance), 0.12, 0.92);
     let spec_aniso = min(0.95, u.pbr_spec.z * (0.48 + 0.52 * coherence) + 0.16 * tension);
@@ -1346,7 +1361,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let coat_darkening = u.pbr_coat.z;
     let coat_ior = u.pbr_coat.w;
     let fuzz_color = u.pbr_fuzz.rgb + 0.45 * (yarn - u.base_color.rgb);
-    let fuzz_weight = u.pbr_fuzz.w * (1.0 - 0.32 * tension);
+    let fuzz_weight = clamp(u.pbr_fuzz.w * (1.0 - 0.32 * tension) * (1.0 + 0.35 * dpf_delta), 0.0, 1.0);
     let fuzz_rough = u.pbr_ext.x;
 
     let spec_f0 = sqr((spec_ior - 1.0) / (spec_ior + 1.0));

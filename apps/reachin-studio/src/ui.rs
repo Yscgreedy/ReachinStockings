@@ -320,6 +320,7 @@ pub(super) struct StudioCtx {
     pub(super) body_mesh_pending: Signal<bool>,
     pub(super) body_input_draft: Signal<BodyInputDraft>,
     pub(super) industrial_draft: Signal<Draft>,
+    pub(super) denier_linked: Signal<bool>,
     pub(super) export_status: Signal<String>,
     pub(super) exporting: Signal<bool>,
 }
@@ -830,13 +831,14 @@ pub(super) fn switch_row(
         )
 }
 
-pub(super) fn studio_slider(
+pub(super) fn studio_slider_with_commit(
     label: &'static str,
     min: f32,
     max: f32,
     get_val: impl Fn() -> f32 + 'static,
     format_val: impl Fn(f32) -> String + 'static,
     set_val: impl Fn(f32) + 'static,
+    on_commit: impl Fn() + 'static,
 ) -> impl IntoElement {
     let track_w = signal(260.0f32);
     let dragging = signal(false);
@@ -846,6 +848,9 @@ pub(super) fn studio_slider(
     let set_val = Rc::new(set_val);
     let s1 = set_val.clone();
     let s2 = set_val;
+    let on_commit = Rc::new(on_commit);
+    let c_up = on_commit.clone();
+    let c_leave = on_commit;
 
     view()
         .flex_col()
@@ -889,8 +894,18 @@ pub(super) fn studio_slider(
                         s2(min + (max - min) * t);
                     }
                 })
-                .on_mouse_up(move |_: &MouseEvent| dragging.set(false))
-                .on_mouse_leave(move |_: &MouseEvent| dragging.set(false))
+                .on_mouse_up(move |_: &MouseEvent| {
+                    if dragging.get() {
+                        dragging.set(false);
+                        c_up();
+                    }
+                })
+                .on_mouse_leave(move |_: &MouseEvent| {
+                    if dragging.get() {
+                        dragging.set(false);
+                        c_leave();
+                    }
+                })
                 .child(
                     view()
                         .h(px(4.0))
@@ -913,6 +928,17 @@ pub(super) fn studio_slider(
                 )
                 .child(view().flex_1().h(px(4.0)).rounded(px(2.0)).bg(bg_well())),
         )
+}
+
+pub(super) fn studio_slider(
+    label: &'static str,
+    min: f32,
+    max: f32,
+    get_val: impl Fn() -> f32 + 'static,
+    format_val: impl Fn(f32) -> String + 'static,
+    set_val: impl Fn(f32) + 'static,
+) -> impl IntoElement {
+    studio_slider_with_commit(label, min, max, get_val, format_val, set_val, || {})
 }
 
 fn collapsible_card<E: IntoElement + 'static>(
@@ -1433,10 +1459,14 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
             move || c1.recipe.get().textile.weave_type == w,
             move || {
                 let mut changed = false;
+                let linked = c2.denier_linked.get();
                 c2.mutate(|rc| {
                     if rc.textile.weave_type != w {
                         rc.textile.weave_type = w;
                         rc.industrial = reachin_core::industrial::IndustrialSpec::for_weave_default(w);
+                        if linked {
+                            rc.sync_denier_from_industrial();
+                        }
                         changed = true;
                     }
                 });
@@ -1480,8 +1510,11 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
     panel = panel.child(industrial_panel::build_structure_card(ctx.clone()));
 
     // 3. Optical Appearance (Primary Card)
+    let c_link = ctx.clone();
     let c_d = ctx.clone();
     let r_d = ctx.recipe;
+    let d_linked = ctx.denier_linked;
+    let d_linked_hint = ctx.denier_linked;
     let transmission = ctx.clone();
     let c_o = ctx.clone();
     let r_o = ctx.recipe;
@@ -1493,14 +1526,39 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
     panel = panel.child(
         card()
             .child(card_title("光学外观"))
+            .child(switch_row(
+                "旦数随纱线联动",
+                move || d_linked.get(),
+                move || {
+                    let next = !d_linked.get();
+                    d_linked.set(next);
+                    if next {
+                        c_link.mutate(|rc| rc.sync_denier_from_industrial());
+                    }
+                },
+            ))
             .child(studio_slider(
                 "光学等效旦数",
                 5.0,
                 180.0,
                 move || r_d.get().textile.denier,
                 format_denier,
-                move |v| c_d.mutate(|rc| rc.textile.denier = v),
+                move |v| {
+                    d_linked.set(false);
+                    c_d.mutate(|rc| rc.textile.denier = v);
+                },
             ))
+            .child(
+                text(move || {
+                    if d_linked_hint.get() {
+                        "已联动 · 随组分/包覆结构实时更新成纱估算 D".to_owned()
+                    } else {
+                        "手动覆盖 · 拖动纱线参数不再改写光学旦数".to_owned()
+                    }
+                })
+                .text_color(text_muted())
+                .text_size(px(10.5)),
+            )
             .child(studio_slider(
                 "透肤对拉伸的敏感度",
                 0.2,
@@ -2389,6 +2447,7 @@ pub fn StudioApp() -> impl IntoElement {
         shared: shared.clone(),
         waker: waker.clone(),
         industrial_draft: signal(Draft::new(&initial.industrial)),
+        denier_linked: signal(true),
         recipe: signal(initial),
         active_preset: signal(Some("sheer_20d_black")),
         active_tab: signal(InspectorTab::Style),
