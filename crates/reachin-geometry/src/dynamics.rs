@@ -46,6 +46,10 @@ const MAX_COLLIDER_DIST_M: f32 = 0.045;
 /// Maximum allowed particle speed (m/s) for unconditional explicit damping stability.
 const MAX_SPEED_M_S: f32 = 2.5;
 
+/// Reference substep duration (s) for timestep-invariant exponential damping
+/// (matches default `dt = 1/60s, substeps = 2`).
+const REF_SUB_DT_SEC: f32 = 1.0 / 120.0;
+
 #[inline]
 fn smoothstep(t: f32) -> f32 {
     let x = t.clamp(0.0, 1.0);
@@ -728,7 +732,8 @@ impl LocalDynamicSolver {
         } else {
             requested
         };
-        let substeps = self.config.substeps.clamp(1, 8);
+        let target_sub_dt = (1.0 / 60.0) / self.config.substeps.clamp(1, 8) as f32;
+        let substeps = ((dt / target_sub_dt - 1e-4).ceil().max(1.0) as u32).clamp(1, 16);
         let sub_dt = dt / substeps as f32;
         let t_start = self.time_sec;
         let mut last_phase = MotionPhase::Extend;
@@ -782,6 +787,9 @@ impl LocalDynamicSolver {
             let bend_k = self.config.bending_stiffness;
             let mu_s = self.config.friction;
             let mu_d = self.config.friction * 0.85;
+            let mut pen_accum = vec![0.0_f32; self.nodes.len()];
+            let mut contact_normal = vec![Vec3::ZERO; self.nodes.len()];
+            let mut contact_skin_disp = vec![Vec3::ZERO; self.nodes.len()];
 
             for _ in 0..iterations {
                 // 1. Directional tension-only stretch constraints with sliding hysteresis.
@@ -837,7 +845,7 @@ impl LocalDynamicSolver {
                     }
                 }
 
-                // 3. Unilateral skin contact projection + Coulomb friction.
+                // 3. Unilateral skin contact projection (accumulate normal impulse for friction).
                 for i in 0..self.nodes.len() {
                     if !self.nodes[i].free {
                         continue;
@@ -849,31 +857,50 @@ impl LocalDynamicSolver {
                     let sd = (p - hit.point).dot(hit.normal) - SKIN_OFFSET_M;
                     if sd < 0.0 {
                         let pen = -sd;
-                        let mut p_corr = p + hit.normal * pen;
-                        // Relative tangential motion against moving skin surface.
+                        self.nodes[i].pos = p + hit.normal * pen;
                         let tri = &self.body_tris[hit.tri];
                         let q_prev = self.body_verts[tri.v[0]].prev_pos * hit.bary.x
                             + self.body_verts[tri.v[1]].prev_pos * hit.bary.y
                             + self.body_verts[tri.v[2]].prev_pos * hit.bary.z;
-                        let skin_disp = hit.point - q_prev;
-                        let rel = (p_corr - self.nodes[i].prev_pos) - skin_disp;
-                        let rel_t = rel - hit.normal * rel.dot(hit.normal);
-                        let dist_t = rel_t.length();
-                        if dist_t > 1e-7 && mu_s > 0.0 {
-                            let scale = if dist_t <= mu_s * pen {
-                                1.0
-                            } else {
-                                (mu_d * pen / dist_t).min(1.0)
-                            };
-                            p_corr -= rel_t * scale;
-                        }
-                        self.nodes[i].pos = p_corr;
+                        pen_accum[i] += pen;
+                        contact_normal[i] = hit.normal;
+                        contact_skin_disp[i] = hit.point - q_prev;
                     }
                 }
             }
 
-            // Final collision clamp & explicit velocity damping.
-            let damp = (1.0 - self.config.damping).clamp(0.0, 1.0);
+            // Apply Coulomb static/dynamic friction once per substep using total accumulated normal impulse.
+            if self.config.enabled && mu_s > 0.0 {
+                for i in 0..self.nodes.len() {
+                    if !self.nodes[i].free {
+                        continue;
+                    }
+                    let pen_total = pen_accum[i];
+                    if pen_total <= 0.0 {
+                        continue;
+                    }
+                    let normal = contact_normal[i];
+                    let rel = (self.nodes[i].pos - self.nodes[i].prev_pos) - contact_skin_disp[i];
+                    let rel_t = rel - normal * rel.dot(normal);
+                    let dist_t = rel_t.length();
+                    if dist_t > 1e-7 {
+                        let scale = if dist_t <= mu_s * pen_total {
+                            1.0
+                        } else {
+                            (mu_d * pen_total / dist_t).min(1.0)
+                        };
+                        self.nodes[i].pos -= rel_t * scale;
+                    }
+                }
+            }
+
+            // Final collision clamp & timestep-invariant exponential velocity damping.
+            let base_damp = (1.0 - self.config.damping).clamp(0.0, 1.0);
+            let damp = if base_damp <= 0.0 {
+                0.0
+            } else {
+                base_damp.powf(sub_dt / REF_SUB_DT_SEC)
+            };
             for i in 0..self.nodes.len() {
                 if !self.nodes[i].free {
                     continue;
@@ -1569,8 +1596,23 @@ mod tests {
         let dt60 = run_sequence(&assets, &skeleton, &recipe, cfg, "60", 1.0 / 60.0, false).metrics;
         let dt120 =
             run_sequence(&assets, &skeleton, &recipe, cfg, "120", 1.0 / 120.0, false).metrics;
+        let dt240 =
+            run_sequence(&assets, &skeleton, &recipe, cfg, "240", 1.0 / 240.0, false).metrics;
         assert!(dt60.worst_penetration_mm.is_finite() && dt60.worst_penetration_mm < 1.0);
         assert!(dt120.worst_penetration_mm.is_finite() && dt120.worst_penetration_mm < 1.0);
+        assert!(dt240.worst_penetration_mm.is_finite() && dt240.worst_penetration_mm < 1.0);
+        assert!(
+            (dt60.peak_max_slip_mm - dt120.peak_max_slip_mm).abs() < 1.0,
+            "dt60={} vs dt120={}",
+            dt60.peak_max_slip_mm,
+            dt120.peak_max_slip_mm
+        );
+        assert!(
+            (dt60.peak_max_slip_mm - dt240.peak_max_slip_mm).abs() < 2.0,
+            "dt60={} vs dt240={}",
+            dt60.peak_max_slip_mm,
+            dt240.peak_max_slip_mm
+        );
 
         let mut solver = LocalDynamicSolver::new(&assets, &skeleton, &recipe, cfg);
         for _ in 0..30 {
