@@ -16,9 +16,15 @@ use std::{
 };
 
 use reachin_body::{BodyAlignment, BodyPositionSpace, BodyScenePlacement, BodySource};
-use reachin_core::{GarmentClass, OpenPbrSurface, Recipe, SCHEMA_VERSION};
-use reachin_geometry::{GarmentVertex, generate_stocking_assets_for_body};
-use reachin_textile::{BakedImage, bake_textile_maps_with_stretch};
+use reachin_core::{ExportFitBasis, GarmentClass, OpenPbrSurface, Recipe, SCHEMA_VERSION};
+use reachin_geometry::{
+    GarmentVertex, generate_stocking_assets_for_body,
+    style_topology::{STYLE_WELD_TOLERANCE, StyleTopology, inspect_style_topology},
+};
+use reachin_textile::{
+    BakedImage, MAX_OPTICS_V1_RESOLUTION, bake_textile_maps_with_optics_v1,
+    bake_textile_maps_with_stretch,
+};
 
 /// Summary returned after exporting a full asset package.
 #[derive(Debug, Clone)]
@@ -29,19 +35,75 @@ pub struct ExportReport {
     pub lod0_quads: usize,
     pub lod1_tris: usize,
     pub lod2_tris: usize,
+    pub topology_warnings: Vec<String>,
+}
+
+fn style_topology_warning(name: &str, report: &StyleTopology) -> String {
+    let upper: usize = report.pieces.iter().map(|p| p.upper_loops).sum();
+    let lower: usize = report.pieces.iter().map(|p| p.lower_loops).sum();
+    let other: usize = report.pieces.iter().map(|p| p.other_loops).sum();
+    let malformed: usize = report.pieces.iter().map(|p| p.malformed_boundaries).sum();
+    format!(
+        "{name}: expected {} pieces, one upper opening and {} lower openings per piece; found {} pieces, {} upper, {} lower, {} other loops, {} malformed boundaries, {} nonmanifold edges, {} invalid, {} collapsed, {} duplicate faces, {} ambiguous weld vertices. Adjust the cut range or body; the chosen geometry is not automatically changed.",
+        report.expected_pieces,
+        report.expected_lower_loops_per_piece,
+        report.pieces.len(),
+        upper,
+        lower,
+        other,
+        malformed,
+        report.nonmanifold_edges,
+        report.invalid_faces,
+        report.collapsed_faces,
+        report.duplicate_faces,
+        report.ambiguous_weld_vertices,
+    )
+}
+
+fn style_topology_json(name: &str, report: &StyleTopology) -> serde_json::Value {
+    let pieces: Vec<_> = report.pieces.iter().map(|p| serde_json::json!({
+        "triangles": p.triangles,
+        "upper_loops": p.upper_loops,
+        "lower_loops": p.lower_loops,
+        "other_loops": p.other_loops,
+        "malformed_boundaries": p.malformed_boundaries,
+    })).collect();
+    serde_json::json!({
+        "file": name,
+        "matches_style": report.matches_style(),
+        "expected_pieces": report.expected_pieces,
+        "actual_pieces": report.pieces.len(),
+        "expected_upper_loops_per_piece": 1,
+        "expected_lower_loops_per_piece": report.expected_lower_loops_per_piece,
+        "pieces": pieces,
+        "nonmanifold_edges": report.nonmanifold_edges,
+        "invalid_faces": report.invalid_faces,
+        "collapsed_faces": report.collapsed_faces,
+        "duplicate_faces": report.duplicate_faces,
+        "ambiguous_weld_vertices": report.ambiguous_weld_vertices,
+    })
 }
 
 fn encode_png(img: &BakedImage) -> Result<Vec<u8>, String> {
+    encode_png8(img.width, img.height, png::ColorType::Rgba, &img.pixels)
+}
+
+fn encode_png8(
+    width: u32,
+    height: u32,
+    color: png::ColorType,
+    pixels: &[u8],
+) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     {
-        let mut encoder = png::Encoder::new(BufWriter::new(&mut buf), img.width, img.height);
-        encoder.set_color(png::ColorType::Rgba);
+        let mut encoder = png::Encoder::new(BufWriter::new(&mut buf), width, height);
+        encoder.set_color(color);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder
             .write_header()
             .map_err(|e| format!("png header error: {e}"))?;
         writer
-            .write_image_data(&img.pixels)
+            .write_image_data(pixels)
             .map_err(|e| format!("png write error: {e}"))?;
     }
     Ok(buf)
@@ -161,6 +223,7 @@ fn body_alignment_manifest(alignment: &BodyAlignment) -> serde_json::Value {
 
 /// Export a complete game + offline CG asset package for `recipe` into `out_dir`.
 pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, String> {
+    let optics_v1 = recipe.export.optics_v1;
     if recipe.schema_version != SCHEMA_VERSION {
         return Err(format!(
             "Unsupported schema_version {:?}; this exporter expects {:?}",
@@ -174,9 +237,21 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         ));
     }
 
+    if optics_v1 && recipe.export.macro_resolution > MAX_OPTICS_V1_RESOLUTION {
+        return Err(format!(
+            "Optics V1 (--optics-v1 or export.optics_v1) requires a macro resolution <= {MAX_OPTICS_V1_RESOLUTION}"
+        ));
+    }
+
+    let neutral_recipe = (recipe.export.fit_basis == ExportFitBasis::TargetNeutral).then(|| {
+        let mut neutral = recipe.clone();
+        neutral.silhouette.thigh_squish = 0.0;
+        neutral
+    });
+    let fit_recipe = neutral_recipe.as_ref().unwrap_or(recipe);
     let body_source = BodySource::from_recipe(recipe)?;
     let body = body_source.load()?;
-    let assets = generate_stocking_assets_for_body(recipe, body.as_ref());
+    let assets = generate_stocking_assets_for_body(fit_recipe, body.as_ref());
     if assets.lod0.indices.is_empty()
         || (recipe.export.export_lods
             && (assets.lod1.indices.is_empty() || assets.lod2.indices.is_empty()))
@@ -191,6 +266,24 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     ];
     let lod_count = if recipe.export.export_lods { lods.len() } else { 1 };
     let lods = &lods[..lod_count];
+    let topology: Vec<_> = lods
+        .iter()
+        .map(|&(name, mesh)| (name, inspect_style_topology(mesh, &fit_recipe.silhouette)))
+        .collect();
+    let topology_warnings: Vec<_> = topology
+        .iter()
+        .filter(|(_, status)| !status.matches_style())
+        .map(|(name, status)| style_topology_warning(name, status))
+        .collect();
+    if recipe.export.require_style_topology && !topology_warnings.is_empty() {
+        return Err(format!(
+            "Style topology mismatch: {}",
+            topology_warnings.join("; ")
+        ));
+    }
+    let topology_reports: Vec<_> = topology.iter()
+        .map(|(name, status)| style_topology_json(name, status))
+        .collect();
     let release_morphs = if recipe.export.export_body_squish_morph
         && body_source == BodySource::Procedural
         && lods.iter().any(|(_, mesh)| {
@@ -200,7 +293,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
                 .any(|&d| d != 0.0)
         })
     {
-        let mut release_recipe = recipe.clone();
+        let mut release_recipe = fit_recipe.clone();
         release_recipe.silhouette.thigh_squish = 0.0;
         let release_assets = generate_stocking_assets_for_body(&release_recipe, body.as_ref());
         lods.iter()
@@ -217,9 +310,14 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
 
     let tex_dir = out_dir.join("textures");
     fs::create_dir_all(&tex_dir).map_err(|e| format!("create dir failed: {e}"))?;
-    let mut textures =
-        bake_textile_maps_with_stretch(recipe, garment_stretch(&assets.lod0.vertices));
-    let pbr = OpenPbrSurface::from_recipe(recipe);
+    let stretch_at = garment_stretch(&assets.lod0.vertices);
+    let (mut textures, optical_footprint) = if optics_v1 {
+        let (textures, footprint) = bake_textile_maps_with_optics_v1(fit_recipe, stretch_at)?;
+        (textures, Some(footprint))
+    } else {
+        (bake_textile_maps_with_stretch(fit_recipe, stretch_at), None)
+    };
+    let pbr = OpenPbrSurface::from_recipe(fit_recipe);
 
     let bc_png = encode_png(&textures.base_color)?;
     let n_png = encode_png(&textures.normal)?;
@@ -248,6 +346,19 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         let p = tex_dir.join(name);
         fs::write(&p, bytes).map_err(|e| format!("write {name} failed: {e}"))?;
         files.push(p);
+    }
+
+    const OPTICS_V1_FILENAME: &str = "OpticsV1.png";
+    if let Some(footprint) = optical_footprint {
+        let bytes = encode_png8(
+            footprint.width,
+            footprint.height,
+            png::ColorType::Rgb,
+            &footprint.pixels_rgb,
+        )?;
+        let path = tex_dir.join(OPTICS_V1_FILENAME);
+        fs::write(&path, bytes).map_err(|e| format!("write {OPTICS_V1_FILENAME} failed: {e}"))?;
+        files.push(path);
     }
 
     // 2. Rigged GLB with embedded PBR textures and an optional thigh-release morph.
@@ -309,7 +420,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
 
     // 5. MaterialX 1.39 OpenPBR + Engine bridge templates.
     let mtlx_path = out_dir.join("stocking.mtlx");
-    fs::write(&mtlx_path, materialx::build_materialx(recipe, &pbr))
+    fs::write(&mtlx_path, materialx::build_materialx(fit_recipe, &pbr))
         .map_err(|e| format!("write mtlx failed: {e}"))?;
     files.push(mtlx_path);
 
@@ -359,6 +470,14 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         "material_standard": "OpenPBR 1.0 (MaterialX 1.39)",
         "garment_class": recipe.garment_class,
         "cut_type": recipe.silhouette.cut_type,
+        "style_topology": {
+            "require_style_topology": recipe.export.require_style_topology,
+            "weld_tolerance_position_units": STYLE_WELD_TOLERANCE,
+            "coverage_bounds": recipe.silhouette.coverage_bounds(),
+            "matches_style": topology_warnings.is_empty(),
+            "lods": topology_reports,
+            "warnings": topology_warnings,
+        },
         "weave_type": recipe.textile.weave_type,
         "pattern": recipe.textile.pattern,
         "damage_runs": recipe.textile.damage_runs,
@@ -389,6 +508,28 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     {
         manifest["body_alignment"] = body_alignment_manifest(alignment);
     }
+    if optics_v1 {
+        manifest["optics"] = serde_json::json!({
+            "version": 1,
+            "file": format!("textures/{OPTICS_V1_FILENAME}"),
+            "encoding": "linear_rgb8",
+            "channels": {
+                "r": "dynamic_projected_coverage",
+                "g": "covered_transmission_at_normal_incidence",
+                "b": "static_opacity",
+            },
+            "fresnel_beta": pbr.stocking_ext.fresnel_beta,
+            "min_abs_ndotv": 0.09,
+            "stretch": "baked_rest_fit",
+        });
+    }
+    if neutral_recipe.is_some() {
+        manifest["garment_fit"] = serde_json::json!({
+            "basis": ExportFitBasis::TargetNeutral,
+            "design_thigh_squish": recipe.silhouette.thigh_squish,
+            "generation_thigh_squish": fit_recipe.silhouette.thigh_squish,
+        });
+    }
     let manifest_json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| format!("serialize manifest failed: {e}"))?;
     fs::write(&manifest_path, manifest_json)
@@ -402,6 +543,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         lod0_quads: assets.lod0.quad_count(),
         lod1_tris: assets.lod1.tri_count(),
         lod2_tris: assets.lod2.tri_count(),
+        topology_warnings,
     })
 }
 
@@ -411,6 +553,83 @@ mod tests {
     use reachin_body::ImportedBodyMesh;
     use reachin_core::find_preset;
     use reachin_geometry::generate_stocking_assets;
+
+    #[test]
+    fn optics_v1_is_bounded_before_writing() {
+        let mut recipe = Recipe::default();
+        recipe.export.optics_v1 = true;
+        recipe.export.macro_resolution = MAX_OPTICS_V1_RESOLUTION + 1;
+        let dir =
+            std::env::temp_dir().join(format!("reachin_optics_v1_oversize_{}", std::process::id()));
+        assert!(!dir.exists());
+        let err = export_package(&recipe, &dir).unwrap_err();
+        assert!(err.contains("--optics-v1") && err.contains("1024"), "{err}");
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn optics_v1_adds_only_a_linear_rgb8_map_and_manifest_metadata() {
+        let mut recipe = find_preset("ripped_fishnet_punk").unwrap();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        let root =
+            std::env::temp_dir().join(format!("reachin_optics_v1_parity_{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let legacy = root.join("legacy");
+        let optical = root.join("optical");
+        let legacy_report = export_package(&recipe, &legacy).unwrap();
+        recipe.export.optics_v1 = true;
+        let optical_report = export_package(&recipe, &optical).unwrap();
+
+        let map = Path::new("textures/OpticsV1.png");
+        assert!(!legacy.join(map).exists());
+        assert_eq!(optical_report.files.len(), legacy_report.files.len() + 1);
+        let decoder = png::Decoder::new(std::io::Cursor::new(fs::read(optical.join(map)).unwrap()));
+        let reader = decoder.read_info().unwrap();
+        let info = reader.info();
+        assert_eq!((info.width, info.height), (256, 256));
+        assert_eq!(info.color_type, png::ColorType::Rgb);
+        assert_eq!(info.bit_depth, png::BitDepth::Eight);
+        assert!(info.srgb.is_none());
+
+        for file in legacy_report.files {
+            let relative = file.strip_prefix(&legacy).unwrap();
+            if relative != Path::new("manifest.json") && relative != Path::new("recipe.rsk.json") {
+                assert_eq!(
+                    fs::read(&file).unwrap(),
+                    fs::read(optical.join(relative)).unwrap(),
+                    "{relative:?}"
+                );
+            }
+        }
+
+        let read_recipe = |dir: &Path| -> serde_json::Value {
+            serde_json::from_slice(&fs::read(dir.join("recipe.rsk.json")).unwrap()).unwrap()
+        };
+        let original_recipe = read_recipe(&legacy);
+        let mut emitted_recipe = read_recipe(&optical);
+        assert_eq!(
+            emitted_recipe["export"].as_object_mut().unwrap().remove("optics_v1"),
+            Some(serde_json::Value::Bool(true))
+        );
+        assert_eq!(original_recipe, emitted_recipe);
+
+        let read_manifest = |dir: &Path| -> serde_json::Value {
+            serde_json::from_slice(&fs::read(dir.join("manifest.json")).unwrap()).unwrap()
+        };
+        let original = read_manifest(&legacy);
+        let mut emitted = read_manifest(&optical);
+        let descriptor = emitted.as_object_mut().unwrap().remove("optics").unwrap();
+        assert_eq!(descriptor["version"], 1);
+        assert_eq!(descriptor["file"], "textures/OpticsV1.png");
+        assert_eq!(descriptor["encoding"], "linear_rgb8");
+        let files = emitted["files"].as_array_mut().unwrap();
+        let count = files.len();
+        files.retain(|name| name != "textures/OpticsV1.png");
+        assert_eq!(files.len(), count - 1);
+        assert_eq!(emitted, original);
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn garment_stretch_averages_rings_and_interpolates_missing_rows() {
@@ -479,6 +698,58 @@ mod tests {
         assert!(mesh["primitives"][0]["targets"].is_null());
         assert!(mesh["weights"].is_null());
         assert!(mesh["extras"]["targetNames"].is_null());
+    }
+
+    #[test]
+    fn fit_basis_exports_the_neutral_payload_without_changing_design_recipe() {
+        let root = std::env::temp_dir().join(format!("reachin_target_neutral_{}", std::process::id()));
+        for use_cc0 in [false, true] {
+            let dir = root.join(if use_cc0 { "cc0" } else { "procedural" });
+            let mut design = find_preset("sheer_20d_black").unwrap();
+            design.pose.use_cc0_mannequin = use_cc0;
+            design.silhouette.thigh_squish = 0.38;
+            design.export.macro_resolution = 256;
+            design.export.micro_resolution = 64;
+            let preview = dir.join("preview");
+            export_package(&design, &preview).unwrap();
+
+            let mut manual_zero = design.clone();
+            manual_zero.silhouette.thigh_squish = 0.0;
+            let zero = dir.join("zero");
+            export_package(&manual_zero, &zero).unwrap();
+
+            design.export.fit_basis = ExportFitBasis::TargetNeutral;
+            let out = dir.join("target");
+            let report = export_package(&design, &out).unwrap();
+            let saved = Recipe::from_json(&fs::read_to_string(out.join("recipe.rsk.json")).unwrap()).unwrap();
+            assert_eq!(saved, design);
+            let replay = dir.join("replay");
+            export_package(&saved, &replay).unwrap();
+            for p in &report.files {
+                let relative = p.strip_prefix(&out).unwrap();
+                let target_bytes = fs::read(p).unwrap();
+                assert_eq!(target_bytes, fs::read(replay.join(relative)).unwrap(), "{relative:?}");
+                if relative != Path::new("manifest.json") && relative != Path::new("recipe.rsk.json") {
+                    assert_eq!(target_bytes, fs::read(zero.join(relative)).unwrap(), "{relative:?}");
+                }
+            }
+            assert_ne!(
+                fs::read(out.join("stocking_lod0.glb")).unwrap(),
+                fs::read(preview.join("stocking_lod0.glb")).unwrap(),
+            );
+            assert_no_thigh_release(&fs::read(out.join("stocking_lod0.glb")).unwrap());
+            let manifest: serde_json::Value = serde_json::from_slice(
+                &fs::read(out.join("manifest.json")).unwrap(),
+            ).unwrap();
+            assert_eq!(manifest["garment_fit"]["basis"], "target_neutral");
+            assert_eq!(manifest["garment_fit"]["design_thigh_squish"], serde_json::json!(0.38f32));
+            assert_eq!(manifest["garment_fit"]["generation_thigh_squish"], 0.0);
+            let old_manifest: serde_json::Value = serde_json::from_slice(
+                &fs::read(preview.join("manifest.json")).unwrap(),
+            ).unwrap();
+            assert!(old_manifest.get("garment_fit").is_none());
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -924,6 +1195,57 @@ mod tests {
         assert_no_thigh_release(&glb);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strict_style_topology_rejects_before_writes_and_preserves_warn_mode_payloads() {
+        let root = std::env::temp_dir()
+            .join(format!("reachin_style_topology_{}", std::process::id()));
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        let warn = root.join("warn");
+        let report = export_package(&recipe, &warn).unwrap();
+        assert_eq!(report.topology_warnings.len(), 3);
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(warn.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["style_topology"]["matches_style"], false);
+        let hi = manifest["style_topology"]["coverage_bounds"][1].as_f64().unwrap();
+        assert!((hi - 0.78).abs() < 1e-6);
+        assert_eq!(manifest["style_topology"]["lods"][0]["actual_pieces"], 1);
+        let recipe_json = serde_json::to_value(&recipe).unwrap();
+        assert!(recipe_json["export"].get("require_style_topology").is_none());
+
+        recipe.export.require_style_topology = true;
+        let rejected = root.join("rejected");
+        let err = export_package(&recipe, &rejected).unwrap_err();
+        assert!(err.contains("Style topology mismatch"));
+        assert!(!rejected.exists());
+        // Rejection must also leave a preexisting output directory untouched.
+        let sentinel = root.join("existing");
+        fs::create_dir(&sentinel).unwrap();
+        fs::write(sentinel.join("keep"), b"unchanged").unwrap();
+        assert!(export_package(&recipe, &sentinel).is_err());
+        assert_eq!(fs::read(sentinel.join("keep")).unwrap(), b"unchanged");
+        assert_eq!(fs::read_dir(&sentinel).unwrap().count(), 1);
+
+        recipe.silhouette.s_end = 0.62;
+        let compatible = root.join("compatible");
+        let report = export_package(&recipe, &compatible).unwrap();
+        assert!(report.topology_warnings.is_empty());
+        let mut permissive = recipe.clone();
+        permissive.export.require_style_topology = false;
+        let permissive_out = root.join("permissive");
+        let report = export_package(&permissive, &permissive_out).unwrap();
+        assert!(report.topology_warnings.is_empty());
+        for file in fs::read_dir(&compatible).unwrap().filter_map(Result::ok) {
+            let path = file.path();
+            let name = file.file_name();
+            if path.is_file() && name != "recipe.rsk.json" && name != "manifest.json" {
+                assert_eq!(fs::read(&path).unwrap(), fs::read(permissive_out.join(name)).unwrap());
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

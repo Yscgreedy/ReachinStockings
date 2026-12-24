@@ -1,6 +1,6 @@
 use std::{env, fs, path::PathBuf, process::ExitCode};
 
-use reachin_core::{NormalConvention, PRESETS, Recipe, StyleProfile, find_preset};
+use reachin_core::{ExportFitBasis, NormalConvention, PRESETS, Recipe, StyleProfile, find_preset};
 use reachin_export::export_package;
 
 fn print_usage() {
@@ -8,10 +8,10 @@ fn print_usage() {
     eprintln!("Usage:");
     eprintln!("  reachin-cli list-presets");
     eprintln!(
-        "  reachin-cli export [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--runs <0.0..1.0>]"
+        "  reachin-cli export [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--runs <0.0..1.0>] [--optics-v1] [--strict-topology]"
     );
     eprintln!(
-        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--runs <0.0..1.0>]"
+        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--runs <0.0..1.0>] [--optics-v1] [--strict-topology]"
     );
 }
 
@@ -19,9 +19,12 @@ fn print_usage() {
 struct ExportOverrides {
     resolution: Option<u32>,
     normal: Option<NormalConvention>,
+    fit_basis: Option<ExportFitBasis>,
     style: Option<StyleProfile>,
     body: Option<String>,
     runs: Option<f32>,
+    optics_v1: bool,
+    strict_topology: bool,
 }
 
 impl ExportOverrides {
@@ -32,6 +35,9 @@ impl ExportOverrides {
         if let Some(norm) = self.normal {
             recipe.export.normal_convention = norm;
         }
+        if let Some(basis) = self.fit_basis {
+            recipe.export.fit_basis = basis;
+        }
         if let Some(style) = self.style {
             recipe.style.profile = style;
         }
@@ -40,6 +46,12 @@ impl ExportOverrides {
         }
         if let Some(runs) = self.runs {
             recipe.textile.damage_runs = runs;
+        }
+        if self.optics_v1 {
+            recipe.export.optics_v1 = true;
+        }
+        if self.strict_topology {
+            recipe.export.require_style_topology = true;
         }
         recipe.sanitize();
     }
@@ -51,6 +63,16 @@ fn parse_normal(val: &str) -> Result<NormalConvention, String> {
         "gl" | "opengl" => Ok(NormalConvention::OpenGL),
         other => Err(format!(
             "Invalid --normal value '{other}' (expected 'dx' or 'gl')"
+        )),
+    }
+}
+
+fn parse_fit_basis(val: &str) -> Result<ExportFitBasis, String> {
+    match val.to_ascii_lowercase().as_str() {
+        "preview" => Ok(ExportFitBasis::PreviewShape),
+        "target-neutral" => Ok(ExportFitBasis::TargetNeutral),
+        other => Err(format!(
+            "Invalid --fit-basis value '{other}' (expected 'preview' or 'target-neutral')"
         )),
     }
 }
@@ -96,6 +118,14 @@ fn parse_common_flag(
             *i += 2;
             Ok(true)
         }
+        "--fit-basis" => {
+            let val = args
+                .get(*i + 1)
+                .ok_or_else(|| "Missing value for --fit-basis".to_string())?;
+            overrides.fit_basis = Some(parse_fit_basis(val)?);
+            *i += 2;
+            Ok(true)
+        }
         "--style" => {
             let val = args
                 .get(*i + 1)
@@ -112,6 +142,11 @@ fn parse_common_flag(
             *i += 2;
             Ok(true)
         }
+        "--strict-topology" => {
+            overrides.strict_topology = true;
+            *i += 1;
+            Ok(true)
+        }
         "--runs" => {
             let val = args
                 .get(*i + 1)
@@ -124,6 +159,11 @@ fn parse_common_flag(
             }
             overrides.runs = Some(runs);
             *i += 2;
+            Ok(true)
+        }
+        "--optics-v1" => {
+            overrides.optics_v1 = true;
+            *i += 1;
             Ok(true)
         }
         _ => Ok(false),
@@ -223,6 +263,9 @@ fn main() -> ExitCode {
                         "LOD0: {} tris ({} quads) | LOD1: {} tris | LOD2: {} tris",
                         report.lod0_tris, report.lod0_quads, report.lod1_tris, report.lod2_tris
                     );
+                    for warning in &report.topology_warnings {
+                        eprintln!("Topology warning: {warning}");
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
@@ -284,6 +327,9 @@ fn main() -> ExitCode {
                             report.files.len(),
                             report.out_dir.display()
                         );
+                        for warning in &report.topology_warnings {
+                            eprintln!("Topology warning for '{}': {warning}", preset.id);
+                        }
                     }
                     Err(e) => {
                         eprintln!("Export failed for preset '{}': {e}", preset.id);
@@ -314,6 +360,9 @@ mod tests {
         assert_eq!(parse_normal("dx").unwrap(), NormalConvention::DirectX);
         assert_eq!(parse_normal("gl").unwrap(), NormalConvention::OpenGL);
         assert!(parse_normal("vulkan").is_err());
+        assert_eq!(parse_fit_basis("preview").unwrap(), ExportFitBasis::PreviewShape);
+        assert_eq!(parse_fit_basis("target-neutral").unwrap(), ExportFitBasis::TargetNeutral);
+        assert!(parse_fit_basis("guess").is_err());
 
         assert_eq!(parse_style("photoreal").unwrap(), StyleProfile::PhotorealPbr);
         assert_eq!(parse_style("stylized").unwrap(), StyleProfile::StylizedPbr);
@@ -325,12 +374,16 @@ mod tests {
             "512",
             "--normal",
             "gl",
+            "--fit-basis",
+            "target-neutral",
             "--style",
             "anime",
             "--body",
             "assets/metahuman.obj",
             "--runs",
             "0.65",
+            "--optics-v1",
+            "--strict-topology",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -341,16 +394,20 @@ mod tests {
             assert!(parse_common_flag(&args, &mut i, &mut overrides).unwrap());
         }
 
+        assert!(overrides.optics_v1);
         let mut recipe = Recipe::default();
         overrides.apply(&mut recipe);
+        assert!(recipe.export.optics_v1);
         assert_eq!(recipe.export.macro_resolution, 512);
         assert_eq!(recipe.export.normal_convention, NormalConvention::OpenGL);
+        assert_eq!(recipe.export.fit_basis, ExportFitBasis::TargetNeutral);
         assert_eq!(recipe.style.profile, StyleProfile::AnimeNpr);
         assert_eq!(
             recipe.body_mesh_path.as_deref(),
             Some("assets/metahuman.obj")
         );
         assert!((recipe.textile.damage_runs - 0.65).abs() < 1e-5);
+        assert!(recipe.export.require_style_topology);
 
         let bad_runs: Vec<String> = ["--runs", "1.5"].iter().map(|s| s.to_string()).collect();
         let mut bad_ov = ExportOverrides::default();

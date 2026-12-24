@@ -36,6 +36,68 @@ fn relative_files(dir: &Path, root: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
+fn optics_v1_cli_snapshot_replays_without_a_flag() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    let root = temp.join(format!("reachin-cli-optics-{}-{nonce}", process::id()));
+    fs::create_dir(&root).unwrap();
+    let original = root.join("with-flag");
+    let output = cli()
+        .args([
+            "export",
+            "--preset",
+            "sheer_20d_black",
+            "--resolution",
+            "256",
+            "--optics-v1",
+            "--out",
+        ])
+        .arg(&original)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let recipe_path = original.join("recipe.rsk.json");
+    let mut recipe = Recipe::from_json(&fs::read_to_string(&recipe_path).unwrap()).unwrap();
+    assert!(recipe.export.optics_v1);
+    let replay_dir = root.join("without-flag");
+    let replay = export_recipe(&recipe_path, &replay_dir);
+    assert!(
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    let files = relative_files(&original, &original);
+    assert!(files.contains(&Path::new("textures").join("OpticsV1.png")));
+    assert_eq!(files, relative_files(&replay_dir, &replay_dir));
+    for file in files {
+        assert_eq!(
+            fs::read(original.join(&file)).unwrap(),
+            fs::read(replay_dir.join(&file)).unwrap(),
+            "{file:?} changed on optics replay",
+        );
+    }
+
+    recipe.export.macro_resolution = 1025;
+    let oversized = root.join("oversize");
+    let oversized_recipe = root.join("oversize.rsk.json");
+    fs::write(&oversized_recipe, recipe.to_json_pretty().unwrap()).unwrap();
+    let invalid = export_recipe(&oversized_recipe, &oversized);
+    assert!(!invalid.status.success() && !oversized.exists());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("1024"));
+
+    let resolved = root.canonicalize().unwrap();
+    assert_eq!(resolved.parent(), Some(temp.as_path()));
+    fs::remove_dir_all(resolved).unwrap();
+}
+
+#[test]
 fn recipe_replay_exports_only_supported_contracts() {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -129,6 +191,127 @@ fn recipe_replay_exports_only_supported_contracts() {
             &["garment_class", &format!("{garment:?}"), "stocking"],
         );
     }
+    let resolved = root.canonicalize().unwrap();
+    assert_eq!(resolved.parent(), Some(temp.as_path()));
+    fs::remove_dir_all(resolved).unwrap();
+}
+
+#[test]
+fn fit_style_optics_flags_compose_and_replay_without_overwriting_on_error() {
+    use reachin_core::{ExportFitBasis, find_preset};
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    let root = temp.join(format!("reachin-cli-joint-{}-{nonce}", process::id()));
+    fs::create_dir(&root).unwrap();
+
+    let mut design = find_preset("sheer_20d_black").unwrap();
+    design.silhouette.s_end = 0.62;
+    design.export.macro_resolution = 256;
+    design.export.micro_resolution = 64;
+    let design_path = root.join("design.rsk.json");
+    fs::write(&design_path, design.to_json_pretty().unwrap()).unwrap();
+
+    let target = root.join("target");
+    let output = cli()
+        .args(["export", "--recipe"])
+        .arg(&design_path)
+        .args([
+            "--fit-basis",
+            "target-neutral",
+            "--strict-topology",
+            "--optics-v1",
+            "--out",
+        ])
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let target_recipe = target.join("recipe.rsk.json");
+    let saved = Recipe::from_json(&fs::read_to_string(&target_recipe).unwrap()).unwrap();
+    assert_eq!(saved.export.fit_basis, ExportFitBasis::TargetNeutral);
+    assert!(saved.export.require_style_topology && saved.export.optics_v1);
+    assert_eq!(
+        saved.silhouette.thigh_squish,
+        design.silhouette.thigh_squish
+    );
+
+    let expected_files = relative_files(&target, &target);
+    assert!(expected_files.contains(&Path::new("textures").join("OpticsV1.png")));
+    let assert_same_package = |other: &Path, include_snapshots: bool| {
+        assert_eq!(expected_files, relative_files(other, other));
+        for file in &expected_files {
+            if !include_snapshots
+                && (file == Path::new("manifest.json") || file == Path::new("recipe.rsk.json"))
+            {
+                continue;
+            }
+            assert_eq!(
+                fs::read(target.join(file)).unwrap(),
+                fs::read(other.join(file)).unwrap(),
+                "{file:?}"
+            );
+        }
+    };
+    let replay = root.join("replay");
+    let output = export_recipe(&target_recipe, &replay);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_same_package(&replay, true);
+
+    let mut manual_zero = saved.clone();
+    manual_zero.export.fit_basis = ExportFitBasis::PreviewShape;
+    manual_zero.silhouette.thigh_squish = 0.0;
+    let manual_path = root.join("manual.rsk.json");
+    fs::write(&manual_path, manual_zero.to_json_pretty().unwrap()).unwrap();
+    let manual = root.join("manual");
+    let output = export_recipe(&manual_path, &manual);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_same_package(&manual, false);
+
+    let invalid_path = root.join("invalid.rsk.json");
+    let missing = root.join("missing");
+    let mut bad_cut = saved.clone();
+    bad_cut.silhouette.s_end = 0.78;
+    for (invalid, message) in [
+        (bad_cut, "Style topology mismatch"),
+        (
+            {
+                let mut oversized = saved;
+                oversized.export.macro_resolution = 2048;
+                oversized
+            },
+            "Optics V1",
+        ),
+    ] {
+        fs::write(&invalid_path, invalid.to_json_pretty().unwrap()).unwrap();
+        for out in [&missing, &target] {
+            let rejected = export_recipe(&invalid_path, out);
+            let error = String::from_utf8_lossy(&rejected.stderr);
+            assert!(
+                !rejected.status.success() && error.contains(message),
+                "{error}"
+            );
+        }
+        assert!(!missing.exists());
+        assert_same_package(&replay, true);
+    }
+
     let resolved = root.canonicalize().unwrap();
     assert_eq!(resolved.parent(), Some(temp.as_path()));
     fs::remove_dir_all(resolved).unwrap();

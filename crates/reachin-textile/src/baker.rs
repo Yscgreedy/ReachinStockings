@@ -12,6 +12,17 @@ pub struct BakedImage {
     pub pixels: Vec<u8>,
 }
 
+/// Maximum side length of the optional RGB8 optical footprint (3 MiB raw).
+pub const MAX_OPTICS_V1_RESOLUTION: u32 = 1024;
+
+/// RGB8 linear optical footprint: dynamic coverage, covered transmission, static-only opacity.
+#[derive(Debug, Clone)]
+pub struct BakedOpticsV1 {
+    pub width: u32,
+    pub height: u32,
+    pub pixels_rgb: Vec<u8>,
+}
+
 /// Complete Macro + Micro PBR/NPR baked texture set.
 #[derive(Debug, Clone)]
 pub struct BakedTextureSet {
@@ -287,6 +298,47 @@ pub fn bake_textile_maps_with_stretch(
     recipe: &Recipe,
     stretch_at: impl Fn(f32) -> f32,
 ) -> BakedTextureSet {
+    bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [])
+}
+
+/// Bake the legacy maps and an optional downstream optical footprint from the same texel samples.
+pub fn bake_textile_maps_with_optics_v1(
+    recipe: &Recipe,
+    stretch_at: impl Fn(f32) -> f32,
+) -> Result<(BakedTextureSet, BakedOpticsV1), String> {
+    if recipe.export.macro_resolution > MAX_OPTICS_V1_RESOLUTION {
+        return Err(format!(
+            "Optics V1 requires a macro resolution <= {MAX_OPTICS_V1_RESOLUTION}"
+        ));
+    }
+    let size = recipe.export.macro_resolution.max(256);
+    let mut pixels_rgb = vec![0; (size * size * 3) as usize];
+    let maps = bake_textile_maps_inner::<true>(recipe, stretch_at, &mut pixels_rgb);
+    Ok((
+        maps,
+        BakedOpticsV1 {
+            width: size,
+            height: size,
+            pixels_rgb,
+        },
+    ))
+}
+
+fn optics_v1_pixel(coverage: f32, alpha: f32, static_only: bool) -> [u8; 3] {
+    if static_only || alpha > coverage {
+        // Legacy artwork overrides do not provide an independently defined
+        // coverage and optical thickness; keep only their static opacity.
+        [0, 0, to_u8(alpha)]
+    } else {
+        [to_u8(coverage), to_u8(coverage - alpha), 0]
+    }
+}
+
+fn bake_textile_maps_inner<const OPTICS_V1: bool>(
+    recipe: &Recipe,
+    stretch_at: impl Fn(f32) -> f32,
+    optics: &mut [u8],
+) -> BakedTextureSet {
     let size = recipe.export.macro_resolution.clamp(256, 4096);
     let micro_size = recipe.export.micro_resolution.clamp(64, 1024);
     let flip_y = matches!(recipe.export.normal_convention, NormalConvention::DirectX);
@@ -338,6 +390,8 @@ pub fn bake_textile_maps_with_stretch(
                 _ => (1.0 - (-extinction * denier * mass).exp()) * weave_mask,
             };
 
+            let mut static_optics = tex.weave_type == WeaveType::OpaqueVelvet;
+
             // Feathered anatomical shadow-reinforcement zones (toe, teardrop heel, control-top waistband).
             let mut ao = 1.0 - 0.14 * smoothstep(1.4, 3.2, mass);
             let u_wrap = u.rem_euclid(1.0);
@@ -346,6 +400,7 @@ pub fn bake_textile_maps_with_stretch(
                 let toe_front = 0.45 + 0.55 * smoothstep(-0.35, 0.25, (u_wrap * TAU).cos());
                 let toe_mask = toe_s * toe_front;
                 if toe_mask > 0.001 {
+                    static_optics = true;
                     let target_d = (denier * 1.55).clamp(42.0, 180.0);
                     denier = denier + (target_d - denier) * toe_mask;
                     alpha = alpha + (alpha.max(0.88) - alpha) * toe_mask;
@@ -360,6 +415,7 @@ pub fn bake_textile_maps_with_stretch(
                 let d_heel = (dx * dx + dy * dy).sqrt();
                 let heel_mask = 1.0 - smoothstep(0.62, 1.02, d_heel);
                 if heel_mask > 0.001 {
+                    static_optics = true;
                     let target_d = (denier * 1.50).clamp(40.0, 180.0);
                     denier = denier + (target_d - denier) * heel_mask;
                     alpha = alpha + (alpha.max(0.86) - alpha) * heel_mask;
@@ -369,6 +425,7 @@ pub fn bake_textile_maps_with_stretch(
             if tex.reinforced_gusset {
                 let gusset_mask = smoothstep(0.905, 0.965, v);
                 if gusset_mask > 0.001 {
+                    static_optics = true;
                     let target_d = (denier * 1.48).clamp(38.0, 180.0);
                     denier = denier + (target_d - denier) * gusset_mask;
                     alpha = alpha + (alpha.max(0.84) - alpha) * gusset_mask;
@@ -381,6 +438,7 @@ pub fn bake_textile_maps_with_stretch(
                 let d_seam = (u - 0.5).abs();
                 let seam = 1.0 - smoothstep(0.0025, 0.0085, d_seam);
                 if seam > 0.01 {
+                    static_optics = true;
                     denier = (denier + 110.0 * seam).min(180.0);
                     alpha = alpha.max(0.98 * seam);
                     nx += (if u < 0.5 { -0.45 } else { 0.45 }) * seam;
@@ -391,6 +449,7 @@ pub fn bake_textile_maps_with_stretch(
 
             // Top welt / scalloped lace band.
             if has_welt && v > (s_end - sil.welt_height) && v <= s_end + 0.002 {
+                static_optics = true;
                 if sil.lace_welt {
                     let (lace_a, lace_relief) = eval_lace_mask(u, v, s_end, sil.welt_height);
                     alpha = lace_a.max(alpha * 0.25);
@@ -412,6 +471,7 @@ pub fn bake_textile_maps_with_stretch(
                 eval_pattern(tex.pattern, u, v, s_end, tex.pattern_scale);
             let pat_eff = pat_mask * tex.pattern_opacity;
             if pat_eff > 0.001 {
+                static_optics = true;
                 yarn_rgb = [
                     yarn_rgb[0] * (1.0 - pat_eff) + contrast_tint[0] * pat_eff,
                     yarn_rgb[1] * (1.0 - pat_eff) + contrast_tint[1] * pat_eff,
@@ -429,6 +489,7 @@ pub fn bake_textile_maps_with_stretch(
             let (ladder_open, rung_mask, edge_gather, run_nx) =
                 eval_damage_runs(u, v, s_start, s_end, tex.damage_runs, tex.damage_seed);
             if ladder_open > 0.001 || edge_gather > 0.001 {
+                static_optics = true;
                 let open_hole = (ladder_open * (1.0 - rung_mask * 0.72)).clamp(0.0, 1.0);
                 alpha = (alpha * (1.0 - 0.88 * open_hole) + 0.25 * edge_gather).clamp(0.0, 1.0);
                 denier = (denier * (1.0 - 0.85 * open_hole) + 45.0 * edge_gather).clamp(0.0, 180.0);
@@ -498,6 +559,15 @@ pub fn bake_textile_maps_with_stretch(
             body_occ[idx + 3] = 255;
 
             displacement_u16[px_idx] = to_u16(height);
+
+            if OPTICS_V1 && in_garment {
+                let i = px_idx * 3;
+                optics[i..i + 3].copy_from_slice(&optics_v1_pixel(
+                    weave_mask,
+                    alpha,
+                    static_optics,
+                ));
+            }
         }
     }
 
@@ -577,6 +647,198 @@ pub fn bake_textile_maps_with_stretch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn clean_optics_recipe(weave: WeaveType) -> Recipe {
+        let mut recipe = Recipe::default();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        recipe.silhouette.s_start = 0.0;
+        recipe.silhouette.s_end = 1.0;
+        recipe.silhouette.open_toe = false;
+        recipe.silhouette.back_seam = false;
+        recipe.textile.weave_type = weave;
+        recipe.textile.stretch_ratio = 1.0;
+        recipe.textile.yarn_variation = 0.0;
+        recipe.textile.reinforced_toe = false;
+        recipe.textile.reinforced_heel = false;
+        recipe.textile.reinforced_gusset = false;
+        recipe.textile.pattern = PatternType::None;
+        recipe.textile.damage_runs = 0.0;
+        recipe
+    }
+
+    fn evaluate_optics(rgb: [f32; 3], ndotv: f32, beta: f32) -> f32 {
+        let [coverage, covered_transmission, static_opacity] = rgb;
+        let dynamic = if coverage > 0.0 {
+            let path = ndotv.abs().clamp(0.09, 1.0).powf(-beta);
+            let transmission = (covered_transmission / coverage).clamp(0.0, 1.0);
+            coverage * (1.0 - transmission.powf(path))
+        } else {
+            0.0
+        };
+        (static_opacity + dynamic).clamp(0.0, 1.0)
+    }
+
+    fn unpack_optics(rgb: [u8; 3]) -> [f32; 3] {
+        rgb.map(|c| c as f32 / 255.0)
+    }
+
+    fn check_normal_incidence(maps: &BakedTextureSet, optics: &BakedOpticsV1) {
+        assert_eq!(
+            [optics.width, optics.height],
+            [maps.base_color.width, maps.base_color.height]
+        );
+        assert_eq!(
+            optics.pixels_rgb.len() / 3,
+            maps.base_color.pixels.len() / 4
+        );
+        for ([r, g, b], rgba) in optics
+            .pixels_rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(maps.base_color.pixels.as_chunks::<4>().0)
+        {
+            assert!(g <= r);
+            assert!(u16::from(*b) + u16::from(*r) <= 255);
+            assert!(
+                (i32::from(*b) + i32::from(*r) - i32::from(*g) - i32::from(rgba[3])).abs() <= 1
+            );
+        }
+    }
+
+    #[test]
+    fn optics_v1_denier_stretch_angle_are_separate_on_clean_sheer() {
+        let mut recipe = clean_optics_recipe(WeaveType::PlainSheerNylon);
+        let beta = OpenPbrSurface::from_recipe(&recipe)
+            .stocking_ext
+            .fresnel_beta;
+        let mut normal_opacity = [[0.0; 4]; 3];
+        for (row, stretch) in normal_opacity.iter_mut().zip([1.0, 1.5, 2.0]) {
+            let mut first_coverage = None;
+            for (value, denier) in row.iter_mut().zip([5.0, 20.0, 80.0, 120.0]) {
+                recipe.textile.denier = denier;
+                let (maps, footprint) =
+                    bake_textile_maps_with_optics_v1(&recipe, |_| stretch).unwrap();
+                check_normal_incidence(&maps, &footprint);
+                let mut coverage = Vec::with_capacity(256 * 256);
+                let mut sum = 0.0;
+                for &encoded in footprint.pixels_rgb.as_chunks::<3>().0 {
+                    let rgb = unpack_optics(encoded);
+                    coverage.push(encoded[0]);
+                    assert_eq!(encoded[2], 0);
+                    let normal = evaluate_optics(rgb, 1.0, beta);
+                    let oblique = evaluate_optics(rgb, 0.5, beta);
+                    let grazing = evaluate_optics(rgb, 0.25, beta);
+                    assert!(normal <= oblique + 1e-6 && oblique <= grazing + 1e-6);
+                    assert!(grazing <= rgb[0] + 1e-6);
+                    sum += normal;
+                }
+                if let Some(first) = &first_coverage {
+                    assert_eq!(
+                        &coverage, first,
+                        "changing denier must not create or fill holes"
+                    );
+                } else {
+                    first_coverage = Some(coverage);
+                }
+                *value = sum / (256.0 * 256.0);
+            }
+        }
+        for row in normal_opacity {
+            assert!(row.windows(2).all(|pair| pair[0] < pair[1]), "{row:?}");
+        }
+        for i in 0..4 {
+            assert!(normal_opacity[0][i] > normal_opacity[1][i]);
+            assert!(normal_opacity[1][i] > normal_opacity[2][i]);
+        }
+    }
+
+    #[test]
+    fn optics_v1_fishnet_holes_and_legacy_overrides_survive_grazing() {
+        let mut recipe = clean_optics_recipe(WeaveType::Fishnet);
+        recipe.textile.denier = 120.0;
+        let (maps, footprint) = bake_textile_maps_with_optics_v1(&recipe, |_| 1.5).unwrap();
+        check_normal_incidence(&maps, &footprint);
+        let mut empty = 0;
+        let mut cord = 0;
+        for (&rgb, rgba) in footprint
+            .pixels_rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(maps.base_color.pixels.as_chunks::<4>().0)
+        {
+            assert_eq!(rgb, [rgba[3], 0, 0]);
+            let opacity = evaluate_optics(unpack_optics(rgb), 0.25, 0.95);
+            assert_eq!(opacity, rgb[0] as f32 / 255.0);
+            if rgb[0] == 0 {
+                empty += 1;
+            } else {
+                cord += 1;
+            }
+        }
+        assert!(
+            empty > 1000 && cord > 1000,
+            "{empty} holes, {cord} cord texels"
+        );
+
+        let mut recipe = reachin_core::find_preset("ripped_fishnet_punk").unwrap();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        recipe.silhouette.open_toe = true;
+        recipe.silhouette.s_start = 0.0;
+        let [lo, hi] = recipe.silhouette.coverage_bounds();
+        let (maps, footprint) = bake_textile_maps_with_optics_v1(&recipe, |_| 1.3).unwrap();
+        check_normal_incidence(&maps, &footprint);
+        let mut dynamic = 0;
+        let mut fallback = 0;
+        for (y, row) in footprint.pixels_rgb.as_chunks::<{ 256 * 3 }>().0.iter().enumerate() {
+            let v = 1.0 - (y as f32 + 0.5) / 256.0;
+            for (x, &rgb) in row.as_chunks::<3>().0.iter().enumerate() {
+                if !(lo..=hi).contains(&v) {
+                    assert_eq!(rgb, [0, 0, 0]);
+                }
+                if rgb[2] > 0 {
+                    assert_eq!(&rgb[..2], &[0, 0]);
+                    assert_eq!(rgb[2], maps.base_color.pixels[(y * 256 + x) * 4 + 3]);
+                    assert_eq!(
+                        evaluate_optics(unpack_optics(rgb), 0.25, 0.95),
+                        unpack_optics(rgb)[2]
+                    );
+                    fallback += 1;
+                } else if rgb[0] > 0 {
+                    dynamic += 1;
+                }
+            }
+        }
+        assert!(
+            fallback > 0 && dynamic > 0,
+            "{fallback} static, {dynamic} dynamic texels"
+        );
+    }
+
+    #[test]
+    fn optics_v1_filters_static_alpha_across_holes_and_legacy_zones() {
+        // A 2x2 footprint mixing a pure hole, a legacy overlay, thin yarn and opaque cord.
+        let texels = [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.8],
+            [0.4, 0.3, 0.0],
+            [0.7, 0.0, 0.0],
+        ];
+        let sample = std::array::from_fn(|channel| {
+            texels.iter().map(|pixel| pixel[channel]).sum::<f32>() * 0.25
+        });
+        let mean = texels
+            .iter()
+            .map(|&pixel| evaluate_optics(pixel, 1.0, 1.0))
+            .sum::<f32>()
+            * 0.25;
+        assert!((evaluate_optics(sample, 1.0, 1.0) - mean).abs() < 1e-6);
+        let oblique = evaluate_optics(sample, 0.25, 1.0);
+        assert!(oblique >= mean && oblique <= sample[0] + sample[2] + 1e-6);
+    }
 
     #[test]
     fn baked_welt_obeys_the_silhouette_cut_and_top_height() {
