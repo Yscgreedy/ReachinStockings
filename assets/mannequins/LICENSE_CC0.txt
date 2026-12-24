@@ -1,0 +1,15 @@
+CC0 1.0 Universal (Public Domain) — MakeHuman HM08 Derived Mannequin
+
+The file `cc0_female_lower.obj` in this directory is derived from:
+- `makehuman/data/3dobjs/base.obj` (basemesh hm08)
+- `makehuman/data/targets/macrodetails/caucasian-female-young.target`
+
+from the MakeHuman Community repository (https://github.com/makehumancommunity/makehuman).
+
+Both source assets were explicitly released by Data Collection AB, Joel Palmius,
+and Jonas Hauquier into the public domain under CC0 1.0 Universal in September 2020.
+
+Modifications for ReachinStockings:
+- Applied the female-young macrodetail morph target
+- Converted decimeters to meters (Y-up, +Z forward, soles grounded at y = 0)
+- Cropped to lower-body dress-form (y <= 1.09m, excluding hands/forearms) with capped waist

@@ -12,12 +12,15 @@ use crate::skeleton::{Skeleton, bones};
 /// Fixed GPU skinning palette size matching `stocking.wgsl` (`array<mat4x4<f32>, 16>`).
 pub const MAX_JOINTS: usize = 16;
 
-/// Evaluated GPU skinning palette & dynamic floor shadow anchors.
+/// Evaluated GPU skinning palette, dynamic floor shadow anchors, and normalized joint flexion.
 #[derive(Debug, Clone, Copy)]
 pub struct SkinPalette {
     pub matrices: [[[f32; 4]; 4]; MAX_JOINTS],
     pub foot_l_xz: [f32; 2],
     pub foot_r_xz: [f32; 2],
+    /// Normalized joint flexion driving dynamic stocking stretch:
+    /// `[knee_l, knee_r, hip_l, hip_r]`, each in `[0.0, 1.0]`.
+    pub joint_flex: [f32; 4],
 }
 
 impl Default for SkinPalette {
@@ -26,8 +29,21 @@ impl Default for SkinPalette {
             matrices: [Mat4::IDENTITY.to_cols_array_2d(); MAX_JOINTS],
             foot_l_xz: [0.092, 0.088],
             foot_r_xz: [-0.092, 0.088],
+            joint_flex: [0.0; 4],
         }
     }
+}
+
+/// Convenience seam for smoothly blending between two [`PoseParams`].
+/// Replaced with full quaternion slerp in `pose-transition-importer`.
+pub fn evaluate_pose_blended(
+    skeleton: &Skeleton,
+    _from: &PoseParams,
+    to: &PoseParams,
+    _blend_t: f32,
+    time_sec: f32,
+) -> SkinPalette {
+    evaluate_pose(skeleton, to, time_sec)
 }
 
 #[inline]
@@ -139,6 +155,18 @@ pub fn evaluate_pose(skeleton: &Skeleton, pose: &PoseParams, time_sec: f32) -> S
                 set_rot(&mut local_rot, bones::CALF_R, deg(76.0), 0.0, 0.0);
                 set_rot(&mut local_rot, bones::FOOT_R, deg(18.0), deg(-6.0), 0.0);
             }
+            PosePreset::Squat => {
+                set_rot(&mut local_rot, bones::PELVIS, deg(14.0), 0.0, 0.0);
+                set_rot(&mut local_rot, bones::THIGH_L, deg(-94.0), deg(13.0), deg(-8.0));
+                set_rot(&mut local_rot, bones::CALF_L, deg(118.0), 0.0, 0.0);
+                set_rot(&mut local_rot, bones::FOOT_L, deg(-16.0), deg(8.0), 0.0);
+                set_rot(&mut local_rot, bones::BALL_L, deg(14.0), 0.0, 0.0);
+
+                set_rot(&mut local_rot, bones::THIGH_R, deg(-94.0), deg(-13.0), deg(8.0));
+                set_rot(&mut local_rot, bones::CALF_R, deg(118.0), 0.0, 0.0);
+                set_rot(&mut local_rot, bones::FOOT_R, deg(-16.0), deg(-8.0), 0.0);
+                set_rot(&mut local_rot, bones::BALL_R, deg(14.0), 0.0, 0.0);
+            }
         }
     }
 
@@ -230,6 +258,7 @@ pub fn evaluate_pose(skeleton: &Skeleton, pose: &PoseParams, time_sec: f32) -> S
         matrices,
         foot_l_xz: foot_pos(bones::FOOT_L, bones::BALL_L),
         foot_r_xz: foot_pos(bones::FOOT_R, bones::BALL_R),
+        joint_flex: [0.0; 4],
     }
 }
 

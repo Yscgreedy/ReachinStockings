@@ -452,16 +452,18 @@ pub enum PosePreset {
     HighHeel,
     WalkStride,
     Seated,
+    Squat,
     APose,
 }
 
 impl PosePreset {
-    pub const ALL: [PosePreset; 6] = [
+    pub const ALL: [PosePreset; 7] = [
         PosePreset::Relaxed,
         PosePreset::Contrapposto,
         PosePreset::HighHeel,
         PosePreset::WalkStride,
         PosePreset::Seated,
+        PosePreset::Squat,
         PosePreset::APose,
     ];
 
@@ -472,6 +474,7 @@ impl PosePreset {
             PosePreset::HighHeel => "High-Heel",
             PosePreset::WalkStride => "Walk",
             PosePreset::Seated => "Seated",
+            PosePreset::Squat => "Squat",
             PosePreset::APose => "A-Pose",
         }
     }
@@ -507,8 +510,16 @@ impl MannequinFinish {
     }
 }
 
+fn default_transition_duration() -> f32 {
+    0.55
+}
+
+fn default_use_cc0_mannequin() -> bool {
+    true
+}
+
 /// Real-time skeletal posing & mannequin finish parameters.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PoseParams {
     #[serde(default)]
     pub preset: PosePreset,
@@ -525,6 +536,27 @@ pub struct PoseParams {
     pub animate_walk: bool,
     #[serde(default)]
     pub mannequin_finish: MannequinFinish,
+    /// Duration (seconds) of smooth pose-to-pose transition animations.
+    #[serde(default = "default_transition_duration")]
+    pub transition_duration: f32,
+    /// Prefer bundled CC0 sculpted female mannequin when no custom body mesh is loaded.
+    #[serde(default = "default_use_cc0_mannequin")]
+    pub use_cc0_mannequin: bool,
+}
+
+impl Default for PoseParams {
+    fn default() -> Self {
+        Self {
+            preset: PosePreset::Relaxed,
+            knee_bend: 0.0,
+            hip_shift: 0.0,
+            heel_arch: 0.0,
+            animate_walk: false,
+            mannequin_finish: MannequinFinish::NaturalSkin,
+            transition_duration: default_transition_duration(),
+            use_cc0_mannequin: default_use_cc0_mannequin(),
+        }
+    }
 }
 
 /// Complete deterministic garment recipe IR (`.rsk.json`).
@@ -598,6 +630,7 @@ impl Recipe {
         self.pose.knee_bend = self.pose.knee_bend.clamp(0.0, 1.0);
         self.pose.hip_shift = self.pose.hip_shift.clamp(-1.0, 1.0);
         self.pose.heel_arch = self.pose.heel_arch.clamp(0.0, 1.0);
+        self.pose.transition_duration = self.pose.transition_duration.clamp(0.0, 2.0);
     }
 }
 

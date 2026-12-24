@@ -12,7 +12,7 @@ pub mod skeleton;
 
 pub use mannequin::ReferenceMannequin;
 pub use metahuman::{BodyLandmarks, ImportedBodyMesh};
-pub use pose::{MAX_JOINTS, SkinPalette, evaluate_pose};
+pub use pose::{MAX_JOINTS, SkinPalette, evaluate_pose, evaluate_pose_blended};
 pub use skeleton::{Joint, Skeleton};
 
 use glam::Vec3;
@@ -74,5 +74,15 @@ pub trait BodyProfile: BodySurfaceDomain {
         &self,
     ) -> Option<(Vec<Vec3>, Vec<Vec3>, Vec<u32>, Vec<[u16; 4]>, Vec<[f32; 4]>)> {
         None
+    }
+
+    /// Optional thigh-squish-aware preview mesh override for high-res imported mannequins.
+    #[allow(clippy::type_complexity)]
+    fn preview_mesh_override_with_squish(
+        &self,
+        _squish_s_end: Option<f32>,
+        _squish_strength: f32,
+    ) -> Option<(Vec<Vec3>, Vec<Vec3>, Vec<u32>, Vec<[u16; 4]>, Vec<[f32; 4]>)> {
+        self.preview_mesh_override()
     }
 }

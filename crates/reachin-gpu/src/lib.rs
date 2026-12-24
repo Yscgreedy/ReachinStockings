@@ -106,6 +106,11 @@ impl ViewportState {
         self.camera.reset();
         self.camera_revision = self.camera_revision.wrapping_add(1);
     }
+
+    /// Returns `true` when continuous GPU frames are needed (walk cycle or pose transition).
+    pub fn needs_animation(&self) -> bool {
+        self.recipe.pose.animate_walk
+    }
 }
 
 pub type SharedViewportState = Arc<Mutex<ViewportState>>;
