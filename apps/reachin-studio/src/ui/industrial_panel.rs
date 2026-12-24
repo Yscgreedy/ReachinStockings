@@ -1,36 +1,123 @@
 use super::*;
-use crate::industrial::FIELDS;
+use crate::industrial::{CYLINDER_PRESETS, FIELDS, MATERIAL_PRESETS, NEEDLE_PRESETS};
 use reachin_core::industrial::{Covering, IndustrialSpec, Source, Unit};
 
-fn field(
+fn fmt_step(value: f64, decimals: usize) -> String {
+    if decimals == 0 {
+        format!("{:.0}", value.round())
+    } else {
+        let s = format!("{value:.decimals$}");
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    }
+}
+
+fn snap(value: f32, step: f32) -> f32 {
+    if step <= 0.0 {
+        value
+    } else {
+        (value / step).round() * step
+    }
+}
+
+fn step_decimals(step: f32) -> usize {
+    if step >= 1.0 {
+        0
+    } else if step >= 0.1 {
+        1
+    } else if step >= 0.01 {
+        2
+    } else if step >= 0.001 {
+        3
+    } else {
+        4
+    }
+}
+
+fn draft_slider(
     draft: Signal<Draft>,
     label: &'static str,
+    min: f32,
+    max: f32,
+    step: f32,
+    access: impl Fn(&mut Draft) -> &mut String + Copy + 'static,
+    format_val: impl Fn(f32) -> String + 'static,
+) -> impl IntoElement {
+    let decimals = step_decimals(step);
+    studio_slider(
+        label,
+        min,
+        max,
+        move || {
+            let mut d = draft.get();
+            access(&mut d)
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .unwrap_or(min)
+        },
+        format_val,
+        move |v| {
+            let q = snap(v, step).clamp(min, max);
+            let mut d = draft.get();
+            *access(&mut d) = fmt_step(f64::from(q), decimals);
+            draft.set(d);
+        },
+    )
+}
+
+fn density_per_cm_slider(
+    draft: Signal<Draft>,
+    label: &'static str,
+    min: f32,
+    max: f32,
     access: impl Fn(&mut Draft) -> &mut String + Copy + 'static,
 ) -> impl IntoElement {
-    view()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .child(subtle_label(label))
-        .child(
-            nsh_core::element::input()
-                .w(px(128.0))
-                .h(px(26.0))
-                .px(px(6.0))
-                .rounded(px(4.0))
-                .bg(bg_well())
-                .text_size(px(12.0))
-                .text_color(text_primary())
-                .value(move || access(&mut draft.get()).clone())
-                .on_change(move |v: &str| {
-                    let mut d = draft.get();
-                    *access(&mut d) = v.to_owned();
-                    draft.set(d);
-                }),
-        )
+    studio_slider(
+        label,
+        min,
+        max,
+        move || {
+            let mut d = draft.get();
+            access(&mut d)
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .unwrap_or(min)
+        },
+        |v| {
+            if v < 3.0 {
+                format!("{v:.2} /cm")
+            } else {
+                format!("{v:.1} /cm")
+            }
+        },
+        move |v| {
+            let step = if v < 3.0 { 0.05 } else { 0.5 };
+            let decimals = if v < 3.0 { 2 } else { 1 };
+            let q = snap(v, step).clamp(min, max);
+            let mut d = draft.get();
+            *access(&mut d) = fmt_step(f64::from(q), decimals);
+            draft.set(d);
+        },
+    )
 }
 
 fn component_row(d: Signal<Draft>, i: usize) -> impl IntoElement {
+    let mut materials = segmented_well().w_full();
+    for (mat, _) in MATERIAL_PRESETS {
+        materials = materials.child(seg_item(
+            mat,
+            move || d.get().yarns[i].material == mat,
+            move || {
+                let mut draft = d.get();
+                draft.set_component_material(i, mat);
+                d.set(draft);
+            },
+        ));
+    }
+
     let mut units = segmented_well();
     for (label, unit) in [("D", Unit::D), ("dtex", Unit::Dtex)] {
         units = units.child(seg_item(
@@ -43,14 +130,58 @@ fn component_row(d: Signal<Draft>, i: usize) -> impl IntoElement {
             },
         ));
     }
+
     view()
         .flex_col()
         .gap(px(5.0))
         .child(card_title(["主纱 / 芯丝", "外包丝 1", "外包丝 2"][i]))
-        .child(field(d, "材料", move |s| &mut s.yarns[i].material))
+        .child(materials)
+        .child(when(
+            move || {
+                let draft = d.get();
+                let mat = draft.yarns[i].material.as_str();
+                !mat.is_empty() && !MATERIAL_PRESETS.iter().any(|(preset, _)| *preset == mat)
+            },
+            move || {
+                text(move || format!("自定义材料：{}", d.get().yarns[i].material))
+                    .text_color(text_muted())
+                    .text_size(px(10.5))
+            },
+        ))
         .child(units)
-        .child(field(d, "线密度", move |s| &mut s.yarns[i].density))
-        .child(field(d, "单丝数 F", move |s| &mut s.yarns[i].filaments))
+        .child(studio_slider(
+            "线密度",
+            5.0,
+            120.0,
+            move || {
+                d.get().yarns[i]
+                    .density
+                    .trim()
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(5.0)
+            },
+            move |v| match d.get().yarns[i].unit {
+                Unit::D => format!("{v:.0} D"),
+                Unit::Dtex => format!("{v:.0} dtex"),
+            },
+            move |v| {
+                let q = f64::from(snap(v, 1.0).clamp(5.0, 120.0));
+                let mut draft = d.get();
+                draft.yarns[i].set_density_value(q);
+                d.set(draft);
+            },
+        ))
+        .child(draft_slider(
+            d,
+            "单丝数 F",
+            1.0,
+            96.0,
+            1.0,
+            move |s| &mut s.yarns[i].filaments,
+            |v| format!("{:.0}F", v.round()),
+        ))
         .child(
             text(move || {
                 d.get()
@@ -96,7 +227,10 @@ fn apply_footer(ctx: StudioCtx) -> impl IntoElement {
                 .gap(px(6.0))
                 .child(action_button(
                     "应用",
-                    move || d.get().parse().is_ok(),
+                    move || {
+                        let draft = d.get();
+                        draft != Draft::new(&r.get().industrial) && draft.parse().is_ok()
+                    },
                     move || {
                         if let Ok(spec) = d.get().parse() {
                             ctx.mutate(|rc| rc.industrial = spec.clone());
@@ -175,11 +309,7 @@ pub(super) fn build_structure_card(ctx: StudioCtx) -> impl IntoElement {
             move || d.get().covering == Covering::SCY && d.get().scy_enabled,
             move || {
                 use reachin_core::covered::{Bundle, Hand};
-                let mut panel = view().flex_col().gap(px(6.));
-                for (i, label) in crate::industrial::WINDING.into_iter().enumerate() {
-                    panel = panel.child(field(d, label, move |s| &mut s.winding[i]));
-                }
-                let mut hands = segmented_well();
+                let mut hands = segmented_well().w_full();
                 for (label, hand) in [("S 捻", Hand::S), ("Z 捻", Hand::Z)] {
                     hands = hands.child(seg_item(
                         label,
@@ -191,14 +321,36 @@ pub(super) fn build_structure_card(ctx: StudioCtx) -> impl IntoElement {
                         },
                     ));
                 }
-                panel.child(hands).child(openpbr_row("成纱估算 / 螺距", move || {
-                    d.get()
-                        .parse()
-                        .ok()
-                        .and_then(|s| Bundle::from_spec(&s))
-                        .map(|b| format!("{:.2} D · {:.3} mm", b.finished_denier(), b.pitch(1.)))
-                        .unwrap_or_else(|| "—".into())
-                }))
+                view()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(draft_slider(
+                        d,
+                        "芯丝预牵伸倍数",
+                        1.0,
+                        5.0,
+                        0.1,
+                        |s| &mut s.winding[0],
+                        |v| format!("{v:.1}×"),
+                    ))
+                    .child(draft_slider(
+                        d,
+                        "包覆圈数 / m",
+                        200.0,
+                        3500.0,
+                        50.0,
+                        |s| &mut s.winding[1],
+                        |v| format!("{v:.0} /m"),
+                    ))
+                    .child(hands)
+                    .child(openpbr_row("成纱估算 / 螺距", move || {
+                        d.get()
+                            .parse()
+                            .ok()
+                            .and_then(|s| Bundle::from_spec(&s))
+                            .map(|b| format!("{:.2} D · {:.3} mm", b.finished_denier(), b.pitch(1.)))
+                            .unwrap_or_else(|| "—".into())
+                    }))
             },
         ))
         .child(when(
@@ -219,12 +371,38 @@ pub(super) fn build_structure_card(ctx: StudioCtx) -> impl IntoElement {
             move || d.get().covering == Covering::DCY && d.get().dcy_enabled,
             move || {
                 use reachin_core::covered::{Bundle, Hand};
-                let mut panel = view().flex_col().gap(px(6.));
-                for (i, label) in crate::industrial::DCY_FIELDS.into_iter().enumerate() {
-                    panel = panel.child(field(d, label, move |s| &mut s.dcy_fields[i]));
-                }
+                let mut panel = view()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(draft_slider(
+                        d,
+                        "芯丝预牵伸倍数",
+                        1.0,
+                        5.0,
+                        0.1,
+                        |s| &mut s.dcy_fields[0],
+                        |v| format!("{v:.1}×"),
+                    ))
+                    .child(draft_slider(
+                        d,
+                        "内层圈数 / m",
+                        200.0,
+                        3500.0,
+                        50.0,
+                        |s| &mut s.dcy_fields[1],
+                        |v| format!("{v:.0} /m"),
+                    ))
+                    .child(draft_slider(
+                        d,
+                        "外层圈数 / m",
+                        200.0,
+                        3500.0,
+                        50.0,
+                        |s| &mut s.dcy_fields[2],
+                        |v| format!("{v:.0} /m"),
+                    ));
                 for (idx, title) in [(0, "内层捻向"), (1, "外层捻向")] {
-                    let mut hands = segmented_well();
+                    let mut hands = segmented_well().w_full();
                     for (label, hand) in [("S 捻", Hand::S), ("Z 捻", Hand::Z)] {
                         hands = hands.child(seg_item(
                             label,
@@ -266,26 +444,81 @@ pub(super) fn build_structure_card(ctx: StudioCtx) -> impl IntoElement {
             move || d.get().covering == Covering::ACY && d.get().acy_enabled,
             move || {
                 use reachin_core::covered::Bundle;
-                let mut panel = view().flex_col().gap(px(6.));
-                for (i, label) in crate::industrial::ACY_FIELDS.into_iter().enumerate() {
-                    panel = panel.child(field(d, label, move |s| &mut s.acy_fields[i]));
-                }
-                panel.child(openpbr_row("成纱估算 / 网络节距", move || {
-                    d.get()
-                        .parse()
-                        .ok()
-                        .and_then(|s| Bundle::from_spec(&s))
-                        .map(|b| format!("{:.2} D · {:.3} mm", b.finished_denier(), b.pitch(1.)))
-                        .unwrap_or_else(|| "—".into())
-                }))
+                view()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(draft_slider(
+                        d,
+                        "芯丝预牵伸倍数",
+                        1.0,
+                        5.0,
+                        0.1,
+                        |s| &mut s.acy_fields[0],
+                        |v| format!("{v:.1}×"),
+                    ))
+                    .child(draft_slider(
+                        d,
+                        "网络点 / m",
+                        20.0,
+                        300.0,
+                        5.0,
+                        |s| &mut s.acy_fields[1],
+                        |v| format!("{v:.0} /m"),
+                    ))
+                    .child(draft_slider(
+                        d,
+                        "缠结系数",
+                        0.05,
+                        1.0,
+                        0.05,
+                        |s| &mut s.acy_fields[2],
+                        |v| format!("{v:.2}"),
+                    ))
+                    .child(openpbr_row("成纱估算 / 网络节距", move || {
+                        d.get()
+                            .parse()
+                            .ok()
+                            .and_then(|s| Bundle::from_spec(&s))
+                            .map(|b| format!("{:.2} D · {:.3} mm", b.finished_denier(), b.pitch(1.)))
+                            .unwrap_or_else(|| "—".into())
+                    }))
             },
         ))
         .child(card_title("松弛态织物"))
-        .child(source);
-
-    for (i, label) in FIELDS.into_iter().enumerate().take(5) {
-        body = body.child(field(d, label, move |s| &mut s.fabric[i]));
-    }
+        .child(source)
+        .child(draft_slider(
+            d,
+            FIELDS[0],
+            100.0,
+            360.0,
+            5.0,
+            |s| &mut s.fabric[0],
+            |v| format!("{v:.0} mm"),
+        ))
+        .child(draft_slider(
+            d,
+            FIELDS[1],
+            300.0,
+            1000.0,
+            10.0,
+            |s| &mut s.fabric[1],
+            |v| format!("{v:.0} mm"),
+        ))
+        .child(density_per_cm_slider(d, FIELDS[2], 0.5, 40.0, |s| {
+            &mut s.fabric[2]
+        }))
+        .child(density_per_cm_slider(d, FIELDS[3], 0.3, 60.0, |s| {
+            &mut s.fabric[3]
+        }))
+        .child(draft_slider(
+            d,
+            FIELDS[4],
+            0.8,
+            20.0,
+            0.1,
+            |s| &mut s.fabric[4],
+            |v| format!("{v:.1} mm"),
+        ));
 
     body.child(action_button(
         "填入示例 · 仅草稿",
@@ -375,9 +608,33 @@ pub(super) fn build_mechanics_card(ctx: StudioCtx) -> impl IntoElement {
                     .flex_col()
                     .gap(px(5.0))
                     .child(region_seg.clone())
-                    .child(field(d, "摩擦系数 μ", move |s| &mut s.dynamics_fields[0]))
-                    .child(field(d, "弯曲刚度", move |s| &mut s.dynamics_fields[1]))
-                    .child(field(d, "数值阻尼", move |s| &mut s.dynamics_fields[2]))
+                    .child(draft_slider(
+                        d,
+                        "摩擦系数 μ",
+                        0.0,
+                        1.5,
+                        0.05,
+                        |s| &mut s.dynamics_fields[0],
+                        |v| format!("{v:.2}"),
+                    ))
+                    .child(draft_slider(
+                        d,
+                        "弯曲刚度",
+                        0.0,
+                        0.01,
+                        0.0001,
+                        |s| &mut s.dynamics_fields[1],
+                        |v| format!("{v:.4}"),
+                    ))
+                    .child(draft_slider(
+                        d,
+                        "数值阻尼",
+                        0.0,
+                        0.5,
+                        0.01,
+                        |s| &mut s.dynamics_fields[2],
+                        |v| format!("{v:.2}"),
+                    ))
                     .child(switch_row(
                         "材料迟滞",
                         move || d.get().dynamics.hysteresis,
@@ -428,34 +685,276 @@ pub(super) fn build_mechanics_card(ctx: StudioCtx) -> impl IntoElement {
         .child(apply_footer(ctx))
 }
 
-/// Advanced Card 6 section: Tension constitutive parameters & knitting machine metadata.
+/// Advanced Card 6 section: Tension constitutive parameters, covering engineering constants & machine metadata.
 pub(super) fn build_advanced_section(ctx: StudioCtx) -> impl IntoElement {
     let d = ctx.industrial_draft;
-    let mut section = view()
-        .flex_col()
-        .gap(px(5.0))
-        .child(card_title("张力本构参数"));
 
-    for (i, label) in [
-        "环向刚度倍率",
-        "轴向刚度倍率",
-        "环向历史峰值",
-        "轴向历史峰值",
-        "耦合 N/m",
-        "半响应张力 N/m",
-        "剪切刚度 N/m",
-        "泊松比 0–0.95",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        section = section.child(field(d, label, move |s| &mut s.response[i]));
+    let mut needles = segmented_well().w_full();
+    for preset in NEEDLE_PRESETS {
+        let label = match preset {
+            None => "无",
+            Some(200) => "200",
+            Some(320) => "320",
+            Some(400) => "400",
+            Some(480) => "480",
+            Some(_) => "其他",
+        };
+        needles = needles.child(seg_item(
+            label,
+            move || {
+                let text = d.get().fabric[5].trim().to_owned();
+                match preset {
+                    None => text.is_empty(),
+                    Some(n) => text.parse::<u32>().ok() == Some(n),
+                }
+            },
+            move || {
+                let mut draft = d.get();
+                draft.fabric[5] = preset.map(|n| n.to_string()).unwrap_or_default();
+                d.set(draft);
+            },
+        ));
     }
 
-    section = section
+    let mut cylinders = segmented_well().w_full();
+    for preset in CYLINDER_PRESETS {
+        let label = match preset {
+            None => "无",
+            Some(x) if (x - 3.5).abs() < 1e-6 => "3.5\"",
+            Some(x) if (x - 3.75).abs() < 1e-6 => "3.75\"",
+            Some(x) if (x - 4.0).abs() < 1e-6 => "4\"",
+            Some(x) if (x - 4.5).abs() < 1e-6 => "4.5\"",
+            Some(_) => "其他",
+        };
+        cylinders = cylinders.child(seg_item(
+            label,
+            move || {
+                let text = d.get().fabric[6].trim().to_owned();
+                match preset {
+                    None => text.is_empty(),
+                    Some(target) => text
+                        .parse::<f64>()
+                        .ok()
+                        .is_some_and(|v| (v - target).abs() < 1e-6),
+                }
+            },
+            move || {
+                let mut draft = d.get();
+                draft.fabric[6] = preset.map(|n| fmt_step(n, 2)).unwrap_or_default();
+                d.set(draft);
+            },
+        ));
+    }
+
+    view()
+        .flex_col()
+        .gap(px(5.0))
+        .child(card_title("张力本构参数"))
+        .child(draft_slider(
+            d,
+            "环向刚度倍率",
+            0.1,
+            5.0,
+            0.05,
+            |s| &mut s.response[0],
+            |v| format!("{v:.2}×"),
+        ))
+        .child(draft_slider(
+            d,
+            "轴向刚度倍率",
+            0.1,
+            5.0,
+            0.05,
+            |s| &mut s.response[1],
+            |v| format!("{v:.2}×"),
+        ))
+        .child(draft_slider(
+            d,
+            "环向历史峰值",
+            1.0,
+            3.0,
+            0.05,
+            |s| &mut s.response[2],
+            |v| format!("{v:.2}×"),
+        ))
+        .child(draft_slider(
+            d,
+            "轴向历史峰值",
+            1.0,
+            3.0,
+            0.05,
+            |s| &mut s.response[3],
+            |v| format!("{v:.2}×"),
+        ))
+        .child(draft_slider(
+            d,
+            "耦合 N/m",
+            0.0,
+            50.0,
+            0.5,
+            |s| &mut s.response[4],
+            |v| format!("{v:.1} N/m"),
+        ))
+        .child(draft_slider(
+            d,
+            "半响应张力 N/m",
+            1.0,
+            120.0,
+            1.0,
+            |s| &mut s.response[5],
+            |v| format!("{v:.0} N/m"),
+        ))
+        .child(draft_slider(
+            d,
+            "剪切刚度 N/m",
+            0.0,
+            50.0,
+            0.5,
+            |s| &mut s.response[6],
+            |v| format!("{v:.1} N/m"),
+        ))
+        .child(draft_slider(
+            d,
+            "泊松比",
+            0.0,
+            0.95,
+            0.01,
+            |s| &mut s.response[7],
+            |v| format!("{v:.2}"),
+        ))
+        .child(when(
+            move || {
+                let draft = d.get();
+                (draft.covering == Covering::SCY && draft.scy_enabled)
+                    || (draft.covering == Covering::DCY && draft.dcy_enabled)
+                    || (draft.covering == Covering::ACY && draft.acy_enabled)
+            },
+            move || {
+                view()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(card_title("包覆工艺工程常数"))
+                    .child(when(
+                        move || d.get().covering == Covering::SCY && d.get().scy_enabled,
+                        move || {
+                            view()
+                                .flex_col()
+                                .gap(px(5.0))
+                                .child(draft_slider(
+                                    d,
+                                    "参考长度 mm",
+                                    2.0,
+                                    50.0,
+                                    1.0,
+                                    |s| &mut s.winding[2],
+                                    |v| format!("{v:.0} mm"),
+                                ))
+                                .child(draft_slider(
+                                    d,
+                                    "芯丝密度 kg/m³",
+                                    900.0,
+                                    1600.0,
+                                    10.0,
+                                    |s| &mut s.winding[3],
+                                    |v| format!("{v:.0} kg/m³"),
+                                ))
+                                .child(draft_slider(
+                                    d,
+                                    "外包丝密度 kg/m³",
+                                    900.0,
+                                    1600.0,
+                                    10.0,
+                                    |s| &mut s.winding[4],
+                                    |v| format!("{v:.0} kg/m³"),
+                                ))
+                        },
+                    ))
+                    .child(when(
+                        move || d.get().covering == Covering::DCY && d.get().dcy_enabled,
+                        move || {
+                            view()
+                                .flex_col()
+                                .gap(px(5.0))
+                                .child(draft_slider(
+                                    d,
+                                    "参考长度 mm",
+                                    2.0,
+                                    50.0,
+                                    1.0,
+                                    |s| &mut s.dcy_fields[3],
+                                    |v| format!("{v:.0} mm"),
+                                ))
+                                .child(draft_slider(
+                                    d,
+                                    "芯丝密度 kg/m³",
+                                    900.0,
+                                    1600.0,
+                                    10.0,
+                                    |s| &mut s.dcy_fields[4],
+                                    |v| format!("{v:.0} kg/m³"),
+                                ))
+                                .child(draft_slider(
+                                    d,
+                                    "内包丝密度 kg/m³",
+                                    900.0,
+                                    1600.0,
+                                    10.0,
+                                    |s| &mut s.dcy_fields[5],
+                                    |v| format!("{v:.0} kg/m³"),
+                                ))
+                                .child(draft_slider(
+                                    d,
+                                    "外包丝密度 kg/m³",
+                                    900.0,
+                                    1600.0,
+                                    10.0,
+                                    |s| &mut s.dcy_fields[6],
+                                    |v| format!("{v:.0} kg/m³"),
+                                ))
+                        },
+                    ))
+                    .child(when(
+                        move || d.get().covering == Covering::ACY && d.get().acy_enabled,
+                        move || {
+                            view()
+                                .flex_col()
+                                .gap(px(5.0))
+                                .child(draft_slider(
+                                    d,
+                                    "参考长度 mm",
+                                    2.0,
+                                    50.0,
+                                    1.0,
+                                    |s| &mut s.acy_fields[3],
+                                    |v| format!("{v:.0} mm"),
+                                ))
+                                .child(draft_slider(
+                                    d,
+                                    "芯丝密度 kg/m³",
+                                    900.0,
+                                    1600.0,
+                                    10.0,
+                                    |s| &mut s.acy_fields[4],
+                                    |v| format!("{v:.0} kg/m³"),
+                                ))
+                                .child(draft_slider(
+                                    d,
+                                    "外包丝密度 kg/m³",
+                                    900.0,
+                                    1600.0,
+                                    10.0,
+                                    |s| &mut s.acy_fields[5],
+                                    |v| format!("{v:.0} kg/m³"),
+                                ))
+                        },
+                    ))
+            },
+        ))
         .child(card_title("针织机元数据"))
-        .child(field(d, FIELDS[5], |s| &mut s.fabric[5]))
-        .child(field(d, FIELDS[6], |s| &mut s.fabric[6]))
+        .child(subtle_label("总针数"))
+        .child(needles)
+        .child(subtle_label("针筒直径 in"))
+        .child(cylinders)
         .child(openpbr_row("推导机号", move || {
             d.get()
                 .parse()
@@ -464,7 +963,5 @@ pub(super) fn build_advanced_section(ctx: StudioCtx) -> impl IntoElement {
                 .map(|g| format!("{g:.2} 针/in"))
                 .unwrap_or_else(|| "—".into())
         }))
-        .child(apply_footer(ctx));
-
-    section
+        .child(apply_footer(ctx))
 }

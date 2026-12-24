@@ -1,6 +1,19 @@
 use reachin_core::covered::{AcyProcess, DcyProcess, Hand, Process};
 use reachin_core::industrial::{Covering, IndustrialSpec, Source, Unit, Yarn};
 
+pub const MATERIAL_PRESETS: [(&str, f64); 5] = [
+    ("PU", 1200.0),
+    ("PA66", 1140.0),
+    ("PA6", 1140.0),
+    ("PA", 1140.0),
+    ("PET", 1380.0),
+];
+
+pub const NEEDLE_PRESETS: [Option<u32>; 5] = [None, Some(200), Some(320), Some(400), Some(480)];
+
+pub const CYLINDER_PRESETS: [Option<f64>; 5] =
+    [None, Some(3.5), Some(3.75), Some(4.0), Some(4.5)];
+
 #[derive(Clone, PartialEq)]
 pub struct YarnDraft {
     pub material: String,
@@ -40,6 +53,11 @@ impl YarnDraft {
             self.density = Self::display(u.convert(n, unit));
         }
         self.unit = unit;
+    }
+
+    pub fn set_density_value(&mut self, value: f64) {
+        self.density = Self::display(value);
+        self.original = Some((value, self.unit));
     }
 }
 
@@ -201,6 +219,32 @@ impl Draft {
             row.filaments = y.filaments.to_string();
         }
         draft
+    }
+
+    pub fn set_component_material(&mut self, idx: usize, material: &str) {
+        if idx >= self.yarns.len() {
+            return;
+        }
+        self.yarns[idx].material = material.to_owned();
+        if let Some((_, kg_m3)) = MATERIAL_PRESETS.iter().find(|(name, _)| *name == material) {
+            let density_text = YarnDraft::display(*kg_m3);
+            match idx {
+                0 => {
+                    self.winding[3] = density_text.clone();
+                    self.dcy_fields[4] = density_text.clone();
+                    self.acy_fields[4] = density_text;
+                }
+                1 => {
+                    self.winding[4] = density_text.clone();
+                    self.dcy_fields[5] = density_text.clone();
+                    self.acy_fields[5] = density_text;
+                }
+                2 => {
+                    self.dcy_fields[6] = density_text;
+                }
+                _ => {}
+            }
+        }
     }
 
     pub fn set_covering(&mut self, kind: Covering) {
@@ -440,5 +484,45 @@ mod tests {
             assert_eq!(parsed.covering, kind);
             assert_eq!(parsed.components.len(), kind.count());
         }
+    }
+
+    #[test]
+    fn material_preset_syncs_polymer_density() {
+        let mut s = IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
+        s.covering = Covering::SCY;
+        let mut draft = Draft::new(&s);
+        draft.set_component_material(0, "PU");
+        assert_eq!(draft.winding[3], "1200");
+        assert_eq!(draft.dcy_fields[4], "1200");
+        assert_eq!(draft.acy_fields[4], "1200");
+
+        draft.set_component_material(1, "PET");
+        assert_eq!(draft.winding[4], "1380");
+        assert_eq!(draft.dcy_fields[5], "1380");
+        assert_eq!(draft.acy_fields[5], "1380");
+
+        draft.set_component_material(1, "PA66");
+        assert_eq!(draft.winding[4], "1140");
+        let parsed = draft.parse().unwrap();
+        assert_eq!(parsed.components[0].material, "PU");
+        assert_eq!(parsed.components[1].material, "PA66");
+        assert_eq!(parsed.scy.unwrap().cover_kg_m3, 1140.0);
+    }
+
+    #[test]
+    fn density_slider_value_roundtrips_with_unit_switch() {
+        let s = IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
+        let mut draft = Draft::new(&s);
+        draft.yarns[1].unit = Unit::D;
+        draft.yarns[1].set_density_value(30.0);
+        assert_eq!(draft.yarns[1].density, "30");
+        draft.yarns[1].switch_unit(Unit::Dtex);
+        let parsed = draft.parse().unwrap();
+        assert_eq!(parsed.components[1].unit, Unit::Dtex);
+        assert!((parsed.components[1].linear_density - 30.0 / 0.9).abs() < 1e-6);
+        draft.yarns[1].switch_unit(Unit::D);
+        let back = draft.parse().unwrap();
+        assert_eq!(back.components[1].unit, Unit::D);
+        assert!((back.components[1].linear_density - 30.0).abs() < 1e-6);
     }
 }
