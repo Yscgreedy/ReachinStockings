@@ -442,23 +442,58 @@ fn build_conformal_stocking_from_override(
     }
     let height = (max_y - min_y).max(0.2);
 
-    // Estimate left/right leg centerline X in the mid-thigh/calf range.
-    let (mut lx_sum, mut lx_n) = (0.0f32, 0u32);
-    let (mut rx_sum, mut rx_n) = (0.0f32, 0u32);
+    // Estimate per-Y-slice leg centerlines (cx(y), cz(y)) across 32 vertical buckets
+    // so cylindrical UV u=0 (front) and u=0.5 (back seam) track the actual sculpted leg.
+    const UV_BUCKETS: usize = 32;
+    let mut sum_l = vec![Vec3::ZERO; UV_BUCKETS];
+    let mut cnt_l = vec![0u32; UV_BUCKETS];
+    let mut sum_r = vec![Vec3::ZERO; UV_BUCKETS];
+    let mut cnt_r = vec![0u32; UV_BUCKETS];
     for v in &body_preview.vertices {
-        let s = (v.position[1] - min_y) / height;
-        if (0.20..0.72).contains(&s) {
-            if v.position[0] >= 0.0 {
-                lx_sum += v.position[0];
-                lx_n += 1;
-            } else {
-                rx_sum += v.position[0];
-                rx_n += 1;
-            }
+        let p = Vec3::from_array(v.position);
+        let s = ((p.y - min_y) / height).clamp(0.0, 0.999_99);
+        let b = (s * UV_BUCKETS as f32) as usize;
+        if p.x > 0.005 {
+            sum_l[b] += p;
+            cnt_l[b] += 1;
+        } else if p.x < -0.005 {
+            sum_r[b] += p;
+            cnt_r[b] += 1;
         }
     }
-    let leg_cx_l = if lx_n > 0 { lx_sum / lx_n as f32 } else { 0.088 };
-    let leg_cx_r = if rx_n > 0 { rx_sum / rx_n as f32 } else { -0.088 };
+    let resolve_centers = |sums: &[Vec3], cnts: &[u32], fallback_x: f32| -> Vec<[f32; 2]> {
+        let mut out = vec![[fallback_x, 0.03]; UV_BUCKETS];
+        let mut last: Option<[f32; 2]> = None;
+        for b in 0..UV_BUCKETS {
+            if cnts[b] > 0 {
+                let c = sums[b] / cnts[b] as f32;
+                let v = [c.x, c.z];
+                out[b] = v;
+                last = Some(v);
+            } else if let Some(prev) = last {
+                out[b] = prev;
+            }
+        }
+        if let Some(first_idx) = cnts.iter().position(|&c| c > 0) {
+            let first = out[first_idx];
+            for slot in out.iter_mut().take(first_idx) {
+                *slot = first;
+            }
+        }
+        out
+    };
+    let centers_l = resolve_centers(&sum_l, &cnt_l, 0.095);
+    let centers_r = resolve_centers(&sum_r, &cnt_r, -0.095);
+    let sample_center = |centers: &[[f32; 2]], s: f32| -> [f32; 2] {
+        let f = (s * UV_BUCKETS as f32 - 0.5).clamp(0.0, (UV_BUCKETS - 1) as f32);
+        let i0 = f.floor() as usize;
+        let i1 = (i0 + 1).min(UV_BUCKETS - 1);
+        let t = f - i0 as f32;
+        [
+            centers[i0][0] + (centers[i1][0] - centers[i0][0]) * t,
+            centers[i0][1] + (centers[i1][1] - centers[i0][1]) * t,
+        ]
+    };
 
     // Map each vertex to conformal offset position + cylindrical UV + realistic stretch.
     let mut base_verts: Vec<GarmentVertex> = Vec::with_capacity(body_preview.vertices.len());
@@ -468,12 +503,16 @@ fn build_conformal_stocking_from_override(
         let s = ((p.y - min_y) / height).clamp(0.0, 1.0);
 
         let is_left = p.x >= 0.0;
-        let cx = if is_left { leg_cx_l } else { leg_cx_r };
+        let [cx, cz] = if is_left {
+            sample_center(&centers_l, s)
+        } else {
+            sample_center(&centers_r, s)
+        };
         let side_sign = if is_left { 1.0 } else { -1.0 };
 
-        // Compute cylindrical angle around leg center: theta=0 front (+Z), π rear (-Z).
+        // Compute cylindrical angle around per-slice leg center: theta=0 front (+Z), π rear (-Z).
         let dx = (p.x - cx) * side_sign;
-        let dz = p.z;
+        let dz = p.z - cz;
         let mut theta = dx.atan2(dz);
         if theta < 0.0 {
             theta += TAU;

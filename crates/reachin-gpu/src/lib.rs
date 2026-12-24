@@ -28,6 +28,15 @@ fn pose_angles_differ(a: &PoseParams, b: &PoseParams) -> bool {
         || (a.heel_arch - b.heel_arch).abs() > 1e-5
 }
 
+/// State machine for smooth pose-to-pose transitions.
+/// Using an explicit `Pending` latch prevents idle time gaps from jumping straight to `1.0`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PoseTransition {
+    Idle,
+    Pending,
+    Running { start_sec: f32 },
+}
+
 /// Shared state bridged between the UI thread and the dedicated `wgpu` render thread.
 pub struct ViewportState {
     pub recipe: Recipe,
@@ -36,7 +45,8 @@ pub struct ViewportState {
     pub camera_revision: u64,
     pub anim_time_sec: f32,
     pub prev_pose: PoseParams,
-    pub transition_start_sec: Option<f32>,
+    pub transition: PoseTransition,
+    pub transition_id: u64,
     pub stats: MeshStats,
 }
 
@@ -57,7 +67,8 @@ impl ViewportState {
             camera_revision: 1,
             anim_time_sec: 0.0,
             prev_pose,
-            transition_start_sec: None,
+            transition: PoseTransition::Idle,
+            transition_id: 0,
             stats,
         }
     }
@@ -65,16 +76,16 @@ impl ViewportState {
     fn record_pose_transition(&mut self, old_pose: &PoseParams) {
         if self.recipe.pose.animate_walk {
             self.prev_pose = self.recipe.pose.clone();
-            self.transition_start_sec = None;
+            self.transition = PoseTransition::Idle;
             return;
         }
         if old_pose.animate_walk || pose_angles_differ(old_pose, &self.recipe.pose) {
             if self.recipe.pose.transition_duration > 0.001 {
                 self.prev_pose = old_pose.clone();
-                self.transition_start_sec = Some(self.anim_time_sec);
+                self.transition = PoseTransition::Pending;
+                self.transition_id = self.transition_id.wrapping_add(1);
             } else {
-                self.prev_pose = self.recipe.pose.clone();
-                self.transition_start_sec = None;
+                self.snap_pose();
             }
         }
     }
@@ -98,7 +109,41 @@ impl ViewportState {
     /// Snap the active pose immediately, cancelling any in-flight transition.
     pub fn snap_pose(&mut self) {
         self.prev_pose = self.recipe.pose.clone();
-        self.transition_start_sec = None;
+        self.transition = PoseTransition::Idle;
+        self.transition_id = self.transition_id.wrapping_add(1);
+    }
+
+    /// Latch a pending transition at `time_sec` (so frame 1 always starts at `0.0`
+    /// even after an idle gap) and return the normalized blend progress in `[0.0, 1.0]`.
+    pub fn advance_transition(&mut self, time_sec: f32) -> f32 {
+        self.anim_time_sec = time_sec;
+        if self.recipe.pose.animate_walk {
+            self.transition = PoseTransition::Idle;
+            return 1.0;
+        }
+        let dur = self.recipe.pose.transition_duration;
+        if dur <= 0.001 {
+            self.transition = PoseTransition::Idle;
+            self.prev_pose = self.recipe.pose.clone();
+            return 1.0;
+        }
+        match self.transition {
+            PoseTransition::Idle => 1.0,
+            PoseTransition::Pending => {
+                self.transition = PoseTransition::Running {
+                    start_sec: time_sec,
+                };
+                0.0
+            }
+            PoseTransition::Running { start_sec } => {
+                let t = ((time_sec - start_sec) / dur).clamp(0.0, 1.0);
+                if t >= 1.0 {
+                    self.transition = PoseTransition::Idle;
+                    self.prev_pose = self.recipe.pose.clone();
+                }
+                t
+            }
+        }
     }
 
     /// Returns normalized transition blend progress in `[0.0, 1.0]` at `time_sec`.
@@ -107,14 +152,15 @@ impl ViewportState {
         if self.recipe.pose.animate_walk {
             return 1.0;
         }
-        let Some(start) = self.transition_start_sec else {
-            return 1.0;
-        };
         let dur = self.recipe.pose.transition_duration;
         if dur <= 0.001 {
             return 1.0;
         }
-        ((time_sec - start) / dur).clamp(0.0, 1.0)
+        match self.transition {
+            PoseTransition::Idle => 1.0,
+            PoseTransition::Pending => 0.0,
+            PoseTransition::Running { start_sec } => ((time_sec - start_sec) / dur).clamp(0.0, 1.0),
+        }
     }
 
     pub fn orbit(&mut self, dx: f32, dy: f32) {
@@ -167,13 +213,14 @@ impl ViewportState {
         if self.recipe.pose.animate_walk {
             return true;
         }
-        if let Some(start) = self.transition_start_sec {
-            let dur = self.recipe.pose.transition_duration;
-            if dur > 0.001 && (self.anim_time_sec - start) < dur {
-                return true;
+        match self.transition {
+            PoseTransition::Idle => false,
+            PoseTransition::Pending => true,
+            PoseTransition::Running { start_sec } => {
+                let dur = self.recipe.pose.transition_duration;
+                dur > 0.001 && (self.anim_time_sec - start_sec) < dur
             }
         }
-        false
     }
 }
 
@@ -227,23 +274,31 @@ mod tests {
         assert!(!state.needs_animation());
         assert_eq!(state.transition_blend(0.0), 1.0);
 
-        // Changing pose preset starts a smooth 0.55s transition.
+        // Changing pose preset after a long idle gap (1.0s -> 12.0s) must still
+        // start at blend_t = 0.0 on the very first rendered frame.
         state.anim_time_sec = 1.0;
         state.update_recipe(|r| r.pose.preset = PosePreset::Squat);
         assert_eq!(state.prev_pose.preset, PosePreset::Relaxed);
-        assert_eq!(state.transition_start_sec, Some(1.0));
+        assert_eq!(state.transition, PoseTransition::Pending);
         assert!(state.needs_animation());
-        assert!((state.transition_blend(1.0) - 0.0).abs() < 1e-5);
+        assert!((state.transition_blend(12.0) - 0.0).abs() < 1e-5);
+
+        // First rendered frame after 11s idle latches start_sec = 12.0 and returns 0.0.
+        assert!((state.advance_transition(12.0) - 0.0).abs() < 1e-5);
+        assert_eq!(
+            state.transition,
+            PoseTransition::Running { start_sec: 12.0 }
+        );
+        assert!(state.needs_animation());
 
         // Mid-transition still requests animation frames.
-        state.anim_time_sec = 1.275;
+        assert!((state.advance_transition(12.275) - 0.5).abs() < 1e-4);
         assert!(state.needs_animation());
-        assert!((state.transition_blend(1.275) - 0.5).abs() < 1e-4);
 
         // Once settled past duration, needs_animation returns false.
-        state.anim_time_sec = 1.56;
+        assert_eq!(state.advance_transition(12.56), 1.0);
+        assert_eq!(state.transition, PoseTransition::Idle);
         assert!(!state.needs_animation());
-        assert_eq!(state.transition_blend(1.56), 1.0);
 
         // Fine-tune slider change also triggers transition.
         state.update_recipe(|r| r.pose.knee_bend = 0.4);
@@ -253,6 +308,6 @@ mod tests {
         // Walk cycle keeps needs_animation true regardless of transition.
         state.update_recipe(|r| r.pose.animate_walk = true);
         assert!(state.needs_animation());
-        assert_eq!(state.transition_start_sec, None);
+        assert_eq!(state.transition, PoseTransition::Idle);
     }
 }

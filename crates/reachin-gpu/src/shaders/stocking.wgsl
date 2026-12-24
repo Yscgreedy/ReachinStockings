@@ -1101,7 +1101,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // 2. Physical Beer-Lambert Denier × Stretch × Fresnel optical attenuation (OpenPBR StockingOpticalExt).
     let k = max(u.pbr_ext.y, 0.015);
     let beta = max(u.pbr_ext.z, 0.5);
-    let eff_thick = (k * denier) / (safe_pow(stretch, stretch_power) * safe_pow(ndotv, beta));
+    let eff_thick = (k * denier) / (safe_pow(stretch, stretch_power) * safe_pow(max(ndotv, 0.09), beta));
     var transmittance = exp(-eff_thick);
 
     if (weave_type == 2u && !in_solid_region) {

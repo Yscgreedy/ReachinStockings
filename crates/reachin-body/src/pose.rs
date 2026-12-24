@@ -40,6 +40,68 @@ fn quintic_smoothstep(t: f32) -> f32 {
     x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
 }
 
+/// Snapshot of evaluated local joint rotations, pelvis offset, and normalized flexion.
+#[derive(Debug, Clone)]
+pub struct LocalPose {
+    pub rotations: Vec<Quat>,
+    pub pelvis_offset: Vec3,
+    pub joint_flex: [f32; 4],
+    pub is_pure_apose: bool,
+}
+
+/// Evaluate local-space joint pose data for `pose` at `time_sec`.
+pub fn sample_local_pose(skeleton: &Skeleton, pose: &PoseParams, time_sec: f32) -> LocalPose {
+    let n = skeleton.joint_count().min(MAX_JOINTS);
+    let (rotations, pelvis_offset, joint_flex, is_pure_apose) = eval_local_pose(n, pose, time_sec);
+    LocalPose {
+        rotations,
+        pelvis_offset,
+        joint_flex,
+        is_pure_apose,
+    }
+}
+
+/// Smoothly blend two [`LocalPose`] snapshots using quintic ease-in-out and per-bone slerp.
+pub fn blend_local_poses(from: &LocalPose, to: &LocalPose, blend_t: f32) -> LocalPose {
+    let t = blend_t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return from.clone();
+    }
+    if t >= 1.0 {
+        return to.clone();
+    }
+    let alpha = quintic_smoothstep(t);
+    let n = from.rotations.len().min(to.rotations.len());
+    let mut rotations = Vec::with_capacity(n);
+    for i in 0..n {
+        rotations.push(from.rotations[i].slerp(to.rotations[i], alpha));
+    }
+    let pelvis_offset = from.pelvis_offset.lerp(to.pelvis_offset, alpha);
+    let joint_flex = [
+        from.joint_flex[0] + (to.joint_flex[0] - from.joint_flex[0]) * alpha,
+        from.joint_flex[1] + (to.joint_flex[1] - from.joint_flex[1]) * alpha,
+        from.joint_flex[2] + (to.joint_flex[2] - from.joint_flex[2]) * alpha,
+        from.joint_flex[3] + (to.joint_flex[3] - from.joint_flex[3]) * alpha,
+    ];
+    LocalPose {
+        rotations,
+        pelvis_offset,
+        joint_flex,
+        is_pure_apose: from.is_pure_apose && to.is_pure_apose,
+    }
+}
+
+/// Run FK + auto floor-grounding on a [`LocalPose`] snapshot to produce a GPU [`SkinPalette`].
+pub fn solve_local_pose(skeleton: &Skeleton, local: &LocalPose) -> SkinPalette {
+    solve_fk(
+        skeleton,
+        &local.rotations,
+        local.pelvis_offset,
+        local.joint_flex,
+        local.is_pure_apose,
+    )
+}
+
 /// Smoothly blend between two [`PoseParams`] using quintic ease-in-out, per-bone
 /// quaternion slerp, blended pelvis offset, blended `joint_flex`, and auto floor-grounding.
 pub fn evaluate_pose_blended(
@@ -56,32 +118,10 @@ pub fn evaluate_pose_blended(
     if t >= 1.0 {
         return evaluate_pose(skeleton, to, time_sec);
     }
-
-    let n = skeleton.joint_count().min(MAX_JOINTS);
-    let alpha = quintic_smoothstep(t);
-
-    let (from_rot, from_offset, from_flex, from_apose) = eval_local_pose(n, from, time_sec);
-    let (to_rot, to_offset, to_flex, to_apose) = eval_local_pose(n, to, time_sec);
-
-    let mut blended_rot = Vec::with_capacity(n);
-    for i in 0..n {
-        blended_rot.push(from_rot[i].slerp(to_rot[i], alpha));
-    }
-    let blended_offset = from_offset.lerp(to_offset, alpha);
-    let blended_flex = [
-        from_flex[0] + (to_flex[0] - from_flex[0]) * alpha,
-        from_flex[1] + (to_flex[1] - from_flex[1]) * alpha,
-        from_flex[2] + (to_flex[2] - from_flex[2]) * alpha,
-        from_flex[3] + (to_flex[3] - from_flex[3]) * alpha,
-    ];
-
-    solve_fk(
-        skeleton,
-        &blended_rot,
-        blended_offset,
-        blended_flex,
-        from_apose && to_apose,
-    )
+    let from_local = sample_local_pose(skeleton, from, time_sec);
+    let to_local = sample_local_pose(skeleton, to, time_sec);
+    let blended = blend_local_poses(&from_local, &to_local, t);
+    solve_local_pose(skeleton, &blended)
 }
 
 #[inline]
@@ -207,35 +247,35 @@ fn eval_local_pose(n: usize, pose: &PoseParams, time_sec: f32) -> (Vec<Quat>, Ve
                 set_rot(&mut local_rot, bones::BALL_R, deg(-26.0), 0.0, 0.0);
             }
             PosePreset::Seated => {
-                set_rot(&mut local_rot, bones::PELVIS, deg(-6.0), deg(-4.0), 0.0);
-                // Thighs lifted forward, knees sharply flexed.
-                thigh_l_deg = -66.0;
-                knee_l_deg = 72.0;
-                set_rot(&mut local_rot, bones::THIGH_L, deg(thigh_l_deg), deg(4.0), deg(2.5));
-                set_rot(&mut local_rot, bones::CALF_L, deg(knee_l_deg), 0.0, 0.0);
-                set_rot(&mut local_rot, bones::FOOT_L, deg(12.0), deg(6.0), 0.0);
+                set_rot(&mut local_rot, bones::PELVIS, deg(2.0), deg(-2.0), 0.0);
+                // Upright seated posture: near-horizontal thighs, vertical shins, feet flat.
+                thigh_l_deg = -88.0;
+                knee_l_deg = 91.0;
+                set_rot(&mut local_rot, bones::THIGH_L, deg(thigh_l_deg), deg(2.0), deg(-4.5));
+                set_rot(&mut local_rot, bones::CALF_L, deg(knee_l_deg), 0.0, deg(2.5));
+                set_rot(&mut local_rot, bones::FOOT_L, deg(-5.0), deg(3.0), 0.0);
 
-                thigh_r_deg = -70.0;
-                knee_r_deg = 76.0;
-                set_rot(&mut local_rot, bones::THIGH_R, deg(thigh_r_deg), deg(-8.0), deg(-3.5));
-                set_rot(&mut local_rot, bones::CALF_R, deg(knee_r_deg), 0.0, 0.0);
-                set_rot(&mut local_rot, bones::FOOT_R, deg(18.0), deg(-6.0), 0.0);
+                thigh_r_deg = -89.5;
+                knee_r_deg = 94.0;
+                set_rot(&mut local_rot, bones::THIGH_R, deg(thigh_r_deg), deg(-2.0), deg(4.5));
+                set_rot(&mut local_rot, bones::CALF_R, deg(knee_r_deg), 0.0, deg(-2.5));
+                set_rot(&mut local_rot, bones::FOOT_R, deg(-6.5), deg(-3.0), 0.0);
             }
             PosePreset::Squat => {
-                set_rot(&mut local_rot, bones::PELVIS, deg(14.0), 0.0, 0.0);
-                thigh_l_deg = -94.0;
-                knee_l_deg = 118.0;
-                set_rot(&mut local_rot, bones::THIGH_L, deg(thigh_l_deg), deg(13.0), deg(-8.0));
+                set_rot(&mut local_rot, bones::PELVIS, deg(16.0), 0.0, 0.0);
+                thigh_l_deg = -102.0;
+                knee_l_deg = 116.0;
+                set_rot(&mut local_rot, bones::THIGH_L, deg(thigh_l_deg), deg(12.0), deg(-5.0));
                 set_rot(&mut local_rot, bones::CALF_L, deg(knee_l_deg), 0.0, 0.0);
-                set_rot(&mut local_rot, bones::FOOT_L, deg(-16.0), deg(8.0), 0.0);
-                set_rot(&mut local_rot, bones::BALL_L, deg(14.0), 0.0, 0.0);
+                set_rot(&mut local_rot, bones::FOOT_L, deg(-28.0), deg(6.0), 0.0);
+                set_rot(&mut local_rot, bones::BALL_L, deg(4.0), 0.0, 0.0);
 
-                thigh_r_deg = -94.0;
-                knee_r_deg = 118.0;
-                set_rot(&mut local_rot, bones::THIGH_R, deg(thigh_r_deg), deg(-13.0), deg(8.0));
+                thigh_r_deg = -102.0;
+                knee_r_deg = 116.0;
+                set_rot(&mut local_rot, bones::THIGH_R, deg(thigh_r_deg), deg(-12.0), deg(5.0));
                 set_rot(&mut local_rot, bones::CALF_R, deg(knee_r_deg), 0.0, 0.0);
-                set_rot(&mut local_rot, bones::FOOT_R, deg(-16.0), deg(-8.0), 0.0);
-                set_rot(&mut local_rot, bones::BALL_R, deg(14.0), 0.0, 0.0);
+                set_rot(&mut local_rot, bones::FOOT_R, deg(-28.0), deg(-6.0), 0.0);
+                set_rot(&mut local_rot, bones::BALL_R, deg(4.0), 0.0, 0.0);
             }
         }
     }
@@ -355,10 +395,8 @@ fn solve_fk(
 
 /// Evaluate local rotations & root pelvis offset for a given pose preset and animation time.
 pub fn evaluate_pose(skeleton: &Skeleton, pose: &PoseParams, time_sec: f32) -> SkinPalette {
-    let n = skeleton.joint_count().min(MAX_JOINTS);
-    let (local_rot, pelvis_offset, joint_flex, is_pure_apose) =
-        eval_local_pose(n, pose, time_sec);
-    solve_fk(skeleton, &local_rot, pelvis_offset, joint_flex, is_pure_apose)
+    let local = sample_local_pose(skeleton, pose, time_sec);
+    solve_local_pose(skeleton, &local)
 }
 
 #[cfg(test)]
@@ -492,5 +530,45 @@ mod tests {
                 p_mid.joint_flex[i]
             );
         }
+    }
+
+    #[test]
+    fn seated_pose_has_horizontal_thighs_and_vertical_shins_on_cc0() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/mannequins/cc0_female_lower.obj");
+        let body = crate::ImportedBodyMesh::from_obj_file(&path).expect("load cc0_female_lower.obj");
+        let skel = crate::BodyProfile::skeleton(&body);
+        let seated = PoseParams {
+            preset: PosePreset::Seated,
+            ..Default::default()
+        };
+        let palette = evaluate_pose(skel, &seated, 0.0);
+
+        let posed_joint = |idx: usize| -> Vec3 {
+            let skin = Mat4::from_cols_array_2d(&palette.matrices[idx]);
+            skin.transform_point3(skel.joints[idx].world_position)
+        };
+        let thigh_l = posed_joint(bones::THIGH_L);
+        let calf_l = posed_joint(bones::CALF_L);
+        let foot_l = posed_joint(bones::FOOT_L);
+        let ball_l = posed_joint(bones::BALL_L);
+        let foot_r = posed_joint(bones::FOOT_R);
+        let ball_r = posed_joint(bones::BALL_R);
+
+        let thigh_vec = calf_l - thigh_l;
+        let shin_vec = foot_l - calf_l;
+        assert!(
+            thigh_vec.y.abs() < 0.08 && thigh_vec.z > 0.28,
+            "thigh should be nearly horizontal forward, got {thigh_vec:?}"
+        );
+        assert!(
+            shin_vec.y < -0.28 && shin_vec.z.abs() < 0.08,
+            "shin should be nearly vertical down, got {shin_vec:?}"
+        );
+        let min_y = foot_l.y.min(ball_l.y).min(foot_r.y).min(ball_r.y);
+        assert!(
+            (min_y - 0.022).abs() < 0.02,
+            "feet should be grounded near floor, got min_y={min_y}"
+        );
     }
 }

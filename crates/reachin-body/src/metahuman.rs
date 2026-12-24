@@ -86,11 +86,17 @@ impl ImportedBodyMesh {
         }
 
         let landmarks = calibrate_landmarks(&positions);
-        let skeleton = build_calibrated_skeleton(&landmarks);
         let (y_buckets, y_min, y_inv_span) = build_y_buckets(&positions, &indices);
         let y_max = landmarks.waist_y;
         let (leg_centers_l, leg_centers_r) =
             build_leg_centers(&positions, &landmarks, y_min, y_max);
+        let skeleton = build_calibrated_skeleton(
+            &landmarks,
+            &leg_centers_l,
+            &leg_centers_r,
+            y_min,
+            y_inv_span,
+        );
 
         Ok(Self {
             positions,
@@ -405,17 +411,25 @@ impl ImportedBodyMesh {
         (best_pos, normal)
     }
 
-    fn skin_weights(side: LegSide, s: f32) -> ([u16; 4], [f32; 4]) {
-        let (pelvis, thigh, calf, foot, ball) = match side {
+    /// Continuous, joint-calibrated skin weights for any 3D point on this body mesh.
+    /// Shared by both `preview_mesh_override_with_squish` and `sample_leg` so the body
+    /// and conformal stocking deform identically with zero mid-thigh hip crease.
+    fn weights_for_point(&self, side: LegSide, p: Vec3) -> ([u16; 4], [f32; 4]) {
+        let lm = &self.landmarks;
+        let hip_y = self.skeleton.joints[bones::THIGH_L].world_position.y;
+        let hip_z = self.skeleton.joints[bones::THIGH_L].world_position.z;
+        let knee_y = lm.knee_y;
+        let ankle_y = lm.ankle_y;
+
+        let pelvis = bones::PELVIS as u16;
+        let (thigh, calf, foot, ball) = match side {
             LegSide::Left => (
-                bones::PELVIS as u16,
                 bones::THIGH_L as u16,
                 bones::CALF_L as u16,
                 bones::FOOT_L as u16,
                 bones::BALL_L as u16,
             ),
             LegSide::Right => (
-                bones::PELVIS as u16,
                 bones::THIGH_R as u16,
                 bones::CALF_R as u16,
                 bones::FOOT_R as u16,
@@ -423,17 +437,62 @@ impl ImportedBodyMesh {
             ),
         };
 
-        let (a, b, t) = if s < 0.12 {
-            (ball, foot, smoothstep(0.02, 0.12, s))
-        } else if s < 0.28 {
-            (foot, calf, smoothstep(0.12, 0.28, s))
-        } else if s < 0.56 {
-            (calf, thigh, smoothstep(0.42, 0.56, s))
-        } else {
-            (thigh, pelvis, smoothstep(0.76, 0.94, s))
-        };
+        // 1. Foot / ball / ankle region.
+        if p.y < ankle_y + 0.042 {
+            let ankle_c = self.leg_center_at_y(side, ankle_y);
+            let t_calf = smoothstep(ankle_y - 0.032, ankle_y + 0.042, p.y);
+            let w_ball = smoothstep(ankle_c.z + 0.045, lm.toe_z - 0.03, p.z)
+                * (1.0 - smoothstep(lm.sole_y + 0.04, ankle_y, p.y));
+            let w_foot_base = 1.0 - w_ball;
+            let w_calf = t_calf;
+            let w_rem = 1.0 - w_calf;
+            let mut w = [w_calf, w_rem * w_foot_base, w_rem * w_ball, 0.0];
+            let sum: f32 = w.iter().sum();
+            if sum > 1e-6 {
+                for val in &mut w {
+                    *val /= sum;
+                }
+            }
+            return ([calf, foot, ball, thigh], w);
+        }
 
-        ([a, b, pelvis, foot], [1.0 - t, t, 0.0, 0.0])
+        // 2. Anatomically sloped hip crease (thigh <-> pelvis).
+        // Front inguinal fold sits higher than rear gluteal fold so seated/squat flexion
+        // lifts the entire front thigh cleanly while lower glute stretches smoothly.
+        let dz = p.z - hip_z;
+        let front_t = smoothstep(-0.04, 0.04, dz);
+        let lo = lerp(lm.crotch_y + 0.025, hip_y - 0.015, front_t);
+        let hi = lerp(hip_y + 0.115, hip_y + 0.085, front_t);
+        let mut t_pelvis = smoothstep(lo, hi, p.y);
+
+        // Softly feather left/right thigh weights across x = 0 right around crotch/midline.
+        let near_midline = p.x.abs() < 0.045 && p.y >= lm.crotch_y - 0.025;
+        if near_midline {
+            let mid_factor = 1.0 - smoothstep(0.0, 0.045, p.x.abs());
+            let crotch_band = smoothstep(lm.crotch_y - 0.025, lm.crotch_y + 0.05, p.y);
+            t_pelvis = t_pelvis.max(0.28 * mid_factor * crotch_band);
+        }
+
+        if t_pelvis > 1e-4 {
+            let w_pelvis = t_pelvis;
+            let w_rem = 1.0 - w_pelvis;
+            if near_midline && w_rem > 1e-4 {
+                let side_w = smoothstep(-0.045, 0.045, p.x);
+                let mut w = [w_pelvis, w_rem * side_w, w_rem * (1.0 - side_w), 0.0];
+                let sum: f32 = w.iter().sum();
+                if sum > 1e-6 {
+                    for val in &mut w {
+                        *val /= sum;
+                    }
+                }
+                return ([pelvis, bones::THIGH_L as u16, bones::THIGH_R as u16, thigh], w);
+            }
+            return ([thigh, pelvis, calf, foot], [w_rem, w_pelvis, 0.0, 0.0]);
+        }
+
+        // 3. Calf <-> thigh blend centered directly on calibrated knee_y.
+        let t_thigh = smoothstep(knee_y - 0.055, knee_y + 0.055, p.y);
+        ([calf, thigh, pelvis, foot], [1.0 - t_thigh, t_thigh, 0.0, 0.0])
     }
 }
 
@@ -515,7 +574,7 @@ impl BodyProfile for ImportedBodyMesh {
         } else {
             Vec3::Y.cross(normal).normalize_or(Vec3::X)
         };
-        let (joints, weights) = Self::skin_weights(side, s);
+        let (joints, weights) = self.weights_for_point(side, pos);
 
         SurfaceSample {
             position: pos,
@@ -570,48 +629,14 @@ impl BodyProfile for ImportedBodyMesh {
         let mut weights = Vec::with_capacity(vcount);
 
         for &p in &positions {
-            let rel_y = ((p.y - lm.sole_y) / height).clamp(0.0, 1.0);
-            // Smoothly blend pelvis weights across midline near and above crotch.
-            if p.y >= lm.crotch_y - 0.04 {
-                let side = if p.x >= 0.0 {
-                    LegSide::Left
-                } else {
-                    LegSide::Right
-                };
-                let t_pelvis = smoothstep(lm.crotch_y - 0.04, lm.crotch_y + 0.08, p.y);
-                let thigh = match side {
-                    LegSide::Left => bones::THIGH_L as u16,
-                    LegSide::Right => bones::THIGH_R as u16,
-                };
-                let pelvis = bones::PELVIS as u16;
-                // Softly feather left/right thigh weights right across x = 0 so posing doesn't crease.
-                let side_w = smoothstep(-0.04, 0.04, p.x);
-                let w_pelvis = t_pelvis;
-                let w_rem = 1.0 - w_pelvis;
-                let w_l = w_rem * side_w;
-                let w_r = w_rem * (1.0 - side_w);
-                if p.x.abs() < 0.04 && w_rem > 1e-4 {
-                    joints.push([
-                        pelvis,
-                        bones::THIGH_L as u16,
-                        bones::THIGH_R as u16,
-                        thigh,
-                    ]);
-                    weights.push([w_pelvis, w_l, w_r, 0.0]);
-                } else {
-                    joints.push([thigh, pelvis, pelvis, pelvis]);
-                    weights.push([w_rem, w_pelvis, 0.0, 0.0]);
-                }
+            let side = if p.x >= 0.0 {
+                LegSide::Left
             } else {
-                let side = if p.x >= 0.0 {
-                    LegSide::Left
-                } else {
-                    LegSide::Right
-                };
-                let (j, w) = Self::skin_weights(side, rel_y);
-                joints.push(j);
-                weights.push(w);
-            }
+                LegSide::Right
+            };
+            let (j, w) = self.weights_for_point(side, p);
+            joints.push(j);
+            weights.push(w);
         }
 
         Some((positions, normals, self.indices.clone(), joints, weights))
@@ -868,17 +893,31 @@ fn calibrate_landmarks(positions: &[Vec3]) -> BodyLandmarks {
         }
     }
 
-    // Crotch: lowest bin in [0.55, 0.90] where vertices cross near midline x = 0.
+    // Crotch: lowest bin in [0.55, 0.88] where vertices actually cross midline (min|x| < 0.012),
+    // falling back to < 0.025 for sparse synthetic meshes.
     let mut crotch_y = min_y + height * 0.78;
+    let mut found_crotch = false;
     for (b, &cnt) in bin_counts.iter().enumerate() {
         let rel = (b as f32 + 0.5) / BINS as f32;
-        if cnt > 0 && (0.55..=0.90).contains(&rel) && min_abs_x[b] < 0.025 {
+        if cnt > 0 && (0.55..=0.88).contains(&rel) && min_abs_x[b] < 0.012 {
             crotch_y = bin_center_y(b);
+            found_crotch = true;
             break;
         }
     }
+    if !found_crotch {
+        for (b, &cnt) in bin_counts.iter().enumerate() {
+            let rel = (b as f32 + 0.5) / BINS as f32;
+            if cnt > 0 && (0.55..=0.88).contains(&rel) && min_abs_x[b] < 0.025 {
+                crotch_y = bin_center_y(b);
+                break;
+            }
+        }
+    }
 
-    let knee_y = lerp(calf_apex_y, crotch_y, 0.42);
+    let knee_y = lerp(ankle_y, crotch_y, 0.58)
+        .max(calf_apex_y + 0.05)
+        .min((crotch_y - 0.14).max(calf_apex_y + 0.02));
 
     BodyLandmarks {
         sole_y: min_y,
@@ -894,67 +933,87 @@ fn calibrate_landmarks(positions: &[Vec3]) -> BodyLandmarks {
     }
 }
 
-fn build_calibrated_skeleton(lm: &BodyLandmarks) -> Skeleton {
-    let pelvis_y = lerp(lm.crotch_y, lm.waist_y, 0.45);
-    let thigh_dy = (lm.crotch_y - pelvis_y).min(-0.04);
-    let knee_dy = lm.knee_y - (pelvis_y + thigh_dy);
-    let ankle_dy = lm.ankle_y - lm.knee_y;
-    let foot_dy = (lm.sole_y + 0.02) - lm.ankle_y;
+/// Anatomical hip joint (femoral head / greater trochanter) height above the crotch seam.
+#[inline]
+fn hip_joint_y(lm: &BodyLandmarks) -> f32 {
+    let span = (lm.waist_y - lm.crotch_y).max(0.12);
+    let lo = lm.crotch_y + 0.045;
+    let hi = (lm.waist_y - 0.08).max(lo);
+    (lm.crotch_y + span * 0.24).clamp(lo, hi)
+}
+
+fn sample_center_bucket(centers: &[Vec3], y_min: f32, y_inv_span: f32, y: f32) -> Vec3 {
+    let t = ((y - y_min) * y_inv_span).clamp(0.0, 0.999_99);
+    let b = (t * Y_BUCKETS as f32) as usize;
+    let c = centers[b];
+    Vec3::new(c.x, y, c.z)
+}
+
+fn build_calibrated_skeleton(
+    lm: &BodyLandmarks,
+    leg_centers_l: &[Vec3],
+    leg_centers_r: &[Vec3],
+    y_min: f32,
+    y_inv_span: f32,
+) -> Skeleton {
+    let hip_y = hip_joint_y(lm);
+    let hip_l_c = sample_center_bucket(leg_centers_l, y_min, y_inv_span, hip_y);
+    let hip_r_c = sample_center_bucket(leg_centers_r, y_min, y_inv_span, hip_y);
+    let hip_x = (0.5 * (hip_l_c.x.abs() + hip_r_c.x.abs())).clamp(0.065, 0.125);
+    let hip_z = 0.5 * (hip_l_c.z + hip_r_c.z);
+
+    let knee_l_c = sample_center_bucket(leg_centers_l, y_min, y_inv_span, lm.knee_y);
+    let knee_r_c = sample_center_bucket(leg_centers_r, y_min, y_inv_span, lm.knee_y);
+    let ankle_l_c = sample_center_bucket(leg_centers_l, y_min, y_inv_span, lm.ankle_y);
+    let ankle_r_c = sample_center_bucket(leg_centers_r, y_min, y_inv_span, lm.ankle_y);
+
+    let root_w = Vec3::ZERO;
+    let pelvis_w = Vec3::new(0.0, lerp(hip_y, lm.waist_y, 0.30), hip_z);
+
+    let thigh_l_w = Vec3::new(hip_x, hip_y, hip_z);
+    let calf_l_w = Vec3::new(knee_l_c.x, lm.knee_y, knee_l_c.z);
+    let thigh_twist_l_w = thigh_l_w.lerp(calf_l_w, 0.5);
+    let foot_l_w = Vec3::new(ankle_l_c.x, lm.ankle_y, ankle_l_c.z);
+    let calf_twist_l_w = calf_l_w.lerp(foot_l_w, 0.5);
+    let ball_l_w = Vec3::new(
+        ankle_l_c.x,
+        lm.sole_y + 0.02,
+        lerp(ankle_l_c.z, lm.toe_z, 0.65),
+    );
+
+    let thigh_r_w = Vec3::new(-hip_x, hip_y, hip_z);
+    let calf_r_w = Vec3::new(knee_r_c.x, lm.knee_y, knee_r_c.z);
+    let thigh_twist_r_w = thigh_r_w.lerp(calf_r_w, 0.5);
+    let foot_r_w = Vec3::new(ankle_r_c.x, lm.ankle_y, ankle_r_c.z);
+    let calf_twist_r_w = calf_r_w.lerp(foot_r_w, 0.5);
+    let ball_r_w = Vec3::new(
+        ankle_r_c.x,
+        lm.sole_y + 0.02,
+        lerp(ankle_r_c.z, lm.toe_z, 0.65),
+    );
 
     let defs: [(&'static str, Option<usize>, Vec3); 14] = [
-        ("root", None, Vec3::ZERO),
-        ("pelvis", Some(bones::ROOT), Vec3::new(0.0, pelvis_y, 0.0)),
-        (
-            "thigh_l",
-            Some(bones::PELVIS),
-            Vec3::new(lm.left_leg_x, thigh_dy, 0.0),
-        ),
-        (
-            "thigh_twist_01_l",
-            Some(bones::THIGH_L),
-            Vec3::new(0.0, knee_dy * 0.5, 0.0),
-        ),
-        ("calf_l", Some(bones::THIGH_L), Vec3::new(0.0, knee_dy, 0.0)),
-        (
-            "calf_twist_01_l",
-            Some(bones::CALF_L),
-            Vec3::new(0.0, ankle_dy * 0.5, 0.0),
-        ),
-        ("foot_l", Some(bones::CALF_L), Vec3::new(0.0, ankle_dy, 0.0)),
-        (
-            "ball_l",
-            Some(bones::FOOT_L),
-            Vec3::new(0.0, foot_dy, lm.toe_z * 0.65),
-        ),
-        (
-            "thigh_r",
-            Some(bones::PELVIS),
-            Vec3::new(lm.right_leg_x, thigh_dy, 0.0),
-        ),
-        (
-            "thigh_twist_01_r",
-            Some(bones::THIGH_R),
-            Vec3::new(0.0, knee_dy * 0.5, 0.0),
-        ),
-        ("calf_r", Some(bones::THIGH_R), Vec3::new(0.0, knee_dy, 0.0)),
-        (
-            "calf_twist_01_r",
-            Some(bones::CALF_R),
-            Vec3::new(0.0, ankle_dy * 0.5, 0.0),
-        ),
-        ("foot_r", Some(bones::CALF_R), Vec3::new(0.0, ankle_dy, 0.0)),
-        (
-            "ball_r",
-            Some(bones::FOOT_R),
-            Vec3::new(0.0, foot_dy, lm.toe_z * 0.65),
-        ),
+        ("root", None, root_w),
+        ("pelvis", Some(bones::ROOT), pelvis_w),
+        ("thigh_l", Some(bones::PELVIS), thigh_l_w),
+        ("thigh_twist_01_l", Some(bones::THIGH_L), thigh_twist_l_w),
+        ("calf_l", Some(bones::THIGH_L), calf_l_w),
+        ("calf_twist_01_l", Some(bones::CALF_L), calf_twist_l_w),
+        ("foot_l", Some(bones::CALF_L), foot_l_w),
+        ("ball_l", Some(bones::FOOT_L), ball_l_w),
+        ("thigh_r", Some(bones::PELVIS), thigh_r_w),
+        ("thigh_twist_01_r", Some(bones::THIGH_R), thigh_twist_r_w),
+        ("calf_r", Some(bones::THIGH_R), calf_r_w),
+        ("calf_twist_01_r", Some(bones::CALF_R), calf_twist_r_w),
+        ("foot_r", Some(bones::CALF_R), foot_r_w),
+        ("ball_r", Some(bones::FOOT_R), ball_r_w),
     ];
 
     let mut joints: Vec<Joint> = Vec::with_capacity(defs.len());
-    for (name, parent, local_translation) in defs {
-        let world_position = match parent {
-            Some(p) => joints[p].world_position + local_translation,
-            None => local_translation,
+    for (name, parent, world_position) in defs {
+        let local_translation = match parent {
+            Some(p) => world_position - joints[p].world_position,
+            None => world_position,
         };
         let inverse_bind_matrix = glam::Mat4::from_translation(-world_position);
         joints.push(Joint {
@@ -1362,6 +1421,53 @@ mod tests {
         assert!(
             max_delta > 0.001,
             "expected squish displacement > 1mm, got {max_delta}"
+        );
+    }
+
+    #[test]
+    fn cc0_female_lower_hip_knee_rig_and_midthigh_weights() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/mannequins/cc0_female_lower.obj");
+        let body = ImportedBodyMesh::from_obj_file(&path).expect("load cc0_female_lower.obj");
+        let lm = body.landmarks();
+        let skel = body.skeleton();
+        let thigh_l = skel.joints[bones::THIGH_L].world_position;
+        let calf_l = skel.joints[bones::CALF_L].world_position;
+
+        assert!(
+            (0.71..=0.76).contains(&lm.crotch_y),
+            "crotch_y should be ~0.737m, got {}",
+            lm.crotch_y
+        );
+        assert!(
+            (0.79..=0.85).contains(&thigh_l.y),
+            "thigh_l Y (hip_y) should be ~0.822m, got {}",
+            thigh_l.y
+        );
+        assert!(
+            thigh_l.z > 0.01,
+            "thigh_l Z should follow leg centerline (>0.01m), got {}",
+            thigh_l.z
+        );
+        assert!(
+            (0.44..=0.51).contains(&calf_l.y),
+            "calf_l Y (knee_y) should be ~0.472m, got {}",
+            calf_l.y
+        );
+
+        let (j, w) = body.weights_for_point(LegSide::Left, Vec3::new(0.11, 0.65, 0.05));
+        let mut w_thigh = 0.0f32;
+        let mut w_pelvis = 0.0f32;
+        for (joint, weight) in j.into_iter().zip(w) {
+            if joint == bones::THIGH_L as u16 {
+                w_thigh += weight;
+            } else if joint == bones::PELVIS as u16 {
+                w_pelvis += weight;
+            }
+        }
+        assert!(
+            w_thigh > 0.95 && w_pelvis < 0.05,
+            "mid-thigh (y=0.65m) must be >95% thigh_l and <5% pelvis (got thigh={w_thigh}, pelvis={w_pelvis})"
         );
     }
 

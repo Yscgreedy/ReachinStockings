@@ -2,7 +2,10 @@ use std::path::Path;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
-use reachin_body::{BodyProfile, ImportedBodyMesh, Skeleton, pose::evaluate_pose_blended};
+use reachin_body::{
+    BodyProfile, ImportedBodyMesh, Skeleton,
+    pose::{LocalPose, blend_local_poses, sample_local_pose, solve_local_pose},
+};
 use reachin_core::OpenPbrSurface;
 use reachin_geometry::{
     GarmentVertex, generate_stocking_assets, generate_stocking_assets_for_body,
@@ -104,7 +107,11 @@ pub struct StockingRenderer {
     body_mesh: Option<MeshBuffers>,
     stocking_mesh: Option<MeshBuffers>,
     cached_body_mesh: Option<(String, ImportedBodyMesh)>,
+    uploaded_mesh_key: Option<(Option<String>, bool, reachin_core::StockingSilhouette)>,
     uploaded_recipe_rev: u64,
+    last_local_pose: Option<LocalPose>,
+    transition_from_local: Option<LocalPose>,
+    active_transition_id: u64,
 }
 
 impl StockingRenderer {
@@ -126,7 +133,11 @@ impl StockingRenderer {
             body_mesh: None,
             stocking_mesh: None,
             cached_body_mesh: None,
+            uploaded_mesh_key: None,
             uploaded_recipe_rev: 0,
+            last_local_pose: None,
+            transition_from_local: None,
+            active_transition_id: 0,
         }
     }
 
@@ -238,6 +249,7 @@ impl StockingRenderer {
         self.stocking_bg = Some(stocking_bg);
         self.pipelines = None;
         self.uploaded_recipe_rev = 0;
+        self.uploaded_mesh_key = None;
     }
 
     fn ensure_pipelines(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
@@ -571,22 +583,27 @@ impl StockingRenderer {
         self.ensure_pipelines(device, format);
         self.ensure_depth(device, width, height);
 
-        let (recipe, camera, rev, from_pose, blend_t) = {
+        let (recipe, camera, rev, from_pose, blend_t, transition_id) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let blend_t = guard.transition_blend(time_sec);
-            if blend_t >= 1.0 && guard.transition_start_sec.is_some() {
-                guard.snap_pose();
-            }
+            let blend_t = guard.advance_transition(time_sec);
             (
                 guard.recipe.clone(),
                 guard.camera,
                 guard.recipe_revision,
                 guard.prev_pose.clone(),
                 blend_t,
+                guard.transition_id,
             )
         };
 
-        if rev != self.uploaded_recipe_rev || self.body_mesh.is_none() {
+        let mesh_key = (
+            recipe.body_mesh_path.clone(),
+            recipe.pose.use_cc0_mannequin,
+            recipe.silhouette.clone(),
+        );
+        let mesh_changed = self.uploaded_mesh_key.as_ref() != Some(&mesh_key);
+
+        if mesh_changed || self.body_mesh.is_none() {
             let assets = self.build_assets(&recipe);
             let stats = MeshStats {
                 lod0_tris: assets.lod0.tri_count(),
@@ -604,12 +621,44 @@ impl StockingRenderer {
                 &assets.lod0.vertices,
                 &assets.lod0.indices,
             ));
+            self.uploaded_mesh_key = Some(mesh_key);
             self.uploaded_recipe_rev = rev;
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.stats = stats;
+        } else if rev != self.uploaded_recipe_rev {
+            self.uploaded_recipe_rev = rev;
         }
 
-        let palette = evaluate_pose_blended(&self.skeleton, &from_pose, &recipe.pose, blend_t, time_sec);
+        if transition_id != self.active_transition_id {
+            self.active_transition_id = transition_id;
+            if blend_t < 1.0 {
+                let skel_joints = self.skeleton.joint_count();
+                let snapshot = self
+                    .last_local_pose
+                    .clone()
+                    .filter(|lp| lp.rotations.len() == skel_joints)
+                    .unwrap_or_else(|| sample_local_pose(&self.skeleton, &from_pose, time_sec));
+                self.transition_from_local = Some(snapshot);
+            } else {
+                self.transition_from_local = None;
+            }
+        }
+
+        let to_local = sample_local_pose(&self.skeleton, &recipe.pose, time_sec);
+        let current_local = if blend_t < 1.0 {
+            let from_local = self
+                .transition_from_local
+                .as_ref()
+                .filter(|lp| lp.rotations.len() == to_local.rotations.len())
+                .cloned()
+                .unwrap_or_else(|| sample_local_pose(&self.skeleton, &from_pose, time_sec));
+            blend_local_poses(&from_local, &to_local, blend_t)
+        } else {
+            self.transition_from_local = None;
+            to_local
+        };
+        let palette = solve_local_pose(&self.skeleton, &current_local);
+        self.last_local_pose = Some(current_local);
         let skin_u = SkinUniforms {
             joints: palette.matrices,
             feet_xz: [
@@ -1190,5 +1239,150 @@ mod tests {
             .join("../../exports/showcase_poses.png");
         save_rgba_png(&out_path, grid_size, grid_size, &grid);
         assert!(out_path.exists(), "showcase_poses.png must be written");
+    }
+
+    #[test]
+    fn renders_verify_seated_side_and_3q() {
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("No GPU adapter available; skipping seated verify test");
+            return;
+        };
+
+        let tile = 512u32;
+        let width = tile * 2;
+        let mut strip = vec![0u8; (width * tile * 4) as usize];
+
+        let mut r = find_preset("sheer_20d_black").expect("preset exists");
+        r.silhouette.cut_type = reachin_core::CutType::Pantyhose;
+        r.silhouette.s_end = 1.0;
+        r.silhouette.back_seam = true;
+        r.pose.preset = PosePreset::Seated;
+        r.pose.animate_walk = false;
+        r.pose.use_cc0_mannequin = true;
+        r.pose.mannequin_finish = MannequinFinish::NaturalSkin;
+        r.style.lighting = LightingPreset::FashionSoftbox;
+
+        let shared = Arc::new(Mutex::new(ViewportState::new(r)));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+
+        let views = [
+            // Left: pure side view matching user screenshot angle.
+            (0usize, std::f32::consts::FRAC_PI_2, 0.04f32, 1.58f32, 0.44f32, 0.14f32),
+            // Right: 3/4 view to inspect front hip crease, knees & back seam.
+            (1usize, 0.72f32, 0.12f32, 1.58f32, 0.44f32, 0.14f32),
+        ];
+
+        for (tx, yaw, pitch, dist, target_y, target_z) in views {
+            {
+                let mut guard = shared.lock().unwrap();
+                guard.snap_pose();
+                guard.anim_time_sec = 0.0;
+                guard.camera.yaw = yaw;
+                guard.camera.pitch = pitch;
+                guard.camera.distance = dist;
+                guard.camera.target = Vec3::new(0.0, target_y, target_z);
+                guard.camera_revision = guard.camera_revision.wrapping_add(1);
+            }
+            let pixels = render_offscreen(&device, &queue, &mut renderer, tile);
+            for row in 0..tile {
+                let src = (row * tile * 4) as usize;
+                let dst = ((row * width + tx as u32 * tile) * 4) as usize;
+                strip[dst..dst + (tile * 4) as usize]
+                    .copy_from_slice(&pixels[src..src + (tile * 4) as usize]);
+            }
+        }
+
+        let out_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../exports/verify_seated_side.png");
+        save_rgba_png(&out_path, width, tile, &strip);
+        assert!(out_path.exists(), "verify_seated_side.png must be written");
+    }
+
+    #[test]
+    fn renders_verify_transition_strip() {
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("No GPU adapter available; skipping transition verify test");
+            return;
+        };
+
+        let tile = 384u32;
+        let width = tile * 4;
+        let mut strip = vec![0u8; (width * tile * 4) as usize];
+
+        let mut r = find_preset("sheer_20d_black").expect("preset exists");
+        r.silhouette.cut_type = reachin_core::CutType::Pantyhose;
+        r.silhouette.s_end = 1.0;
+        r.silhouette.back_seam = true;
+        r.pose.preset = PosePreset::Relaxed;
+        r.pose.animate_walk = false;
+        r.pose.transition_duration = 0.55;
+        r.pose.use_cc0_mannequin = true;
+        r.style.lighting = LightingPreset::FashionSoftbox;
+
+        let shared = Arc::new(Mutex::new(ViewportState::new(r)));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+
+        {
+            let mut guard = shared.lock().unwrap();
+            guard.camera.yaw = std::f32::consts::FRAC_PI_2;
+            guard.camera.pitch = 0.04;
+            guard.camera.distance = 1.68;
+            guard.camera.target = Vec3::new(0.0, 0.46, 0.14);
+            guard.camera_revision = guard.camera_revision.wrapping_add(1);
+            // Settle initial Relaxed pose at t = 1.0s.
+            guard.anim_time_sec = 1.0;
+        }
+        let _ = render_offscreen(&device, &queue, &mut renderer, tile);
+
+        // Simulate 10s idle gap, then switch Relaxed -> Seated.
+        {
+            let mut guard = shared.lock().unwrap();
+            guard.update_recipe(|rc| rc.pose.preset = PosePreset::Seated);
+            assert!(guard.needs_animation());
+        }
+
+        let timestamps = [11.00f32, 11.18, 11.36, 11.55];
+        let mut frames: Vec<Vec<u8>> = Vec::with_capacity(timestamps.len());
+        for (idx, &t) in timestamps.iter().enumerate() {
+            {
+                let mut guard = shared.lock().unwrap();
+                guard.anim_time_sec = t;
+            }
+            let pixels = render_offscreen(&device, &queue, &mut renderer, tile);
+            for row in 0..tile {
+                let src = (row * tile * 4) as usize;
+                let dst = ((row * width + idx as u32 * tile) * 4) as usize;
+                strip[dst..dst + (tile * 4) as usize]
+                    .copy_from_slice(&pixels[src..src + (tile * 4) as usize]);
+            }
+            frames.push(pixels);
+        }
+
+        // Verify consecutive frames are visually distinct (smooth animation, no snap).
+        let mean_abs_diff = |a: &[u8], b: &[u8]| -> f32 {
+            let sum: u64 = a
+                .iter()
+                .zip(b.iter())
+                .map(|(&x, &y)| x.abs_diff(y) as u64)
+                .sum();
+            sum as f32 / a.len() as f32
+        };
+        for pair in frames.windows(2) {
+            let diff = mean_abs_diff(&pair[0], &pair[1]);
+            assert!(
+                diff > 0.5,
+                "transition frames must differ visibly (got mean abs diff {diff:.3})"
+            );
+        }
+
+        let out_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../exports/verify_transition_strip.png");
+        save_rgba_png(&out_path, width, tile, &strip);
+        assert!(
+            out_path.exists(),
+            "verify_transition_strip.png must be written"
+        );
     }
 }

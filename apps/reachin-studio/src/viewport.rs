@@ -67,10 +67,15 @@ impl GpuRenderer for NshStockingAdapter {
         self.inner
             .render(&device, &queue, &target, format, width, height, encoder);
 
-        let (rev, stats) = {
+        let (rev, stats, needs_more) = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            (guard.recipe_revision, guard.stats)
+            (guard.recipe_revision, guard.stats, guard.needs_animation())
         };
+        if needs_more {
+            // Ensure macOS display-link keeps ticking while a transition or walk cycle is active
+            // (present_on_render_thread returns ready=false in nsh-engine).
+            self.waker.wake();
+        }
         if rev != self.last_emitted_rev {
             self.last_emitted_rev = rev;
             frame.emit(
