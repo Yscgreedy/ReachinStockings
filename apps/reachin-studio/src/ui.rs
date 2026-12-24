@@ -8,11 +8,11 @@ use std::{
 use nsh_core::prelude::*;
 use nsh_gpu::GpuViewExt;
 use reachin_core::{
-    CutType, DebugViewMode, ExportFitBasis, GarmentCutTemplate, LightingPreset, MannequinFinish,
-    NormalConvention, OpenPbrSurface, PRESETS, PosePreset, Recipe, StyleProfile, WeaveType,
-    find_preset,
+    CutType, DebugViewMode, ExportFitBasis, ExportProfile, GarmentCutTemplate, LightingPreset,
+    MannequinFinish, NormalConvention, OpenPbrSurface, PRESETS, PosePreset, Recipe, StyleProfile,
+    WeaveType, find_preset,
 };
-use reachin_export::export_package;
+use reachin_export::{export_package, validate_optics_v1_resolution};
 use reachin_gpu::{SharedViewportState, ViewportState};
 
 use crate::viewport::{NshStockingAdapter, WakerHandle};
@@ -244,7 +244,7 @@ const SKIN_TONES: [(&str, u32, [f32; 3]); 4] = [
     ("深肤", 0x6b402a, [0.16, 0.065, 0.032]),
 ];
 
-const EXPORT_RESOLUTIONS: [u32; 4] = [512, 1024, 2048, 4096];
+const EXPORT_RESOLUTIONS: [u32; 5] = [256, 512, 1024, 2048, 4096];
 
 fn color_close(a: [f32; 3], b: [f32; 3]) -> bool {
     (a[0] - b[0]).abs() < 0.02 && (a[1] - b[1]).abs() < 0.02 && (a[2] - b[2]).abs() < 0.02
@@ -1619,6 +1619,20 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
     panel
 }
 
+fn optics_export_hint(profile: &ExportProfile) -> String {
+    if validate_optics_v1_resolution(profile).is_err() {
+        format!(
+            "当前分辨率 {} 超出 Optics V1 的 256–1024 范围。请手动选择 256、512、1024 或关闭 Optics V1；设置不会自动修改。",
+            profile.macro_resolution
+        )
+    } else if profile.optics_v1 {
+        "Optics V1（256–1024）新增线性遮挡贴图；Blender 自动接入，UE 需手动接线。GLB 保留静态透明度。"
+            .to_string()
+    } else {
+        "默认静态透明度。Optics V1 支持 256–1024，启用后可随视角变化遮挡。".to_string()
+    }
+}
+
 fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
     let mut panel = view().flex_col().gap(px(10.0));
 
@@ -1640,6 +1654,13 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
             move || c2.mutate(|rc| rc.export.macro_resolution = res),
         ));
     }
+
+    let c_optics_static_label = ctx.clone();
+    let c_optics_static_change = ctx.clone();
+    let c_optics_dynamic_label = ctx.clone();
+    let c_optics_dynamic_change = ctx.clone();
+    let optics_hint_recipe = ctx.recipe;
+    let optics_hint_color = ctx.recipe;
 
     let c_topology_warn1 = ctx.clone();
     let c_topology_warn2 = ctx.clone();
@@ -1712,6 +1733,32 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
             .child(text("匹配原人台：导出时关闭解析压痕，预览和设计配方不变。仍需在目标体与姿态中检查穿插。").text_size(px(10.5)).text_color(text_muted()))
             .child(subtle_label("贴图分辨率"))
             .child(res_seg)
+            .child(subtle_label("透明度方案"))
+            .child(
+                segmented_well()
+                    .w_full()
+                    .child(seg_item(
+                        "静态（默认）",
+                        move || !c_optics_static_label.recipe.get().export.optics_v1,
+                        move || c_optics_static_change.mutate(|rc| rc.export.optics_v1 = false),
+                    ))
+                    .child(seg_item(
+                        "Optics V1",
+                        move || c_optics_dynamic_label.recipe.get().export.optics_v1,
+                        move || c_optics_dynamic_change.mutate(|rc| rc.export.optics_v1 = true),
+                    )),
+            )
+            .child(
+                text(move || optics_export_hint(&optics_hint_recipe.get().export))
+                    .text_size(px(10.5))
+                    .text_color(move || {
+                        if validate_optics_v1_resolution(&optics_hint_color.get().export).is_err() {
+                            rgb(0xe3b36f)
+                        } else {
+                            text_muted()
+                        }
+                    }),
+            )
             .child(subtle_label("版型拓扑校验"))
             .child(
                 segmented_well()
@@ -1748,6 +1795,10 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
                         }
                         let recipe = c_exp.recipe.get();
                         let st = c_exp.export_status;
+                        if validate_optics_v1_resolution(&recipe.export).is_err() {
+                            st.set(format!("导出失败：{}", optics_export_hint(&recipe.export)));
+                            return;
+                        }
                         let flag = c_exp.exporting;
                         spawn(async move {
                             match file_dialog()
@@ -2417,6 +2468,24 @@ pub fn StudioApp() -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optics_export_hint_requires_explicit_resolution_choice() {
+        let mut profile = ExportProfile::default();
+        assert!(EXPORT_RESOLUTIONS.contains(&256));
+        assert!(optics_export_hint(&profile).contains("默认静态透明度"));
+        profile.macro_resolution = 4096;
+        profile.optics_v1 = true;
+        let unchanged = profile.clone();
+        let hint = optics_export_hint(&profile);
+        assert!(hint.contains("4096") && hint.contains("手动选择"));
+        assert_eq!(profile, unchanged);
+        profile.macro_resolution = 512;
+        assert!(optics_export_hint(&profile).contains("Blender"));
+        profile.macro_resolution = 2048;
+        profile.optics_v1 = false;
+        assert!(validate_optics_v1_resolution(&profile).is_ok());
+    }
 
     #[test]
     fn editor_preserves_all_srgb_channel_values() {
