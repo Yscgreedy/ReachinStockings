@@ -1017,34 +1017,54 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // Structural reinforcement zones.
-    if (reinf_toe && in.s_param < 0.085) {
-        denier = max(denier * 2.1, 85.0);
-        weave_alpha = max(weave_alpha, 0.92);
-        cutout_alpha = 1.0;
-        in_solid_region = true;
+    // Wrap-safe U coordinate for reinforcement masks & back seam across UV seams (u = 0 / 1).
+    let u_wrap = fract(in.uv.x);
+
+    // Feathered anatomical shadow-reinforcement zones (toe, teardrop heel, control-top waistband).
+    var reinf_mask_max = 0.0;
+    if (reinf_toe) {
+        let toe_s = 1.0 - smoothstep(0.020, 0.056, in.s_param);
+        let toe_front = mix(0.45, 1.0, smoothstep(-0.35, 0.25, cos(u_wrap * TAU)));
+        let toe_mask = toe_s * toe_front;
+        if (toe_mask > 0.001) {
+            denier = mix(denier, max(denier * 1.55, 42.0), toe_mask);
+            weave_alpha = mix(weave_alpha, max(weave_alpha, 0.88), toe_mask);
+            cutout_alpha = max(cutout_alpha, toe_mask);
+            reinf_mask_max = max(reinf_mask_max, toe_mask);
+        }
     }
-    if (reinf_heel && in.s_param > 0.095 && in.s_param < 0.165 && abs(in.uv.x - 0.5) < 0.19) {
-        denier = max(denier * 1.9, 80.0);
-        weave_alpha = max(weave_alpha, 0.90);
-        cutout_alpha = 1.0;
-        in_solid_region = true;
+    if (reinf_heel) {
+        let heel_w = mix(0.16, 0.075, clamp((in.s_param - 0.025) / 0.075, 0.0, 1.0));
+        let d_heel = length(vec2<f32>(abs(u_wrap - 0.5) / heel_w, (in.s_param - 0.052) / 0.044));
+        let heel_mask = 1.0 - smoothstep(0.62, 1.02, d_heel);
+        if (heel_mask > 0.001) {
+            denier = mix(denier, max(denier * 1.50, 40.0), heel_mask);
+            weave_alpha = mix(weave_alpha, max(weave_alpha, 0.86), heel_mask);
+            cutout_alpha = max(cutout_alpha, heel_mask);
+            reinf_mask_max = max(reinf_mask_max, heel_mask);
+        }
     }
-    if (reinf_gusset && in.s_param > 0.90 && abs(in.uv.x - 0.5) < 0.14) {
-        denier = max(denier * 1.7, 75.0);
-        weave_alpha = max(weave_alpha, 0.88);
-        cutout_alpha = 1.0;
+    if (reinf_gusset) {
+        let gusset_mask = smoothstep(0.905, 0.965, in.s_param);
+        if (gusset_mask > 0.001) {
+            denier = mix(denier, max(denier * 1.48, 38.0), gusset_mask);
+            weave_alpha = mix(weave_alpha, max(weave_alpha, 0.84), gusset_mask);
+            cutout_alpha = max(cutout_alpha, gusset_mask);
+            reinf_mask_max = max(reinf_mask_max, gusset_mask);
+        }
+    }
+    if (reinf_mask_max > 0.65) {
         in_solid_region = true;
     }
 
     // Back seam (u = 0.5).
     if (back_seam) {
-        let ds = abs(in.uv.x - 0.5);
+        let ds = abs(u_wrap - 0.5);
         let seam_aa = max(uv_fw.x * 0.9, 0.0022);
         let seam = 1.0 - smoothstep(0.0045 - seam_aa, 0.0055 + seam_aa, ds);
         denier += 110.0 * seam;
         weave_alpha = max(weave_alpha, 0.98 * seam);
-        n_pert.x += select(0.45, -0.45, in.uv.x < 0.5) * seam;
+        n_pert.x += select(0.45, -0.45, u_wrap < 0.5) * seam;
         if (seam > 0.05) {
             cutout_alpha = max(cutout_alpha, seam);
             in_solid_region = true;

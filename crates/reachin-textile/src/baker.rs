@@ -306,22 +306,42 @@ pub fn bake_textile_maps(recipe: &Recipe) -> BakedTextureSet {
                 }
             };
 
-            // Structural reinforcements.
+            // Feathered anatomical shadow-reinforcement zones (toe, teardrop heel, control-top waistband).
             let mut ao = 1.0f32;
-            if tex.reinforced_toe && v < 0.085 {
-                denier = (denier * 2.1).min(180.0);
-                alpha = alpha.max(0.86);
-                height += 0.05;
+            let u_wrap = u.rem_euclid(1.0);
+            if tex.reinforced_toe {
+                let toe_s = 1.0 - smoothstep(0.020, 0.056, v);
+                let toe_front = 0.45 + 0.55 * smoothstep(-0.35, 0.25, (u_wrap * TAU).cos());
+                let toe_mask = toe_s * toe_front;
+                if toe_mask > 0.001 {
+                    let target_d = (denier * 1.55).clamp(42.0, 180.0);
+                    denier = denier + (target_d - denier) * toe_mask;
+                    alpha = alpha + (alpha.max(0.88) - alpha) * toe_mask;
+                    height += 0.04 * toe_mask;
+                }
             }
-            if tex.reinforced_heel && (0.095..0.165).contains(&v) && (u - 0.5).abs() < 0.19 {
-                denier = (denier * 1.9).min(180.0);
-                alpha = alpha.max(0.84);
-                height += 0.04;
+            if tex.reinforced_heel {
+                let t = ((v - 0.025) / 0.075).clamp(0.0, 1.0);
+                let heel_w = 0.16 + (0.075 - 0.16) * t;
+                let dx = (u_wrap - 0.5).abs() / heel_w;
+                let dy = (v - 0.052) / 0.044;
+                let d_heel = (dx * dx + dy * dy).sqrt();
+                let heel_mask = 1.0 - smoothstep(0.62, 1.02, d_heel);
+                if heel_mask > 0.001 {
+                    let target_d = (denier * 1.50).clamp(40.0, 180.0);
+                    denier = denier + (target_d - denier) * heel_mask;
+                    alpha = alpha + (alpha.max(0.86) - alpha) * heel_mask;
+                    height += 0.03 * heel_mask;
+                }
             }
-            if tex.reinforced_gusset && v > 0.90 && (u - 0.5).abs() < 0.14 {
-                denier = (denier * 1.7).min(180.0);
-                alpha = alpha.max(0.82);
-                height += 0.03;
+            if tex.reinforced_gusset {
+                let gusset_mask = smoothstep(0.905, 0.965, v);
+                if gusset_mask > 0.001 {
+                    let target_d = (denier * 1.48).clamp(38.0, 180.0);
+                    denier = denier + (target_d - denier) * gusset_mask;
+                    alpha = alpha + (alpha.max(0.84) - alpha) * gusset_mask;
+                    height += 0.025 * gusset_mask;
+                }
             }
 
             // Back seam (locked to u = 0.5 / theta = π).
