@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use reachin_body::BodySource;
+use reachin_body::{BodyAlignment, BodyPositionSpace, BodyScenePlacement, BodySource};
 use reachin_core::{GarmentClass, OpenPbrSurface, Recipe, SCHEMA_VERSION};
 use reachin_geometry::{GarmentVertex, generate_stocking_assets_for_body};
 use reachin_textile::{BakedImage, bake_textile_maps_with_stretch};
@@ -100,6 +100,63 @@ fn garment_stretch(vertices: &[GarmentVertex]) -> impl Fn(f32) -> f32 {
             (None, None) => 1.0,
         }
     }
+}
+
+fn body_alignment_manifest(alignment: &BodyAlignment) -> serde_json::Value {
+    let normalization = alignment.normalization;
+    let canonical_from_positions = normalization.canonical_from_positions();
+    let positions_from_canonical = canonical_from_positions.inverse();
+    if !canonical_from_positions.is_finite() || !positions_from_canonical.is_finite() {
+        return serde_json::json!({"version": 1, "status": "unavailable", "reason": "nonfinite_normalization"});
+    }
+    let position_space = match alignment.position_space {
+        BodyPositionSpace::RawPositions => "raw_positions",
+        BodyPositionSpace::ObjFile => "obj_file_coordinates",
+        BodyPositionSpace::GlbAccessor => "glb_position_accessor_local",
+    };
+    let scene_placement = match alignment.scene_placement {
+        BodyScenePlacement::NotApplicable => serde_json::json!({"status": "not_applicable"}),
+        BodyScenePlacement::Unavailable { reason } => {
+            serde_json::json!({"status": "unavailable", "reason": reason})
+        }
+        BodyScenePlacement::GlbScene {
+            scene_index,
+            mesh_node_index,
+            scene_from_positions,
+        } => {
+            let scene_from_canonical = scene_from_positions * positions_from_canonical;
+            let canonical_from_scene = canonical_from_positions * scene_from_positions.inverse();
+            if scene_from_canonical.is_finite() && canonical_from_scene.is_finite() {
+                serde_json::json!({
+                    "status": "available",
+                    "space": "gltf_scene_y_up_meters",
+                    "scene_index": scene_index,
+                    "mesh_node_index": mesh_node_index,
+                    "scene_from_canonical": scene_from_canonical.to_cols_array(),
+                    "canonical_from_scene": canonical_from_scene.to_cols_array(),
+                })
+            } else {
+                serde_json::json!({"status": "unavailable", "reason": "nonfinite_scene_mapping"})
+            }
+        }
+    };
+    serde_json::json!({
+        "version": 1,
+        "status": "available",
+        "matrix_layout": "column_major",
+        "vector_convention": "column_vector",
+        "canonical_space": "reachin_y_up_meters",
+        "source_position_space": position_space,
+        "normalization": {
+            "axis_rotation": if normalization.rotated_z_up { "z_up_to_y_up" } else { "none" },
+            "meters_per_position_unit": normalization.meters_per_position_unit,
+            "axis_and_unit_selection": "heuristic",
+            "shift_subtracted_meters": normalization.shift_meters.to_array(),
+        },
+        "canonical_from_source_positions": canonical_from_positions.to_cols_array(),
+        "source_positions_from_canonical": positions_from_canonical.to_cols_array(),
+        "scene_placement": scene_placement,
+    })
 }
 
 /// Export a complete game + offline CG asset package for `recipe` into `out_dir`.
@@ -297,7 +354,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
             "files": release_files,
         })
     });
-    let manifest = serde_json::json!({
+    let mut manifest = serde_json::json!({
         "schema_version": recipe.schema_version,
         "material_standard": "OpenPBR 1.0 (MaterialX 1.39)",
         "garment_class": recipe.garment_class,
@@ -327,6 +384,11 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         "obj_topology": {"quads": obj_export.quads, "triangles": obj_export.triangles},
         "files": exported_rel,
     });
+    if matches!(body_source, BodySource::External(_))
+        && let Some(alignment) = body.source_alignment()
+    {
+        manifest["body_alignment"] = body_alignment_manifest(alignment);
+    }
     let manifest_json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| format!("serialize manifest failed: {e}"))?;
     fs::write(&manifest_path, manifest_json)
@@ -943,6 +1005,12 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(out_dir.join("manifest.json")).unwrap())
                 .unwrap();
         assert_eq!(manifest["body_mesh_source"], "external");
+        assert_eq!(manifest["body_alignment"]["version"], 1);
+        assert_eq!(manifest["body_alignment"]["source_position_space"], "obj_file_coordinates");
+        assert_eq!(manifest["body_alignment"]["scene_placement"]["status"], "not_applicable");
+        assert_eq!(manifest["body_alignment"]["matrix_layout"], "column_major");
+        assert!(!manifest.to_string().contains("synthetic_body.obj"));
+
         assert_eq!(manifest["skeleton_source"], "reachin_estimated_from_geometry");
         assert!(manifest["thigh_release"].is_null());
         assert_no_thigh_release(&fs::read(out_dir.join("stocking_lod0.glb")).unwrap());
