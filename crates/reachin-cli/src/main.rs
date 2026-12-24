@@ -266,6 +266,9 @@ fn main() -> ExitCode {
                     for warning in &report.topology_warnings {
                         eprintln!("Topology warning: {warning}");
                     }
+                    for warning in &report.tangent_warnings {
+                        eprintln!("Tangent warning: {warning}");
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
@@ -329,6 +332,9 @@ fn main() -> ExitCode {
                         );
                         for warning in &report.topology_warnings {
                             eprintln!("Topology warning for '{}': {warning}", preset.id);
+                        }
+                        for warning in &report.tangent_warnings {
+                            eprintln!("Tangent warning for '{}': {warning}", preset.id);
                         }
                     }
                     Err(e) => {

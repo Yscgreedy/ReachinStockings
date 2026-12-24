@@ -38,6 +38,7 @@ pub struct ExportReport {
     pub lod1_tris: usize,
     pub lod2_tris: usize,
     pub topology_warnings: Vec<String>,
+    pub tangent_warnings: Vec<String>,
 }
 
 fn style_topology_warning(name: &str, report: &StyleTopology) -> String {
@@ -311,8 +312,24 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     let prepared_glbs = lods
         .iter()
         .enumerate()
-        .map(|(i, (_, basis))| glb::PreparedGlb::new(basis, release_lods.map(|lods| lods[i])))
+        .map(|(i, (_, basis))| {
+            glb::PreparedGlb::new(
+                basis,
+                release_lods.map(|lods| lods[i]),
+                matches!(body_source, BodySource::External(_)),
+            )
+        })
         .collect::<Result<Vec<_>, _>>()?;
+    let tangent_warnings: Vec<_> = lods
+        .iter()
+        .zip(&prepared_glbs)
+        .filter_map(|((filename, _), prepared)| {
+            prepared.tangent_omission().map(|report| format!(
+                "{filename}: omitted TANGENT because {} UV-degenerate triangles have {} corners without a MikkTSpace basis. The importer may reconstruct tangents, but a collapsed UV chart cannot provide reliable directional normal mapping.",
+                report.missing_triangles, report.missing_corners
+            ))
+        })
+        .collect();
 
     let tex_dir = out_dir.join("textures");
     fs::create_dir_all(&tex_dir).map_err(|e| format!("create dir failed: {e}"))?;
@@ -506,6 +523,35 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     {
         manifest["body_alignment"] = body_alignment_manifest(alignment);
     }
+    if !tangent_warnings.is_empty() {
+        let reports: Vec<_> = lods
+            .iter()
+            .zip(&prepared_glbs)
+            .map(|((filename, _), prepared)| {
+                if let Some(report) = prepared.tangent_omission() {
+                    serde_json::json!({
+                        "file": filename,
+                        "status": "omitted_degenerate_uv",
+                        "reason": "mikktspace_missing_basis",
+                        "uv_degenerate_triangles": report.degenerate_triangles,
+                        "missing_basis_triangles": report.missing_triangles,
+                        "missing_basis_corners": report.missing_corners,
+                        "requires_importer_tangent_reconstruction": true,
+                    })
+                } else {
+                    serde_json::json!({
+                        "file": filename,
+                        "status": "explicit_mikktspace",
+                    })
+                }
+            })
+            .collect();
+        manifest["glb_tangent_space"] = serde_json::json!({
+            "version": 1,
+            "lods": reports,
+            "warnings": tangent_warnings,
+        });
+    }
     if optics_v1 {
         manifest["optics"] = serde_json::json!({
             "version": 1,
@@ -542,6 +588,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         lod1_tris: assets.lod1.tri_count(),
         lod2_tris: assets.lod2.tri_count(),
         topology_warnings,
+        tangent_warnings,
     })
 }
 
@@ -816,6 +863,137 @@ mod tests {
             ).unwrap();
             assert!(old_manifest.get("garment_fit").is_none());
         }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn closed_external_cap_omits_only_undefined_uv_tangents_without_changing_geometry() {
+        use std::fmt::Write;
+        let root =
+            std::env::temp_dir().join(format!("reachin_external_cap_uv_{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("closed_tubes.obj");
+        let (rings, sides) = (41, 24);
+        let mut obj = String::new();
+        // Two closed, outward-wound tapered tubes; the imported cylindrical UV
+        // collapses each bottom cap to one V row, but its geometric faces are valid.
+        for (leg, x) in [-0.12_f64, 0.12].into_iter().enumerate() {
+            let start = leg * (rings * sides + 2) + 1;
+            for m in 0..rings {
+                let t = m as f64 / (rings - 1) as f64;
+                let radius = 0.055 + 0.012 * t;
+                for k in 0..sides {
+                    let theta = k as f64 * std::f64::consts::TAU / sides as f64;
+                    writeln!(
+                        obj,
+                        "v {:.9} {:.9} {:.9}",
+                        x + radius * theta.cos(),
+                        1.02 * t,
+                        radius * theta.sin()
+                    )
+                    .unwrap();
+                }
+            }
+            let bottom = start + rings * sides;
+            let top = bottom + 1;
+            writeln!(obj, "v {x:.9} 0 0\nv {x:.9} 1.02 0").unwrap();
+            for m in 0..rings - 1 {
+                for k in 0..sides {
+                    let a = start + m * sides + k;
+                    let b = start + m * sides + (k + 1) % sides;
+                    writeln!(
+                        obj,
+                        "f {a} {} {b}\nf {a} {} {}",
+                        b + sides,
+                        a + sides,
+                        b + sides
+                    )
+                    .unwrap();
+                }
+            }
+            for k in 0..sides {
+                let a = start + k;
+                let b = start + (k + 1) % sides;
+                writeln!(
+                    obj,
+                    "f {bottom} {a} {b}\nf {top} {} {}",
+                    b + (rings - 1) * sides,
+                    a + (rings - 1) * sides
+                )
+                .unwrap();
+            }
+        }
+        fs::write(&source, obj).unwrap();
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.body_mesh_path = Some(source.to_string_lossy().into_owned());
+        recipe.export.fit_basis = ExportFitBasis::TargetNeutral;
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        let body = BodySource::from_recipe(&recipe).unwrap().load().unwrap();
+        let mut neutral = recipe.clone();
+        neutral.silhouette.thigh_squish = 0.0;
+        let assets = generate_stocking_assets_for_body(&neutral, body.as_ref());
+        let closed = root.join("closed");
+        let report = export_package(&recipe, &closed).unwrap();
+        assert_eq!(report.tangent_warnings.len(), 3);
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(closed.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["glb_tangent_space"]["version"], 1);
+        assert!(manifest["thigh_release"].is_null());
+        for (lod, mesh) in [&assets.lod0, &assets.lod1, &assets.lod2]
+            .into_iter()
+            .enumerate()
+        {
+            let diagnostic = &manifest["glb_tangent_space"]["lods"][lod];
+            assert_eq!(diagnostic["status"], "omitted_degenerate_uv");
+            assert_eq!(diagnostic["reason"], "mikktspace_missing_basis");
+            assert_eq!(diagnostic["uv_degenerate_triangles"], 2 * sides);
+            assert!(diagnostic["missing_basis_corners"].as_u64().unwrap() > 0);
+            assert!(glb::PreparedGlb::new(mesh, None, false).is_err());
+            assert!(glb::PreparedGlb::new(mesh, Some(mesh), true).is_err());
+
+            let bytes = fs::read(closed.join(format!("stocking_lod{lod}.glb"))).unwrap();
+            let (gltf, bin) = read_glb_json(&bytes);
+            let primitive = &gltf["meshes"][0]["primitives"][0];
+            assert!(primitive["attributes"]["TANGENT"].is_null());
+            assert!(gltf["materials"][0]["normalTexture"].is_object());
+            assert_eq!(
+                glb_accessor_bytes(&gltf, bin, &primitive["indices"]),
+                bytemuck::cast_slice::<_, u8>(&mesh.indices)
+            );
+            let positions: Vec<_> = mesh.vertices.iter().map(|v| v.position).collect();
+            let normals: Vec<_> = mesh.vertices.iter().map(|v| v.normal).collect();
+            let uvs: Vec<_> = mesh
+                .vertices
+                .iter()
+                .map(|v| [v.uv[0], 1.0 - v.uv[1]])
+                .collect();
+            let joints: Vec<_> = mesh.vertices.iter().map(|v| v.joints).collect();
+            let weights: Vec<_> = mesh.vertices.iter().map(|v| v.weights).collect();
+            for (attr, expected) in [
+                ("POSITION", bytemuck::cast_slice::<_, u8>(&positions)),
+                ("NORMAL", bytemuck::cast_slice::<_, u8>(&normals)),
+                ("TEXCOORD_0", bytemuck::cast_slice::<_, u8>(&uvs)),
+                ("JOINTS_0", bytemuck::cast_slice::<_, u8>(&joints)),
+                ("WEIGHTS_0", bytemuck::cast_slice::<_, u8>(&weights)),
+            ] {
+                assert_eq!(
+                    glb_accessor_bytes(&gltf, bin, &primitive["attributes"][attr]),
+                    expected
+                );
+            }
+        }
+
+        recipe.silhouette.open_toe = true;
+        let open = root.join("open");
+        let report = export_package(&recipe, &open).unwrap();
+        assert!(report.tangent_warnings.is_empty());
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(open.join("manifest.json")).unwrap()).unwrap();
+        assert!(manifest.get("glb_tangent_space").is_none());
+        let bytes = fs::read(open.join("stocking_lod0.glb")).unwrap();
+        let (gltf, _) = read_glb_json(&bytes);
+        assert!(gltf["meshes"][0]["primitives"][0]["attributes"]["TANGENT"].is_number());
         let _ = fs::remove_dir_all(&root);
     }
 

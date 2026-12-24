@@ -37,10 +37,7 @@ impl Geometry for CornerGeometry<'_> {
     }
 
     fn tex_coord(&self, face: usize, vert: usize) -> [f32; 2] {
-        let [u, v] = self.vertex(face, vert).uv;
-        // glTF stores V from the top; compute the +Y normal-map basis in
-        // bottom-left UV space as Blender's glTF exporter does before flipping V.
-        [u, 1.0 - (1.0 - v)]
+        mikk_uv(self.vertex(face, vert).uv)
     }
 
     fn set_tangent(&mut self, space: Option<TangentSpace>, face: usize, vert: usize) {
@@ -48,7 +45,108 @@ impl Geometry for CornerGeometry<'_> {
     }
 }
 
-pub(crate) fn corner_tangents(mesh: &GeneratedMesh) -> Result<Vec<[f32; 4]>, String> {
+fn mikk_uv([u, v]: [f32; 2]) -> [f32; 2] {
+    // Use the same round-trip V as the exported glTF texture coordinates.
+    // The +Y basis is derived in bottom-left UV space, as Blender does.
+    [u, 1.0 - (1.0 - v)]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DegenerateUvBasis {
+    pub(crate) degenerate_triangles: usize,
+    pub(crate) missing_triangles: usize,
+    pub(crate) missing_corners: usize,
+}
+
+impl DegenerateUvBasis {
+    pub(crate) fn error(self, mesh_name: &str) -> String {
+        format!(
+            "{mesh_name}: cannot build GLB tangent domains: MikkTSpace has no basis for {} corners on {} UV-degenerate triangles",
+            self.missing_corners, self.missing_triangles
+        )
+    }
+}
+
+enum CornerTangents {
+    Complete(Vec<[f32; 4]>),
+    IncompleteDegenerateUv(DegenerateUvBasis),
+}
+
+fn validate_triangle(
+    mesh: &GeneratedMesh,
+    face: usize,
+    tangents: [[f32; 4]; 3],
+) -> Result<(), &'static str> {
+    for (corner, t) in tangents.iter().enumerate() {
+        let n = Vec3::from_array(mesh.vertices[mesh.indices[face * 3 + corner] as usize].normal);
+        let dir = Vec3::new(t[0], t[1], t[2]);
+        if !dir.is_normalized() || n.dot(dir).abs() > 1e-3 || !matches!(t[3], -1.0 | 1.0) {
+            return Err("invalid tangent frame");
+        }
+    }
+    if tangents[0][3] != tangents[1][3] || tangents[0][3] != tangents[2][3] {
+        return Err("triangle has inconsistent tangent handedness");
+    }
+    Ok(())
+}
+
+fn incomplete_uv_basis(
+    mesh: &GeneratedMesh,
+    corners: &[Option<[f32; 4]>],
+) -> Result<DegenerateUvBasis, &'static str> {
+    if corners.len() != mesh.indices.len() {
+        return Err("MikkTSpace corner count mismatch");
+    }
+    let mut report = DegenerateUvBasis {
+        degenerate_triangles: 0,
+        missing_triangles: 0,
+        missing_corners: 0,
+    };
+    for (face, (indices, tangent)) in mesh
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(corners.as_chunks::<3>().0)
+        .enumerate()
+    {
+        let [a, b, c] = indices.map(|i| &mesh.vertices[i as usize]);
+        let [p, q, r] = [a, b, c].map(|v| Vec3::from_array(v.position));
+        let area = (q - p).cross(r - p);
+        if !area.is_finite() || area == Vec3::ZERO {
+            return Err("cannot omit tangents for geometrically degenerate triangles");
+        }
+        // Classify the actual exported f32 UV values in f64, not the
+        // rounded f32 product: near-collinear UVs need not be collapsed.
+        let [u, v, w] = [a, b, c].map(|v| mikk_uv(v.uv).map(f64::from));
+        let det = (v[0] - u[0]) * (w[1] - u[1]) - (w[0] - u[0]) * (v[1] - u[1]);
+        if !det.is_finite() {
+            return Err("non-finite UV determinant");
+        }
+        if det == 0.0 {
+            // Exact-zero UV determinant means this face has no unique UV basis.
+            // No tangent from such a chart will be serialized in the fallback.
+            report.degenerate_triangles += 1;
+            let missing = tangent.iter().filter(|t| t.is_none()).count();
+            report.missing_corners += missing;
+            report.missing_triangles += usize::from(missing > 0);
+        } else {
+            let [Some(a), Some(b), Some(c)] = *tangent else {
+                return Err("MikkTSpace has no basis for a nondegenerate UV corner");
+            };
+            validate_triangle(mesh, face, [a, b, c])?;
+        }
+    }
+    if report.missing_corners == 0 {
+        return Err("MikkTSpace has no basis for a mesh corner");
+    }
+    if report.degenerate_triangles == mesh.indices.len() / 3 {
+        return Err("cannot omit tangents when the entire UV primitive is degenerate");
+    }
+    Ok(report)
+}
+
+fn inspect_corner_tangents(mesh: &GeneratedMesh) -> Result<CornerTangents, String> {
     let fail = |reason| format!("{}: cannot build GLB tangent domains: {reason}", mesh.name);
     if mesh.indices.is_empty()
         || !mesh.indices.len().is_multiple_of(3)
@@ -72,27 +170,25 @@ pub(crate) fn corner_tangents(mesh: &GeneratedMesh) -> Result<Vec<[f32; 4]>, Str
     };
     bevy_mikktspace::generate_tangents(&mut geometry)
         .map_err(|_| fail("MikkTSpace generation failed"))?;
-    let corners: Vec<_> = geometry
-        .corners
-        .into_iter()
-        .collect::<Option<_>>()
-        .ok_or_else(|| fail("MikkTSpace has no basis for a mesh corner"))?;
-    for (corner, t) in corners.iter().enumerate() {
-        let n = Vec3::from_array(mesh.vertices[mesh.indices[corner] as usize].normal);
-        let dir = Vec3::new(t[0], t[1], t[2]);
-        if !dir.is_normalized() || n.dot(dir).abs() > 1e-3 || !matches!(t[3], -1.0 | 1.0) {
-            return Err(fail("invalid tangent frame"));
-        }
+
+    if geometry.corners.iter().any(Option::is_none) {
+        return incomplete_uv_basis(mesh, &geometry.corners)
+            .map(CornerTangents::IncompleteDegenerateUv)
+            .map_err(fail);
     }
-    if corners
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .any(|tri| tri[0][3] != tri[1][3] || tri[0][3] != tri[2][3])
-    {
-        return Err(fail("triangle has inconsistent tangent handedness"));
+
+    let corners: Vec<_> = geometry.corners.into_iter().flatten().collect();
+    for (face, tangents) in corners.as_chunks::<3>().0.iter().enumerate() {
+        validate_triangle(mesh, face, *tangents).map_err(fail)?;
     }
-    Ok(corners)
+    Ok(CornerTangents::Complete(corners))
+}
+
+pub(crate) fn corner_tangents(mesh: &GeneratedMesh) -> Result<Vec<[f32; 4]>, String> {
+    match inspect_corner_tangents(mesh)? {
+        CornerTangents::Complete(corners) => Ok(corners),
+        CornerTangents::IncompleteDegenerateUv(report) => Err(report.error(&mesh.name)),
+    }
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -118,10 +214,31 @@ fn duplicate_vertex(mesh: &mut GeneratedMesh, source: usize) -> Result<u32, Stri
     Ok(next)
 }
 
+pub(crate) enum SplitError {
+    Invalid(String),
+    IncompleteDegenerateUv(DegenerateUvBasis),
+}
+
+impl From<String> for SplitError {
+    fn from(reason: String) -> Self {
+        Self::Invalid(reason)
+    }
+}
+
 pub(crate) fn split(
     basis: &GeneratedMesh,
     released: Option<&GeneratedMesh>,
 ) -> Result<(GeneratedMesh, Option<GeneratedMesh>), String> {
+    split_with_report(basis, released).map_err(|err| match err {
+        SplitError::Invalid(reason) => reason,
+        SplitError::IncompleteDegenerateUv(report) => report.error(&basis.name),
+    })
+}
+
+pub(crate) fn split_with_report(
+    basis: &GeneratedMesh,
+    released: Option<&GeneratedMesh>,
+) -> Result<(GeneratedMesh, Option<GeneratedMesh>), SplitError> {
     if let Some(released) = released
         && (basis.vertices.len() != released.vertices.len()
             || basis.indices != released.indices
@@ -134,9 +251,15 @@ pub(crate) fn split(
         return Err(format!(
             "{}: thigh release requires matching topology, UVs and skin",
             basis.name
-        ));
+        )
+        .into());
     }
-    let base_tangents = corner_tangents(basis)?;
+    let base_tangents = match inspect_corner_tangents(basis)? {
+        CornerTangents::Complete(tangents) => tangents,
+        CornerTangents::IncompleteDegenerateUv(report) => {
+            return Err(SplitError::IncompleteDegenerateUv(report));
+        }
+    };
     let release_tangents = released.map(corner_tangents).transpose()?;
     if let Some(tangents) = &release_tangents
         && base_tangents
@@ -147,7 +270,8 @@ pub(crate) fn split(
         return Err(format!(
             "{}: thigh release changes corner tangent handedness",
             basis.name
-        ));
+        )
+        .into());
     }
 
     let mut base_mesh = basis.clone();
@@ -283,6 +407,82 @@ mod tests {
         }
         assert_eq!(basis.indices, [0, 1, 2, 0, 3, 1]);
         assert_eq!(basis.vertices.len(), 4);
+    }
+
+    #[test]
+    fn partial_uv_omission_never_hides_valid_chart_or_geometric_errors() {
+        let mut mesh = mirrored();
+        let v = mesh.vertices[0];
+        for position in [[2., 0., 0.], [3., 0., 0.], [2., 1., 0.]] {
+            mesh.vertices.push(GarmentVertex {
+                position,
+                uv: [0., 0.],
+                ..v
+            });
+        }
+        mesh.indices.extend([4, 5, 6]);
+        let positive = Some([1., 0., 0., 1.]);
+        let negative = Some([1., 0., 0., -1.]);
+        let corners = [
+            positive, positive, positive, negative, negative, negative, None, None, None,
+        ];
+        assert_eq!(
+            incomplete_uv_basis(&mesh, &corners).unwrap(),
+            DegenerateUvBasis {
+                degenerate_triangles: 1,
+                missing_triangles: 1,
+                missing_corners: 3,
+            }
+        );
+        for (replacement, error) in [
+            (None, "nondegenerate UV corner"),
+            (negative, "inconsistent tangent handedness"),
+            (Some([0., 0., 1., 1.]), "invalid tangent frame"),
+        ] {
+            let mut bad = corners;
+            bad[0] = replacement;
+            assert!(
+                incomplete_uv_basis(&mesh, &bad)
+                    .unwrap_err()
+                    .contains(error)
+            );
+        }
+        // The third UV is one f32 ULP above twice b.v. The rounded f32
+        // determinant cancels to zero, but the actual UV chart is nonzero.
+        let mut near_uv = mesh.clone();
+        near_uv.vertices[4].uv = [0., 0.];
+        near_uv.vertices[5].uv = [f32::from_bits(0x3eca7f03), f32::from_bits(0x3ec74b4c)];
+        near_uv.vertices[6].uv = [f32::from_bits(0x3f4a7f03), f32::from_bits(0x3f474b4d)];
+        let b = mikk_uv(near_uv.vertices[5].uv);
+        let c = mikk_uv(near_uv.vertices[6].uv);
+        let left_f32 = b[0] * c[1];
+        let right_f32 = c[0] * b[1];
+        assert_eq!(left_f32, right_f32);
+        assert_ne!(
+            f64::from(b[0]) * f64::from(c[1]),
+            f64::from(c[0]) * f64::from(b[1])
+        );
+        assert!(
+            incomplete_uv_basis(&near_uv, &corners)
+                .unwrap_err()
+                .contains("nondegenerate UV corner")
+        );
+        let mut collapsed_geometry = mesh.clone();
+        collapsed_geometry.vertices[6].position = collapsed_geometry.vertices[5].position;
+        assert!(
+            incomplete_uv_basis(&collapsed_geometry, &corners)
+                .unwrap_err()
+                .contains("geometrically degenerate")
+        );
+        let mut collapsed_uv = mesh;
+        for v in &mut collapsed_uv.vertices {
+            v.uv = [0., 0.];
+        }
+        assert!(
+            incomplete_uv_basis(&collapsed_uv, &corners)
+                .unwrap_err()
+                .contains("entire UV primitive")
+        );
     }
 
     #[test]
