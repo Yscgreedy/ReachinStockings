@@ -8,13 +8,15 @@ use std::{
 use nsh_core::prelude::*;
 use nsh_gpu::GpuViewExt;
 use reachin_core::{
-    BodyInputOrientation, BodyInputUnits, CutType, DebugViewMode, ExportFitBasis, ExportProfile,
-    ExternalBodyInput, GarmentCutTemplate, LightingPreset, MannequinFinish, NormalConvention,
-    OpenPbrSurface, PRESETS, PosePreset, Recipe, StyleProfile, WeaveType, find_preset,
+    AccessoryKit, BodyInputOrientation, BodyInputUnits, CutType, DebugViewMode, ExportFitBasis,
+    ExportProfile, ExternalBodyInput, GarmentCutTemplate, LightingPreset, MannequinFinish,
+    NormalConvention, OpenPbrSurface, PRESETS, PosePreset, Recipe, StyleProfile, WeaveType,
+    find_preset,
 };
 use reachin_export::{export_package, validate_optics_v1_resolution};
 use reachin_gpu::{SharedViewportState, ViewportState};
 
+use crate::accessories_ui::build_accessories_tab;
 use crate::industrial::Draft;
 use crate::body_input::{
     BodyInputDraft, external_selected, has_external_path, select_builtin, set_external_path,
@@ -23,37 +25,37 @@ use crate::viewport::{NshStockingAdapter, WakerHandle};
 
 // ── Refined Studio Dark Palette ───────────────────────────────────────────────
 
-fn bg_canvas() -> Rgba {
+pub(super) fn bg_canvas() -> Rgba {
     rgb(0x12141a)
 }
-fn bg_panel() -> Rgba {
+pub(super) fn bg_panel() -> Rgba {
     rgb(0x191c24)
 }
-fn bg_card() -> Rgba {
+pub(super) fn bg_card() -> Rgba {
     rgb(0x20242f)
 }
-fn bg_well() -> Rgba {
+pub(super) fn bg_well() -> Rgba {
     rgb(0x13161d)
 }
-fn bg_hover() -> Rgba {
+pub(super) fn bg_hover() -> Rgba {
     rgb(0x2a2f3d)
 }
-fn bg_accent() -> Rgba {
+pub(super) fn bg_accent() -> Rgba {
     rgb(0x7c6cf0)
 }
-fn bg_accent_soft() -> Rgba {
+pub(super) fn bg_accent_soft() -> Rgba {
     rgb(0x292544)
 }
-fn text_primary() -> Rgba {
+pub(super) fn text_primary() -> Rgba {
     rgb(0xf0f2f8)
 }
-fn text_secondary() -> Rgba {
+pub(super) fn text_secondary() -> Rgba {
     rgb(0xb6bdcc)
 }
-fn text_muted() -> Rgba {
+pub(super) fn text_muted() -> Rgba {
     rgb(0x7d8596)
 }
-fn border_subtle() -> Rgba {
+pub(super) fn border_subtle() -> Rgba {
     rgb(0x2b3040)
 }
 
@@ -192,17 +194,19 @@ fn format_compact_tris(tris: usize) -> String {
 // ── Inspector Tabs & Camera Presets ───────────────────────────────────────────
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum InspectorTab {
+pub(super) enum InspectorTab {
     Style,
     Material,
+    Accessories,
     Body,
     Export,
 }
 
 impl InspectorTab {
-    const ALL: [InspectorTab; 4] = [
+    const ALL: [InspectorTab; 5] = [
         InspectorTab::Style,
         InspectorTab::Material,
+        InspectorTab::Accessories,
         InspectorTab::Body,
         InspectorTab::Export,
     ];
@@ -211,6 +215,7 @@ impl InspectorTab {
         match self {
             InspectorTab::Style => "款式",
             InspectorTab::Material => "材质",
+            InspectorTab::Accessories => "配饰",
             InspectorTab::Body => "人台",
             InspectorTab::Export => "导出",
         }
@@ -302,20 +307,22 @@ fn apply_viewpoint(shared: &SharedViewportState, waker: &WakerHandle, vp: Camera
 // ── Shared Studio Context ─────────────────────────────────────────────────────
 
 #[derive(Clone)]
-struct StudioCtx {
-    shared: SharedViewportState,
-    waker: WakerHandle,
-    recipe: Signal<Recipe>,
-    active_preset: Signal<Option<&'static str>>,
-    active_tab: Signal<InspectorTab>,
-    stats_compact: Signal<String>,
-    stats_detail: Signal<String>,
-    body_mesh_error: Signal<Option<String>>,
-    body_mesh_pending: Signal<bool>,
-    body_input_draft: Signal<BodyInputDraft>,
-    industrial_draft: Signal<Draft>,
-    export_status: Signal<String>,
-    exporting: Signal<bool>,
+pub(super) struct StudioCtx {
+    pub(super) shared: SharedViewportState,
+    pub(super) waker: WakerHandle,
+    pub(super) recipe: Signal<Recipe>,
+    pub(super) active_preset: Signal<Option<&'static str>>,
+    pub(super) active_tab: Signal<InspectorTab>,
+    pub(super) keep_accessories_on_preset: Signal<bool>,
+    pub(super) selected_accessory: Signal<Option<String>>,
+    pub(super) stats_compact: Signal<String>,
+    pub(super) stats_detail: Signal<String>,
+    pub(super) body_mesh_error: Signal<Option<String>>,
+    pub(super) body_mesh_pending: Signal<bool>,
+    pub(super) body_input_draft: Signal<BodyInputDraft>,
+    pub(super) industrial_draft: Signal<Draft>,
+    pub(super) export_status: Signal<String>,
+    pub(super) exporting: Signal<bool>,
 }
 
 impl StudioCtx {
@@ -333,11 +340,16 @@ impl StudioCtx {
             self.stats_compact.set("人台未加载".to_string());
             self.stats_detail.set("人台加载失败，请检查人台面板".to_string());
         } else {
+            let acc_suffix = if s.accessory_tris > 0 {
+                format!(" + 配饰 {}", format_compact_tris(s.accessory_tris))
+            } else {
+                String::new()
+            };
             self.stats_compact
-                .set(format!("LOD0 {}", format_compact_tris(s.lod0_tris)));
+                .set(format!("LOD0 {}{}", format_compact_tris(s.lod0_tris), acc_suffix));
             self.stats_detail.set(format!(
-                "LOD0: {} tris ({} quads)  ·  LOD1: {} tris  ·  LOD2: {} tris",
-                s.lod0_tris, s.lod0_quads, s.lod1_tris, s.lod2_tris
+                "LOD0: {} tris ({} quads)  ·  配饰: {} tris  ·  LOD1: {}  ·  LOD2: {}",
+                s.lod0_tris, s.lod0_quads, s.accessory_tris, s.lod1_tris, s.lod2_tris
             ));
         }
     }
@@ -350,7 +362,7 @@ impl StudioCtx {
         });
     }
 
-    fn mutate(&self, f: impl FnMut(&mut Recipe)) {
+    pub(super) fn mutate(&self, f: impl FnMut(&mut Recipe)) {
         let next = {
             let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             guard.update_recipe(f);
@@ -378,11 +390,101 @@ impl StudioCtx {
         self.schedule_stats_refresh();
     }
 
+    pub(super) fn select_accessory(&self, id: Option<String>) {
+        self.selected_accessory.set(id.clone());
+        {
+            let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            guard.set_selected_accessory(id);
+        }
+        self.waker.wake();
+    }
+
     fn apply_preset(&self, id: &'static str) {
-        if let Some(r) = find_preset(id) {
+        if let Some(mut r) = find_preset(id) {
+            if self.keep_accessories_on_preset.get() {
+                r.accessories = self.recipe.get().accessories;
+            } else {
+                self.select_accessory(None);
+            }
             self.set_loaded_recipe(r);
             self.active_preset.set(Some(id));
         }
+    }
+
+    pub(super) fn open_accessory_kit_dialog(&self) {
+        let c = self.clone();
+        spawn(async move {
+            match file_dialog()
+                .title("加载配饰方案")
+                .button_label("加载")
+                .filter(FileFilter::new("Reachin Accessories", ["json"]))
+                .open_file()
+                .await
+            {
+                Ok(Some(path)) => {
+                    let read_res = blocking(move || {
+                        std::fs::read_to_string(&path).map(|text| (path, text))
+                    })
+                    .await;
+                    match read_res {
+                        Ok(Ok((path, content))) => match AccessoryKit::from_json(&content) {
+                            Ok(kit) => {
+                                let first = kit.accessories.first().map(|a| a.id.clone());
+                                c.mutate(move |rc| rc.accessories = kit.accessories.clone());
+                                c.select_accessory(first);
+                                let name = path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("kit");
+                                c.export_status.set(format!("已加载配饰方案：{name}"));
+                            }
+                            Err(err) => c.export_status.set(format!("配饰方案格式错误：{err}")),
+                        },
+                        Ok(Err(err)) => c.export_status.set(format!("读取失败：{err}")),
+                        Err(err) => c.export_status.set(format!("任务失败：{err:?}")),
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => c.export_status.set(format!("打开对话框失败：{err}")),
+            }
+        });
+    }
+
+    pub(super) fn save_accessory_kit_dialog(&self) {
+        let c = self.clone();
+        let kit = AccessoryKit::new("Custom Accessory Kit", c.recipe.get().accessories);
+        spawn(async move {
+            match file_dialog()
+                .title("保存配饰方案")
+                .button_label("保存")
+                .file_name("accessories.rsk-acc.json")
+                .filter(FileFilter::new("Reachin Accessories", ["json"]))
+                .save_file()
+                .await
+            {
+                Ok(Some(path)) => {
+                    let write_res = blocking(move || {
+                        let json = kit.to_json_pretty().map_err(|e| e.to_string())?;
+                        std::fs::write(&path, json).map_err(|e| e.to_string())?;
+                        Ok::<_, String>(path)
+                    })
+                    .await;
+                    match write_res {
+                        Ok(Ok(path)) => {
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("kit");
+                            c.export_status.set(format!("已保存配饰方案：{name}"));
+                        }
+                        Ok(Err(err)) => c.export_status.set(format!("保存失败：{err}")),
+                        Err(err) => c.export_status.set(format!("任务失败：{err:?}")),
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => c.export_status.set(format!("保存对话框失败：{err}")),
+            }
+        });
     }
 
     fn choose_builtin(&self, use_cc0: bool) {
@@ -533,7 +635,7 @@ impl StudioCtx {
 
 // ── Reusable Studio UI Primitives ─────────────────────────────────────────────
 
-fn card() -> View {
+pub(super) fn card() -> View {
     view()
         .flex_col()
         .gap(px(9.0))
@@ -544,21 +646,21 @@ fn card() -> View {
         .border_color(border_subtle())
 }
 
-fn card_title(label: &'static str) -> impl IntoElement {
+pub(super) fn card_title(label: &'static str) -> impl IntoElement {
     text(label)
         .text_size(px(11.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(text_secondary())
 }
 
-fn subtle_label(label: &'static str) -> impl IntoElement {
+pub(super) fn subtle_label(label: &'static str) -> impl IntoElement {
     text(label)
         .text_size(px(10.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(text_muted())
 }
 
-fn segmented_well() -> View {
+pub(super) fn segmented_well() -> View {
     view()
         .flex_row()
         .items_center()
@@ -570,7 +672,7 @@ fn segmented_well() -> View {
         .border_color(border_subtle())
 }
 
-fn seg_item(
+pub(super) fn seg_item(
     label: impl Into<SharedString>,
     active: impl Fn() -> bool + 'static,
     on_click: impl Fn() + 'static,
@@ -623,7 +725,7 @@ fn compact_seg_item(
         )
 }
 
-fn action_button(
+pub(super) fn action_button(
     label: impl Into<SharedString>,
     active: impl Fn() -> bool + 'static,
     on_click: impl Fn() + 'static,
@@ -689,7 +791,7 @@ fn preset_chip(
         )
 }
 
-fn switch_row(
+pub(super) fn switch_row(
     label: &'static str,
     checked: impl Fn() -> bool + 'static,
     on_toggle: impl Fn() + 'static,
@@ -728,7 +830,7 @@ fn switch_row(
         )
 }
 
-fn studio_slider(
+pub(super) fn studio_slider(
     label: &'static str,
     min: f32,
     max: f32,
@@ -969,9 +1071,59 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
             move || c.apply_preset(id),
         ));
     }
+    let keep_on_preset = ctx.keep_accessories_on_preset;
     panel = panel.child(
         card()
-            .child(card_title("快速预设"))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(card_title("快速预设"))
+                    .child(
+                        view()
+                            .px(px(9.0))
+                            .py(px(4.5))
+                            .rounded(px(6.0))
+                            .border(px(1.0))
+                            .border_color(move || {
+                                if keep_on_preset.get() {
+                                    bg_accent()
+                                } else {
+                                    border_subtle()
+                                }
+                            })
+                            .bg(move || {
+                                if keep_on_preset.get() {
+                                    bg_accent_soft()
+                                } else {
+                                    bg_hover()
+                                }
+                            })
+                            .cursor_pointer()
+                            .on_press(move |_: &PressEvent| {
+                                keep_on_preset.set(!keep_on_preset.get());
+                            })
+                            .child(
+                                text(move || {
+                                    if keep_on_preset.get() {
+                                        "保留配饰: 开"
+                                    } else {
+                                        "保留配饰: 关"
+                                    }
+                                })
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || {
+                                    if keep_on_preset.get() {
+                                        rgb(0xffffff)
+                                    } else {
+                                        text_primary()
+                                    }
+                                }),
+                            ),
+                    ),
+            )
             .child(preset_grid),
     );
 
@@ -1172,7 +1324,7 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
 }
 
 // Edit in display sRGB while keeping the recipe and shading inputs linear.
-fn srgb_byte(linear: f32) -> u8 {
+pub(super) fn srgb_byte(linear: f32) -> u8 {
     let v = if linear <= 0.003_130_8 {
         12.92 * linear
     } else {
@@ -2245,6 +2397,8 @@ pub fn StudioApp() -> impl IntoElement {
         recipe: signal(initial),
         active_preset: signal(Some("sheer_20d_black")),
         active_tab: signal(InspectorTab::Style),
+        keep_accessories_on_preset: signal(true),
+        selected_accessory: signal(None),
         stats_compact: signal(init_compact),
         stats_detail: signal(init_detail),
         body_mesh_error: signal(None),
@@ -2257,6 +2411,7 @@ pub fn StudioApp() -> impl IntoElement {
     let active_camera: Signal<Option<usize>> = signal(Some(1));
     let reinf_open = signal(false);
     let openpbr_open = signal(false);
+    let mat_slot_hardware = signal(false);
 
     let dragging = signal(false);
     let last_pos = signal((0.0f32, 0.0f32));
@@ -2370,6 +2525,7 @@ pub fn StudioApp() -> impl IntoElement {
 
     let ctx_tab_style = ctx.clone();
     let ctx_tab_mat = ctx.clone();
+    let ctx_tab_acc = ctx.clone();
     let ctx_tab_body = ctx.clone();
     let ctx_tab_exp = ctx.clone();
     let active_tab_sig = ctx.active_tab;
@@ -2687,10 +2843,10 @@ pub fn StudioApp() -> impl IntoElement {
                         ),
                 ),
         )
-        // ── Right: Pinned 4-Tab Inspector ─────────────────────────────────────
+        // ── Right: Pinned 5-Tab Inspector ─────────────────────────────────────
         .child(
             view()
-                .w(px(324.0))
+                .w(px(348.0))
                 .flex_col()
                 .bg(bg_panel())
                 .border_l(px(1.0))
@@ -2717,6 +2873,10 @@ pub fn StudioApp() -> impl IntoElement {
                             .child(when(
                                 move || active_tab_sig.get() == InspectorTab::Material,
                                 move || build_material_tab(ctx_tab_mat.clone(), openpbr_open),
+                            ))
+                            .child(when(
+                                move || active_tab_sig.get() == InspectorTab::Accessories,
+                                move || build_accessories_tab(ctx_tab_acc.clone(), mat_slot_hardware),
                             ))
                             .child(when(
                                 move || active_tab_sig.get() == InspectorTab::Body,

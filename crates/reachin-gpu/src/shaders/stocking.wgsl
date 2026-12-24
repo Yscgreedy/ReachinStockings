@@ -1485,3 +1485,134 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     return finish_output(lit_composite, final_alpha, encode_srgb);
 }
+
+// ── OpenPBR 1.0 Accessory & Hardware Pass ─────────────────────────────────────
+// Shares `vs_main` (14-bone GPU LBS) and studio lighting rig with body/stocking.
+// Uniform packing for accessories:
+//   base_color = [albedo.r, albedo.g, albedo.b, base_metalness]
+//   pbr_spec   = [base_diffuse_roughness, specular_roughness, specular_anisotropy, specular_ior]
+//   pbr_coat   = [coat_weight, coat_roughness, coat_darkening, coat_ior]
+//   pbr_fuzz   = [fuzz_r, fuzz_g, fuzz_b, fuzz_weight]
+//   pbr_ext    = [fuzz_roughness, geometry_opacity, lace_mode, selected_highlight]
+@fragment
+fn fs_accessory(in: VertexOut) -> @location(0) vec4<f32> {
+    let style = u.flags.y;
+    let debug_view = u.flags.z;
+    let encode_srgb = (u.flags.w & 128u) != 0u;
+    let lighting_preset = u.extra_flags.y;
+
+    let n_raw = normalize(in.normal);
+    let v_dir = normalize(u.camera_pos.xyz - in.world_pos);
+    let n = select(-n_raw, n_raw, dot(n_raw, v_dir) >= 0.0);
+    let ndotv = max(dot(n, v_dir), 0.03);
+
+    // Debug views consistent with stocking viewport.
+    if (debug_view == 1u) {
+        return finish_output(vec3<f32>(0.25, 0.72, 0.92), 1.0, encode_srgb);
+    } else if (debug_view == 2u) {
+        let cell = fract(in.uv * 8.0);
+        let checker = select(0.28, 0.78, (cell.x < 0.5) != (cell.y < 0.5));
+        return finish_output(vec3<f32>(checker, checker * 0.9, 1.0 - checker * 0.4), 1.0, encode_srgb);
+    } else if (debug_view == 3u) {
+        let grid = abs(fract(in.uv * 6.0 - 0.5) - 0.5) / max(fwidth(in.uv * 6.0), vec2<f32>(0.01));
+        let wire = 1.0 - clamp(min(grid.x, grid.y), 0.0, 1.0);
+        let col = mix(vec3<f32>(0.12, 0.14, 0.18), vec3<f32>(0.55, 0.85, 1.0), wire);
+        return finish_output(col, 1.0, encode_srgb);
+    }
+
+    let albedo = clamp(u.base_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let metalness = clamp(u.base_color.w, 0.0, 1.0);
+    let diff_rough = u.pbr_spec.x;
+    let spec_rough = clamp(u.pbr_spec.y, 0.05, 0.96);
+    let spec_aniso = u.pbr_spec.z;
+    let spec_ior = max(u.pbr_spec.w, 1.1);
+    let coat_weight = clamp(u.pbr_coat.x, 0.0, 1.0);
+    let coat_rough = clamp(u.pbr_coat.y, 0.04, 0.90);
+    let coat_darkening = u.pbr_coat.z;
+    let coat_ior = max(u.pbr_coat.w, 1.1);
+    let fuzz_color = u.pbr_fuzz.rgb;
+    let fuzz_weight = clamp(u.pbr_fuzz.w, 0.0, 1.0);
+    let fuzz_rough = u.pbr_ext.x;
+    var alpha = clamp(u.pbr_ext.y, 0.05, 1.0);
+    let lace_mode = u.pbr_ext.z > 0.5;
+    let selected = u.pbr_ext.w > 0.5;
+
+    // Delicate procedural eyelet lace cutout for LaceFrill / LaceRibbon materials.
+    if (lace_mode) {
+        let lu = fract(in.uv.x * 2.0);
+        let lv = clamp(in.uv.y, 0.0, 1.0);
+        let scallop_edge = 0.86 + 0.10 * sin(lu * TAU);
+        let rim = smoothstep(0.0, 0.14, 1.0 - lv) * (1.0 - smoothstep(scallop_edge - 0.06, scallop_edge + 0.02, lv));
+        let d_eye = length(vec2<f32>((lu - 0.5) * 1.4, (lv - 0.42) * 1.9));
+        let d_dot = length(vec2<f32>((fract(lu + 0.5) - 0.5) * 1.8, (lv - 0.68) * 2.2));
+        let hole = (1.0 - smoothstep(0.14, 0.21, d_eye)) + (1.0 - smoothstep(0.11, 0.17, d_dot));
+        let band = smoothstep(0.0, 0.08, lv) * (1.0 - smoothstep(0.18, 0.26, lv));
+        let lace_mask = clamp(max(band, rim * (1.0 - clamp(hole * 0.85, 0.0, 0.92))), 0.0, 1.0);
+        if (lace_mask < 0.08) {
+            discard;
+        }
+        alpha *= lace_mask;
+    }
+
+    let rig = get_studio_rig(lighting_preset);
+    let t_dir = normalize(in.tangent.xyz - n * dot(in.tangent.xyz, n));
+    let b_dir = normalize(cross(n, t_dir));
+    let r_dir = reflect(-v_dir, n);
+
+    let dielec_f0 = sqr((spec_ior - 1.0) / (spec_ior + 1.0));
+    let coat_f0 = sqr((coat_ior - 1.0) / (coat_ior + 1.0));
+    let f0_col = mix(vec3<f32>(dielec_f0), albedo, metalness);
+    let diff_base = albedo * (1.0 - metalness);
+
+    let base_dark = clamp(safe_pow3(diff_base, vec3<f32>(1.75)) * 0.90, vec3<f32>(0.0), vec3<f32>(1.0));
+    let coat_tint = mix(vec3<f32>(1.0), base_dark / max(diff_base, vec3<f32>(0.01)), clamp(coat_weight * coat_darkening, 0.0, 1.0));
+    let diffuse_albedo = diff_base * coat_tint;
+
+    let diff_k = max(dot(n, rig.l_key), 0.0);
+    let on_k = eval_oren_nayar_fujii(n, v_dir, rig.l_key, diff_rough);
+    let on_f = eval_oren_nayar_fujii(n, v_dir, rig.l_fill, diff_rough);
+    let hemi = n.y * 0.5 + 0.5;
+    let ambient = mix(rig.ambient_ground, rig.ambient_sky, hemi);
+
+    let spec_k = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_key, spec_rough, spec_aniso, 1.0);
+    let spec_f = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_fill, spec_rough, spec_aniso, 1.0);
+    let coat_k = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_key, coat_rough, 0.15, coat_f0) * coat_weight;
+
+    // Conductor-tinted Fresnel for realistic gold, silver, rose gold, and gunmetal hardware.
+    let fresnel = f0_col + (vec3<f32>(1.0) - f0_col) * safe_pow(1.0 - ndotv, 5.0);
+    let sb_rough = mix(spec_rough, coat_rough, coat_weight * 0.45);
+    let sb_l = eval_strip_softbox(r_dir, n, v_dir, rig.sb_left_dir, 0.16, sb_rough);
+    let sb_r = eval_strip_softbox(r_dir, n, v_dir, rig.sb_right_dir, 0.14, sb_rough);
+    let env_hemi = mix(rig.ambient_ground * 0.7, rig.ambient_sky * 1.65, r_dir.y * 0.5 + 0.5);
+    let env_refl = (env_hemi * 0.48 + rig.sb_left_col * sb_l * 0.78 + rig.sb_right_col * sb_r * 0.65) * fresnel;
+
+    let fuzz_k = eval_charlie_fuzz(n, v_dir, rig.l_key, fuzz_rough);
+    let fuzz_rim = safe_pow(1.0 - ndotv, 2.7) * fuzz_weight;
+    let fuzz_energy = fuzz_color * fuzz_weight * (rig.c_key * fuzz_k * 0.30 + rig.c_rim * fuzz_rim * 0.24);
+    let rim = safe_pow(1.0 - ndotv, 2.6) * rig.rim_boost;
+
+    var lit = vec3<f32>(0.0);
+    if (style == 2u) {
+        // Anime NPR cel ramp with crisp metallic accent.
+        let cel = smoothstep(0.24, 0.30, diff_k);
+        let shd = albedo * vec3<f32>(0.62, 0.60, 0.78);
+        let hi_c = albedo * 1.15;
+        let spec_band = smoothstep(0.55, 0.72, spec_k) * fresnel;
+        lit = (mix(shd, hi_c, cel) * (1.0 - metalness * 0.5) + env_refl * 0.7 + spec_band * 0.85 + rig.c_rim * rim * 0.25) * rig.exposure;
+    } else {
+        let diff_term = diffuse_albedo * (ambient + rig.c_key * on_k * 0.78 + rig.c_fill * on_f * 0.34);
+        let spec_term = (rig.c_key * spec_k * 0.88 + rig.c_fill * spec_f * 0.36) * fresnel
+            + rig.c_key * coat_k * 0.78
+            + env_refl * mix(0.38, 1.0, metalness + coat_weight * 0.45)
+            + fuzz_energy
+            + rig.c_rim * rim * 0.14;
+        lit = (diff_term + spec_term) * rig.exposure;
+    }
+
+    if (selected) {
+        let sel_rim = safe_pow(1.0 - ndotv, 2.2) * 0.38;
+        lit += vec3<f32>(0.48, 0.42, 0.96) * sel_rim;
+    }
+
+    return finish_output(lit, alpha, encode_srgb);
+}

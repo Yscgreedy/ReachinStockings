@@ -4,7 +4,7 @@ use glam::Vec3;
 use reachin_core::BodySurfaceDomain;
 
 use crate::{
-    BodyProfile, LegSide, SurfaceSample,
+    BodyProfile, LegSide, SquishBand, SurfaceSample,
     skeleton::{Skeleton, bones},
 };
 
@@ -466,6 +466,100 @@ impl BodyProfile for ReferenceMannequin {
             weights,
         }
     }
+
+    fn sample_waist(&self, s: f32, theta: f32) -> SurfaceSample {
+        let s = s.clamp(0.75, 1.0);
+        let t = ((s - 0.80) / 0.20).clamp(0.0, 1.0);
+        let y_start = 0.78;
+        let y_waist = 1.05;
+        let eval_waist = |yy_t: f32, phi: f32| -> Vec3 {
+            let y = lerp(y_start, y_waist, yy_t);
+            let sin_p = phi.sin();
+            let cos_p = phi.cos();
+            let front = cos_p.max(0.0);
+            let back = (-cos_p).max(0.0);
+            let side_abs = sin_p.abs();
+            let hip_bell = gaussian(yy_t, 0.30, 0.28);
+            let iliac_soft = gaussian(yy_t, 0.66, 0.18);
+            let waist_t = smootherstep(0.32, 1.0, yy_t);
+            let rx = lerp(0.160, 0.128, waist_t) + 0.015 * hip_bell + 0.004 * iliac_soft;
+            let front_z = lerp(0.095, 0.084, waist_t) + 0.008 * gaussian(yy_t, 0.42, 0.26);
+            let back_z = lerp(0.108, 0.094, waist_t) + 0.018 * gaussian(yy_t, 0.32, 0.26);
+            let lumbar_in = 0.012 * gaussian(yy_t, 0.88, 0.18);
+            let z_radius = lerp(back_z - lumbar_in, front_z, smootherstep(-0.55, 0.55, cos_p));
+            let center_z = lerp(-0.004, -0.008, waist_t);
+            let lower_abdomen =
+                0.007 * gaussian(yy_t, 0.50, 0.24) * front.powf(1.5) * (1.0 - 0.3 * side_abs);
+            let cheek_lat = gaussian(side_abs, 0.46, 0.27);
+            let cheek_vert = gaussian(yy_t, 0.30, 0.23);
+            let glute_cheek = 0.029 * cheek_vert * back.powf(1.25) * cheek_lat;
+            let cleft =
+                0.011 * gaussian(side_abs, 0.0, 0.12) * gaussian(yy_t, 0.30, 0.24) * back.powf(1.6);
+            let x = rx * sin_p * (1.0 + 0.03 * hip_bell * (1.0 - cos_p.abs()));
+            let z = center_z + z_radius * cos_p + lower_abdomen - glute_cheek + cleft;
+            Vec3::new(x, y, z)
+        };
+
+        let pos = eval_waist(t, theta);
+        let p_t0 = eval_waist(t, theta - 0.02);
+        let p_t1 = eval_waist(t, theta + 0.02);
+        let p_y0 = eval_waist((t - 0.015).max(0.0), theta);
+        let p_y1 = eval_waist((t + 0.015).min(1.0), theta);
+        let dt = (p_t1 - p_t0).normalize_or(Vec3::X);
+        let dy = (p_y1 - p_y0).normalize_or(Vec3::Y);
+        let mut normal = dt.cross(dy).normalize_or_zero();
+        let radial = Vec3::new(pos.x, 0.0, pos.z + 0.005).normalize_or(Vec3::Z);
+        if normal.dot(radial) < 0.0 {
+            normal = -normal;
+        }
+        if normal.length_squared() < 0.25 {
+            normal = radial;
+        }
+        let tangent = (dt - normal * dt.dot(normal)).normalize_or(Vec3::X);
+
+        let w_pelvis = smootherstep(0.78, 0.90, s);
+        let w_rem = 1.0 - w_pelvis;
+        let side_l = smootherstep(-0.07, 0.07, pos.x);
+        let joints = [
+            bones::PELVIS as u16,
+            bones::THIGH_L as u16,
+            bones::THIGH_R as u16,
+            bones::PELVIS as u16,
+        ];
+        let weights = [w_pelvis, w_rem * side_l, w_rem * (1.0 - side_l), 0.0];
+
+        SurfaceSample {
+            position: pos,
+            normal,
+            tangent,
+            circumference: 0.78,
+            rest_circumference: 0.65,
+            stretch: 1.2,
+            joints,
+            weights,
+        }
+    }
+
+    fn sample_leg_with_squish_bands(
+        &self,
+        side: LegSide,
+        s: f32,
+        theta: f32,
+        bands: &[SquishBand],
+    ) -> SurfaceSample {
+        if bands.is_empty() {
+            return self.sample_leg(side, s, theta, None, 0.0);
+        }
+        if bands.len() == 1 && bands[0].side.is_none() {
+            return self.sample_leg(side, s, theta, Some(bands[0].s), bands[0].strength);
+        }
+        let s = s.clamp(0.0, 1.0);
+        let squish_off = SquishBand::total_displacement(bands, side, s);
+        let pos = self.eval_pos(side, s, theta, squish_off);
+        let mut sample = self.sample_leg(side, s, theta, None, 0.0);
+        sample.position = pos;
+        sample
+    }
 }
 
 #[inline]
@@ -603,5 +697,39 @@ mod tests {
             squished_over.position.z,
             base_over.position.z
         );
+    }
+
+    #[test]
+    fn sample_waist_forms_continuous_ring_and_multiband_squish_indents_both_bands() {
+        let m = ReferenceMannequin::new();
+        for i in 0..16 {
+            let theta = -PI + (i as f32 / 16.0) * TAU;
+            let s = m.sample_waist(0.88, theta);
+            assert!(s.position.is_finite());
+            assert!((s.normal.length() - 1.0).abs() < 1e-3);
+            let wsum: f32 = s.weights.iter().sum();
+            assert!((wsum - 1.0).abs() < 1e-5);
+        }
+
+        let bands = [
+            SquishBand {
+                side: None,
+                s: 0.78,
+                width: 0.022,
+                strength: 0.8,
+            },
+            SquishBand {
+                side: Some(LegSide::Left),
+                s: 0.64,
+                width: 0.018,
+                strength: 0.9,
+            },
+        ];
+        let base_l = m.sample_leg(LegSide::Left, 0.635, 0.0, None, 0.0);
+        let sq_l = m.sample_leg_with_squish_bands(LegSide::Left, 0.635, 0.0, &bands);
+        let base_r = m.sample_leg(LegSide::Right, 0.635, 0.0, None, 0.0);
+        let sq_r = m.sample_leg_with_squish_bands(LegSide::Right, 0.635, 0.0, &bands);
+        assert!(sq_l.position.z < base_l.position.z - 0.003);
+        assert!((sq_r.position.z - base_r.position.z).abs() < 1e-4);
     }
 }

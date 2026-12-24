@@ -146,6 +146,7 @@ pub fn build_glb(
             false,
             SheenMapping::LegacyTint,
             [base_color_png, normal_png, orm_png],
+            &[],
         )
     })
 }
@@ -173,6 +174,7 @@ pub fn try_build_glb(
         true,
         SheenMapping::LegacyTint,
         [base_color_png, normal_png, orm_png],
+        &[],
     ))
 }
 
@@ -196,6 +198,14 @@ pub(crate) struct PreparedGlb {
     mesh: GeneratedMesh,
     release: Option<ThighReleaseMorph>,
     tangent_omission: Option<tangent_domains::DegenerateUvBasis>,
+}
+
+/// A single skinned accessory sub-mesh paired with its compiled OpenPBR 1.0 surface.
+pub struct AccessoryGlbPart<'a> {
+    pub name: &'a str,
+    pub mesh: &'a GeneratedMesh,
+    pub pbr: &'a OpenPbrSurface,
+    pub is_lace: bool,
 }
 
 impl PreparedGlb {
@@ -245,6 +255,7 @@ impl PreparedGlb {
         self.release.is_some()
     }
 
+    #[allow(dead_code)]
     pub(crate) fn build(
         &self,
         skeleton: &Skeleton,
@@ -254,6 +265,28 @@ impl PreparedGlb {
         normal_png: &[u8],
         orm_png: &[u8],
     ) -> Vec<u8> {
+        self.build_with_accessories(
+            skeleton,
+            pbr,
+            sheen_mapping,
+            base_color_png,
+            normal_png,
+            orm_png,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_with_accessories(
+        &self,
+        skeleton: &Skeleton,
+        pbr: &OpenPbrSurface,
+        sheen_mapping: SheenMapping,
+        base_color_png: &[u8],
+        normal_png: &[u8],
+        orm_png: &[u8],
+        accessories: &[AccessoryGlbPart<'_>],
+    ) -> Vec<u8> {
         serialize_glb(
             &self.mesh,
             skeleton,
@@ -262,10 +295,231 @@ impl PreparedGlb {
             self.tangent_omission.is_none(),
             sheen_mapping,
             [base_color_png, normal_png, orm_png],
+            accessories,
         )
     }
 }
 
+/// Build a standalone modular GLB containing only skinned accessory parts sharing `skeleton`.
+pub fn build_accessories_only_glb(
+    skeleton: &Skeleton,
+    accessories: &[AccessoryGlbPart<'_>],
+) -> Vec<u8> {
+    let mut bin: Vec<u8> = Vec::new();
+    let ibms: Vec<[[f32; 4]; 4]> = skeleton
+        .joints
+        .iter()
+        .map(|j| j.inverse_bind_matrix.to_cols_array_2d())
+        .collect();
+    let (ibm_off, ibm_len) = push_bytes(&mut bin, bytemuck::cast_slice(&ibms));
+    let mut buffer_views = vec![json!({"buffer": 0, "byteOffset": ibm_off, "byteLength": ibm_len})];
+    let mut accessors = vec![json!({
+        "bufferView": 0, "componentType": 5126, "count": skeleton.joint_count(), "type": "MAT4"
+    })];
+
+    let joint_count = skeleton.joint_count();
+    let mut children_map: Vec<Vec<usize>> = vec![Vec::new(); joint_count];
+    for (i, j) in skeleton.joints.iter().enumerate() {
+        if let Some(p) = j.parent {
+            children_map[p].push(i);
+        }
+    }
+    let mut nodes: Vec<serde_json::Value> = Vec::with_capacity(joint_count + accessories.len());
+    for (i, j) in skeleton.joints.iter().enumerate() {
+        let mut node = json!({
+            "name": j.name,
+            "translation": j.local_translation.to_array(),
+        });
+        if !children_map[i].is_empty() {
+            node["children"] = json!(children_map[i]);
+        }
+        nodes.push(node);
+    }
+
+    let mut meshes = Vec::with_capacity(accessories.len());
+    let mut materials = Vec::with_capacity(accessories.len());
+    let mut scene_nodes = vec![0usize];
+    for part in accessories {
+        append_accessory_part(
+            part,
+            SheenMapping::WeightedFuzz,
+            &mut bin,
+            &mut buffer_views,
+            &mut accessors,
+            &mut meshes,
+            &mut materials,
+            &mut nodes,
+            &mut scene_nodes,
+        );
+    }
+
+    let joint_indices: Vec<usize> = (0..joint_count).collect();
+    let gltf = json!({
+        "asset": {
+            "version": "2.0",
+            "generator": "ReachinStockings 0.1.0"
+        },
+        "extensionsUsed": [
+            "KHR_materials_sheen",
+            "KHR_materials_clearcoat",
+            "KHR_materials_anisotropy"
+        ],
+        "scene": 0,
+        "scenes": [{
+            "name": "ReachinAccessoriesScene",
+            "nodes": scene_nodes
+        }],
+        "nodes": nodes,
+        "skins": [{
+            "name": "UE5_MetaHuman_LowerBody",
+            "inverseBindMatrices": 0,
+            "skeleton": 0,
+            "joints": joint_indices
+        }],
+        "meshes": meshes,
+        "materials": materials,
+        "bufferViews": buffer_views,
+        "accessors": accessors,
+        "buffers": [{ "byteLength": bin.len() }]
+    });
+
+    pack_glb(gltf, bin)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_accessory_part(
+    part: &AccessoryGlbPart<'_>,
+    sheen_mapping: SheenMapping,
+    bin: &mut Vec<u8>,
+    buffer_views: &mut Vec<serde_json::Value>,
+    accessors: &mut Vec<serde_json::Value>,
+    meshes: &mut Vec<serde_json::Value>,
+    materials: &mut Vec<serde_json::Value>,
+    nodes: &mut Vec<serde_json::Value>,
+    scene_nodes: &mut Vec<usize>,
+) {
+    let mesh = part.mesh;
+    if mesh.indices.is_empty() || mesh.vertices.is_empty() {
+        return;
+    }
+    let vcount = mesh.vertices.len();
+    let positions: Vec<[f32; 3]> = mesh.vertices.iter().map(|v| v.position).collect();
+    let normals: Vec<[f32; 3]> = mesh.vertices.iter().map(|v| v.normal).collect();
+    let uvs: Vec<[f32; 2]> = mesh.vertices.iter().map(|v| [v.uv[0], 1.0 - v.uv[1]]).collect();
+    let tangents: Vec<[f32; 4]> = mesh.vertices.iter().map(|v| v.tangent).collect();
+    let joints: Vec<[u16; 4]> = mesh.vertices.iter().map(|v| v.joints).collect();
+    let weights: Vec<[f32; 4]> = mesh.vertices.iter().map(|v| v.weights).collect();
+    let (pos_min, pos_max) = min_max_vec3(positions.iter().copied());
+
+    let push_attr = |bin: &mut Vec<u8>, bvs: &mut Vec<serde_json::Value>, data: &[u8], target: u32| {
+        let (off, len) = push_bytes(bin, data);
+        let idx = bvs.len();
+        bvs.push(json!({"buffer": 0, "byteOffset": off, "byteLength": len, "target": target}));
+        idx
+    };
+
+    let bv_pos = push_attr(bin, buffer_views, bytemuck::cast_slice(&positions), 34962);
+    let bv_nrm = push_attr(bin, buffer_views, bytemuck::cast_slice(&normals), 34962);
+    let bv_uv = push_attr(bin, buffer_views, bytemuck::cast_slice(&uvs), 34962);
+    let bv_tan = push_attr(bin, buffer_views, bytemuck::cast_slice(&tangents), 34962);
+    let bv_jnt = push_attr(bin, buffer_views, bytemuck::cast_slice(&joints), 34962);
+    let bv_wgt = push_attr(bin, buffer_views, bytemuck::cast_slice(&weights), 34962);
+    let bv_idx = push_attr(bin, buffer_views, bytemuck::cast_slice(&mesh.indices), 34963);
+
+    let base_acc = accessors.len();
+    accessors.push(json!({"bufferView": bv_pos, "componentType": 5126, "count": vcount, "type": "VEC3", "min": pos_min, "max": pos_max}));
+    accessors.push(json!({"bufferView": bv_nrm, "componentType": 5126, "count": vcount, "type": "VEC3"}));
+    accessors.push(json!({"bufferView": bv_uv,  "componentType": 5126, "count": vcount, "type": "VEC2"}));
+    accessors.push(json!({"bufferView": bv_tan, "componentType": 5126, "count": vcount, "type": "VEC4"}));
+    accessors.push(json!({"bufferView": bv_jnt, "componentType": 5123, "count": vcount, "type": "VEC4"}));
+    accessors.push(json!({"bufferView": bv_wgt, "componentType": 5126, "count": vcount, "type": "VEC4"}));
+    accessors.push(json!({"bufferView": bv_idx, "componentType": 5125, "count": mesh.indices.len(), "type": "SCALAR"}));
+
+    let pbr = part.pbr;
+    let mat_idx = materials.len();
+    let alpha_mode = if part.is_lace {
+        "MASK"
+    } else if pbr.geometry_opacity < 0.99 {
+        "BLEND"
+    } else {
+        "OPAQUE"
+    };
+    materials.push(json!({
+        "name": format!("MI_{}", part.name.replace(' ', "_")),
+        "alphaMode": alpha_mode,
+        "doubleSided": true,
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [
+                pbr.base_color[0].clamp(0.0, 1.0),
+                pbr.base_color[1].clamp(0.0, 1.0),
+                pbr.base_color[2].clamp(0.0, 1.0),
+                pbr.geometry_opacity.clamp(0.0, 1.0)
+            ],
+            "metallicFactor": pbr.base_metalness.clamp(0.0, 1.0),
+            "roughnessFactor": pbr.specular_roughness.clamp(0.04, 1.0)
+        },
+        "extensions": {
+            "KHR_materials_sheen": {
+                "sheenColorFactor": sheen_mapping.color_factor(pbr),
+                "sheenRoughnessFactor": pbr.fuzz_roughness.clamp(0.0, 1.0)
+            },
+            "KHR_materials_clearcoat": {
+                "clearcoatFactor": pbr.coat_weight.clamp(0.0, 1.0),
+                "clearcoatRoughnessFactor": pbr.coat_roughness.clamp(0.0, 1.0)
+            },
+            "KHR_materials_anisotropy": {
+                "anisotropyStrength": pbr.specular_roughness_anisotropy.clamp(0.0, 1.0),
+                "anisotropyRotation": std::f32::consts::FRAC_PI_2
+            }
+        }
+    }));
+
+    let mesh_idx = meshes.len();
+    meshes.push(json!({
+        "name": mesh.name,
+        "primitives": [{
+            "attributes": {
+                "POSITION": base_acc,
+                "NORMAL": base_acc + 1,
+                "TEXCOORD_0": base_acc + 2,
+                "TANGENT": base_acc + 3,
+                "JOINTS_0": base_acc + 4,
+                "WEIGHTS_0": base_acc + 5
+            },
+            "indices": base_acc + 6,
+            "material": mat_idx
+        }]
+    }));
+
+    let node_idx = nodes.len();
+    nodes.push(json!({
+        "name": part.name,
+        "mesh": mesh_idx,
+        "skin": 0
+    }));
+    scene_nodes.push(node_idx);
+}
+
+fn pack_glb(gltf: serde_json::Value, mut bin: Vec<u8>) -> Vec<u8> {
+    let mut json_bytes = serde_json::to_vec(&gltf).expect("valid glTF JSON");
+    pad4(&mut json_bytes, b' ');
+    pad4(&mut bin, 0);
+
+    let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total_len as u32).to_le_bytes());
+    out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes()); // "JSON"
+    out.extend_from_slice(&json_bytes);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x004E_4942u32.to_le_bytes()); // "BIN\0"
+    out.extend_from_slice(&bin);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
 fn serialize_glb(
     mesh: &GeneratedMesh,
     skeleton: &Skeleton,
@@ -274,6 +528,7 @@ fn serialize_glb(
     with_tangents: bool,
     sheen_mapping: SheenMapping,
     [base_color_png, normal_png, orm_png]: [&[u8]; 3],
+    accessories: &[AccessoryGlbPart<'_>],
 ) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let vcount = mesh.vertices.len();
@@ -432,6 +687,50 @@ fn serialize_glb(
         mesh_obj["weights"] = json!([0.0]);
     }
 
+    let mut meshes = vec![mesh_obj];
+    let mut materials = vec![json!({
+        "name": "MI_Stocking_Procedural",
+        "alphaMode": "BLEND",
+        "doubleSided": true,
+        "pbrMetallicRoughness": {
+            "baseColorTexture": { "index": 0 },
+            "metallicRoughnessTexture": { "index": 2 },
+            "metallicFactor": pbr.base_metalness.clamp(0.0, 1.0),
+            "roughnessFactor": 1.0
+        },
+        "normalTexture": { "index": 1, "scale": 1.0 },
+        "occlusionTexture": { "index": 2, "strength": 1.0 },
+        "extensions": {
+            "KHR_materials_sheen": {
+                "sheenColorFactor": sheen_mapping.color_factor(pbr),
+                "sheenRoughnessFactor": pbr.fuzz_roughness.clamp(0.0, 1.0)
+            },
+            "KHR_materials_clearcoat": {
+                "clearcoatFactor": pbr.coat_weight.clamp(0.0, 1.0),
+                "clearcoatRoughnessFactor": pbr.coat_roughness.clamp(0.0, 1.0)
+            },
+            "KHR_materials_anisotropy": {
+                "anisotropyStrength": pbr.specular_roughness_anisotropy.clamp(0.0, 1.0),
+                "anisotropyRotation": std::f32::consts::FRAC_PI_2
+            }
+        }
+    })];
+    let mut scene_nodes = vec![0usize, mesh_node_idx];
+
+    for part in accessories {
+        append_accessory_part(
+            part,
+            sheen_mapping,
+            &mut bin,
+            &mut buffer_views,
+            &mut accessors,
+            &mut meshes,
+            &mut materials,
+            &mut nodes,
+            &mut scene_nodes,
+        );
+    }
+
     let gltf = json!({
         "asset": {
             "version": "2.0",
@@ -445,7 +744,7 @@ fn serialize_glb(
         "scene": 0,
         "scenes": [{
             "name": "ReachinStockingsScene",
-            "nodes": [0, mesh_node_idx]
+            "nodes": scene_nodes
         }],
         "nodes": nodes,
         "skins": [{
@@ -454,34 +753,8 @@ fn serialize_glb(
             "skeleton": 0,
             "joints": joint_indices
         }],
-        "meshes": [mesh_obj],
-        "materials": [{
-            "name": "MI_Stocking_Procedural",
-            "alphaMode": "BLEND",
-            "doubleSided": true,
-            "pbrMetallicRoughness": {
-                "baseColorTexture": { "index": 0 },
-                "metallicRoughnessTexture": { "index": 2 },
-                "metallicFactor": pbr.base_metalness.clamp(0.0, 1.0),
-                "roughnessFactor": 1.0
-            },
-            "normalTexture": { "index": 1, "scale": 1.0 },
-            "occlusionTexture": { "index": 2, "strength": 1.0 },
-            "extensions": {
-                "KHR_materials_sheen": {
-                    "sheenColorFactor": sheen_mapping.color_factor(pbr),
-                    "sheenRoughnessFactor": pbr.fuzz_roughness.clamp(0.0, 1.0)
-                },
-                "KHR_materials_clearcoat": {
-                    "clearcoatFactor": pbr.coat_weight.clamp(0.0, 1.0),
-                    "clearcoatRoughnessFactor": pbr.coat_roughness.clamp(0.0, 1.0)
-                },
-                "KHR_materials_anisotropy": {
-                    "anisotropyStrength": pbr.specular_roughness_anisotropy.clamp(0.0, 1.0),
-                    "anisotropyRotation": std::f32::consts::FRAC_PI_2
-                }
-            }
-        }],
+        "meshes": meshes,
+        "materials": materials,
         "textures": [
             { "source": 0 },
             { "source": 1 },
@@ -497,23 +770,5 @@ fn serialize_glb(
         "buffers": [{ "byteLength": bin.len() }]
     });
 
-    let mut json_bytes = serde_json::to_vec(&gltf).expect("valid glTF JSON");
-    pad4(&mut json_bytes, b' ');
-    pad4(&mut bin, 0);
-
-    let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
-    let mut out = Vec::with_capacity(total_len);
-    // GLB Header
-    out.extend_from_slice(b"glTF");
-    out.extend_from_slice(&2u32.to_le_bytes());
-    out.extend_from_slice(&(total_len as u32).to_le_bytes());
-    // JSON Chunk
-    out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
-    out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes()); // "JSON"
-    out.extend_from_slice(&json_bytes);
-    // BIN Chunk
-    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
-    out.extend_from_slice(&0x004E_4942u32.to_le_bytes()); // "BIN\0"
-    out.extend_from_slice(&bin);
-    out
+    pack_glb(gltf, bin)
 }

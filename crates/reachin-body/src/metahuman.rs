@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::{
     BodyAlignment, BodyNormalization, BodyPositionSpace, BodyProfile, BodyScenePlacement, LegSide,
-    SurfaceSample,
+    SquishBand, SurfaceSample,
     alignment::{explicit_to_canonical_axes, glb_scene_placement},
     skeleton::{Joint, Skeleton, bones},
 };
@@ -658,10 +658,90 @@ impl BodyProfile for ImportedBodyMesh {
         }
     }
 
+    fn sample_waist(&self, s: f32, theta: f32) -> SurfaceSample {
+        let s = s.clamp(0.75, 1.0);
+        let lm = &self.landmarks;
+        let y = lerp(lm.sole_y + 0.01, lm.waist_y, s);
+        let c_l = self.leg_center_at_y(LegSide::Left, y);
+        let c_r = self.leg_center_at_y(LegSide::Right, y);
+        let origin = Vec3::new(0.0, y, (c_l.z + c_r.z) * 0.5);
+        let dir = Vec3::new(theta.sin(), 0.0, theta.cos()).normalize_or(Vec3::Z);
+
+        // Cast outward across all triangles in the matching Y slice and take the outermost hit
+        // so the waist ring wraps cleanly around both hips/pelvis without stopping inside.
+        let pad = 0.018;
+        let b_lo = self.y_bucket_index(y - pad);
+        let b_hi = self.y_bucket_index(y + pad);
+        let tris = self.indices.as_chunks::<3>().0;
+        let max_dist = 0.36;
+        let mut best: Option<(f32, Vec3)> = None;
+        for bucket in b_lo..=b_hi {
+            for &tri_id in &self.y_buckets[bucket] {
+                let tri_idx = tri_id as usize;
+                let tri = tris[tri_idx];
+                let p0 = self.positions[tri[0] as usize];
+                let p1 = self.positions[tri[1] as usize];
+                let p2 = self.positions[tri[2] as usize];
+                if let Some(t) = ray_triangle_intersect(origin, dir, p0, p1, p2)
+                    && t > 0.02
+                    && t <= max_dist
+                    && best.is_none_or(|(bt, _)| t > bt)
+                {
+                    let mut n = self.triangle_normals[tri_idx];
+                    if n.dot(dir) < 0.0 {
+                        n = -n;
+                    }
+                    best = Some((t, n));
+                }
+            }
+        }
+
+        let (pos, normal) = match best {
+            Some((t, n)) => (origin + dir * t, n.normalize_or(dir)),
+            None => {
+                // Smooth fallback around torso ellipse when Y slice is sparse.
+                let pos = origin + Vec3::new(dir.x * 0.145, 0.0, dir.z * 0.105);
+                (pos, dir)
+            }
+        };
+        let tangent = Vec3::Y.cross(normal).normalize_or(Vec3::X);
+        let side = if pos.x >= 0.0 {
+            LegSide::Left
+        } else {
+            LegSide::Right
+        };
+        let (joints, weights) = self.weights_for_point(side, pos);
+        SurfaceSample {
+            position: pos,
+            normal,
+            tangent,
+            circumference: 0.78,
+            rest_circumference: 0.65,
+            stretch: 1.2,
+            joints,
+            weights,
+        }
+    }
+
+    fn sample_leg_with_squish_bands(
+        &self,
+        side: LegSide,
+        s: f32,
+        theta: f32,
+        bands: &[SquishBand],
+    ) -> SurfaceSample {
+        let mut base = self.sample_leg(side, s, theta, None, 0.0);
+        let disp = SquishBand::total_displacement(bands, side, s);
+        if disp.abs() > 1e-6 {
+            base.position += base.normal * disp;
+        }
+        base
+    }
+
     fn preview_mesh_override(
         &self,
     ) -> Option<(Vec<Vec3>, Vec<Vec3>, Vec<u32>, Vec<[u16; 4]>, Vec<[f32; 4]>)> {
-        self.preview_mesh_override_with_squish(None, 0.0)
+        self.preview_mesh_override_with_squish_bands(&[])
     }
 
     fn preview_mesh_override_with_squish(
@@ -669,29 +749,58 @@ impl BodyProfile for ImportedBodyMesh {
         squish_s_end: Option<f32>,
         squish_strength: f32,
     ) -> Option<(Vec<Vec3>, Vec<Vec3>, Vec<u32>, Vec<[u16; 4]>, Vec<[f32; 4]>)> {
+        if let Some(s_end) = squish_s_end
+            && s_end < 0.97
+            && squish_strength > 0.001
+        {
+            let band = SquishBand {
+                side: None,
+                s: s_end,
+                width: 0.022,
+                strength: squish_strength,
+            };
+            self.preview_mesh_override_with_squish_bands(&[band])
+        } else {
+            self.preview_mesh_override_with_squish_bands(&[])
+        }
+    }
+
+    fn preview_mesh_override_with_squish_bands(
+        &self,
+        bands: &[SquishBand],
+    ) -> Option<(Vec<Vec3>, Vec<Vec3>, Vec<u32>, Vec<[u16; 4]>, Vec<[f32; 4]>)> {
         let mut positions = self.positions.clone();
         let mut normals = compute_vertex_normals(&positions, &self.indices);
 
         let lm = &self.landmarks;
         let height = (lm.waist_y - lm.sole_y).max(0.2);
 
-        // Apply subtle real-time radial thigh-squish indentation/bulge right around squish_s_end.
-        if let Some(s_end) = squish_s_end
-            && s_end < 0.97
-            && squish_strength > 0.001
-        {
-            let strength = squish_strength.clamp(0.0, 1.0);
+        if !bands.is_empty() {
+            let mut changed = false;
             for (p, &n) in positions.iter_mut().zip(normals.iter()) {
                 let rel_y = ((p.y - lm.sole_y) / height).clamp(0.0, 1.0);
-                let d = rel_y - s_end;
-                let indent = -0.0068 * (-0.5 * ((d + 0.012) / 0.022).powi(2)).exp();
-                let bulge = 0.0052 * (-0.5 * ((d - 0.028) / 0.026).powi(2)).exp();
-                let disp = (indent + bulge) * strength;
+                let side = if p.x >= 0.0 {
+                    LegSide::Left
+                } else {
+                    LegSide::Right
+                };
+                let disp = if bands.len() == 1 && bands[0].side.is_none() {
+                    let s_end = bands[0].s;
+                    let d = rel_y - s_end;
+                    let indent = -0.0068 * (-0.5 * ((d + 0.012) / 0.022).powi(2)).exp();
+                    let bulge = 0.0052 * (-0.5 * ((d - 0.028) / 0.026).powi(2)).exp();
+                    (indent + bulge) * bands[0].strength.clamp(0.0, 1.0)
+                } else {
+                    SquishBand::total_displacement(bands, side, rel_y)
+                };
                 if disp.abs() > 1e-6 {
                     *p += n * disp;
+                    changed = true;
                 }
             }
-            normals = compute_vertex_normals(&positions, &self.indices);
+            if changed {
+                normals = compute_vertex_normals(&positions, &self.indices);
+            }
         }
 
         let vcount = positions.len();

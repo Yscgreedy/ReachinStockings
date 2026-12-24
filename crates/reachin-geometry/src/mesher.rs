@@ -2,9 +2,12 @@ use std::f32::consts::TAU;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use reachin_body::{BodyProfile, LegSide, ReferenceMannequin, skeleton::bones};
+use reachin_body::{BodyProfile, LegSide, ReferenceMannequin, SquishBand, skeleton::bones};
 use reachin_core::{GarmentCutTemplate, Recipe};
 
+use crate::accessories::{
+    AccessoryLod, AccessoryPartMesh, collect_squish_bands, generate_accessories_for_body,
+};
 use crate::conformal_cut::clip_conformal_mesh;
 
 /// Interleaved garment/body vertex format used by both `reachin-gpu` and `reachin-export`.
@@ -46,7 +49,7 @@ impl GeneratedMesh {
     }
 }
 
-/// Complete multi-LOD stocking asset bundle plus reference preview body.
+/// Complete multi-LOD stocking asset bundle plus reference preview body and accessories.
 #[derive(Debug, Clone)]
 pub struct StockingAssetSet {
     pub contact: Option<crate::contact::Contact>,
@@ -54,6 +57,9 @@ pub struct StockingAssetSet {
     pub lod1: GeneratedMesh,
     pub lod2: GeneratedMesh,
     pub body_preview: GeneratedMesh,
+    pub accessories_lod0: Vec<AccessoryPartMesh>,
+    pub accessories_lod1: Vec<AccessoryPartMesh>,
+    pub accessories_lod2: Vec<AccessoryPartMesh>,
 }
 
 /// Parameters controlling bilateral garment/body mesh construction.
@@ -353,8 +359,16 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
     let lod2_rings = (lod0_rings / 2).max(6);
     let lod2_segs = (lod0_segs / 2).max(6);
 
+    let squish_bands = collect_squish_bands(recipe);
+    let accessories_lod0 =
+        generate_accessories_for_body(recipe, body, &squish_bands, AccessoryLod::Lod0);
+    let accessories_lod1 =
+        generate_accessories_for_body(recipe, body, &squish_bands, AccessoryLod::Lod1);
+    let accessories_lod2 =
+        generate_accessories_for_body(recipe, body, &squish_bands, AccessoryLod::Lod2);
+
     if let Some((positions, normals, indices, joints, weights)) =
-        body.preview_mesh_override_with_squish(squish_s_end, squish_strength)
+        body.preview_mesh_override_with_squish_bands(&squish_bands)
     {
         let body_preview = build_override_body_mesh(
             "ImportedBody_Preview",
@@ -394,6 +408,9 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
             lod1,
             lod2,
             body_preview,
+            accessories_lod0,
+            accessories_lod1,
+            accessories_lod2,
         };
     }
 
@@ -439,7 +456,7 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
         cap_closed_toe,
     });
 
-    let body_preview = build_sculpted_body_preview(body, squish_s_end, squish_strength);
+    let body_preview = build_sculpted_body_preview_with_bands(body, squish_s_end, &squish_bands);
 
     StockingAssetSet {
         contact:None,
@@ -447,6 +464,9 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
         lod1,
         lod2,
         body_preview,
+        accessories_lod0,
+        accessories_lod1,
+        accessories_lod2,
     }
 }
 
@@ -699,10 +719,10 @@ fn eval_sculpted_torso(y_t: f32, phi: f32, y_start: f32, y_waist: f32) -> Vec3 {
 /// - Rounded organic crotch/perineum arch bridge (eliminating the sharp inverted-V slit)
 /// - Smooth rounded dress-form waist bevel & cap
 /// - Position-welded area-weighted smooth vertex normals
-fn build_sculpted_body_preview(
+fn build_sculpted_body_preview_with_bands(
     body: &dyn BodyProfile,
     squish_s_end: Option<f32>,
-    squish_strength: f32,
+    squish_bands: &[SquishBand],
 ) -> GeneratedMesh {
     let segments: usize = 36; // Even for clean front/back midline split.
     let half = segments / 2;
@@ -726,7 +746,7 @@ fn build_sculpted_body_preview(
         for (r_idx, &s) in leg_rings.iter().enumerate() {
             let is_toe_ring = r_idx == 0;
             let toe_apex = if is_toe_ring {
-                let apex_sample = body.sample_leg(side, 0.0, 0.0, squish_s_end, squish_strength);
+                let apex_sample = body.sample_leg_with_squish_bands(side, 0.0, 0.0, squish_bands);
                 Some(apex_sample.position)
             } else {
                 None
@@ -735,7 +755,7 @@ fn build_sculpted_body_preview(
             for c in 0..cols {
                 let u = c as f32 / segments as f32;
                 let theta = u * TAU;
-                let sample = body.sample_leg(side, s, theta, squish_s_end, squish_strength);
+                let sample = body.sample_leg_with_squish_bands(side, s, theta, squish_bands);
                 let unsquished = body.sample_leg(side, s, theta, None, 0.0);
 
                 let (pos, normal, delta) = if let Some(apex) = toe_apex {
@@ -789,7 +809,7 @@ fn build_sculpted_body_preview(
         }
 
         // Watertight toe apex fan.
-        let apex_sample = body.sample_leg(side, 0.0, 0.0, squish_s_end, squish_strength);
+        let apex_sample = body.sample_leg_with_squish_bands(side, 0.0, 0.0, squish_bands);
         let apex_idx = vertices.len() as u32;
         let handedness = match side {
             LegSide::Left => 1.0,

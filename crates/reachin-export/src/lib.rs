@@ -39,6 +39,7 @@ pub struct ExportReport {
     pub lod0_quads: usize,
     pub lod1_tris: usize,
     pub lod2_tris: usize,
+    pub accessory_lod0_tris: usize,
     pub topology_warnings: Vec<String>,
     pub tangent_warnings: Vec<String>,
 }
@@ -438,15 +439,113 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     } else {
         glb::SheenMapping::LegacyTint
     };
+    // Compile OpenPBR 1.0 surfaces for each accessory part across LOD0..2.
+    let acc_lods = [
+        assets.accessories_lod0.as_slice(),
+        assets.accessories_lod1.as_slice(),
+        assets.accessories_lod2.as_slice(),
+    ];
+    let acc_pbrs: Vec<Vec<(String, OpenPbrSurface, bool)>> = acc_lods
+        .iter()
+        .map(|parts| {
+            parts
+                .iter()
+                .map(|part| {
+                    (
+                        part.mesh.name.clone(),
+                        OpenPbrSurface::from_accessory_material(
+                            &part.material,
+                            fit_recipe.style.profile,
+                        ),
+                        part.material.is_lace(),
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let accessory_lod0_tris: usize = assets
+        .accessories_lod0
+        .iter()
+        .map(|p| p.mesh.tri_count())
+        .sum();
+
     let mut release_files = Vec::new();
-    for ((filename, _), prepared) in lods.iter().zip(&prepared_glbs) {
-        let bytes = prepared.build(skeleton, &pbr, sheen_mapping, &bc_png, &glb_normal, &orm_png);
+    for (i, ((filename, _), prepared)) in lods.iter().zip(&prepared_glbs).enumerate() {
+        let glb_acc: Vec<glb::AccessoryGlbPart<'_>> = acc_lods[i]
+            .iter()
+            .zip(&acc_pbrs[i])
+            .map(|(part, (name, apbr, is_lace))| glb::AccessoryGlbPart {
+                name: name.as_str(),
+                mesh: &part.mesh,
+                pbr: apbr,
+                is_lace: *is_lace,
+            })
+            .collect();
+        let bytes = prepared.build_with_accessories(
+            skeleton,
+            &pbr,
+            sheen_mapping,
+            &bc_png,
+            &glb_normal,
+            &orm_png,
+            &glb_acc,
+        );
         let path = out_dir.join(filename);
         fs::write(&path, bytes).map_err(|e| format!("write {filename} failed: {e}"))?;
         files.push(path);
         if prepared.has_release() {
             release_files.push(*filename);
         }
+    }
+
+    // Optional standalone modular accessory exports (GLB + OBJ + OpenPBR JSON).
+    if !assets.accessories_lod0.is_empty() {
+        let glb_acc0: Vec<glb::AccessoryGlbPart<'_>> = acc_lods[0]
+            .iter()
+            .zip(&acc_pbrs[0])
+            .map(|(part, (name, apbr, is_lace))| glb::AccessoryGlbPart {
+                name: name.as_str(),
+                mesh: &part.mesh,
+                pbr: apbr,
+                is_lace: *is_lace,
+            })
+            .collect();
+        let acc_glb_path = out_dir.join("accessories_lod0.glb");
+        fs::write(
+            &acc_glb_path,
+            glb::build_accessories_only_glb(skeleton, &glb_acc0),
+        )
+        .map_err(|e| format!("write accessories_lod0.glb failed: {e}"))?;
+        files.push(acc_glb_path);
+
+        let acc_obj_path = out_dir.join("accessories_subd.obj");
+        fs::write(
+            &acc_obj_path,
+            obj::build_accessories_obj(&assets.accessories_lod0).text,
+        )
+        .map_err(|e| format!("write accessories_subd.obj failed: {e}"))?;
+        files.push(acc_obj_path);
+
+        let acc_pbr_path = out_dir.join("accessories_openpbr.json");
+        let acc_json: Vec<_> = acc_lods[0]
+            .iter()
+            .zip(&acc_pbrs[0])
+            .map(|(part, (name, apbr, _))| {
+                serde_json::json!({
+                    "name": name,
+                    "item_id": part.item_id,
+                    "is_hardware": part.is_hardware,
+                    "openpbr": apbr,
+                })
+            })
+            .collect();
+        fs::write(
+            &acc_pbr_path,
+            serde_json::to_string_pretty(&acc_json)
+                .map_err(|e| format!("serialize accessories_openpbr.json failed: {e}"))?,
+        )
+        .map_err(|e| format!("write accessories_openpbr.json failed: {e}"))?;
+        files.push(acc_pbr_path);
     }
 
     // 3. Offline OBJ with native quads and any remaining triangles.
@@ -477,9 +576,16 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     files.push(openpbr_path);
 
     // 5. MaterialX 1.39 OpenPBR + Engine bridge templates.
+    let mtlx_acc: Vec<(String, OpenPbrSurface)> = acc_pbrs[0]
+        .iter()
+        .map(|(name, apbr, _)| (name.clone(), apbr.clone()))
+        .collect();
     let mtlx_path = out_dir.join("stocking.mtlx");
-    fs::write(&mtlx_path, materialx::build_materialx(fit_recipe, &pbr))
-        .map_err(|e| format!("write mtlx failed: {e}"))?;
+    fs::write(
+        &mtlx_path,
+        materialx::build_materialx_with_accessories(fit_recipe, &pbr, &mtlx_acc),
+    )
+    .map_err(|e| format!("write mtlx failed: {e}"))?;
     files.push(mtlx_path);
 
     let blender_path = out_dir.join("import_blender.py");
@@ -566,6 +672,12 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
             "lod0_quads": assets.lod0.quad_count(),
             "lod1_tris": assets.lod1.tri_count(),
             "lod2_tris": assets.lod2.tri_count(),
+            "accessory_lod0_tris": accessory_lod0_tris,
+        },
+        "accessories": {
+            "count": recipe.accessories.len(),
+            "part_count": assets.accessories_lod0.len(),
+            "lod0_tris": accessory_lod0_tris,
         },
         "obj_topology": {"quads": obj_export.quads, "triangles": obj_export.triangles},
         "files": exported_rel,
@@ -665,6 +777,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         lod0_quads: assets.lod0.quad_count(),
         lod1_tris: assets.lod1.tri_count(),
         lod2_tris: assets.lod2.tri_count(),
+        accessory_lod0_tris,
         topology_warnings,
         tangent_warnings,
     })
@@ -2013,6 +2126,51 @@ mod tests {
             manifest["obj_topology"],
             serde_json::json!({"quads": 0, "triangles": report.lod0_tris})
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_package_with_accessories_emits_modular_glb_obj_openpbr_and_mtlx() {
+        use reachin_core::find_accessory_kit;
+
+        let dir = std::env::temp_dir().join(format!(
+            "reachin_export_acc_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        let mut garter = find_accessory_kit("french_garter").unwrap().accessories;
+        let harness = find_accessory_kit("tech_harness_chain").unwrap().accessories;
+        garter.extend(harness);
+        recipe.accessories = garter;
+        let expected_count = recipe.accessories.len();
+
+        let report = export_package(&recipe, &dir).expect("export with accessories must succeed");
+        assert!(report.accessory_lod0_tris > 0);
+        assert!(dir.join("stocking_lod0.glb").exists());
+        assert!(dir.join("accessories_lod0.glb").exists());
+        assert!(dir.join("accessories_subd.obj").exists());
+        assert!(dir.join("accessories_openpbr.json").exists());
+
+        let acc_glb = fs::read(dir.join("accessories_lod0.glb")).unwrap();
+        assert_eq!(&acc_glb[0..4], b"glTF");
+        let acc_pbr: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("accessories_openpbr.json")).unwrap())
+                .unwrap();
+        assert!(acc_pbr.as_array().unwrap().len() >= expected_count);
+
+        let mtlx = fs::read_to_string(dir.join("stocking.mtlx")).unwrap();
+        assert!(mtlx.contains("<open_pbr_surface name=\"SR_Acc_"));
+
+        let manifest: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["accessories"]["count"], expected_count);
+        assert_eq!(manifest["accessories"]["lod0_tris"], report.accessory_lod0_tris);
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::accessory::{AccessoryGeometryKey, AccessoryItem, sanitize_accessories};
 use crate::GarmentCutTemplate;
 
 /// Current Recipe IR schema version.
@@ -810,6 +811,9 @@ pub struct Recipe {
     pub body_input: Option<ExternalBodyInput>,
     #[serde(default)]
     pub pose: PoseParams,
+    /// Free-form, preset-decoupled procedural accessories & trims stack.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accessories: Vec<AccessoryItem>,
 }
 
 impl Default for Recipe {
@@ -835,6 +839,7 @@ impl Recipe {
             body_mesh_required: false,
             body_input: None,
             pose: PoseParams::default(),
+            accessories: Vec::new(),
         }
     }
 
@@ -941,6 +946,16 @@ impl Recipe {
         self.pose.hip_shift = self.pose.hip_shift.clamp(-1.0, 1.0);
         self.pose.heel_arch = self.pose.heel_arch.clamp(0.0, 1.0);
         self.pose.transition_duration = self.pose.transition_duration.clamp(0.0, 2.0);
+        sanitize_accessories(&mut self.accessories);
+    }
+
+    /// Geometry-only cache key for the accessory stack so pure material tweaks
+    /// update GPU uniforms without rebuilding meshes.
+    pub fn accessories_geometry_key(&self) -> Vec<AccessoryGeometryKey> {
+        self.accessories
+            .iter()
+            .map(AccessoryItem::geometry_key)
+            .collect()
     }
 }
 
