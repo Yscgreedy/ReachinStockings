@@ -18,7 +18,10 @@ use std::{
 use reachin_body::{BodyAlignment, BodyPositionSpace, BodyScenePlacement, BodySource};
 use reachin_core::{GarmentClass, OpenPbrSurface, Recipe, SCHEMA_VERSION};
 use reachin_geometry::{GarmentVertex, generate_stocking_assets_for_body};
-use reachin_textile::{BakedImage, bake_textile_maps_with_stretch};
+use reachin_textile::{
+    BakedImage, MAX_OPTICS_V1_RESOLUTION, bake_textile_maps_with_optics_v1,
+    bake_textile_maps_with_stretch,
+};
 
 /// Summary returned after exporting a full asset package.
 #[derive(Debug, Clone)]
@@ -32,16 +35,25 @@ pub struct ExportReport {
 }
 
 fn encode_png(img: &BakedImage) -> Result<Vec<u8>, String> {
+    encode_png8(img.width, img.height, png::ColorType::Rgba, &img.pixels)
+}
+
+fn encode_png8(
+    width: u32,
+    height: u32,
+    color: png::ColorType,
+    pixels: &[u8],
+) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     {
-        let mut encoder = png::Encoder::new(BufWriter::new(&mut buf), img.width, img.height);
-        encoder.set_color(png::ColorType::Rgba);
+        let mut encoder = png::Encoder::new(BufWriter::new(&mut buf), width, height);
+        encoder.set_color(color);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder
             .write_header()
             .map_err(|e| format!("png header error: {e}"))?;
         writer
-            .write_image_data(&img.pixels)
+            .write_image_data(pixels)
             .map_err(|e| format!("png write error: {e}"))?;
     }
     Ok(buf)
@@ -161,6 +173,7 @@ fn body_alignment_manifest(alignment: &BodyAlignment) -> serde_json::Value {
 
 /// Export a complete game + offline CG asset package for `recipe` into `out_dir`.
 pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, String> {
+    let optics_v1 = recipe.export.optics_v1;
     if recipe.schema_version != SCHEMA_VERSION {
         return Err(format!(
             "Unsupported schema_version {:?}; this exporter expects {:?}",
@@ -171,6 +184,12 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         return Err(format!(
             "Unsupported garment_class {:?}; only 'stocking' can be exported",
             recipe.garment_class
+        ));
+    }
+
+    if optics_v1 && recipe.export.macro_resolution > MAX_OPTICS_V1_RESOLUTION {
+        return Err(format!(
+            "Optics V1 (--optics-v1 or export.optics_v1) requires a macro resolution <= {MAX_OPTICS_V1_RESOLUTION}"
         ));
     }
 
@@ -217,8 +236,13 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
 
     let tex_dir = out_dir.join("textures");
     fs::create_dir_all(&tex_dir).map_err(|e| format!("create dir failed: {e}"))?;
-    let mut textures =
-        bake_textile_maps_with_stretch(recipe, garment_stretch(&assets.lod0.vertices));
+    let stretch_at = garment_stretch(&assets.lod0.vertices);
+    let (mut textures, optical_footprint) = if optics_v1 {
+        let (textures, footprint) = bake_textile_maps_with_optics_v1(recipe, stretch_at)?;
+        (textures, Some(footprint))
+    } else {
+        (bake_textile_maps_with_stretch(recipe, stretch_at), None)
+    };
     let pbr = OpenPbrSurface::from_recipe(recipe);
 
     let bc_png = encode_png(&textures.base_color)?;
@@ -248,6 +272,19 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         let p = tex_dir.join(name);
         fs::write(&p, bytes).map_err(|e| format!("write {name} failed: {e}"))?;
         files.push(p);
+    }
+
+    const OPTICS_V1_FILENAME: &str = "OpticsV1.png";
+    if let Some(footprint) = optical_footprint {
+        let bytes = encode_png8(
+            footprint.width,
+            footprint.height,
+            png::ColorType::Rgb,
+            &footprint.pixels_rgb,
+        )?;
+        let path = tex_dir.join(OPTICS_V1_FILENAME);
+        fs::write(&path, bytes).map_err(|e| format!("write {OPTICS_V1_FILENAME} failed: {e}"))?;
+        files.push(path);
     }
 
     // 2. Rigged GLB with embedded PBR textures and an optional thigh-release morph.
@@ -389,6 +426,21 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     {
         manifest["body_alignment"] = body_alignment_manifest(alignment);
     }
+    if optics_v1 {
+        manifest["optics"] = serde_json::json!({
+            "version": 1,
+            "file": format!("textures/{OPTICS_V1_FILENAME}"),
+            "encoding": "linear_rgb8",
+            "channels": {
+                "r": "dynamic_projected_coverage",
+                "g": "covered_transmission_at_normal_incidence",
+                "b": "static_opacity",
+            },
+            "fresnel_beta": pbr.stocking_ext.fresnel_beta,
+            "min_abs_ndotv": 0.09,
+            "stretch": "baked_rest_fit",
+        });
+    }
     let manifest_json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| format!("serialize manifest failed: {e}"))?;
     fs::write(&manifest_path, manifest_json)
@@ -411,6 +463,83 @@ mod tests {
     use reachin_body::ImportedBodyMesh;
     use reachin_core::find_preset;
     use reachin_geometry::generate_stocking_assets;
+
+    #[test]
+    fn optics_v1_is_bounded_before_writing() {
+        let mut recipe = Recipe::default();
+        recipe.export.optics_v1 = true;
+        recipe.export.macro_resolution = MAX_OPTICS_V1_RESOLUTION + 1;
+        let dir =
+            std::env::temp_dir().join(format!("reachin_optics_v1_oversize_{}", std::process::id()));
+        assert!(!dir.exists());
+        let err = export_package(&recipe, &dir).unwrap_err();
+        assert!(err.contains("--optics-v1") && err.contains("1024"), "{err}");
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn optics_v1_adds_only_a_linear_rgb8_map_and_manifest_metadata() {
+        let mut recipe = find_preset("ripped_fishnet_punk").unwrap();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        let root =
+            std::env::temp_dir().join(format!("reachin_optics_v1_parity_{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let legacy = root.join("legacy");
+        let optical = root.join("optical");
+        let legacy_report = export_package(&recipe, &legacy).unwrap();
+        recipe.export.optics_v1 = true;
+        let optical_report = export_package(&recipe, &optical).unwrap();
+
+        let map = Path::new("textures/OpticsV1.png");
+        assert!(!legacy.join(map).exists());
+        assert_eq!(optical_report.files.len(), legacy_report.files.len() + 1);
+        let decoder = png::Decoder::new(std::io::Cursor::new(fs::read(optical.join(map)).unwrap()));
+        let reader = decoder.read_info().unwrap();
+        let info = reader.info();
+        assert_eq!((info.width, info.height), (256, 256));
+        assert_eq!(info.color_type, png::ColorType::Rgb);
+        assert_eq!(info.bit_depth, png::BitDepth::Eight);
+        assert!(info.srgb.is_none());
+
+        for file in legacy_report.files {
+            let relative = file.strip_prefix(&legacy).unwrap();
+            if relative != Path::new("manifest.json") && relative != Path::new("recipe.rsk.json") {
+                assert_eq!(
+                    fs::read(&file).unwrap(),
+                    fs::read(optical.join(relative)).unwrap(),
+                    "{relative:?}"
+                );
+            }
+        }
+
+        let read_recipe = |dir: &Path| -> serde_json::Value {
+            serde_json::from_slice(&fs::read(dir.join("recipe.rsk.json")).unwrap()).unwrap()
+        };
+        let original_recipe = read_recipe(&legacy);
+        let mut emitted_recipe = read_recipe(&optical);
+        assert_eq!(
+            emitted_recipe["export"].as_object_mut().unwrap().remove("optics_v1"),
+            Some(serde_json::Value::Bool(true))
+        );
+        assert_eq!(original_recipe, emitted_recipe);
+
+        let read_manifest = |dir: &Path| -> serde_json::Value {
+            serde_json::from_slice(&fs::read(dir.join("manifest.json")).unwrap()).unwrap()
+        };
+        let original = read_manifest(&legacy);
+        let mut emitted = read_manifest(&optical);
+        let descriptor = emitted.as_object_mut().unwrap().remove("optics").unwrap();
+        assert_eq!(descriptor["version"], 1);
+        assert_eq!(descriptor["file"], "textures/OpticsV1.png");
+        assert_eq!(descriptor["encoding"], "linear_rgb8");
+        let files = emitted["files"].as_array_mut().unwrap();
+        let count = files.len();
+        files.retain(|name| name != "textures/OpticsV1.png");
+        assert_eq!(files.len(), count - 1);
+        assert_eq!(emitted, original);
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn garment_stretch_averages_rings_and_interpolates_missing_rows() {

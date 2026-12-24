@@ -1,0 +1,38 @@
+# Optics V1：覆盖与透过量
+
+```sh
+cargo run --release -p reachin-cli -- export --preset sheer_20d_black --out exports/optics --resolution 512 --optics-v1
+```
+
+`--optics-v1` 可用于 CLI 的 `export` 或 `export-all`，且宏贴图边长须在 256–1024。启用后，导出配方记录 `export.optics_v1: true`，因此使用 `--recipe` 回烘不必重复传标志。更大的导出须关闭此选项（对已启用的配方，将该字段设为 `false`）。以 `manifest.json` 的 `optics.version == 1` 为准；没有此字段时，不读取目录中可能遗留的同名文件。
+
+## 数据与过滤
+
+`textures/OpticsV1.png` 是 **线性 RGB8 数据图**，与 `BaseColor.png` 同尺寸、UV 和行方向。U 重复、V Clamp；不要套用颜色管理或对通道分别进行非线性处理。旧 GLB、BaseColor 及 DenierStretchAlpha 仍使用原来的静态材质，该选项不替换默认节点。
+
+| 通道 | 含义 |
+| --- | --- |
+| R | 参与动态遮挡的纱线投影覆盖率 C |
+| G | 该覆盖范围内垂直入射时，透过纱线的面积加权比例 C·T₀ |
+| B | 只支持静态遮挡的贡献，不随角度变 |
+
+在普通薄纱、罗纹和网眼未受修饰的区域，R 取同一烘焙采样的织孔覆盖率，G 由同一已烘焙 alpha 推得，不是实测透射或以米计的厚度。网眼空孔的 RGB 为 0，纱线沿用旧静态烘焙的遮挡模型（网线内不透过）。加固、背缝、袜口（含蕾丝）、装饰、抽丝影响的像素，以及不透明绒面，只把旧 alpha 写入 B；不从艺术性透明度改写估计纱线覆盖率。界限以实际烘焙逻辑为准。
+
+正视时，`saturate(B + R - G)` 复现旧贴图 alpha（量化误差至多 1/255，不含宿主压缩）。G 已按覆盖率加权，双线性或 mip 的线性混合不会用纯孔把邻近纱线的条件透过率冲淡。斜视时在混合后的 footprint 上近似计算，不能精确还原空间变化的非线性光路。
+
+## Blender / UE 手动接线参考
+
+令 `n` 为**未接纹理法线**的表面法线与视线的点积。保守保持双面且采用 `abs(n)`；`Beta` 取本包清单的 `fresnel_beta`。将下面的结果接到表面材质 opacity/alpha，**替换**旧 alpha，不要与它相乘。贴图已经计入配方 denier 与静止穿着拉伸，请勿再次套用 DSA 的伸缩或厚度衰减，也不自动随动画改变。
+
+UE 自定义节点参考（输入：线性 `float3 Optics`、`float NdotV`、`float Beta`）：
+
+```hlsl
+float coverage = Optics.r;
+float baseTransmission = saturate(Optics.g / max(coverage, 1e-6));
+float path = pow(clamp(abs(NdotV), 0.09, 1.0), -Beta);
+return saturate(Optics.b + coverage * (1.0 - pow(baseTransmission, path)));
+```
+
+UE 将贴图设为非 sRGB 数据、保留三个通道，选择可混合透明的材质而非单纯二值 Masked。在 Blender 将图像设为 Non-Color，经 Separate Color 分出三路，用 Geometry Normal 与 Incoming 的点积、Absolute、Clamp、Power 等 Math 节点构造同式，结果接 Principled Alpha；保留原材质颜色及正常的漫反射/粗糙度/法线链。这个角度项不使用纹理扰动后的法线，也不会修复网格切线错误。GLB 导入仍以自带的静态 alpha 为后备。
+
+这是用于跨宿主观察、调参的**遮挡近似**，不是布料仿真、真实纤维测量、染色后的折射/散射或 Studio BRDF 的等价实现。UE 和 Blender 的接线参考不会自动修改场景或保证透明排序/实时渲染一致。

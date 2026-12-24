@@ -8,10 +8,10 @@ fn print_usage() {
     eprintln!("Usage:");
     eprintln!("  reachin-cli list-presets");
     eprintln!(
-        "  reachin-cli export [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--runs <0.0..1.0>]"
+        "  reachin-cli export [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--runs <0.0..1.0>] [--optics-v1]"
     );
     eprintln!(
-        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--runs <0.0..1.0>]"
+        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--runs <0.0..1.0>] [--optics-v1]"
     );
 }
 
@@ -22,6 +22,7 @@ struct ExportOverrides {
     style: Option<StyleProfile>,
     body: Option<String>,
     runs: Option<f32>,
+    optics_v1: bool,
 }
 
 impl ExportOverrides {
@@ -40,6 +41,9 @@ impl ExportOverrides {
         }
         if let Some(runs) = self.runs {
             recipe.textile.damage_runs = runs;
+        }
+        if self.optics_v1 {
+            recipe.export.optics_v1 = true;
         }
         recipe.sanitize();
     }
@@ -124,6 +128,11 @@ fn parse_common_flag(
             }
             overrides.runs = Some(runs);
             *i += 2;
+            Ok(true)
+        }
+        "--optics-v1" => {
+            overrides.optics_v1 = true;
+            *i += 1;
             Ok(true)
         }
         _ => Ok(false),
@@ -331,6 +340,7 @@ mod tests {
             "assets/metahuman.obj",
             "--runs",
             "0.65",
+            "--optics-v1",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -341,8 +351,10 @@ mod tests {
             assert!(parse_common_flag(&args, &mut i, &mut overrides).unwrap());
         }
 
+        assert!(overrides.optics_v1);
         let mut recipe = Recipe::default();
         overrides.apply(&mut recipe);
+        assert!(recipe.export.optics_v1);
         assert_eq!(recipe.export.macro_resolution, 512);
         assert_eq!(recipe.export.normal_convention, NormalConvention::OpenGL);
         assert_eq!(recipe.style.profile, StyleProfile::AnimeNpr);

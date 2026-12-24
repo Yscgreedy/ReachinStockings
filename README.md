@@ -30,6 +30,8 @@ GLB 的默认几何保留配方设置的勒紧形状。启用 `export.export_bod
 
 当前 GLB 输出为 14 骨下半身参考骨架、每顶点最多 4 个权重，可独立导入 Blender/UE5；不会继承外部角色的原骨架或权重。各 LOD 是独立文件，需在下游配置；贴合人台的 LOD 目前不减面。Unity/Godot/UE 的 HLSL 或模板是材质构建参考，尚未验收直接 Wardrobe、Chaos Cloth 或 UE 实时透肤效果。详见[下游导入与重绑定](docs/METAHUMAN_IMPORT.md)。
 
+需要在 Blender 或 UE 中试验随视角变化的织物遮挡时，可在 CLI 导出时加 `--optics-v1`（贴图边长不超过 1024）。它只新增一张数据贴图和清单说明，常规 GLB 和贴图不变；默认仍用原来的静态透明度。详见[Optics V1 材质接线](docs/OPTICS_V1.md)。
+
 ## 验证
 
 运行 `cargo test --workspace` 和 `cargo clippy --workspace --all-targets -- -D warnings`。有可用 Metal 设备时，运行 `cargo test -p reachin-gpu sheer_detail_is_reserved_for_macro_views` 可生成三档视距的对照图 `exports/sheer_distance.png`。无可用设备时会跳过离屏渲染验证。

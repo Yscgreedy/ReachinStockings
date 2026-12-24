@@ -36,6 +36,68 @@ fn relative_files(dir: &Path, root: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
+fn optics_v1_cli_snapshot_replays_without_a_flag() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    let root = temp.join(format!("reachin-cli-optics-{}-{nonce}", process::id()));
+    fs::create_dir(&root).unwrap();
+    let original = root.join("with-flag");
+    let output = cli()
+        .args([
+            "export",
+            "--preset",
+            "sheer_20d_black",
+            "--resolution",
+            "256",
+            "--optics-v1",
+            "--out",
+        ])
+        .arg(&original)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let recipe_path = original.join("recipe.rsk.json");
+    let mut recipe = Recipe::from_json(&fs::read_to_string(&recipe_path).unwrap()).unwrap();
+    assert!(recipe.export.optics_v1);
+    let replay_dir = root.join("without-flag");
+    let replay = export_recipe(&recipe_path, &replay_dir);
+    assert!(
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    let files = relative_files(&original, &original);
+    assert!(files.contains(&Path::new("textures").join("OpticsV1.png")));
+    assert_eq!(files, relative_files(&replay_dir, &replay_dir));
+    for file in files {
+        assert_eq!(
+            fs::read(original.join(&file)).unwrap(),
+            fs::read(replay_dir.join(&file)).unwrap(),
+            "{file:?} changed on optics replay",
+        );
+    }
+
+    recipe.export.macro_resolution = 1025;
+    let oversized = root.join("oversize");
+    let oversized_recipe = root.join("oversize.rsk.json");
+    fs::write(&oversized_recipe, recipe.to_json_pretty().unwrap()).unwrap();
+    let invalid = export_recipe(&oversized_recipe, &oversized);
+    assert!(!invalid.status.success() && !oversized.exists());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("1024"));
+
+    let resolved = root.canonicalize().unwrap();
+    assert_eq!(resolved.parent(), Some(temp.as_path()));
+    fs::remove_dir_all(resolved).unwrap();
+}
+
+#[test]
 fn recipe_replay_exports_only_supported_contracts() {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)

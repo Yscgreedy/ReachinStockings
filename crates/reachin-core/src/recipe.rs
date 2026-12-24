@@ -538,6 +538,9 @@ pub struct ExportProfile {
     pub micro_resolution: u32,
     pub export_lods: bool,
     pub export_body_squish_morph: bool,
+    /// Optional downstream optical footprint; omitted from legacy recipe snapshots.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub optics_v1: bool,
 }
 
 impl Default for ExportProfile {
@@ -548,6 +551,7 @@ impl Default for ExportProfile {
             micro_resolution: 256,
             export_lods: true,
             export_body_squish_morph: true,
+            optics_v1: false,
         }
     }
 }
