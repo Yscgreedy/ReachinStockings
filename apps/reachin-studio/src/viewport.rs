@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use nsh_gpu::{GpuContext, GpuFrame, GpuRenderer, GpuWaker};
-use reachin_gpu::{SharedViewportState, StockingRenderer};
+use reachin_gpu::{MeshStats, SharedViewportState, StockingRenderer};
 
 /// Shared handle to the active viewport's `GpuWaker` so UI controls can schedule
 /// on-demand redraws without running a continuous 60–120fps busy loop.
@@ -25,7 +25,7 @@ pub struct NshStockingAdapter {
     inner: StockingRenderer,
     state: SharedViewportState,
     waker: WakerHandle,
-    last_emitted_rev: u64,
+    last_emitted_stats: Option<(u64, MeshStats, Option<String>)>,
 }
 
 impl NshStockingAdapter {
@@ -34,7 +34,7 @@ impl NshStockingAdapter {
             inner: StockingRenderer::new(state.clone()),
             state,
             waker,
-            last_emitted_rev: 0,
+            last_emitted_stats: None,
         }
     }
 }
@@ -67,17 +67,22 @@ impl GpuRenderer for NshStockingAdapter {
         self.inner
             .render(&device, &queue, &target, format, width, height, encoder);
 
-        let (rev, stats, needs_more) = {
+        let (rev, stats, body_mesh_error, needs_more) = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            (guard.recipe_revision, guard.stats, guard.needs_animation())
+            (
+                guard.recipe_revision,
+                guard.stats,
+                guard.body_mesh_error.clone(),
+                guard.needs_animation(),
+            )
         };
         if needs_more {
             // Ensure macOS display-link keeps ticking while a transition or walk cycle is active
             // (present_on_render_thread returns ready=false in nsh-engine).
             self.waker.wake();
         }
-        if rev != self.last_emitted_rev {
-            self.last_emitted_rev = rev;
+        let observed = (rev, stats, body_mesh_error);
+        if self.last_emitted_stats.as_ref() != Some(&observed) {
             frame.emit(
                 "stats",
                 serde_json::json!({
@@ -85,8 +90,10 @@ impl GpuRenderer for NshStockingAdapter {
                     "lod0_quads": stats.lod0_quads,
                     "lod1_tris": stats.lod1_tris,
                     "lod2_tris": stats.lod2_tris,
+                    "body_mesh_error": &observed.2,
                 }),
             );
+            self.last_emitted_stats = Some(observed);
         }
     }
 }

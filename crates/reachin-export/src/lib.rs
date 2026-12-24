@@ -15,11 +15,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use reachin_body::{BodyProfile, ImportedBodyMesh, ReferenceMannequin};
+use reachin_body::BodySource;
 use reachin_core::{GarmentClass, OpenPbrSurface, Recipe, SCHEMA_VERSION};
-use reachin_geometry::{
-    GarmentVertex, generate_stocking_assets, generate_stocking_assets_for_body,
-};
+use reachin_geometry::{GarmentVertex, generate_stocking_assets_for_body};
 use reachin_textile::{BakedImage, bake_textile_maps_with_stretch};
 
 /// Summary returned after exporting a full asset package.
@@ -119,21 +117,13 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         ));
     }
 
+    let body_source = BodySource::from_recipe(recipe)?;
+    let body = body_source.load()?;
+    let assets = generate_stocking_assets_for_body(recipe, body.as_ref());
+    let skeleton = body.skeleton();
+
     let tex_dir = out_dir.join("textures");
     fs::create_dir_all(&tex_dir).map_err(|e| format!("create dir failed: {e}"))?;
-
-    let (assets, skeleton) = if let Some(ref body_path) = recipe.body_mesh_path {
-        let imported = ImportedBodyMesh::from_file(Path::new(body_path))
-            .map_err(|e| format!("load external body '{body_path}' failed: {e}"))?;
-        let skel = imported.skeleton().clone();
-        let aset = generate_stocking_assets_for_body(recipe, &imported);
-        (aset, skel)
-    } else {
-        let body = ReferenceMannequin::new();
-        let skel = body.skeleton().clone();
-        let aset = generate_stocking_assets(recipe);
-        (aset, skel)
-    };
     let mut textures =
         bake_textile_maps_with_stretch(recipe, garment_stretch(&assets.lod0.vertices));
     let pbr = OpenPbrSurface::from_recipe(recipe);
@@ -181,7 +171,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     let write_glb = |filename: &str, mesh| -> Result<PathBuf, String> {
         let bytes = glb::build_glb(
             mesh,
-            &skeleton,
+            skeleton,
             &pbr,
             recipe.export.export_body_squish_morph,
             &bc_png,
@@ -207,7 +197,12 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
 
     // 4. Deterministic Recipe IR snapshot & canonical OpenPBR 1.0 material JSON.
     let recipe_path = out_dir.join("recipe.rsk.json");
-    let recipe_json = recipe
+    let mut package_recipe = recipe.clone();
+    if matches!(body_source, BodySource::External(_)) {
+        package_recipe.body_mesh_path = None;
+        package_recipe.body_mesh_required = true;
+    }
+    let recipe_json = package_recipe
         .to_json_pretty()
         .map_err(|e| format!("serialize recipe failed: {e}"))?;
     fs::write(&recipe_path, recipe_json).map_err(|e| format!("write recipe failed: {e}"))?;
@@ -274,7 +269,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         "normal_convention": recipe.export.normal_convention,
         "macro_resolution": recipe.export.macro_resolution,
         "micro_resolution": recipe.export.micro_resolution,
-        "body_mesh_source": recipe.body_mesh_path.as_deref().unwrap_or("builtin_reference_mannequin"),
+        "body_mesh_source": body_source.manifest_id(),
         "skeleton_joint_count": skeleton.joints.len(),
         "lod_budgets": {
             "lod0_tris": assets.lod0.tri_count(),
@@ -304,7 +299,9 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reachin_body::ImportedBodyMesh;
     use reachin_core::find_preset;
+    use reachin_geometry::generate_stocking_assets;
 
     #[test]
     fn garment_stretch_averages_rings_and_interpolates_missing_rows() {
@@ -381,6 +378,7 @@ mod tests {
     #[test]
     fn export_package_writes_valid_glb_obj_mtlx_and_pngs() {
         let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.pose.use_cc0_mannequin = false;
         recipe.export.macro_resolution = 256;
         recipe.export.micro_resolution = 64;
 
@@ -621,6 +619,7 @@ mod tests {
         let manifest: serde_json::Value =
             serde_json::from_str(&manifest_text).expect("valid manifest.json");
         assert_eq!(manifest["schema_version"].as_str().unwrap(), recipe.schema_version);
+        assert_eq!(manifest["body_mesh_source"], "builtin_reference_mannequin");
         assert_eq!(
             manifest["material_standard"].as_str().unwrap(),
             "OpenPBR 1.0 (MaterialX 1.39)"
@@ -650,6 +649,53 @@ mod tests {
                 .iter()
                 .any(|v| v.as_str() == Some("openpbr_material.json"))
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_export_uses_the_bundled_rest_mesh_and_skeleton() {
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        recipe.pose.preset = reachin_core::PosePreset::Squat;
+
+        let dir = std::env::temp_dir().join(format!("reachin_export_cc0_{}", std::process::id()));
+        let report = export_package(&recipe, &dir).expect("bundled export");
+        let profile = BodySource::BundledCc0.load().unwrap();
+        let mesh = generate_stocking_assets_for_body(&recipe, profile.as_ref()).lod0;
+        assert_eq!(assert_obj_faces(&dir, &mesh), (0, report.lod0_tris));
+        assert!(report.lod0_tris > 0);
+
+        let glb = fs::read(dir.join("stocking_lod0.glb")).unwrap();
+        let json_end = 20 + u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let gltf: serde_json::Value = serde_json::from_slice(&glb[20..json_end]).unwrap();
+        let primitive = &gltf["meshes"][0]["primitives"][0];
+        let glb_accessor = |a: &serde_json::Value| {
+            let accessor = &gltf["accessors"][a.as_u64().unwrap() as usize];
+            let view = &gltf["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
+            let start = json_end + 8 + view["byteOffset"].as_u64().unwrap() as usize;
+            &glb[start..start + view["byteLength"].as_u64().unwrap() as usize]
+        };
+        let positions = mesh.vertices.iter().map(|v| v.position).collect::<Vec<_>>();
+        let joints = mesh.vertices.iter().map(|v| v.joints).collect::<Vec<_>>();
+        let weights = mesh.vertices.iter().map(|v| v.weights).collect::<Vec<_>>();
+        let inverse_bind = profile
+            .skeleton()
+            .joints
+            .iter()
+            .map(|j| j.inverse_bind_matrix.to_cols_array_2d())
+            .collect::<Vec<_>>();
+        assert_eq!(glb_accessor(&primitive["attributes"]["POSITION"]), bytemuck::cast_slice::<_, u8>(&positions));
+        assert_eq!(glb_accessor(&primitive["indices"]), bytemuck::cast_slice::<_, u8>(&mesh.indices));
+        assert_eq!(glb_accessor(&primitive["attributes"]["JOINTS_0"]), bytemuck::cast_slice::<_, u8>(&joints));
+        assert_eq!(glb_accessor(&primitive["attributes"]["WEIGHTS_0"]), bytemuck::cast_slice::<_, u8>(&weights));
+        assert_eq!(glb_accessor(&gltf["skins"][0]["inverseBindMatrices"]), bytemuck::cast_slice::<_, u8>(&inverse_bind));
+
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &fs::read(dir.join("manifest.json")).unwrap()
+        ).unwrap();
+        assert_eq!(manifest["body_mesh_source"], "builtin_cc0_female_lower");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -709,10 +755,18 @@ mod tests {
         let manifest: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(out_dir.join("manifest.json")).unwrap())
                 .unwrap();
-        assert_eq!(
-            manifest["body_mesh_source"].as_str().unwrap(),
-            body_obj.to_string_lossy().as_ref()
+        assert_eq!(manifest["body_mesh_source"], "external");
+        let package_json = fs::read_to_string(out_dir.join("recipe.rsk.json")).unwrap();
+        let packaged = Recipe::from_json(&package_json).unwrap();
+        assert!(packaged.body_mesh_path.is_none());
+        assert!(packaged.body_mesh_required);
+        let replay_without_external = dir.join("replay_without_external");
+        assert!(
+            export_package(&packaged, &replay_without_external)
+                .unwrap_err()
+                .contains("--body")
         );
+        assert!(!replay_without_external.exists());
         assert!(manifest["skeleton_joint_count"].as_u64().unwrap() >= 6);
         assert_eq!(
             manifest["obj_topology"],

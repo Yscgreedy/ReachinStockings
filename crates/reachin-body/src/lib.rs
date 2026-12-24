@@ -9,11 +9,13 @@ pub mod mannequin;
 pub mod metahuman;
 pub mod pose;
 pub mod skeleton;
+mod source;
 
 pub use mannequin::ReferenceMannequin;
 pub use metahuman::{BodyLandmarks, ImportedBodyMesh};
 pub use pose::{MAX_JOINTS, SkinPalette, evaluate_pose, evaluate_pose_blended};
 pub use skeleton::{Joint, Skeleton};
+pub use source::{BodySource, SharedBodyProfile};
 
 use glam::Vec3;
 use reachin_core::BodySurfaceDomain;

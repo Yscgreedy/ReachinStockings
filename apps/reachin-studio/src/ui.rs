@@ -284,13 +284,18 @@ struct StudioCtx {
     active_tab: Signal<InspectorTab>,
     stats_compact: Signal<String>,
     stats_detail: Signal<String>,
+    body_mesh_error: Signal<Option<String>>,
     export_status: Signal<String>,
     exporting: Signal<bool>,
 }
 
 impl StudioCtx {
     fn sync_stats(&self) {
-        let s = self.shared.lock().unwrap_or_else(|e| e.into_inner()).stats;
+        let (s, body_mesh_error) = {
+            let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            (guard.stats, guard.body_mesh_error.clone())
+        };
+        self.body_mesh_error.set(body_mesh_error);
         if s.lod0_tris > 0 {
             self.stats_compact
                 .set(format!("LOD0 {}", format_compact_tris(s.lod0_tris)));
@@ -364,8 +369,10 @@ impl StudioCtx {
                         .and_then(|n| n.to_str())
                         .unwrap_or("body")
                         .to_string();
-                    c.mutate(|rc| rc.body_mesh_path = Some(path_str.clone()));
-                    c.export_status.set(format!("已加载外部人台：{name}"));
+                    let mut recipe = c.recipe.get();
+                    recipe.body_mesh_path = Some(path_str);
+                    c.set_loaded_recipe(recipe);
+                    c.export_status.set(format!("已选外部人台：{name}"));
                 }
                 Ok(None) => {}
                 Err(err) => c.export_status.set(format!("选择文件失败：{err}")),
@@ -1466,6 +1473,7 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
     let r_custom_check = ctx.recipe;
     let c_reset_body = ctx.clone();
     let r_body_name = ctx.recipe;
+    let body_mesh_error = ctx.body_mesh_error;
 
     panel = panel.child(
         card()
@@ -1511,11 +1519,17 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
                             ),
                     )
                     .child(when(
-                        move || r_custom_check.get().body_mesh_path.is_some(),
+                        move || {
+                            let recipe = r_custom_check.get();
+                            recipe.body_mesh_path.is_some() || recipe.body_mesh_required
+                        },
                         move || {
                             let cr = c_reset_body.clone();
                             action_button("恢复默认", || false, move || {
-                                cr.mutate(|rc| rc.body_mesh_path = None);
+                                cr.mutate(|rc| {
+                                    rc.body_mesh_path = None;
+                                    rc.body_mesh_required = false;
+                                });
                                 cr.export_status.set("已恢复默认内置人台".to_string());
                             })
                         },
@@ -1523,16 +1537,20 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
             )
             .child(
                 text(move || {
+                    if let Some(error) = body_mesh_error.get() {
+                        return format!("人台未加载：{error}");
+                    }
                     let rc = r_body_name.get();
                     match rc.body_mesh_path.as_deref() {
                         Some(p) => {
                             let name = Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p);
-                            format!("当前人台：{name}")
+                            format!("所选人台：{name}")
                         }
+                        None if rc.body_mesh_required => "请重新导入外部人台".to_string(),
                         None if rc.pose.use_cc0_mannequin => {
-                            "当前人台：MakeHuman CC0 精雕女性下肢".to_string()
+                            "所选人台：MakeHuman CC0 精雕女性下肢".to_string()
                         }
-                        None => "当前人台：参数化程序人台".to_string(),
+                        None => "所选人台：参数化程序人台".to_string(),
                     }
                 })
                 .text_size(px(10.0))
@@ -1861,6 +1879,7 @@ pub fn StudioApp() -> impl IntoElement {
         active_tab: signal(InspectorTab::Style),
         stats_compact: signal(init_compact),
         stats_detail: signal(init_detail),
+        body_mesh_error: signal(None),
         export_status: signal("就绪：选择文件夹后一键导出工程资产。".to_string()),
         exporting: signal(false),
     };
@@ -1966,6 +1985,7 @@ pub fn StudioApp() -> impl IntoElement {
 
     let ctx_hdr_import = ctx.clone();
     let r_hdr_body = ctx.recipe;
+    let r_hdr_body_error = ctx.body_mesh_error;
     let ctx_hdr_export = ctx.clone();
     let stats_hdr = ctx.stats_compact;
 
@@ -2064,6 +2084,11 @@ pub fn StudioApp() -> impl IntoElement {
                                         .child(
                                             text(move || {
                                                 let rc = r_hdr_body.get();
+                                                if r_hdr_body_error.get().is_some()
+                                                    || (rc.body_mesh_required && rc.body_mesh_path.is_none())
+                                                {
+                                                    return "人台未加载".to_string();
+                                                }
                                                 match rc.body_mesh_path.as_deref() {
                                                     Some(p) => Path::new(p)
                                                         .file_name()
@@ -2217,6 +2242,7 @@ pub fn StudioApp() -> impl IntoElement {
                         .child({
                             let stats_c = ctx.stats_compact;
                             let stats_d = ctx.stats_detail;
+                            let body_mesh_error = ctx.body_mesh_error;
                             gpu_view()
                                 .flex_1()
                                 .w_full()
@@ -2230,6 +2256,12 @@ pub fn StudioApp() -> impl IntoElement {
                                             ev.data.get("lod2_tris").and_then(|v| v.as_u64()),
                                         )
                                     {
+                                        body_mesh_error.set(
+                                            ev.data
+                                                .get("body_mesh_error")
+                                                .and_then(|v| v.as_str())
+                                                .map(str::to_owned),
+                                        );
                                         stats_c.set(format!(
                                             "LOD0 {}",
                                             format_compact_tris(l0 as usize)

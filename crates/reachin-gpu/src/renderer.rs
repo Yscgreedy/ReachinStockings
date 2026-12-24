@@ -1,15 +1,11 @@
-use std::path::Path;
-
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
 use reachin_body::{
-    BodyProfile, ImportedBodyMesh, Skeleton,
+    BodySource, SharedBodyProfile, Skeleton,
     pose::{LocalPose, blend_local_poses, sample_local_pose, solve_local_pose},
 };
-use reachin_core::OpenPbrSurface;
-use reachin_geometry::{
-    GarmentVertex, generate_stocking_assets, generate_stocking_assets_for_body,
-};
+use reachin_core::{OpenPbrSurface, StockingSilhouette};
+use reachin_geometry::{GarmentVertex, generate_stocking_assets_for_body};
 use wgpu::util::DeviceExt;
 
 use crate::{MeshStats, SharedViewportState};
@@ -90,6 +86,13 @@ struct Pipelines {
     stocking: wgpu::RenderPipeline,
 }
 
+#[derive(PartialEq)]
+struct MeshKey {
+    body_source: Result<BodySource, String>,
+    body_revision: u64,
+    silhouette: StockingSilhouette,
+}
+
 /// Pure `wgpu 30` renderer for the ReachinStockings 3D viewport.
 /// Decoupled from NSH so it can run inside `nsh-gpu`, Tauri, egui, or headless tests.
 pub struct StockingRenderer {
@@ -108,8 +111,8 @@ pub struct StockingRenderer {
     depth_size: (u32, u32),
     body_mesh: Option<MeshBuffers>,
     stocking_mesh: Option<MeshBuffers>,
-    cached_body_mesh: Option<(String, ImportedBodyMesh)>,
-    uploaded_mesh_key: Option<(Option<String>, bool, reachin_core::StockingSilhouette)>,
+    cached_body_profile: Option<(BodySource, u64, SharedBodyProfile)>,
+    uploaded_mesh_key: Option<MeshKey>,
     uploaded_recipe_rev: u64,
     last_local_pose: Option<LocalPose>,
     transition_from_local: Option<LocalPose>,
@@ -134,7 +137,7 @@ impl StockingRenderer {
             depth_size: (0, 0),
             body_mesh: None,
             stocking_mesh: None,
-            cached_body_mesh: None,
+            cached_body_profile: None,
             uploaded_mesh_key: None,
             uploaded_recipe_rev: 0,
             last_local_pose: None,
@@ -566,64 +569,24 @@ impl StockingRenderer {
         }
     }
 
-    fn resolve_cc0_mannequin_path() -> Option<String> {
-        let candidates = [
-            "./assets/mannequins/cc0_female_lower.obj",
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../assets/mannequins/cc0_female_lower.obj"
-            ),
-        ];
-        candidates
-            .iter()
-            .find(|p| Path::new(p).exists())
-            .map(|p| (*p).to_string())
-    }
-
-    fn build_assets(&mut self, recipe: &reachin_core::Recipe) -> reachin_geometry::StockingAssetSet {
-        let custom_path = recipe
-            .body_mesh_path
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-
-        let target_path = custom_path.or_else(|| {
-            if recipe.pose.use_cc0_mannequin {
-                Self::resolve_cc0_mannequin_path()
-            } else {
-                None
+    fn build_assets(
+        &mut self,
+        recipe: &reachin_core::Recipe,
+        source: &BodySource,
+        body_revision: u64,
+    ) -> Result<reachin_geometry::StockingAssetSet, String> {
+        let body = match &self.cached_body_profile {
+            Some((cached, revision, profile)) if cached == source && *revision == body_revision => {
+                profile.clone()
             }
-        });
-
-        if let Some(path_str) = target_path {
-            let needs_load = self
-                .cached_body_mesh
-                .as_ref()
-                .is_none_or(|(cached, _)| cached != &path_str);
-            if needs_load {
-                match ImportedBodyMesh::from_file(Path::new(&path_str)) {
-                    Ok(imported) => {
-                        self.cached_body_mesh = Some((path_str, imported));
-                    }
-                    Err(err) => {
-                        eprintln!(
-                            "reachin-gpu: failed to load body mesh '{path_str}': {err}; falling back to ReferenceMannequin"
-                        );
-                        self.cached_body_mesh = None;
-                    }
-                }
+            _ => {
+                let profile = source.load()?;
+                self.cached_body_profile = Some((source.clone(), body_revision, profile.clone()));
+                profile
             }
-            if let Some((_, imported)) = &self.cached_body_mesh {
-                self.skeleton = imported.skeleton().clone();
-                return generate_stocking_assets_for_body(recipe, imported);
-            }
-        } else {
-            self.cached_body_mesh = None;
-        }
-
-        self.skeleton = Skeleton::ue5_lower_body_reference();
-        generate_stocking_assets(recipe)
+        };
+        self.skeleton = body.skeleton().clone();
+        Ok(generate_stocking_assets_for_body(recipe, body.as_ref()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -663,51 +626,74 @@ impl StockingRenderer {
         self.ensure_pipelines(device, format);
         self.ensure_depth(device, width, height);
 
-        let (recipe, camera, rev, from_pose, blend_t, transition_id) = {
+        let (recipe, camera, rev, body_revision, from_pose, blend_t, transition_id) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let blend_t = guard.advance_transition(time_sec);
             (
                 guard.recipe.clone(),
                 guard.camera,
                 guard.recipe_revision,
+                guard.body_revision,
                 guard.prev_pose.clone(),
                 blend_t,
                 guard.transition_id,
             )
         };
 
-        let mesh_key = (
-            recipe.body_mesh_path.clone(),
-            recipe.pose.use_cc0_mannequin,
-            recipe.silhouette.clone(),
-        );
+        let mesh_key = MeshKey {
+            body_source: BodySource::from_recipe(&recipe),
+            body_revision,
+            silhouette: recipe.silhouette.clone(),
+        };
         let mesh_changed = self.uploaded_mesh_key.as_ref() != Some(&mesh_key);
+        let retry_failed = self.body_mesh.is_none() && rev != self.uploaded_recipe_rev;
 
-        if mesh_changed || self.body_mesh.is_none() {
-            let assets = self.build_assets(&recipe);
-            let stats = MeshStats {
-                lod0_tris: assets.lod0.tri_count(),
-                lod0_quads: assets.lod0.quad_count(),
-                lod1_tris: assets.lod1.tri_count(),
-                lod2_tris: assets.lod2.tri_count(),
+        if mesh_changed || retry_failed {
+            let assets = mesh_key
+                .body_source
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|source| self.build_assets(&recipe, source, body_revision));
+            let (stats, body_mesh_error) = match assets {
+                Ok(assets) => {
+                    self.body_mesh = Some(Self::upload_mesh(
+                        device,
+                        &assets.body_preview.vertices,
+                        &assets.body_preview.indices,
+                    ));
+                    self.stocking_mesh = Some(Self::upload_mesh(
+                        device,
+                        &assets.lod0.vertices,
+                        &assets.lod0.indices,
+                    ));
+                    (
+                        MeshStats {
+                            lod0_tris: assets.lod0.tri_count(),
+                            lod0_quads: assets.lod0.quad_count(),
+                            lod1_tris: assets.lod1.tri_count(),
+                            lod2_tris: assets.lod2.tri_count(),
+                        },
+                        None,
+                    )
+                }
+                Err(err) => {
+                    self.body_mesh = None;
+                    self.stocking_mesh = None;
+                    self.cached_body_profile = None;
+                    (MeshStats::default(), Some(err))
+                }
             };
-            self.body_mesh = Some(Self::upload_mesh(
-                device,
-                &assets.body_preview.vertices,
-                &assets.body_preview.indices,
-            ));
-            self.stocking_mesh = Some(Self::upload_mesh(
-                device,
-                &assets.lod0.vertices,
-                &assets.lod0.indices,
-            ));
-            self.uploaded_mesh_key = Some(mesh_key);
-            self.uploaded_recipe_rev = rev;
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            guard.stats = stats;
-        } else if rev != self.uploaded_recipe_rev {
-            self.uploaded_recipe_rev = rev;
+            if guard.recipe.silhouette == mesh_key.silhouette
+                && guard.body_revision == mesh_key.body_revision
+                && BodySource::from_recipe(&guard.recipe) == mesh_key.body_source
+            {
+                guard.stats = stats;
+                guard.body_mesh_error = body_mesh_error;
+            }
+            self.uploaded_mesh_key = Some(mesh_key);
         }
+        self.uploaded_recipe_rev = rev;
 
         if transition_id != self.active_transition_id {
             self.active_transition_id = transition_id;
@@ -938,7 +924,7 @@ mod tests {
     use std::{
         fs,
         io::BufWriter,
-        path::PathBuf,
+        path::{Path, PathBuf},
         sync::{Arc, Mutex},
     };
 
@@ -947,6 +933,64 @@ mod tests {
 
     use super::*;
     use crate::ViewportState;
+
+    #[test]
+    fn headless_preview_uses_the_selected_rest_mesh_and_skeleton() {
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        let mut renderer = StockingRenderer::new(Arc::new(Mutex::new(ViewportState::new(
+            recipe.clone(),
+        ))));
+
+        let mut triangle_counts = Vec::new();
+        for use_cc0 in [true, false, true] {
+            recipe.pose.use_cc0_mannequin = use_cc0;
+            let source = BodySource::from_recipe(&recipe).unwrap();
+            let actual = renderer.build_assets(&recipe, &source, 0).unwrap().lod0;
+            let profile = source.load().unwrap();
+            let expected = generate_stocking_assets_for_body(&recipe, profile.as_ref()).lod0;
+            assert_eq!(actual.indices, expected.indices);
+            assert_eq!(
+                bytemuck::cast_slice::<_, u8>(&actual.vertices),
+                bytemuck::cast_slice::<_, u8>(&expected.vertices)
+            );
+            for (a, b) in renderer.skeleton.joints.iter().zip(&profile.skeleton().joints) {
+                assert_eq!(a.inverse_bind_matrix, b.inverse_bind_matrix);
+            }
+            triangle_counts.push(actual.tri_count());
+        }
+        assert_eq!(triangle_counts[0], triangle_counts[2]);
+        assert_ne!(triangle_counts[0], triangle_counts[1]);
+    }
+
+    #[test]
+    fn selecting_same_external_path_reloads_the_preview_profile() {
+        let dir = std::env::temp_dir().join(format!("reachin_body_reload_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("body.obj");
+        let obj = include_str!("../../reachin-body/assets/mannequins/cc0_female_lower.obj");
+        fs::write(&path, obj).unwrap();
+
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.body_mesh_path = Some(path.to_string_lossy().into_owned());
+        let source = BodySource::from_recipe(&recipe).unwrap();
+        let state = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
+        let mut renderer = StockingRenderer::new(state.clone());
+        let reload = || {
+            let mut state = state.lock().unwrap();
+            state.set_recipe(recipe.clone());
+            state.body_revision
+        };
+
+        let first = renderer.build_assets(&recipe, &source, reload()).unwrap();
+        fs::write(&path, "no body vertices").unwrap();
+        assert!(renderer.build_assets(&recipe, &source, reload()).is_err());
+        fs::write(&path, obj).unwrap();
+        let recovered = renderer.build_assets(&recipe, &source, reload()).unwrap();
+        assert!(!first.lod0.indices.is_empty());
+        assert_eq!(first.lod0.indices, recovered.lod0.indices);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     fn request_test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::default();
