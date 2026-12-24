@@ -28,7 +28,13 @@ jobs:
         with:
           shared-key: windows-checks
       - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-cli -p reachin-studio
-      - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib -- camera::tests:: viewport_state_tests:: renderer::tests::uniforms_struct_is_16_byte_aligned renderer::tests::selecting_same_external_path_reloads_the_preview_profile
+      - name: Run reachin-gpu CPU unit tests
+        run: >-
+          cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib --
+          camera::tests::
+          viewport_state_tests::
+          renderer::tests::uniforms_struct_is_16_byte_aligned
+          renderer::tests::selecting_same_external_path_reloads_the_preview_profile
       - run: cargo +stable-x86_64-pc-windows-msvc build --locked -p reachin-studio -p reachin-cli
       - run: .\Launch-Studio.cmd --help
       - name: Export and replay from a Windows path with Unicode and spaces
