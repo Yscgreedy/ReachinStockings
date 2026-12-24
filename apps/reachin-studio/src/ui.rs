@@ -1309,6 +1309,9 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
     let transmission = ctx.clone();
     let c_o = ctx.clone();
     let r_o = ctx.recipe;
+    let c_coat_mode = ctx.clone();
+    let c_coat_weight = ctx.clone();
+    let r_coat = ctx.recipe;
     let c_sh = ctx.clone();
     let r_sh = ctx.recipe;
     let c_ms = ctx.clone();
@@ -1349,6 +1352,38 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
                 move || r_o.get().textile.oiliness,
                 |v| format!("{:.0}%", v * 100.0),
                 move |v| c_o.mutate(|rc| rc.textile.oiliness = v),
+            ))
+            .child(switch_row(
+                "独立基础 PBR 涂层",
+                move || r_coat.get().textile.coat_weight_override.is_some(),
+                move || {
+                    c_coat_mode.mutate(|rc| {
+                        rc.textile.coat_weight_override = if rc.textile.coat_weight_override.is_some() {
+                            None
+                        } else {
+                            Some(OpenPbrSurface::from_recipe(rc).coat_weight)
+                        };
+                    });
+                },
+            ))
+            .child(subtle_label("关闭时随油光和织法；独立时仅调基础涂层权重，粗糙度参数不变。"))
+            .child(when(
+                move || r_coat.get().textile.coat_weight_override.is_some(),
+                move || {
+                    let edit = c_coat_weight.clone();
+                    studio_slider(
+                        "基础涂层权重",
+                        0.0,
+                        1.0,
+                        move || r_coat.get().textile.coat_weight_override.unwrap_or_default(),
+                        |v| format!("{:.0}%", v * 100.0),
+                        move |v| edit.mutate(|rc| {
+                            if let Some(weight) = &mut rc.textile.coat_weight_override {
+                                *weight = v;
+                            }
+                        }),
+                    )
+                },
             ))
             .child(studio_slider(
                 "微纤维丝光",

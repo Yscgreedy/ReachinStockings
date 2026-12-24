@@ -268,6 +268,13 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     }
 
     validate_optics_v1_resolution(&recipe.export)?;
+    if recipe
+        .textile
+        .coat_weight_override
+        .is_some_and(|value| !(0.0..=1.0).contains(&value))
+    {
+        return Err("coat_weight_override must be null or a finite number in 0..=1".to_owned());
+    }
 
     let neutral_recipe = (recipe.export.fit_basis == ExportFitBasis::TargetNeutral).then(|| {
         let mut neutral = recipe.clone();
@@ -869,6 +876,113 @@ mod tests {
                     name => assert!(original == updated, "{name} changed"),
                 }
             }
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn independent_base_coat_changes_only_material_weight_and_recipe() {
+        use reachin_core::WeaveType;
+
+        let root = std::env::temp_dir()
+            .join(format!("reachin_base_coat_parity_{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        for (weave, optics, weighted_sheen, lace) in [
+            (WeaveType::PlainSheerNylon, false, false, false),
+            (WeaveType::MicroRib, true, false, false),
+            (WeaveType::Fishnet, false, true, false),
+            (WeaveType::OpaqueVelvet, true, true, false),
+            (WeaveType::PlainSheerNylon, true, true, true),
+        ] {
+            let mut recipe = find_preset("sheer_20d_black").unwrap();
+            recipe.silhouette.s_end = 0.62;
+            recipe.silhouette.lace_welt = lace;
+            recipe.silhouette.back_seam = lace;
+            recipe.textile.weave_type = weave;
+            recipe.export.macro_resolution = 256;
+            recipe.export.micro_resolution = 64;
+            recipe.export.optics_v1 = optics;
+            recipe.export.gltf_weighted_sheen = weighted_sheen;
+            recipe.export.require_style_topology = true;
+
+            let fixture = root.join(format!("{weave:?}-{lace}"));
+            let auto_dir = fixture.join("auto");
+            let auto = OpenPbrSurface::from_recipe(&recipe);
+            let baseline = export_package(&recipe, &auto_dir).unwrap();
+            let coat_input = |weight: f32| {
+                format!("<input name=\"coat_weight\" type=\"float\" value=\"{weight:.3}\" />")
+            };
+            for weight in [0.0, 0.25, 0.5, 1.0] {
+                recipe.textile.coat_weight_override = Some(weight);
+                let manual_dir = fixture.join(format!("{weight}"));
+                let manual = export_package(&recipe, &manual_dir).unwrap();
+                assert_eq!(baseline.files.len(), manual.files.len());
+                let mut expected = auto.clone();
+                expected.coat_weight = weight;
+
+                for file in &baseline.files {
+                    let relative = file.strip_prefix(&auto_dir).unwrap();
+                    let old = fs::read(file).unwrap();
+                    let new = fs::read(manual_dir.join(relative)).unwrap();
+                    match relative.to_str().unwrap() {
+                        "recipe.rsk.json" => {
+                            let original: serde_json::Value = serde_json::from_slice(&old).unwrap();
+                            let mut updated: serde_json::Value = serde_json::from_slice(&new).unwrap();
+                            assert_eq!(
+                                updated["textile"].as_object_mut().unwrap().remove("coat_weight_override"),
+                                Some(serde_json::json!(weight)),
+                            );
+                            assert_eq!(updated, original);
+                        }
+                        "openpbr_material.json" => {
+                            let updated: OpenPbrSurface = serde_json::from_slice(&new).unwrap();
+                            assert_eq!(updated, expected);
+                        }
+                        "stocking.mtlx" => {
+                            let original = std::str::from_utf8(&old).unwrap();
+                            assert_eq!(original.matches(&coat_input(auto.coat_weight)).count(), 1);
+                            assert_eq!(
+                                std::str::from_utf8(&new).unwrap(),
+                                original.replace(&coat_input(auto.coat_weight), &coat_input(weight)),
+                            );
+                        }
+                        path if path.ends_with(".glb") => {
+                            let (original, original_bin) = read_glb_json(&old);
+                            let (mut updated, updated_bin) = read_glb_json(&new);
+                            assert!(updated_bin == original_bin, "GLB binary payload changed");
+                            let clearcoat = &mut updated["materials"][0]["extensions"]["KHR_materials_clearcoat"];
+                            assert_eq!(clearcoat["clearcoatFactor"], serde_json::json!(weight));
+                            clearcoat["clearcoatFactor"] = original["materials"][0]["extensions"]
+                                ["KHR_materials_clearcoat"]["clearcoatFactor"].clone();
+                            assert_eq!(updated, original);
+                        }
+                        path => assert!(new == old, "{path} changed"),
+                    }
+                }
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn invalid_programmatic_coat_override_is_rejected_before_writes() {
+        let mut recipe = Recipe::default();
+        let root = std::env::temp_dir()
+            .join(format!("reachin_base_coat_invalid_{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let missing = root.join("missing");
+        let existing = root.join("existing");
+        fs::create_dir(&existing).unwrap();
+        fs::write(existing.join("keep"), b"unchanged").unwrap();
+        for value in [-0.01, 1.01, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            recipe.textile.coat_weight_override = Some(value);
+            for out in [&missing, &existing] {
+                let error = export_package(&recipe, out).unwrap_err();
+                assert!(error.contains("coat_weight_override"), "{error}");
+            }
+            assert!(!missing.exists());
+            assert_eq!(fs::read(existing.join("keep")).unwrap(), b"unchanged");
+            assert_eq!(fs::read_dir(&existing).unwrap().count(), 1);
         }
         fs::remove_dir_all(&root).unwrap();
     }

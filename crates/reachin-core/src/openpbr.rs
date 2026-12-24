@@ -168,7 +168,10 @@ impl OpenPbrSurface {
             specular_roughness_anisotropy,
             specular_ior: 1.54, // Nylon 6,6 fiber refractive index.
 
-            coat_weight,
+            coat_weight: tex
+                .coat_weight_override
+                .filter(|value| (0.0..=1.0).contains(value))
+                .unwrap_or(coat_weight),
             coat_color: [1.0, 1.0, 1.0],
             coat_roughness,
             coat_roughness_anisotropy: 0.35,
@@ -200,6 +203,32 @@ impl OpenPbrSurface {
 mod tests {
     use super::*;
     use crate::presets::{PRESETS, find_preset};
+
+    #[test]
+    fn base_coat_weight_override_changes_only_the_coat_weight() {
+        let mut recipe = Recipe::default();
+        for weave in WeaveType::ALL {
+            recipe.textile.weave_type = weave;
+            for style in StyleProfile::ALL {
+                recipe.style.profile = style;
+                for oil in [0.0, 0.25, 0.88, 1.0] {
+                    recipe.textile.oiliness = oil;
+                    recipe.textile.coat_weight_override = None;
+                    let auto = OpenPbrSurface::from_recipe(&recipe);
+                    for weight in [0.0, 0.25, 0.5, 1.0, auto.coat_weight] {
+                        recipe.textile.coat_weight_override = Some(weight);
+                        let mut expected = auto.clone();
+                        expected.coat_weight = weight;
+                        assert_eq!(OpenPbrSurface::from_recipe(&recipe), expected);
+                    }
+                    recipe.textile.coat_weight_override = None;
+                    assert_eq!(OpenPbrSurface::from_recipe(&recipe), auto);
+                }
+            }
+        }
+        recipe.textile.coat_weight_override = Some(f32::NAN);
+        assert!(OpenPbrSurface::from_recipe(&recipe).coat_weight.is_finite());
+    }
 
     #[test]
     fn all_presets_compile_to_valid_openpbr_and_roundtrip() {

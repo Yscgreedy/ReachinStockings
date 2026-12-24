@@ -134,6 +134,86 @@ fn weighted_gltf_sheen_opt_in_replays_and_legacy_resets_without_writes_on_invali
 }
 
 #[test]
+fn base_coat_override_roundtrips_and_resets_without_writes_on_invalid_input() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("reachin-cli-coat-{}-{nonce}", process::id()));
+    fs::create_dir(&root).unwrap();
+
+    let mut recipe = find_preset("sheer_20d_black").unwrap();
+    recipe.export.optics_v1 = true;
+    recipe.export.gltf_weighted_sheen = true;
+    recipe.export.macro_resolution = 256;
+    recipe.export.micro_resolution = 64;
+    let legacy_json = recipe.to_json_pretty().unwrap();
+    let input = root.join("input.rsk.json");
+    let auto = root.join("auto");
+    fs::write(&input, &legacy_json).unwrap();
+    assert!(export_recipe(&input, &auto).status.success());
+
+    let with_coat = |value: &str| {
+        legacy_json.replace(
+            "\"textile\": {",
+            &format!("\"textile\": {{\n    \"coat_weight_override\": {value},"),
+        )
+    };
+    fs::write(&input, with_coat("null")).unwrap();
+    let explicit_auto = root.join("explicit-auto");
+    assert!(export_recipe(&input, &explicit_auto).status.success());
+
+    let with_flag = |recipe: &Path, out: &Path, val: &str| {
+        cli().args(["export", "--recipe"]).arg(recipe)
+            .args(["--coat-weight", val, "--out"]).arg(out).output().unwrap()
+    };
+    let manual = root.join("manual");
+    let output = with_flag(&input, &manual, "0");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let saved = manual.join("recipe.rsk.json");
+    let loaded = Recipe::from_json(&fs::read_to_string(&saved).unwrap()).unwrap();
+    assert_eq!(loaded.textile.coat_weight_override, Some(0.0));
+    assert!(loaded.export.gltf_weighted_sheen && loaded.export.optics_v1);
+
+    let replay = root.join("replay");
+    assert!(export_recipe(&saved, &replay).status.success());
+    let reset = root.join("reset");
+    assert!(with_flag(&saved, &reset, "auto").status.success());
+    for (a, b) in [(&auto, &explicit_auto), (&auto, &reset), (&manual, &replay)] {
+        let files = relative_files(a, a);
+        assert_eq!(files, relative_files(b, b));
+        for path in files {
+            assert_eq!(fs::read(a.join(&path)).unwrap(), fs::read(b.join(&path)).unwrap());
+        }
+    }
+
+    let missing = root.join("missing");
+    let existing = root.join("existing");
+    fs::create_dir(&existing).unwrap();
+    fs::write(existing.join("keep"), b"unchanged").unwrap();
+    for bad in ["-0.01", "1.01", "1e999", "\"0.5\"", "false", "[]"] {
+        fs::write(&input, with_coat(bad)).unwrap();
+        for out in [&missing, &existing] {
+            assert!(!export_recipe(&input, out).status.success(), "{bad}");
+        }
+    }
+    for bad in ["-0.01", "1.01", "NaN", "inf", "-inf", "1e999", "bad"] {
+        for out in [&missing, &existing] {
+            for action in ["export", "export-all"] {
+                let result = cli().args([action, "--coat-weight", bad, "--out"])
+                    .arg(out).output().unwrap();
+                assert!(!result.status.success(), "{bad}");
+                assert!(String::from_utf8_lossy(&result.stderr).contains("--coat-weight"));
+            }
+        }
+    }
+    assert!(!missing.exists());
+    assert_eq!(fs::read(existing.join("keep")).unwrap(), b"unchanged");
+    assert_eq!(fs::read_dir(&existing).unwrap().count(), 1);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn fresh_bundled_presets_and_default_export_with_strict_topology() {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
