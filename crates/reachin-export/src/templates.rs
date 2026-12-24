@@ -10,10 +10,10 @@ pub const BLENDER_IMPORT_PY: &str = r#"# ReachinStockings — Blender 4.3+ Auto-
 #
 # Textures wired / available in ./textures/:
 #   BaseColor.png            (sRGB, Alpha = baked opacity incl. patterns & damage runs)
-#   Normal.png               (Tangent Space; use OpenGL Y+ export for Blender)
+#   Normal.png               (Standalone map follows manifest; GLB embeds OpenGL Y+)
 #   ORM.png                  (R = AO, G = Roughness, B = Metallic)
 #   DenierStretchAlpha.png   (R = Denier/180, G = (Stretch-0.95)/1.45, B = Sheen, A = Alpha)
-#   MicroDetail_Normal.png   (Tileable 40x-120x micro-weave normal)
+#   MicroDetail_Normal.png   (Tileable micro normal; converted from manifest convention)
 #   BodyOcclusionMask.png    (8-bit skin-culling mask; 0 = visible skin / fishnet / ladder hole)
 #   Displacement16.png       (16-bit grayscale height map for SubD micro-displacement; mid=0.5)
 #
@@ -32,6 +32,21 @@ openpbr = {}
 if os.path.exists(openpbr_path):
     with open(openpbr_path, "r", encoding="utf-8") as f:
         openpbr = json.load(f)
+
+def read_micro_normal_convention():
+    manifest_path = os.path.join(here, "manifest.json")
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+        convention = manifest.get("normal_convention") if isinstance(manifest, dict) else None
+    except (OSError, ValueError):
+        convention = None
+    if convention not in ("direct_x", "open_g_l"):
+        print("ReachinStockings: skipped micro normal; manifest.json must specify "
+              "normal_convention as direct_x or open_g_l. Keeping baked normal.")
+        return None
+    return convention
+
 
 def layer_normals(tree, normal_input, micro):
     if not normal_input.is_linked:
@@ -155,7 +170,8 @@ if bsdf is not None:
         )
 
     micro_path = os.path.join(tex_dir, "MicroDetail_Normal.png")
-    if os.path.exists(micro_path):
+    micro_convention = read_micro_normal_convention() if os.path.exists(micro_path) else None
+    if micro_convention is not None:
         uv_node = nodes.new("ShaderNodeUVMap")
         mapping = nodes.new("ShaderNodeMapping")
         mapping.inputs["Scale"].default_value = (6.0, 6.0, 1.0)
@@ -166,7 +182,16 @@ if bsdf is not None:
         nmap.inputs["Strength"].default_value = 0.35
         links.new(uv_node.outputs["UV"], mapping.inputs["Vector"])
         links.new(mapping.outputs["Vector"], tex_img.inputs["Vector"])
-        links.new(tex_img.outputs["Color"], nmap.inputs["Color"])
+        micro_color = tex_img.outputs["Color"]
+        if micro_convention == "direct_x":
+            convert = nodes.new("ShaderNodeVectorMath")
+            convert.operation = "MULTIPLY_ADD"
+            convert.label = "DirectX Y- to OpenGL Y+"
+            convert.inputs[1].default_value = (1.0, -1.0, 1.0)
+            convert.inputs[2].default_value = (0.0, 1.0, 0.0)
+            links.new(micro_color, convert.inputs[0])
+            micro_color = convert.outputs["Vector"]
+        links.new(micro_color, nmap.inputs["Color"])
         layer_normals(mat.node_tree, bsdf.inputs["Normal"], nmap.outputs["Normal"])
 
     # 16-bit SubD displacement map wiring.
