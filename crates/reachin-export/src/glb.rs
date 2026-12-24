@@ -3,6 +3,8 @@ use reachin_core::OpenPbrSurface;
 use reachin_geometry::GeneratedMesh;
 use serde_json::json;
 
+use crate::tangent_domains;
+
 fn pad4(buf: &mut Vec<u8>, fill: u8) {
     while !buf.len().is_multiple_of(4) {
         buf.push(fill);
@@ -109,10 +111,11 @@ impl ThighReleaseMorph {
 
 /// Build a rigged glTF 2.0 binary with embedded PBR textures.
 ///
-/// If requested and the supplied mesh has nonzero squish deltas, export the
-/// position-only `BS_Stocking_ThighRelease` shape. The supplied mesh stays the
-/// basis (weight 0); weight 1 removes its baked compression. Package exports
-/// also supply matched normal and tangent changes when available.
+/// This legacy convenience API has no error channel. For otherwise valid input
+/// whose tangent domains cannot be generated, TANGENT is omitted so the
+/// importer may reconstruct it. This API is not a general mesh validator.
+/// Use [try_build_glb] to require explicit valid tangents. The optional release
+/// shape is position-only.
 pub fn build_glb(
     mesh: &GeneratedMesh,
     skeleton: &Skeleton,
@@ -122,37 +125,110 @@ pub fn build_glb(
     normal_png: &[u8],
     orm_png: &[u8],
 ) -> Vec<u8> {
-    let release = if include_squish_morph {
-        ThighReleaseMorph::position_only(mesh)
-    } else {
-        None
-    };
-    build_glb_with_release(
+    try_build_glb(
         mesh,
         skeleton,
         pbr,
-        release.as_ref(),
+        include_squish_morph,
         base_color_png,
         normal_png,
         orm_png,
     )
+    .unwrap_or_else(|_| {
+        let release = include_squish_morph
+            .then(|| ThighReleaseMorph::position_only(mesh))
+            .flatten();
+        serialize_glb(
+            mesh,
+            skeleton,
+            pbr,
+            release.as_ref(),
+            false,
+            [base_color_png, normal_png, orm_png],
+        )
+    })
 }
 
-pub(crate) fn build_glb_with_release(
+/// Build a GLB with validated MikkTSpace corner tangent domains. The optional
+/// release shape is position-only; package exports have full endpoint data.
+pub fn try_build_glb(
+    mesh: &GeneratedMesh,
+    skeleton: &Skeleton,
+    pbr: &OpenPbrSurface,
+    include_squish_morph: bool,
+    base_color_png: &[u8],
+    normal_png: &[u8],
+    orm_png: &[u8],
+) -> Result<Vec<u8>, String> {
+    let (mesh, _) = tangent_domains::split(mesh, None)?;
+    let release = include_squish_morph
+        .then(|| ThighReleaseMorph::position_only(&mesh))
+        .flatten();
+    Ok(serialize_glb(
+        &mesh,
+        skeleton,
+        pbr,
+        release.as_ref(),
+        true,
+        [base_color_png, normal_png, orm_png],
+    ))
+}
+
+pub(crate) struct PreparedGlb {
+    mesh: GeneratedMesh,
+    release: Option<ThighReleaseMorph>,
+}
+
+impl PreparedGlb {
+    pub(crate) fn new(
+        basis: &GeneratedMesh,
+        released: Option<&GeneratedMesh>,
+    ) -> Result<Self, String> {
+        let (mesh, released) = tangent_domains::split(basis, released)?;
+        let release = released
+            .as_ref()
+            .map(|released| ThighReleaseMorph::from_endpoints(&mesh, released))
+            .transpose()?
+            .flatten();
+        Ok(Self { mesh, release })
+    }
+
+    pub(crate) fn has_release(&self) -> bool {
+        self.release.is_some()
+    }
+
+    pub(crate) fn build(
+        &self,
+        skeleton: &Skeleton,
+        pbr: &OpenPbrSurface,
+        base_color_png: &[u8],
+        normal_png: &[u8],
+        orm_png: &[u8],
+    ) -> Vec<u8> {
+        serialize_glb(
+            &self.mesh,
+            skeleton,
+            pbr,
+            self.release.as_ref(),
+            true,
+            [base_color_png, normal_png, orm_png],
+        )
+    }
+}
+
+fn serialize_glb(
     mesh: &GeneratedMesh,
     skeleton: &Skeleton,
     pbr: &OpenPbrSurface,
     release: Option<&ThighReleaseMorph>,
-    base_color_png: &[u8],
-    normal_png: &[u8],
-    orm_png: &[u8],
+    with_tangents: bool,
+    [base_color_png, normal_png, orm_png]: [&[u8]; 3],
 ) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let vcount = mesh.vertices.len();
 
     let positions: Vec<[f32; 3]> = mesh.vertices.iter().map(|v| v.position).collect();
     let normals: Vec<[f32; 3]> = mesh.vertices.iter().map(|v| v.normal).collect();
-    let tangents: Vec<[f32; 4]> = mesh.vertices.iter().map(|v| v.tangent).collect();
     // Baked row zero is the welt end. glTF samples from the top left.
     let uvs: Vec<[f32; 2]> = mesh
         .vertices
@@ -171,7 +247,6 @@ pub(crate) fn build_glb_with_release(
 
     let (pos_off, pos_len) = push_bytes(&mut bin, bytemuck::cast_slice(&positions));
     let (nrm_off, nrm_len) = push_bytes(&mut bin, bytemuck::cast_slice(&normals));
-    let (tan_off, tan_len) = push_bytes(&mut bin, bytemuck::cast_slice(&tangents));
     let (uv_off, uv_len) = push_bytes(&mut bin, bytemuck::cast_slice(&uvs));
     let (jnt_off, jnt_len) = push_bytes(&mut bin, bytemuck::cast_slice(&joints));
     let (wgt_off, wgt_len) = push_bytes(&mut bin, bytemuck::cast_slice(&weights));
@@ -184,47 +259,64 @@ pub(crate) fn build_glb_with_release(
     let mut buffer_views = vec![
         json!({"buffer": 0, "byteOffset": pos_off, "byteLength": pos_len, "target": 34962}), // 0 POS
         json!({"buffer": 0, "byteOffset": nrm_off, "byteLength": nrm_len, "target": 34962}), // 1 NRM
-        json!({"buffer": 0, "byteOffset": tan_off, "byteLength": tan_len, "target": 34962}), // 2 TAN
-        json!({"buffer": 0, "byteOffset": uv_off,  "byteLength": uv_len,  "target": 34962}), // 3 UV0
-        json!({"buffer": 0, "byteOffset": jnt_off, "byteLength": jnt_len, "target": 34962}), // 4 JNT
-        json!({"buffer": 0, "byteOffset": wgt_off, "byteLength": wgt_len, "target": 34962}), // 5 WGT
-        json!({"buffer": 0, "byteOffset": idx_off, "byteLength": idx_len, "target": 34963}), // 6 IDX
-        json!({"buffer": 0, "byteOffset": ibm_off, "byteLength": ibm_len}),                  // 7 IBM
-        json!({"buffer": 0, "byteOffset": bc_off,  "byteLength": bc_len}),                   // 8 BC
-        json!({"buffer": 0, "byteOffset": nm_off,  "byteLength": nm_len}),                   // 9 NRM PNG
-        json!({"buffer": 0, "byteOffset": orm_off, "byteLength": orm_len}),                  // 10 ORM PNG
+        json!({"buffer": 0, "byteOffset": uv_off,  "byteLength": uv_len,  "target": 34962}), // 2 UV0
+        json!({"buffer": 0, "byteOffset": jnt_off, "byteLength": jnt_len, "target": 34962}), // 3 JNT
+        json!({"buffer": 0, "byteOffset": wgt_off, "byteLength": wgt_len, "target": 34962}), // 4 WGT
+        json!({"buffer": 0, "byteOffset": idx_off, "byteLength": idx_len, "target": 34963}), // 5 IDX
+        json!({"buffer": 0, "byteOffset": ibm_off, "byteLength": ibm_len}), // 6 IBM
+        json!({"buffer": 0, "byteOffset": bc_off,  "byteLength": bc_len}),  // 7 BC
+        json!({"buffer": 0, "byteOffset": nm_off,  "byteLength": nm_len}),  // 8 NRM PNG
+        json!({"buffer": 0, "byteOffset": orm_off, "byteLength": orm_len}), // 9 ORM PNG
     ];
 
     let mut accessors = vec![
         json!({"bufferView": 0, "componentType": 5126, "count": vcount, "type": "VEC3", "min": pos_min, "max": pos_max}),
         json!({"bufferView": 1, "componentType": 5126, "count": vcount, "type": "VEC3"}),
-        json!({"bufferView": 2, "componentType": 5126, "count": vcount, "type": "VEC4"}),
-        json!({"bufferView": 3, "componentType": 5126, "count": vcount, "type": "VEC2"}),
-        json!({"bufferView": 4, "componentType": 5123, "count": vcount, "type": "VEC4"}), // UNSIGNED_SHORT
-        json!({"bufferView": 5, "componentType": 5126, "count": vcount, "type": "VEC4"}),
-        json!({"bufferView": 6, "componentType": 5125, "count": mesh.indices.len(), "type": "SCALAR"}), // UNSIGNED_INT
-        json!({"bufferView": 7, "componentType": 5126, "count": skeleton.joint_count(), "type": "MAT4"}),
+        json!({"bufferView": 2, "componentType": 5126, "count": vcount, "type": "VEC2"}),
+        json!({"bufferView": 3, "componentType": 5123, "count": vcount, "type": "VEC4"}), // UNSIGNED_SHORT
+        json!({"bufferView": 4, "componentType": 5126, "count": vcount, "type": "VEC4"}),
+        json!({"bufferView": 5, "componentType": 5125, "count": mesh.indices.len(), "type": "SCALAR"}), // UNSIGNED_INT
+        json!({"bufferView": 6, "componentType": 5126, "count": skeleton.joint_count(), "type": "MAT4"}),
     ];
 
     let mut primitive = json!({
         "attributes": {
             "POSITION": 0,
             "NORMAL": 1,
-            "TANGENT": 2,
-            "TEXCOORD_0": 3,
-            "JOINTS_0": 4,
-            "WEIGHTS_0": 5
+            "TEXCOORD_0": 2,
+            "JOINTS_0": 3,
+            "WEIGHTS_0": 4
         },
-        "indices": 6,
+        "indices": 5,
         "material": 0
     });
+
+    if with_tangents {
+        let tangents: Vec<[f32; 4]> = mesh.vertices.iter().map(|v| v.tangent).collect();
+        let (offset, length) = push_bytes(&mut bin, bytemuck::cast_slice(&tangents));
+        let view = buffer_views.len();
+        buffer_views.push(json!({
+            "buffer": 0, "byteOffset": offset, "byteLength": length, "target": 34962
+        }));
+        primitive["attributes"]["TANGENT"] = json!(accessors.len());
+        accessors.push(json!({
+            "bufferView": view, "componentType": 5126, "count": vcount, "type": "VEC4"
+        }));
+    }
 
     if let Some(release) = release {
         let mut target = serde_json::Map::new();
         for (name, deltas) in [
             ("POSITION", Some(release.positions.as_slice())),
             ("NORMAL", release.normals.as_deref()),
-            ("TANGENT", release.tangents.as_deref()),
+            (
+                "TANGENT",
+                if with_tangents {
+                    release.tangents.as_deref()
+                } else {
+                    None
+                },
+            ),
         ] {
             let Some(deltas) = deltas else { continue };
             let (offset, length) = push_bytes(&mut bin, bytemuck::cast_slice(deltas));
@@ -307,7 +399,7 @@ pub(crate) fn build_glb_with_release(
         "nodes": nodes,
         "skins": [{
             "name": "UE5_MetaHuman_LowerBody",
-            "inverseBindMatrices": 7,
+            "inverseBindMatrices": 6,
             "skeleton": 0,
             "joints": joint_indices
         }],
@@ -349,9 +441,9 @@ pub(crate) fn build_glb_with_release(
             { "source": 2 }
         ],
         "images": [
-            { "bufferView": 8, "mimeType": "image/png", "name": "BaseColor" },
-            { "bufferView": 9, "mimeType": "image/png", "name": "Normal" },
-            { "bufferView": 10, "mimeType": "image/png", "name": "ORM" }
+            { "bufferView": 7, "mimeType": "image/png", "name": "BaseColor" },
+            { "bufferView": 8, "mimeType": "image/png", "name": "Normal" },
+            { "bufferView": 9, "mimeType": "image/png", "name": "ORM" }
         ],
         "bufferViews": buffer_views,
         "accessors": accessors,

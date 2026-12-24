@@ -28,6 +28,8 @@ Studio 和 CLI 使用相同的人台选择：显式指定的 OBJ/GLB 优先，�
 
 GLB 的默认几何保留配方设置的勒紧形状。启用 `export.export_body_squish_morph` 且程序化人台确有勒紧形变时，`BS_Stocking_ThighRelease` 从权重 `0` 的配方形状过渡到权重 `1` 的零力度形状（位置、法线、切线）；内置 CC0 和外部人台不导出无效的形态键。 静态贴图不会随形态键权重重新烘焙。`manifest.json` 的 `thigh_release` 记录实际导出的形态键和 LOD 文件。勒紧是解析形变，不是布料求解或防穿透保证；目标人台没有同步压痕时，选择导出「匹配原人台」，或在 CLI 加 `--fit-basis target-neutral`（配方 `export.fit_basis: "target_neutral"`）。导出网格和贴图均使用零压痕力度，保留设计力度与预览，只改变导出基准；`manifest.json` 的 `garment_fit` 记录两个力度。不选此项时沿用旧预览形状。该选项只消除人为压痕与原人台之间的差异，尖锐曲面或动态姿态仍可能穿插，必须检查实际贴合。GLB 提供的是参考/估算骨架，本工具不会保留外部角色的原始蒙皮或替代 Blender/UE 的重新绑定。
 
+GLB 导出在最终三角面上使用 MikkTSpace（纯 Rust 的 `bevy_mikktspace`，MIT/Apache-2.0 及 Zlib 许可）。不同角切线域共享一个源顶点时，按域复制 GLB 顶点及其蒙皮权重、UV 和变形目标数据，而不改变三角面顺序、预览网格或 OBJ 拓扑。GLB 的法线贴图采用 +Y 约定；如果无法生成有效角切线，完整资产包在写入前报错。Rust 低层 `try_build_glb` 同样返回错误；保留的 `build_glb` 兼容接口不得不回退时省略 TANGENT，交由导入器重建。
+
 当前 GLB 输出为 14 骨下半身参考骨架、每顶点最多 4 个权重，可独立导入 Blender/UE5；不会继承外部角色的原骨架或权重。各 LOD 是独立文件，需在下游配置；贴合人台的 LOD 目前不减面。Unity/Godot/UE 的 HLSL 或模板是材质构建参考，尚未验收直接 Wardrobe、Chaos Cloth 或 UE 实时透肤效果。详见[下游导入与重绑定](docs/METAHUMAN_IMPORT.md)。
 
 需要在 Blender 或 UE 中试验随视角变化的织物遮挡时，可在 CLI 导出时加 `--optics-v1`（贴图边长不超过 1024）。它只新增一张数据贴图和清单说明，常规 GLB 和贴图不变；默认仍用原来的静态透明度。详见[Optics V1 材质接线](docs/OPTICS_V1.md)。
