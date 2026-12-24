@@ -924,7 +924,7 @@ impl StockingRenderer {
                 recipe.textile.pattern.as_u32(),
                 recipe.style.lighting.as_u32(),
                 recipe.textile.damage_seed,
-                0,
+                u32::from(recipe.industrial.as_ref().is_some_and(|s| s.filament_optics)),
             ],
         };
 
@@ -1000,6 +1000,9 @@ impl StockingRenderer {
         }
     }
 }
+
+#[cfg(test)]
+mod filament_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1084,7 +1087,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    fn request_test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    pub(super) fn request_test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -1102,7 +1105,7 @@ mod tests {
         .ok()
     }
 
-    fn render_offscreen(
+    pub(super) fn render_offscreen(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         renderer: &mut StockingRenderer,
@@ -1194,7 +1197,7 @@ mod tests {
         pixels
     }
 
-    fn save_rgba_png(path: &Path, width: u32, height: u32, pixels: &[u8]) {
+    pub(super) fn save_rgba_png(path: &Path, width: u32, height: u32, pixels: &[u8]) {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }

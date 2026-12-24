@@ -45,16 +45,30 @@ uv run --python 3.14 tools/calibrate.py optics ../measurements/optics --out ../r
 - `angles.csv` 使用表头 `angle_deg,fabric,blank,reflection`。每行依次填写角度（度）、背光覆布图、同条件空白图、可选的单独反射图。路径相对于试样目录，重复测量分行保留。
 - 图像为浮点 `.npy`，使用线性亮度 H×W 或线性 sRGB H×W×3。预先扣除暗场、配准并裁剪同一区域，保持曝光和增益一致，排除饱和像素。请勿直接使用经过伽马编码的图像。
 
-`optics.json` 按角度输出覆布与空白平均亮度之比、逐像素亮度差的均值、标准差及分位数。反射图另给出均值与第 99 百分位，供观察高光随角度的变化。亮度比受测量几何影响，不能直接写入材质 alpha。当前仅用合成输入验证光学流程，尚缺目标丝袜的配对实测图。
+`optics.json` 按角度输出覆布与空白平均亮度之比、逐像素亮度差的均值、标准差及分位数。反射图另给出均值与第 99 百分位，供观察高光随角度的变化。亮度比受测量几何影响，不能直接写入材质 alpha。配对背光流程目前只用合成输入验证。实际反射对照使用下述独立样本。
+
+## #22 实测反射对照
+
+从 [UBOFAB19 mat0216](https://cg.cs.uni-bonn.de/btf/UBOFAB19/val/html/mat0216.html) 获取 `mat0216_pan.exr`、`mat0216_xyz_rot000.exr` 和 `mat0216_calibration.mat`，保持文件名和内容不变。按[发布者说明](https://cg.cs.uni-bonn.de/data/bonn-svbrdf-database)用于研究。原始数据、方向及观测报告均保留在仓库外。此步骤需 GPU。
+
+```sh
+uv run --python 3.14 tools/filament_reference.py ../measurements/mat0216 --out ../reports/filament
+```
+
+按发布者的零度坐标约定，将中心 33×33 区域的平均三维位置与每组相机、LED 位置相减并归一化。使用原始坐标，排除经过材质拟合优化的坐标。以平面 +Z 法线和 +X 纤维为假设，在同一 GPU 上评估两种模型的方向响应。目标是该区域全色通道的平均线性亮度。
+
+分别只用 rot000 的 116 组拟合亮度比例与常数偏移。其余 272 组作为留出组。`reflection.csv` 包含原始与缩放后的预测，`reflection.json` 包含留出误差、版本指纹与峰值方向。此对照只衡量指定几何假设下的相对反射趋势。离散采集角度不等于连续扫角，不能直接从它推导完整高光半高宽。
+
+本地对照中 GGX/Fuzz 与单丝模型的留出 MAE 分别为 0.02628、0.02569，RMSE 分别为 0.04388、0.03881。两个模型都未命中最亮的实测方向。该样本没有配对透射通道，报告中保留 null。日本专利的比较例 4 是另一种 SCY 织物的照度比，测量方式见第 9 页，结果见第 10 页。不能把它和波恩样本拼成一个反射与透射样本。
 
 ## 致谢与引用
 
-感谢以下作者与机构公开研究成果。只有第一项作为本地数值验证的实验输入，其余四项提供方法或对照参考。
+感谢以下作者与机构公开研究成果。第一项用于单轴力学验证，第四项用于反射验证，其他文献提供方法与对照参考。
 
 1. Samuel Poincloux，[Zenodo 第二版实验数据](https://doi.org/10.5281/zenodo.17075127)（[初版](https://zenodo.org/records/17044072)），[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。本地报告对原始记录做分段、重采样、三角化与统计。相关论文见 Poincloux、Adda-Bedia 和 Lechenault，[Geometry and Elasticity of a Knitted Fabric](https://doi.org/10.1103/PhysRevX.8.021075)，2018。
 2. Miloš Lozo、Ivo Lovričević、Željka Pavlović、Zlatko Vrljičak，[Designing compression of preventive compression stockings](https://journals.sagepub.com/doi/full/10.1177/15589250211060406)，2021。供袜筒压力与工业规格研究参考。
 3. [日本专利 JP2008231606A，第 9–10 页](https://patentimages.storage.googleapis.com/90/d3/b6/2979ec104e1ab7/JP2008231606A.pdf#page=10)，2008。参考包覆纱比较例与照度透射测试方法。
-4. 波恩大学 [UBOFAB19 验证样本 mat0216](https://cg.cs.uni-bonn.de/btf/UBOFAB19/val/html/mat0216.html)。用于研究弹力尼龙的反射外观，不能替代配对透射测量。
+4. 波恩大学 [UBOFAB19 验证样本 mat0216](https://cg.cs.uni-bonn.de/btf/UBOFAB19/val/html/mat0216.html)。Sebastian Merzbach、Max Hermann、Martin Rump、Reinhard Klein，Learned Fitting of Spatially Varying BRDFs，Computer Graphics Forum 38(4)，2019。
 5. Georg Sperl、Rosa M. Sánchez-Banderas、Manwen Li、Chris Wojtan、Miguel A. Otaduy，[Estimation of Yarn-Level Simulation Models for Production Fabrics](https://mslab.es/projects/YarnLevelFabrics/)，2022。供纱线级模型反演与验证设计参考。
 
 ## 运行合成测试

@@ -52,6 +52,7 @@ pub struct Draft {
     pub scy_enabled: bool,
     pub winding: [String; 5],
     pub hand: Hand,
+    pub filament_optics: bool,
     pub tension_enabled: bool,
     pub profile: Option<reachin_core::tension::Profile>,
     pub response: [String; 8],
@@ -95,6 +96,7 @@ impl Draft {
             scy_enabled: false,
             winding: ["3", "1800", "5", "1200", "1140"].map(String::from),
             hand: Hand::Z,
+            filament_optics: spec.is_some_and(|s| s.filament_optics),
             tension_enabled: spec.is_some_and(|s| s.tension.is_some()),
             profile: spec.and_then(|s| s.tension.clone()),
             response: Default::default(),
@@ -189,6 +191,7 @@ impl Draft {
             t.poisson = number(&f[7], "泊松比")?;
         }
         let spec = IndustrialSpec {
+            filament_optics: self.filament_optics,
             tension,
             scy,
             version: 1,
@@ -220,6 +223,9 @@ mod tests {
         let s = IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
         let mut draft = Draft::new(Some(&s));
         assert_eq!(draft.parse().unwrap(), s);
+        draft.filament_optics = true;
+        let edited = draft.parse().unwrap();
+        assert!(Draft::new(Some(&edited)).filament_optics);
         draft.response[2] = "2.1".into();
         draft.tension_enabled = false;
         assert!(draft.parse().unwrap().tension.is_none());
