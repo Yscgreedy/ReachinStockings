@@ -8,7 +8,7 @@ pub mod presets;
 pub mod recipe;
 
 pub use openpbr::{OpenPbrSurface, StockingOpticalExt};
-pub use presets::{PRESETS, find_preset, preset_names};
+pub use presets::{PRESETS, find_preset, find_preset_with_nominal_cut, preset_names};
 pub use recipe::{
     CutType, DebugViewMode, ExportFitBasis, ExportProfile, GarmentClass, LightingPreset, MannequinFinish,
     NormalConvention, PatternType, PoseParams, PosePreset, Recipe, SCHEMA_VERSION,

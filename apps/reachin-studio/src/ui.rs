@@ -918,7 +918,7 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
             move || {
                 c2.mutate(|r| {
                     r.silhouette.cut_type = cut;
-                    r.silhouette.s_end = cut.default_s_end();
+                    r.silhouette.s_end = r.default_s_end_for_cut(cut);
                 });
             },
         ));
