@@ -23,7 +23,7 @@ use glam::Vec3;
 use reachin_core::BodySurfaceDomain;
 
 /// Which leg side of the bilateral manifold to sample.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LegSide {
     Left,
     Right,
@@ -53,6 +53,49 @@ pub struct SurfaceSample {
     pub weights: [f32; 4],
 }
 
+/// Compression band descriptor for multi-band thigh/leg squish deformation
+/// (stocking welt plus any tight leg straps).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SquishBand {
+    /// Target leg side (`None` applies bilaterally to both legs).
+    pub side: Option<LegSide>,
+    /// Normalized arc-length center `s ∈ [0, 1]`.
+    pub s: f32,
+    /// Normalized half-width of the indentation lobe.
+    pub width: f32,
+    /// Compression strength in `[0, 1]`.
+    pub strength: f32,
+}
+
+impl SquishBand {
+    pub fn matches(self, side: LegSide) -> bool {
+        self.side.is_none_or(|s| s == side)
+    }
+
+    /// Evaluate radial surface displacement (negative = indent, positive = bulge) at `s`.
+    pub fn displacement_at(self, s: f32) -> f32 {
+        let strength = self.strength.clamp(0.0, 1.0);
+        if strength <= 0.001 {
+            return 0.0;
+        }
+        let w = self.width.max(0.008);
+        let d = s - self.s;
+        let indent = -0.0068 * (-0.5 * ((d + w * 0.55) / w).powi(2)).exp();
+        let bulge = 0.0052 * (-0.5 * ((d - w * 1.25) / (w * 1.18)).powi(2)).exp();
+        (indent + bulge) * strength
+    }
+
+    /// Sum radial displacements across all bands matching `side`, clamped to safe bounds.
+    pub fn total_displacement(bands: &[SquishBand], side: LegSide, s: f32) -> f32 {
+        let sum: f32 = bands
+            .iter()
+            .filter(|b| b.matches(side))
+            .map(|b| b.displacement_at(s))
+            .sum();
+        sum.clamp(-0.011, 0.008)
+    }
+}
+
 /// Trait implemented by both the built-in procedural reference mannequin and
 /// future local MetaHuman FBX/GLB importers.
 pub trait BodyProfile: BodySurfaceDomain {
@@ -75,6 +118,36 @@ pub trait BodyProfile: BodySurfaceDomain {
         squish_strength: f32,
     ) -> SurfaceSample;
 
+    /// Sample a unified 360-degree waist/pelvis ring at height `s ∈ [0.75, 1.0]`
+    /// and circumferential angle `theta ∈ [-π, π]` (`0` = front `+Z`, `+π/2` = left `+X`,
+    /// `±π` = back `-Z`). Used by waist belts, garter belts, and global waist chains.
+    fn sample_waist(&self, s: f32, theta: f32) -> SurfaceSample {
+        let s = s.clamp(0.75, 1.0);
+        let left = self.sample_leg(LegSide::Left, s, theta.abs(), None, 0.0);
+        if theta >= 0.0 {
+            left
+        } else {
+            self.sample_leg(LegSide::Right, s, (-theta).abs(), None, 0.0)
+        }
+    }
+
+    /// Multi-band variant of [`Self::sample_leg`] aggregating squish indentation
+    /// from the stocking welt and any tight leg straps.
+    fn sample_leg_with_squish_bands(
+        &self,
+        side: LegSide,
+        s: f32,
+        theta: f32,
+        bands: &[SquishBand],
+    ) -> SurfaceSample {
+        let mut base = self.sample_leg(side, s, theta, None, 0.0);
+        let disp = SquishBand::total_displacement(bands, side, s);
+        if disp.abs() > 1e-6 {
+            base.position += base.normal * disp;
+        }
+        base
+    }
+
     /// Optional high-resolution body preview mesh override `(positions, normals, indices, joints, weights)`.
     /// Used by imported external body meshes (e.g. MetaHuman / Blender `.obj` or `.glb`) so the
     /// viewport renders the original mesh instead of resampling it into a procedural tube.
@@ -93,5 +166,20 @@ pub trait BodyProfile: BodySurfaceDomain {
         _squish_strength: f32,
     ) -> Option<(Vec<Vec3>, Vec<Vec3>, Vec<u32>, Vec<[u16; 4]>, Vec<[f32; 4]>)> {
         self.preview_mesh_override()
+    }
+
+    /// Optional multi-band squish preview mesh override for high-res imported mannequins.
+    #[allow(clippy::type_complexity)]
+    fn preview_mesh_override_with_squish_bands(
+        &self,
+        bands: &[SquishBand],
+    ) -> Option<(Vec<Vec3>, Vec<Vec3>, Vec<u32>, Vec<[u16; 4]>, Vec<[f32; 4]>)> {
+        let primary = bands
+            .iter()
+            .max_by(|a, b| a.strength.partial_cmp(&b.strength).unwrap_or(std::cmp::Ordering::Equal));
+        self.preview_mesh_override_with_squish(
+            primary.map(|b| b.s),
+            primary.map_or(0.0, |b| b.strength),
+        )
     }
 }

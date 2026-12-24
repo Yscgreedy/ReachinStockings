@@ -94,6 +94,48 @@ pub fn build_quad_obj(mesh: &GeneratedMesh) -> String {
     build_obj(mesh).text
 }
 
+/// Export standalone modular accessories as grouped OBJ (`g` + `usemtl`).
+pub fn build_accessories_obj(parts: &[reachin_geometry::AccessoryPartMesh]) -> ObjExport {
+    let mut out = String::from("# ReachinStockings Modular Accessories OBJ\n");
+    let mut v_offset = 0usize;
+    let mut total_quads = 0usize;
+    let mut total_tris = 0usize;
+
+    for part in parts {
+        let mesh = &part.mesh;
+        if mesh.indices.is_empty() {
+            continue;
+        }
+        let safe_name = part.mesh.name.replace(' ', "_");
+        let _ = writeln!(out, "g {safe_name}");
+        let _ = writeln!(out, "usemtl MI_{safe_name}");
+        for v in &mesh.vertices {
+            let _ = writeln!(out, "v {:.6} {:.6} {:.6}", v.position[0], v.position[1], v.position[2]);
+        }
+        for v in &mesh.vertices {
+            let _ = writeln!(out, "vt {:.6} {:.6}", v.uv[0], v.uv[1]);
+        }
+        for v in &mesh.vertices {
+            let _ = writeln!(out, "vn {:.6} {:.6} {:.6}", v.normal[0], v.normal[1], v.normal[2]);
+        }
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            let a = tri[0] as usize + v_offset + 1;
+            let b = tri[1] as usize + v_offset + 1;
+            let c = tri[2] as usize + v_offset + 1;
+            let _ = writeln!(out, "f {a}/{a}/{a} {b}/{b}/{b} {c}/{c}/{c}");
+            total_tris += 1;
+        }
+        total_quads += mesh.quads.len();
+        v_offset += mesh.vertices.len();
+    }
+
+    ObjExport {
+        text: out,
+        quads: total_quads,
+        triangles: total_tris,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

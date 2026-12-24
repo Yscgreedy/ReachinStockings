@@ -7,6 +7,16 @@ use reachin_core::{OpenPbrSurface, Recipe, WeaveType};
 /// `textures/Normal.png`, `textures/ORM.png`, `textures/DenierStretchAlpha.png`,
 /// and `textures/Displacement16.png`.
 pub fn build_materialx(recipe: &Recipe, pbr: &OpenPbrSurface) -> String {
+    build_materialx_with_accessories(recipe, pbr, &[])
+}
+
+/// Emit MaterialX 1.39 `open_pbr_surface` definitions for the base stocking and
+/// each accessory material slot.
+pub fn build_materialx_with_accessories(
+    recipe: &Recipe,
+    pbr: &OpenPbrSurface,
+    accessories: &[(String, OpenPbrSurface)],
+) -> String {
     let disp_scale = match recipe.textile.weave_type {
         WeaveType::Fishnet => 0.0025,
         WeaveType::MicroRib => 0.0014,
@@ -126,7 +136,39 @@ pub fn build_materialx(recipe: &Recipe, pbr: &OpenPbrSurface) -> String {
     <input name="surfaceshader" type="surfaceshader" nodename="SR_Stocking_OpenPBR" />
     <input name="displacementshader" type="displacementshader" nodename="DISP_Stocking_SubD" />
   </surfacematerial>
-</materialx>
-"#
+{acc_xml}</materialx>
+"#,
+        acc_xml = {
+            let mut xml = String::new();
+            for (idx, (name, apbr)) in accessories.iter().enumerate() {
+                let safe = format!("Acc_{idx}_{}", name.replace(|c: char| !c.is_ascii_alphanumeric(), "_"));
+                xml.push_str(&format!(
+                    r#"  <open_pbr_surface name="SR_{safe}" type="surfaceshader">
+    <input name="base_weight" type="float" value="1.000" />
+    <input name="base_color" type="color3" value="{:.3}, {:.3}, {:.3}" />
+    <input name="base_metalness" type="float" value="{:.3}" />
+    <input name="specular_roughness" type="float" value="{:.3}" />
+    <input name="coat_weight" type="float" value="{:.3}" />
+    <input name="coat_roughness" type="float" value="{:.3}" />
+    <input name="fuzz_weight" type="float" value="{:.3}" />
+    <input name="geometry_opacity" type="float" value="{:.3}" />
+  </open_pbr_surface>
+  <surfacematerial name="MI_{safe}" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="SR_{safe}" />
+  </surfacematerial>
+"#,
+                    apbr.base_color[0].clamp(0.0, 1.0),
+                    apbr.base_color[1].clamp(0.0, 1.0),
+                    apbr.base_color[2].clamp(0.0, 1.0),
+                    apbr.base_metalness.clamp(0.0, 1.0),
+                    apbr.specular_roughness.clamp(0.04, 1.0),
+                    apbr.coat_weight.clamp(0.0, 1.0),
+                    apbr.coat_roughness.clamp(0.04, 1.0),
+                    apbr.fuzz_weight.clamp(0.0, 1.0),
+                    apbr.geometry_opacity.clamp(0.0, 1.0),
+                ));
+            }
+            xml
+        }
     )
 }

@@ -2,6 +2,7 @@
 //! Defines the declarative Recipe IR, built-in presets, and reusable
 //! garment/domain traits for generalizing beyond stockings.
 
+pub mod accessory;
 pub mod covered;
 pub mod industrial;
 pub mod knit;
@@ -11,6 +12,12 @@ pub mod recipe;
 pub mod strain;
 pub mod tension;
 
+pub use accessory::{
+    ACCESSORY_KITS, AccessoryAnchor, AccessoryGeometryKey, AccessoryItem, AccessoryKind,
+    AccessoryKit, AccessoryKitInfo, AccessoryMaterial, AccessoryMaterialPreset, CharmShape,
+    HardwareShape, ParentSocket, StrapProfile, SymmetryMode, find_accessory_kit,
+    sanitize_accessories,
+};
 pub use openpbr::{OpenPbrSurface, StockingOpticalExt};
 pub use presets::{PRESETS, find_preset, find_preset_with_nominal_cut, preset_names};
 pub use recipe::{

@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::accessory::{AccessoryMaterial, AccessoryMaterialPreset};
 use crate::recipe::{Recipe, StyleProfile, WeaveType};
 
 /// Domain-specific optical thickness extension layered underneath OpenPBR's
@@ -194,6 +195,73 @@ impl OpenPbrSurface {
         }
     }
 
+    /// Compile an independent [`AccessoryMaterial`] into canonical OpenPBR 1.0.
+    pub fn from_accessory_material(mat: &AccessoryMaterial, style: StyleProfile) -> Self {
+        let base_color = mat.base_color.map(|c| c.clamp(0.0, 1.0));
+        let metalness = mat.metalness.clamp(0.0, 1.0);
+        let style_spec_scale = match style {
+            StyleProfile::PhotorealPbr => 1.0,
+            StyleProfile::StylizedPbr => 0.92,
+            StyleProfile::AnimeNpr => 0.85,
+        };
+        let roughness = (mat.roughness.clamp(0.04, 1.0) * style_spec_scale).clamp(0.04, 1.0);
+        let coat_weight = mat.coat_weight.clamp(0.0, 1.0);
+        let fuzz_weight = mat.fuzz_weight.clamp(0.0, 1.0);
+        let opacity = mat.opacity.clamp(0.05, 1.0);
+
+        let fuzz_color = [
+            (base_color[0] * 0.55 + 0.45 * 0.92).clamp(0.0, 1.0),
+            (base_color[1] * 0.55 + 0.45 * 0.90).clamp(0.0, 1.0),
+            (base_color[2] * 0.55 + 0.45 * 0.92).clamp(0.0, 1.0),
+        ];
+        let (aniso, spec_ior, coat_rough, coat_dark, fuzz_rough) = match mat.preset {
+            AccessoryMaterialPreset::SilkSatin => (0.55, 1.54, 0.22, 0.30, 0.46),
+            AccessoryMaterialPreset::Velvet => (0.20, 1.48, 0.45, 0.20, 0.72),
+            AccessoryMaterialPreset::MatteLeather => (0.12, 1.52, 0.34, 0.38, 0.60),
+            AccessoryMaterialPreset::PatentLeather => (0.08, 1.56, 0.08, 0.52, 0.45),
+            AccessoryMaterialPreset::LaceRibbon => (0.30, 1.52, 0.40, 0.15, 0.62),
+            AccessoryMaterialPreset::Gold
+            | AccessoryMaterialPreset::Silver
+            | AccessoryMaterialPreset::RoseGold
+            | AccessoryMaterialPreset::Gunmetal => (0.18, 2.0, 0.10, 0.05, 0.40),
+            AccessoryMaterialPreset::PearlGem => (0.10, 1.62, 0.08, 0.12, 0.35),
+        };
+
+        Self {
+            base_weight: 1.0,
+            base_color,
+            base_diffuse_roughness: (0.25 + roughness * 0.55).clamp(0.0, 1.0),
+            base_metalness: metalness,
+
+            specular_weight: 1.0,
+            specular_color: if metalness > 0.5 { base_color } else { [1.0, 1.0, 1.0] },
+            specular_roughness: roughness,
+            specular_roughness_anisotropy: aniso,
+            specular_ior: spec_ior,
+
+            coat_weight,
+            coat_color: [1.0, 1.0, 1.0],
+            coat_roughness: coat_rough,
+            coat_roughness_anisotropy: 0.15,
+            coat_ior: 1.50,
+            coat_darkening: coat_dark,
+
+            fuzz_weight,
+            fuzz_color,
+            fuzz_roughness: fuzz_rough,
+
+            geometry_thin_walled: mat.is_lace(),
+            geometry_opacity: opacity,
+
+            stocking_ext: StockingOpticalExt {
+                denier: 180.0,
+                stretch_power: 1.0,
+                fresnel_beta: 1.0,
+                absorption_k: 0.05,
+            },
+        }
+    }
+
     pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
     }
@@ -251,6 +319,21 @@ mod tests {
             let json = mat.to_json_pretty().expect("serialize openpbr");
             let back: OpenPbrSurface = serde_json::from_str(&json).expect("deserialize openpbr");
             assert_eq!(mat, back);
+        }
+    }
+
+    #[test]
+    fn all_accessory_material_presets_compile_to_valid_openpbr() {
+        for preset in AccessoryMaterialPreset::ALL {
+            let mat = AccessoryMaterial::from_preset(preset);
+            for style in StyleProfile::ALL {
+                let pbr = OpenPbrSurface::from_accessory_material(&mat, style);
+                assert!((0.0..=1.0).contains(&pbr.base_metalness));
+                assert!((0.0..=1.0).contains(&pbr.specular_roughness));
+                assert!((0.0..=1.0).contains(&pbr.coat_weight));
+                assert!((0.0..=1.0).contains(&pbr.fuzz_weight));
+                assert!((0.0..=1.0).contains(&pbr.geometry_opacity));
+            }
         }
     }
 }

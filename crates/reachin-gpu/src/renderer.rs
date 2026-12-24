@@ -4,8 +4,8 @@ use reachin_body::{
     BodySource, SharedBodyProfile, Skeleton,
     pose::{LocalPose, blend_local_poses, sample_local_pose, solve_local_pose},
 };
-use reachin_core::{GarmentCutTemplate, OpenPbrSurface, StockingSilhouette};
-use reachin_geometry::{GarmentVertex, generate_stocking_assets_for_body};
+use reachin_core::{AccessoryGeometryKey, GarmentCutTemplate, OpenPbrSurface, StockingSilhouette};
+use reachin_geometry::{AccessoryPartMesh, GarmentVertex, generate_stocking_assets_for_body};
 use wgpu::util::DeviceExt;
 
 use crate::{MeshStats, SharedViewportState};
@@ -91,6 +91,15 @@ struct Pipelines {
     floor: wgpu::RenderPipeline,
     body: wgpu::RenderPipeline,
     stocking: wgpu::RenderPipeline,
+    accessory: wgpu::RenderPipeline,
+}
+
+struct AccessoryDrawBatch {
+    item_id: String,
+    is_hardware: bool,
+    mesh: MeshBuffers,
+    uniform: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
 }
 
 #[derive(PartialEq)]
@@ -99,6 +108,7 @@ struct MeshKey {
     body_revision: u64,
     silhouette: StockingSilhouette,
     contact: Option<(reachin_core::tension::Profile, [f32; 2])>,
+    accessories_geo: Vec<AccessoryGeometryKey>,
 }
 
 /// Pure `wgpu 30` renderer for the ReachinStockings 3D viewport.
@@ -119,6 +129,9 @@ pub struct StockingRenderer {
     depth_size: (u32, u32),
     body_mesh: Option<MeshBuffers>,
     stocking_mesh: Option<MeshBuffers>,
+    accessory_batches: Vec<AccessoryDrawBatch>,
+    knit_view: Option<wgpu::TextureView>,
+    knit_sampler: Option<wgpu::Sampler>,
     cached_body_profile: Option<(BodySource, u64, SharedBodyProfile)>,
     uploaded_mesh_key: Option<MeshKey>,
     yarn_spec:Option<reachin_core::industrial::IndustrialSpec>,
@@ -148,6 +161,9 @@ impl StockingRenderer {
             depth_size: (0, 0),
             body_mesh: None,
             stocking_mesh: None,
+            accessory_batches: Vec::new(),
+            knit_view: None,
+            knit_sampler: None,
             cached_body_profile: None,
             uploaded_mesh_key: None,
             yarn_spec:None,
@@ -347,6 +363,9 @@ impl StockingRenderer {
         self.skin_uniform = Some(skin_uniform);
         self.body_bg = Some(body_bg);
         self.stocking_bg = Some(stocking_bg);
+        self.knit_view = Some(knit_view);
+        self.knit_sampler = Some(knit_sampler);
+        self.accessory_batches.clear();
         self.pipelines = None;
         self.uploaded_recipe_rev = 0;
         self.uploaded_mesh_key = None;
@@ -541,6 +560,45 @@ impl StockingRenderer {
                 clamp: 0.0,
             },
         );
+        let accessory = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("reachin_accessory_pipe"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_main"),
+                buffers: &vertex_buffers,
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_accessory"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: -4,
+                    slope_scale: -2.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
 
         self.pipelines = Some(Pipelines {
             format,
@@ -548,6 +606,7 @@ impl StockingRenderer {
             floor,
             body,
             stocking,
+            accessory,
         });
     }
 
@@ -614,6 +673,83 @@ impl StockingRenderer {
     fn discard_draw_meshes(&mut self) {
         self.body_mesh = None;
         self.stocking_mesh = None;
+        self.accessory_batches.clear();
+    }
+
+    fn upload_accessory_batches(
+        &mut self,
+        device: &wgpu::Device,
+        parts: &[AccessoryPartMesh],
+    ) {
+        self.accessory_batches.clear();
+        let (Some(bgl), Some(skin_buf), Some(knit_view), Some(knit_sampler)) = (
+            &self.bind_group_layout,
+            &self.skin_uniform,
+            &self.knit_view,
+            &self.knit_sampler,
+        ) else {
+            return;
+        };
+        let zero_u = Uniforms {
+            fabric: [0.0; 4],
+            winding: [[0.0; 4]; 9],
+            loads: [[0.0; 4]; 65],
+            view_proj: Mat4::IDENTITY.to_cols_array_2d(),
+            camera_pos: [0.0; 4],
+            base_color: [0.5, 0.5, 0.5, 0.0],
+            skin_color: [0.0; 4],
+            params_a: [0.0; 4],
+            params_b: [0.0; 4],
+            params_c: [0.0; 4],
+            top_dye: [0.0; 4],
+            motif_dye: [0.0; 4],
+            pbr_spec: [0.5, 0.35, 0.2, 1.54],
+            pbr_coat: [0.0, 0.2, 0.2, 1.50],
+            pbr_fuzz: [0.9, 0.9, 0.9, 0.0],
+            pbr_ext: [0.5, 1.0, 0.0, 0.0],
+            flags: [0; 4],
+            extra_flags: [0; 4],
+        };
+        for part in parts {
+            if part.mesh.indices.is_empty() {
+                continue;
+            }
+            let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("reachin_acc_uniform"),
+                contents: bytemuck::bytes_of(&zero_u),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("reachin_acc_bg"),
+                layout: bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: skin_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(knit_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(knit_sampler),
+                    },
+                ],
+            });
+            let mesh = Self::upload_mesh(device, &part.mesh.vertices, &part.mesh.indices, false, None);
+            self.accessory_batches.push(AccessoryDrawBatch {
+                item_id: part.item_id.clone(),
+                is_hardware: part.is_hardware,
+                mesh,
+                uniform,
+                bind_group,
+            });
+        }
     }
 
     fn build_assets(
@@ -677,7 +813,17 @@ impl StockingRenderer {
         self.ensure_pipelines(device, format);
         self.ensure_depth(device, width, height);
 
-        let (recipe, camera, rev, body_revision, mesh_pending, from_pose, blend_t, transition_id) = {
+        let (
+            recipe,
+            camera,
+            rev,
+            body_revision,
+            mesh_pending,
+            from_pose,
+            blend_t,
+            transition_id,
+            selected_acc_id,
+        ) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let blend_t = guard.advance_transition(time_sec);
             (
@@ -689,6 +835,7 @@ impl StockingRenderer {
                 guard.prev_pose.clone(),
                 blend_t,
                 guard.transition_id,
+                guard.selected_accessory_id.clone(),
             )
         };
 
@@ -697,9 +844,10 @@ impl StockingRenderer {
             body_revision,
             silhouette: recipe.silhouette.clone(),
             contact: reachin_core::strain::Reference::from_recipe(&recipe).and_then(|r| {
-                let p=recipe.industrial.as_ref()?.tension.as_ref()?;
-                p.contact.then(||(p.clone(),r.metres))
+                let p = recipe.industrial.as_ref()?.tension.as_ref()?;
+                p.contact.then(|| (p.clone(), r.metres))
             }),
+            accessories_geo: recipe.accessories_geometry_key(),
         };
         let mesh_changed = self.uploaded_mesh_key.as_ref() != Some(&mesh_key);
         let retry_failed = self.body_mesh.is_none() && rev != self.uploaded_recipe_rev;
@@ -728,12 +876,19 @@ impl StockingRenderer {
                         true,
                         assets.contact.as_ref(),
                     ));
+                    let accessory_tris: usize = assets
+                        .accessories_lod0
+                        .iter()
+                        .map(|p| p.mesh.tri_count())
+                        .sum();
+                    self.upload_accessory_batches(device, &assets.accessories_lod0);
                     (
                         MeshStats {
                             lod0_tris: assets.lod0.tri_count(),
                             lod0_quads: assets.lod0.quad_count(),
                             lod1_tris: assets.lod1.tri_count(),
                             lod2_tris: assets.lod2.tri_count(),
+                            accessory_tris,
                         },
                         None,
                     )
@@ -750,6 +905,7 @@ impl StockingRenderer {
                     mesh_key.body_revision,
                     &mesh_key.body_source,
                     &mesh_key.silhouette,
+                    &mesh_key.accessories_geo,
                     stats,
                     body_mesh_error,
                 )
@@ -935,6 +1091,70 @@ impl StockingRenderer {
             queue.write_buffer(buf, 0, bytemuck::bytes_of(&make_uniform(true)));
         }
 
+        // Refresh accessory OpenPBR uniforms every frame (zero mesh rebuild for material tweaks!).
+        for batch in &self.accessory_batches {
+            if let Some(item) = recipe.accessories.iter().find(|a| a.id == batch.item_id) {
+                let mat = if batch.is_hardware {
+                    item.effective_hardware_material()
+                } else {
+                    item.material.clone()
+                };
+                let acc_pbr = OpenPbrSurface::from_accessory_material(&mat, recipe.style.profile);
+                let is_sel = selected_acc_id.as_deref() == Some(batch.item_id.as_str());
+                let acc_u = Uniforms {
+                    fabric: [0.0; 4],
+                    winding: [[0.0; 4]; 9],
+                    loads: [[0.0; 4]; 65],
+                    view_proj,
+                    camera_pos: [eye.x, eye.y, eye.z, 1.0],
+                    base_color: [
+                        acc_pbr.base_color[0],
+                        acc_pbr.base_color[1],
+                        acc_pbr.base_color[2],
+                        acc_pbr.base_metalness,
+                    ],
+                    skin_color: [0.0; 4],
+                    params_a: [0.0; 4],
+                    params_b: [0.0; 4],
+                    params_c: [0.0; 4],
+                    top_dye: [0.0; 4],
+                    motif_dye: [0.0; 4],
+                    pbr_spec: [
+                        acc_pbr.base_diffuse_roughness,
+                        acc_pbr.specular_roughness,
+                        acc_pbr.specular_roughness_anisotropy,
+                        acc_pbr.specular_ior,
+                    ],
+                    pbr_coat: [
+                        acc_pbr.coat_weight,
+                        acc_pbr.coat_roughness,
+                        acc_pbr.coat_darkening,
+                        acc_pbr.coat_ior,
+                    ],
+                    pbr_fuzz: [
+                        acc_pbr.fuzz_color[0],
+                        acc_pbr.fuzz_color[1],
+                        acc_pbr.fuzz_color[2],
+                        acc_pbr.fuzz_weight,
+                    ],
+                    pbr_ext: [
+                        acc_pbr.fuzz_roughness,
+                        acc_pbr.geometry_opacity,
+                        if mat.is_lace() { 1.0 } else { 0.0 },
+                        if is_sel { 1.0 } else { 0.0 },
+                    ],
+                    flags: [
+                        0,
+                        recipe.style.profile.as_u32(),
+                        recipe.style.debug_view.as_u32(),
+                        base_flags,
+                    ],
+                    extra_flags: [0, recipe.style.lighting.as_u32(), 0, 0],
+                };
+                queue.write_buffer(&batch.uniform, 0, bytemuck::bytes_of(&acc_u));
+            }
+        }
+
         let (Some(pipes), Some(depth_view), Some(body_bg), Some(stock_bg)) = (
             &self.pipelines,
             &self.depth_view,
@@ -997,6 +1217,16 @@ impl StockingRenderer {
             pass.set_vertex_buffer(0, stocking.vertex.slice(..));
             pass.set_index_buffer(stocking.index.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..stocking.index_count, 0, 0..1);
+        }
+
+        if !self.accessory_batches.is_empty() {
+            pass.set_pipeline(&pipes.accessory);
+            for batch in &self.accessory_batches {
+                pass.set_bind_group(0, &batch.bind_group, &[]);
+                pass.set_vertex_buffer(0, batch.mesh.vertex.slice(..));
+                pass.set_index_buffer(batch.mesh.index.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..batch.mesh.index_count, 0, 0..1);
+            }
         }
     }
 }
@@ -1710,7 +1940,7 @@ mod tests {
                 let mut trans_changed = [0; 3];
                 let mut beauty_changed = [0; 3];
                 let mut transmission = [[0.0; 3]; 3];
-                for (i, p) in light.chunks_exact(8).enumerate() {
+                for (i, p) in light.as_chunks::<8>().0.iter().enumerate() {
                     let px = i * 8;
                     let is_garment = p[5] & 128 != 0;
                     assert_eq!(is_garment, changed[px + 5] & 128 != 0);
@@ -2171,5 +2401,68 @@ mod tests {
             out_path.exists(),
             "verify_transition_strip.png must be written"
         );
+    }
+
+    #[test]
+    fn verify_accessories_showcase_render() {
+        use reachin_core::find_accessory_kit;
+
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("skipping GPU test: no adapter available");
+            return;
+        };
+
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.pose.use_cc0_mannequin = true;
+        recipe.pose.mannequin_finish = MannequinFinish::NaturalSkin;
+        recipe.pose.transition_duration = 0.0;
+        recipe.style.lighting = LightingPreset::FashionSoftbox;
+
+        // Combine multiple kits to verify garter belt, leg straps, heart ring,
+        // draped chain, lace frill, bow, and pearl/cross charms together.
+        let mut acc = find_accessory_kit("french_garter").unwrap().accessories;
+        acc.extend(find_accessory_kit("tech_harness_chain").unwrap().accessories);
+        acc.extend(find_accessory_kit("lolita_frill_bow").unwrap().accessories);
+        recipe.accessories = acc;
+
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe)));
+        let mut renderer = StockingRenderer::new(shared.clone());
+
+        let tile = 512u32;
+        let width = tile * 2;
+        let mut strip = vec![0u8; (width * tile * 4) as usize];
+
+        let views = [
+            (PosePreset::Relaxed, 0.35f32, 0.08f32, 1.48f32, Vec3::new(0.0, 0.56, 0.02)),
+            (PosePreset::Seated, 0.92f32, 0.14f32, 1.56f32, Vec3::new(0.0, 0.48, 0.14)),
+        ];
+
+        for (idx, (pose, yaw, pitch, dist, target)) in views.into_iter().enumerate() {
+            {
+                let mut guard = shared.lock().unwrap();
+                guard.update_recipe(|rc| rc.pose.preset = pose);
+                guard.snap_pose();
+                guard.camera.yaw = yaw;
+                guard.camera.pitch = pitch;
+                guard.camera.distance = dist;
+                guard.camera.target = target;
+                guard.camera_revision = guard.camera_revision.wrapping_add(1);
+            }
+            let pixels = render_offscreen(&device, &queue, &mut renderer, tile);
+            for row in 0..tile {
+                let src = (row * tile * 4) as usize;
+                let dst = ((row * width + idx as u32 * tile) * 4) as usize;
+                strip[dst..dst + (tile * 4) as usize]
+                    .copy_from_slice(&pixels[src..src + (tile * 4) as usize]);
+            }
+        }
+
+        let stats = shared.lock().unwrap().stats;
+        assert!(stats.accessory_tris > 0, "expected rendered accessory triangles");
+
+        let out_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../exports/verify_accessories_showcase.png");
+        save_rgba_png(&out_path, width, tile, &strip);
+        assert!(out_path.exists());
     }
 }

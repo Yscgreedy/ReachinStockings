@@ -1,8 +1,9 @@
 use std::{env, fs, path::PathBuf, process::ExitCode};
 
 use reachin_core::{
-    BodyInputOrientation, BodyInputUnits, ExportFitBasis, ExternalBodyInput, NormalConvention,
-    PRESETS, Recipe, StyleProfile, find_preset, find_preset_with_nominal_cut,
+    ACCESSORY_KITS, AccessoryKit, BodyInputOrientation, BodyInputUnits, ExportFitBasis,
+    ExternalBodyInput, NormalConvention, PRESETS, Recipe, StyleProfile, find_accessory_kit,
+    find_preset, find_preset_with_nominal_cut,
 };
 use reachin_core::industrial::IndustrialSpec;
 use reachin_export::export_package;
@@ -11,10 +12,11 @@ fn print_usage() {
     eprintln!("ReachinStockings CLI 0.1.0");
     eprintln!("Usage:");
     eprintln!("  reachin-cli list-presets");
+    eprintln!("  reachin-cli list-accessory-kits");
     eprintln!("  reachin-cli yarn-sample --spec <spec.json> --out <dir> [--stretch <0.75..2.75>]");
     eprintln!("  reachin-cli validate-industrial (--spec <spec.json> | --recipe <path.rsk.json>)");
     eprintln!(
-        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology]"
+        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology]"
     );
     eprintln!(
         "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology]"
@@ -38,6 +40,8 @@ struct ExportOverrides {
     body_axes: Option<BodyAxesOverride>,
     body_units: Option<BodyInputUnits>,
     runs: Option<f32>,
+    accessory_kit: Option<String>,
+    accessories_file: Option<String>,
     // Outer None preserves the recipe; Some(None) explicitly restores auto.
     coat_weight: Option<Option<f32>>,
     optics_v1: bool,
@@ -88,6 +92,17 @@ impl ExportOverrides {
         }
         if let Some(runs) = self.runs {
             recipe.textile.damage_runs = runs;
+        }
+        if let Some(ref kit_id) = self.accessory_kit {
+            let kit = find_accessory_kit(kit_id)
+                .ok_or_else(|| format!("Unknown accessory kit '{kit_id}'"))?;
+            recipe.accessories = kit.accessories;
+        } else if let Some(ref acc_path) = self.accessories_file {
+            let raw = fs::read_to_string(acc_path)
+                .map_err(|e| format!("Failed to read accessories '{acc_path}': {e}"))?;
+            let kit = AccessoryKit::from_json(&raw)
+                .map_err(|e| format!("Invalid accessory kit JSON '{acc_path}': {e}"))?;
+            recipe.accessories = kit.accessories;
         }
         if let Some(weight) = self.coat_weight {
             recipe.textile.coat_weight_override = weight;
@@ -261,6 +276,22 @@ fn parse_common_flag(
             *i += 2;
             Ok(true)
         }
+        "--accessory-kit" => {
+            let val = args
+                .get(*i + 1)
+                .ok_or_else(|| "Missing value for --accessory-kit".to_string())?;
+            overrides.accessory_kit = Some(val.clone());
+            *i += 2;
+            Ok(true)
+        }
+        "--accessories" => {
+            let val = args
+                .get(*i + 1)
+                .ok_or_else(|| "Missing value for --accessories".to_string())?;
+            overrides.accessories_file = Some(val.clone());
+            *i += 2;
+            Ok(true)
+        }
         "--optics-v1" => {
             overrides.optics_v1 = true;
             *i += 1;
@@ -372,6 +403,12 @@ fn main() -> ExitCode {
         "list-presets" => {
             for p in PRESETS {
                 println!("{:<22} {:<14} {}", p.id, p.label, p.description);
+            }
+            ExitCode::SUCCESS
+        }
+        "list-accessory-kits" => {
+            for k in ACCESSORY_KITS {
+                println!("{:<22} {:<18} {}", k.id, k.name, k.description);
             }
             ExitCode::SUCCESS
         }
