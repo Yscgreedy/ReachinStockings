@@ -49,7 +49,7 @@ cargo run --release -p reachin-cli -- validate-industrial --recipe exports/indus
 
 ## 单丝光学实验
 
-Studio 选择写实模式，在工业规格草稿中启用「单丝光学 → 方向散射与微闪光」并应用。配方字段 `industrial.filament_optics` 默认为关闭。平纹和罗纹具有有效应变时启用，其他路径使用原着色。开关独立于双向张力。关闭可恢复 GGX/Fuzz 预览。
+Studio 选择写实模式，在工业规格草稿中启用「单丝光学 → 方向散射与微闪光」并应用。新建的工业平纹与罗纹预设默认启用 `industrial.filament_optics: true`；旧配方回读、手动反序列化与 `--preset-generation legacy` 仍保持关闭并沿用 GGX/Fuzz 路径。平纹和罗纹具有有效应变时启用，其他路径（含 `AnimeNpr`）使用原着色。开关独立于双向张力。关闭可恢复 GGX/Fuzz 预览。
 
 纱线轴取自线圈图集和局部变形，单包覆纱的平均倾角与方向离散度参与轴向和高光宽度计算。周期性倾角扰动固定在针织坐标上，随像素覆盖范围增大而衰减。高光随视线和光源方向变化。该扰动近似单丝方向变化，未逐根跟踪。
 
@@ -158,9 +158,14 @@ cargo run --release -p reachin-cli -- yarn-sample --spec docs/tension-v1.json --
 
 运行 cargo test --release -p reachin-geometry -p reachin-textile -p reachin-gpu strain_ 检查解析样片、接缝、CPU 烘焙与 GPU 读回。在有 GPU 的设备上将输出 exports/strain_views.png，从左到右为着色、环向、轴向、剪切与面积。
 
-## 单包覆纱 SCY
+## 包覆纱模型（SCY / DCY / ACY，#21）
 
-在 Studio 的「材质 → 工业规格」下选择 SCY，开启「模拟单包覆纱」，或直接填入示例并应用。单独的 scy 对象可省略，省略后只使用织物应变。开启后仅平纹、微罗纹的有效应变区域启用包覆统计。DCY、ACY 尚未模拟。材料名称是标识，密度须明确输入。示例数值用于演示。
+在 Studio 的「材质 → 工业规格」下选择 `SCY`、`DCY` 或 `ACY`，开启对应包覆纱开关并应用。开启后仅平纹、微罗纹的有效应变区域启用包覆统计。材料名称是标识，密度须明确输入。示例数值用于演示。
+
+- **`SCY`（单包覆纱，`scy` 对象）**：芯丝 + 一层螺旋外包丝，参数含 `draft`、`turns_per_m`、`hand`（`S`/`Z`）、`reference_mm`、`core_kg_m3`、`cover_kg_m3`。
+- **`DCY`（双包覆纱，`dcy` 对象）**：芯丝 + 内/外两层同心螺旋外包丝（支持独立 `inner_turns_per_m`/`inner_hand` 与 `outer_turns_per_m`/`outer_hand`，外层按内层包络外径 × 1.05 排布），对绕（`S+Z`）可显著抵消净捻向倾角；样片导出的内层与外层分别以蓝色和紫蓝色着色。
+- **`ACY`（空气包覆纱，`acy` 对象）**：无捻度网络点缠结模型，参数含 `draft`、`nips_per_m`、`entangle_factor`、`reference_mm`、`core_kg_m3`、`cover_kg_m3`。净倾角恒为零，平均倾角分散度与网络密度正相关。
+- 三种过程对象互斥，`IndustrialSpec::validate()` 会拒绝与 `covering` 不一致或同时出现的配置。导出清单保留 `manifest.scy`（SCY 兼容）并新增 `manifest.covered_yarn`。
 
 ```sh
 cargo run --locked --release -p reachin-cli -- yarn-sample --spec docs/industrial-v1.json --out exports/yarn

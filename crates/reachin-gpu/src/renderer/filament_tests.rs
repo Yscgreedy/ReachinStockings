@@ -510,3 +510,23 @@ fn filament_motion_and_relief() {
         std::fs::write(dir.join("motion.csv"), csv).unwrap();
     }
 }
+
+#[test]
+fn fresh_industrial_preset_defaults_to_filament_optics_and_supports_legacy_opt_out() {
+    use reachin_core::{PresetCutDefaults, PresetGeneration, create_design};
+    let industrial = create_design(
+        Some("sheer_20d_black"),
+        PresetCutDefaults::BundledCc0,
+        PresetGeneration::Industrial,
+    )
+    .unwrap();
+    assert!(industrial.industrial.as_ref().unwrap().filament_optics);
+
+    let legacy = create_design(
+        Some("sheer_20d_black"),
+        PresetCutDefaults::BundledCc0,
+        PresetGeneration::Legacy,
+    )
+    .unwrap();
+    assert!(legacy.industrial.is_none());
+}

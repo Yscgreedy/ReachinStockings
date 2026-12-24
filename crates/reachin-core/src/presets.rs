@@ -126,7 +126,7 @@ fn yarn(material: &str, linear_density: f64, unit: Unit, filaments: u32) -> Yarn
 fn nominal_scy(length: f64, core: Yarn, cover: Yarn, draft: f64, turns_per_m: f64) -> IndustrialSpec {
     IndustrialSpec {
         version: 1,
-        filament_optics: false,
+        filament_optics: true,
         tension: None,
         dynamics: None,
         fabric_source: Source::Nominal,
@@ -155,7 +155,7 @@ fn nominal_scy(length: f64, core: Yarn, cover: Yarn, draft: f64, turns_per_m: f6
 fn nominal_rib(length: f64, count_dtex: f64, filaments: u32) -> IndustrialSpec {
     IndustrialSpec {
         version: 1,
-        filament_optics: false,
+        filament_optics: true,
         tension: None,
         dynamics: None,
         fabric_source: Source::Nominal,
@@ -556,7 +556,7 @@ mod tests {
                     assert_eq!(spec.relaxed_length_mm, length);
                     assert_eq!(spec.wales_per_cm, 20.0);
                     assert!(spec.needle_count.is_none() && spec.cylinder_diameter_in.is_none());
-                    assert!(spec.tension.is_none() && !spec.filament_optics);
+                    assert!(spec.tension.is_none() && spec.filament_optics);
                     let reference = Reference::from_recipe(&fresh).unwrap();
                     assert_eq!(reference.frequency[0], 480.0);
                     let [lo, hi] = fresh.silhouette.coverage_bounds();
