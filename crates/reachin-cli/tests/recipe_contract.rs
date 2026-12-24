@@ -120,8 +120,23 @@ fn optics_v1_cli_snapshot_replays_without_a_flag() {
     let recipe_path = original.join("recipe.rsk.json");
     let mut recipe = Recipe::from_json(&fs::read_to_string(&recipe_path).unwrap()).unwrap();
     assert!(recipe.export.optics_v1);
+    // Exercise the exact recipe fields changed by the Studio controls, its
+    // serialized recipe, and shared export entry point, without constructing a UI.
+    let mut studio_selection = reachin_core::find_preset("sheer_20d_black").unwrap();
+    assert!(!studio_selection.export.optics_v1);
+    studio_selection.export.macro_resolution = 256;
+    studio_selection.export.optics_v1 = true;
+    studio_selection.sanitize();
+    assert_eq!(studio_selection, recipe);
+    let studio_saved = root.join("studio-selected.rsk.json");
+    fs::write(&studio_saved, studio_selection.to_json_pretty().unwrap()).unwrap();
+    let studio_loaded =
+        Recipe::from_json(&fs::read_to_string(&studio_saved).unwrap()).unwrap();
+    assert_eq!(studio_loaded, studio_selection);
+    let shared_export = root.join("studio-export-path");
+    reachin_export::export_package(&studio_loaded, &shared_export).unwrap();
     let replay_dir = root.join("without-flag");
-    let replay = export_recipe(&recipe_path, &replay_dir);
+    let replay = export_recipe(&studio_saved, &replay_dir);
     assert!(
         replay.status.success(),
         "{}",
@@ -130,11 +145,18 @@ fn optics_v1_cli_snapshot_replays_without_a_flag() {
     let files = relative_files(&original, &original);
     assert!(files.contains(&Path::new("textures").join("OpticsV1.png")));
     assert_eq!(files, relative_files(&replay_dir, &replay_dir));
+    assert_eq!(files, relative_files(&shared_export, &shared_export));
     for file in files {
+        let expected = fs::read(original.join(&file)).unwrap();
         assert_eq!(
-            fs::read(original.join(&file)).unwrap(),
+            expected,
             fs::read(replay_dir.join(&file)).unwrap(),
             "{file:?} changed on optics replay",
+        );
+        assert_eq!(
+            expected,
+            fs::read(shared_export.join(&file)).unwrap(),
+            "{file:?} differs through Studio's shared export path",
         );
     }
 

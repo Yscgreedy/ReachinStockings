@@ -18,7 +18,9 @@ use std::{
 };
 
 use reachin_body::{BodyAlignment, BodyPositionSpace, BodyScenePlacement, BodySource};
-use reachin_core::{ExportFitBasis, GarmentClass, OpenPbrSurface, Recipe, SCHEMA_VERSION};
+use reachin_core::{
+    ExportFitBasis, ExportProfile, GarmentClass, OpenPbrSurface, Recipe, SCHEMA_VERSION,
+};
 use reachin_geometry::{
     GarmentVertex, generate_stocking_assets_for_body,
     style_topology::{STYLE_WELD_TOLERANCE, StyleTopology, inspect_style_topology},
@@ -224,6 +226,17 @@ fn body_alignment_manifest(alignment: &BodyAlignment) -> serde_json::Value {
     })
 }
 
+/// Check the Optics V1 texture limit before opening an export location.
+/// The lower legacy texture bound is still handled by the existing recipe/baker.
+pub fn validate_optics_v1_resolution(profile: &ExportProfile) -> Result<(), String> {
+    if profile.optics_v1 && profile.macro_resolution > MAX_OPTICS_V1_RESOLUTION {
+        return Err(format!(
+            "Optics V1 (--optics-v1 or export.optics_v1) requires a macro resolution <= {MAX_OPTICS_V1_RESOLUTION}"
+        ));
+    }
+    Ok(())
+}
+
 /// Export a complete game + offline CG asset package for `recipe` into `out_dir`.
 pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, String> {
     let optics_v1 = recipe.export.optics_v1;
@@ -240,11 +253,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         ));
     }
 
-    if optics_v1 && recipe.export.macro_resolution > MAX_OPTICS_V1_RESOLUTION {
-        return Err(format!(
-            "Optics V1 (--optics-v1 or export.optics_v1) requires a macro resolution <= {MAX_OPTICS_V1_RESOLUTION}"
-        ));
-    }
+    validate_optics_v1_resolution(&recipe.export)?;
 
     let neutral_recipe = (recipe.export.fit_basis == ExportFitBasis::TargetNeutral).then(|| {
         let mut neutral = recipe.clone();
@@ -602,14 +611,44 @@ mod tests {
     #[test]
     fn optics_v1_is_bounded_before_writing() {
         let mut recipe = Recipe::default();
+        assert!(!recipe.export.optics_v1);
+        for resolution in [256, 512, 1024, 2048, 4096] {
+            recipe.export.macro_resolution = resolution;
+            assert!(validate_optics_v1_resolution(&recipe.export).is_ok());
+        }
+
         recipe.export.optics_v1 = true;
-        recipe.export.macro_resolution = MAX_OPTICS_V1_RESOLUTION + 1;
+        for resolution in [256, 512, 768, 1024] {
+            recipe.export.macro_resolution = resolution;
+            assert!(validate_optics_v1_resolution(&recipe.export).is_ok());
+        }
+
         let dir =
             std::env::temp_dir().join(format!("reachin_optics_v1_oversize_{}", std::process::id()));
-        assert!(!dir.exists());
-        let err = export_package(&recipe, &dir).unwrap_err();
-        assert!(err.contains("--optics-v1") && err.contains("1024"), "{err}");
-        assert!(!dir.exists());
+        for resolution in [MAX_OPTICS_V1_RESOLUTION + 1, 2048, 4096] {
+            recipe.export.macro_resolution = resolution;
+            let message = validate_optics_v1_resolution(&recipe.export).unwrap_err();
+            assert_eq!(
+                message,
+                "Optics V1 (--optics-v1 or export.optics_v1) requires a macro resolution <= 1024"
+            );
+            assert!(!dir.exists());
+            let invalid = recipe.clone();
+            assert_eq!(export_package(&recipe, &dir).unwrap_err(), message);
+            assert_eq!(recipe, invalid);
+            assert!(!dir.exists());
+        }
+    }
+
+    #[test]
+    fn optics_v1_legacy_recipe_defaults_to_disabled() {
+        let mut json = serde_json::to_value(Recipe::default()).unwrap();
+        json["export"]["macro_resolution"] = serde_json::json!(4096);
+        json["export"].as_object_mut().unwrap().remove("optics_v1");
+        let legacy: Recipe = serde_json::from_value(json).unwrap();
+        assert!(!legacy.export.optics_v1);
+        assert_eq!(legacy.export.macro_resolution, 4096);
+        assert!(validate_optics_v1_resolution(&legacy.export).is_ok());
     }
 
     #[test]

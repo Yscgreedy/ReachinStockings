@@ -6,6 +6,8 @@ cargo run --release -p reachin-cli -- export --preset sheer_20d_black --out expo
 
 `--optics-v1` 可用于 CLI 的 `export` 或 `export-all`，且宏贴图边长须在 256–1024。启用后，导出配方记录 `export.optics_v1: true`，因此使用 `--recipe` 回烘不必重复传标志。更大的导出须关闭此选项（对已启用的配方，将该字段设为 `false`）。以 `manifest.json` 的 `optics.version == 1` 为准；没有此字段时，不读取目录中可能遗留的同名文件。
 
+Studio 在「导出 → 透明度方案」可选择 Optics V1（默认静态）；贴图分辨率可选 256、512、1024。若开启后选 2048 或 4096，会提示并拒绝导出，不会自动降低分辨率或关闭选项。保存、再次打开的配方沿用已选择的设置。
+
 ## 数据与过滤
 
 `textures/OpticsV1.png` 是 **线性 RGB8 数据图**，与 `BaseColor.png` 同尺寸、UV 和行方向。U 重复、V Clamp；不要套用颜色管理或对通道分别进行非线性处理。GLB、BaseColor 及 DenierStretchAlpha 不变。使用导出包自带的 `import_blender.py` 时，导入器只在清单和贴图有效时替换导入材质的 Alpha 接线；缺失或不受支持时保留 GLB 的静态透明度。
