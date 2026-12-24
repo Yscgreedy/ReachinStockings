@@ -6,7 +6,8 @@ pub mod renderer;
 
 use std::sync::{Arc, Mutex};
 
-use reachin_core::{PoseParams, Recipe};
+use reachin_body::BodySource;
+use reachin_core::{PoseParams, Recipe, StockingSilhouette};
 
 pub use camera::OrbitCamera;
 pub use renderer::StockingRenderer;
@@ -48,6 +49,8 @@ pub struct ViewportState {
     pub transition: PoseTransition,
     pub transition_id: u64,
     pub stats: MeshStats,
+    /// The current body source and garment cut have not completed a matching mesh build.
+    pub body_mesh_pending: bool,
     pub body_mesh_error: Option<String>,
 }
 
@@ -65,6 +68,7 @@ impl ViewportState {
             transition: PoseTransition::Idle,
             transition_id: 0,
             stats: MeshStats::default(),
+            body_mesh_pending: true,
             body_mesh_error: None,
         }
     }
@@ -86,10 +90,48 @@ impl ViewportState {
         }
     }
 
+    fn mark_mesh_pending(&mut self) {
+        self.body_mesh_pending = true;
+        self.stats = MeshStats::default();
+        self.body_mesh_error = None;
+    }
+
+    fn mark_body_reload(&mut self) {
+        self.body_revision = self.body_revision.wrapping_add(1);
+        self.mark_mesh_pending();
+    }
+
+    pub(crate) fn publish_mesh_result(
+        &mut self,
+        body_revision: u64,
+        source: &Result<BodySource, String>,
+        silhouette: &StockingSilhouette,
+        stats: MeshStats,
+        error: Option<String>,
+    ) -> bool {
+        if self.body_revision != body_revision
+            || &self.recipe.silhouette != silhouette
+            || &BodySource::from_recipe(&self.recipe) != source
+        {
+            return false;
+        }
+        self.stats = stats;
+        self.body_mesh_error = error;
+        self.body_mesh_pending = false;
+        true
+    }
+
     pub fn update_recipe(&mut self, mut f: impl FnMut(&mut Recipe)) {
         let old_pose = self.recipe.pose.clone();
+        let old_source = BodySource::from_recipe(&self.recipe);
+        let old_silhouette = self.recipe.silhouette.clone();
         f(&mut self.recipe);
         self.recipe.sanitize();
+        if BodySource::from_recipe(&self.recipe) != old_source {
+            self.mark_body_reload();
+        } else if self.recipe.silhouette != old_silhouette {
+            self.mark_mesh_pending();
+        }
         self.record_pose_transition(&old_pose);
         self.recipe_revision = self.recipe_revision.wrapping_add(1);
     }
@@ -97,8 +139,12 @@ impl ViewportState {
     pub fn set_recipe(&mut self, mut recipe: Recipe) {
         let old_pose = self.recipe.pose.clone();
         recipe.sanitize();
-        if recipe.body_mesh_path.is_some() {
-            self.body_revision = self.body_revision.wrapping_add(1);
+        if recipe.body_mesh_path.is_some()
+            || BodySource::from_recipe(&self.recipe) != BodySource::from_recipe(&recipe)
+        {
+            self.mark_body_reload();
+        } else if self.recipe.silhouette != recipe.silhouette {
+            self.mark_mesh_pending();
         }
         self.recipe = recipe;
         self.record_pose_transition(&old_pose);
@@ -258,6 +304,134 @@ mod tests {
         assert_eq!(state.recipe_revision, 2);
         state.set_recipe(Recipe::default());
         assert_eq!(state.recipe_revision, 3);
+    }
+
+    #[test]
+    fn body_reload_status_rejects_stale_source_and_accepts_same_path_retry() {
+        use reachin_core::{BodyInputOrientation, BodyInputUnits, ExternalBodyInput};
+
+        let mut state = ViewportState::new(Recipe::default());
+        let initial_source = BodySource::from_recipe(&state.recipe);
+        let cut = state.recipe.silhouette.clone();
+        let stats = MeshStats { lod0_tris: 12, ..Default::default() };
+        assert!(state.body_mesh_pending);
+        assert!(state.publish_mesh_result(0, &initial_source, &cut, stats, None));
+        assert!(!state.body_mesh_pending);
+
+        state.update_recipe(|r| r.textile.denier = 30.0);
+        assert_eq!(state.body_revision, 0);
+        assert_eq!(state.stats, stats);
+        assert!(!state.body_mesh_pending);
+
+        let mut external = state.recipe.clone();
+        external.body_mesh_path = Some("body.obj".into());
+        state.set_recipe(external);
+        let auto_revision = state.body_revision;
+        let auto_source = BodySource::from_recipe(&state.recipe);
+        assert!(state.body_mesh_pending);
+        assert_eq!(state.stats, MeshStats::default());
+
+        let mut configured = state.recipe.clone();
+        configured.body_input = Some(ExternalBodyInput {
+            orientation: BodyInputOrientation::ZUpPositiveY,
+            units: BodyInputUnits::Mm,
+        });
+        state.set_recipe(configured);
+        let explicit_revision = state.body_revision;
+        let explicit_source = BodySource::from_recipe(&state.recipe);
+        assert_ne!(explicit_revision, auto_revision);
+        assert_ne!(explicit_source, auto_source);
+        assert!(!state.publish_mesh_result(auto_revision, &auto_source, &cut, stats, None));
+        assert!(!state.publish_mesh_result(explicit_revision, &auto_source, &cut, stats, None));
+        let mut old_cut = cut.clone();
+        old_cut.s_end = 0.2;
+        assert!(!state.publish_mesh_result(explicit_revision, &explicit_source, &old_cut, stats, None));
+        assert!(state.body_mesh_pending);
+        assert_eq!(state.stats, MeshStats::default());
+
+        assert!(state.publish_mesh_result(
+            explicit_revision,
+            &explicit_source,
+            &cut,
+            MeshStats::default(),
+            Some("invalid external mesh".to_string()),
+        ));
+        assert!(!state.body_mesh_pending);
+        assert!(state.body_mesh_error.is_some());
+
+        // Reapplying a complete pair to the same file retries the load instead of
+        // trusting the failed cache entry or advertising the previous error as new.
+        state.set_recipe(state.recipe.clone());
+        let retry_revision = state.body_revision;
+        assert_ne!(retry_revision, explicit_revision);
+        assert!(state.body_mesh_pending);
+        assert!(state.body_mesh_error.is_none());
+        assert!(!state.publish_mesh_result(explicit_revision, &explicit_source, &cut, stats, None));
+        assert!(state.publish_mesh_result(retry_revision, &explicit_source, &cut, stats, None));
+        assert!(!state.body_mesh_pending);
+        assert_eq!(state.stats, stats);
+
+        let mut builtin = state.recipe.clone();
+        builtin.body_mesh_path = None;
+        builtin.body_mesh_required = false;
+        builtin.body_input = None;
+        state.set_recipe(builtin);
+        assert!(state.body_mesh_pending);
+        assert_ne!(state.body_revision, retry_revision);
+        assert!(!state.publish_mesh_result(retry_revision, &explicit_source, &cut, stats, None));
+
+        state.update_recipe(|r| r.pose.use_cc0_mannequin = false);
+        assert!(state.body_mesh_pending);
+        assert_eq!(BodySource::from_recipe(&state.recipe), Ok(BodySource::Procedural));
+    }
+
+    #[test]
+    fn rapid_cut_change_tracks_latest_result_without_reloading_body() {
+        let mut state = ViewportState::new(Recipe::default());
+        let body_revision = state.body_revision;
+        let source = BodySource::from_recipe(&state.recipe);
+        let cut_a = state.recipe.silhouette.clone();
+        let stats = MeshStats { lod0_tris: 12, ..Default::default() };
+        assert!(state.publish_mesh_result(body_revision, &source, &cut_a, stats, None));
+        assert!(!state.body_mesh_pending);
+
+        let mut b = state.recipe.clone();
+        b.silhouette.s_end = 0.56;
+        state.set_recipe(b);
+        let cut_b = state.recipe.silhouette.clone();
+        assert_eq!(state.body_revision, body_revision);
+        assert!(state.body_mesh_pending);
+        assert_eq!(state.stats, MeshStats::default());
+
+        state.update_recipe(|r| r.silhouette.s_end = 0.64);
+        let cut_c = state.recipe.silhouette.clone();
+        assert_ne!(cut_b, cut_c);
+        assert!(!state.publish_mesh_result(body_revision, &source, &cut_b, stats, None));
+        assert!(state.body_mesh_pending);
+        assert_eq!(state.stats, MeshStats::default());
+
+        state.update_recipe(|r| r.textile.denier = 30.0);
+        assert_eq!(state.body_revision, body_revision);
+        assert!(state.body_mesh_pending);
+        assert!(state.publish_mesh_result(
+            body_revision, &source, &cut_c, MeshStats::default(), Some("cut failed".to_string()),
+        ));
+        assert!(!state.body_mesh_pending);
+        assert!(state.body_mesh_error.is_some());
+
+        state.update_recipe(|r| r.silhouette.s_end = cut_a.s_end);
+        assert_eq!(state.recipe.silhouette, cut_a);
+        assert_eq!(state.body_revision, body_revision);
+        assert!(state.body_mesh_pending);
+        assert!(state.body_mesh_error.is_none());
+        assert!(!state.publish_mesh_result(body_revision, &source, &cut_c, stats, None));
+        assert!(state.publish_mesh_result(body_revision, &source, &cut_a, stats, None));
+
+        state.update_recipe(|r| r.textile.denier = 40.0);
+        assert!(!state.body_mesh_pending);
+        assert_eq!(state.body_revision, body_revision);
+        assert_eq!(state.stats, stats);
+        assert!(state.body_mesh_error.is_none());
     }
 
     #[test]

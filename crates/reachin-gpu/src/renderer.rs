@@ -569,6 +569,11 @@ impl StockingRenderer {
         }
     }
 
+    fn discard_draw_meshes(&mut self) {
+        self.body_mesh = None;
+        self.stocking_mesh = None;
+    }
+
     fn build_assets(
         &mut self,
         recipe: &reachin_core::Recipe,
@@ -630,7 +635,7 @@ impl StockingRenderer {
         self.ensure_pipelines(device, format);
         self.ensure_depth(device, width, height);
 
-        let (recipe, camera, rev, body_revision, from_pose, blend_t, transition_id) = {
+        let (recipe, camera, rev, body_revision, mesh_pending, from_pose, blend_t, transition_id) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let blend_t = guard.advance_transition(time_sec);
             (
@@ -638,6 +643,7 @@ impl StockingRenderer {
                 guard.camera,
                 guard.recipe_revision,
                 guard.body_revision,
+                guard.body_mesh_pending,
                 guard.prev_pose.clone(),
                 blend_t,
                 guard.transition_id,
@@ -652,7 +658,9 @@ impl StockingRenderer {
         let mesh_changed = self.uploaded_mesh_key.as_ref() != Some(&mesh_key);
         let retry_failed = self.body_mesh.is_none() && rev != self.uploaded_recipe_rev;
 
-        if mesh_changed || retry_failed {
+        // A rapid cut A→B→A can leave the old key cached while the UI is
+        // awaiting a result; pending must get a matching completion too.
+        if mesh_changed || retry_failed || mesh_pending {
             let assets = mesh_key
                 .body_source
                 .as_ref()
@@ -681,19 +689,25 @@ impl StockingRenderer {
                     )
                 }
                 Err(err) => {
-                    self.body_mesh = None;
-                    self.stocking_mesh = None;
+                    self.discard_draw_meshes();
                     self.cached_body_profile = None;
                     (MeshStats::default(), Some(err))
                 }
             };
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.recipe.silhouette == mesh_key.silhouette
-                && guard.body_revision == mesh_key.body_revision
-                && BodySource::from_recipe(&guard.recipe) == mesh_key.body_source
-            {
-                guard.stats = stats;
-                guard.body_mesh_error = body_mesh_error;
+            let accepted = {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.publish_mesh_result(
+                    mesh_key.body_revision,
+                    &mesh_key.body_source,
+                    &mesh_key.silhouette,
+                    stats,
+                    body_mesh_error,
+                )
+            };
+            if !accepted {
+                // A newer recipe arrived during the mesh build. Discard the
+                // draw meshes; the profile remains guarded by source + revision.
+                self.discard_draw_meshes();
             }
             self.uploaded_mesh_key = Some(mesh_key);
         }
@@ -986,8 +1000,18 @@ mod tests {
             state.body_revision
         };
 
-        let first = renderer.build_assets(&recipe, &source, reload()).unwrap();
+        let first_revision = reload();
+        let first = renderer.build_assets(&recipe, &source, first_revision).unwrap();
+        let loaded = renderer.cached_body_profile.as_ref().unwrap().2.clone();
         fs::write(&path, "no body vertices").unwrap();
+
+        // A superseded cut drops draw meshes, not the selected file snapshot.
+        renderer.discard_draw_meshes();
+        let cached = renderer.build_assets(&recipe, &source, first_revision).unwrap();
+        assert!(Arc::ptr_eq(&renderer.cached_body_profile.as_ref().unwrap().2, &loaded));
+        assert_eq!(first.lod0.indices, cached.lod0.indices);
+
+        // Deliberate same-file reload observes the new file and reports failure.
         assert!(renderer.build_assets(&recipe, &source, reload()).is_err());
         fs::write(&path, obj).unwrap();
         let recovered = renderer.build_assets(&recipe, &source, reload()).unwrap();

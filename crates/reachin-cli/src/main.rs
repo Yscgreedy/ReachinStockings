@@ -1,8 +1,8 @@
 use std::{env, fs, path::PathBuf, process::ExitCode};
 
 use reachin_core::{
-    ExportFitBasis, NormalConvention, PRESETS, Recipe, StyleProfile, find_preset,
-    find_preset_with_nominal_cut,
+    BodyInputOrientation, BodyInputUnits, ExportFitBasis, ExternalBodyInput, NormalConvention,
+    PRESETS, Recipe, StyleProfile, find_preset, find_preset_with_nominal_cut,
 };
 use reachin_export::export_package;
 
@@ -11,11 +11,18 @@ fn print_usage() {
     eprintln!("Usage:");
     eprintln!("  reachin-cli list-presets");
     eprintln!(
-        "  reachin-cli export [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--runs <0.0..1.0>] [--optics-v1] [--strict-topology]"
+        "  reachin-cli export [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--strict-topology]"
     );
     eprintln!(
-        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--runs <0.0..1.0>] [--optics-v1] [--strict-topology]"
+        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--strict-topology]"
     );
+    eprintln!("  --body-axes: y_up_positive_z | y_up_negative_z | z_up_positive_y | z_up_negative_y (pair with --body-units), or auto alone");
+}
+
+#[derive(Debug, Clone, Copy)]
+enum BodyAxesOverride {
+    Auto,
+    Explicit(BodyInputOrientation),
 }
 
 #[derive(Debug, Default)]
@@ -25,6 +32,8 @@ struct ExportOverrides {
     fit_basis: Option<ExportFitBasis>,
     style: Option<StyleProfile>,
     body: Option<String>,
+    body_axes: Option<BodyAxesOverride>,
+    body_units: Option<BodyInputUnits>,
     runs: Option<f32>,
     optics_v1: bool,
     strict_topology: bool,
@@ -40,7 +49,7 @@ impl ExportOverrides {
         }
     }
 
-    fn apply(&self, recipe: &mut Recipe) {
+    fn apply(&self, recipe: &mut Recipe) -> Result<(), String> {
         if let Some(res) = self.resolution {
             recipe.export.macro_resolution = res;
         }
@@ -56,6 +65,21 @@ impl ExportOverrides {
         if let Some(ref body) = self.body {
             recipe.body_mesh_path = Some(body.clone());
         }
+        if (self.body_axes.is_some() || self.body_units.is_some())
+            && recipe.body_mesh_path.as_ref().is_none_or(|p| p.trim().is_empty())
+        {
+            return Err("--body-axes and --body-units require an external body (pass --body or an external recipe)".into());
+        }
+        match (self.body_axes, self.body_units) {
+            (None, None) => {}
+            (Some(BodyAxesOverride::Auto), None) => recipe.body_input = None,
+            (Some(BodyAxesOverride::Explicit(orientation)), Some(units)) => {
+                recipe.body_input = Some(ExternalBodyInput { orientation, units });
+            }
+            _ => {
+                return Err("Specify --body-axes and --body-units together, or --body-axes auto alone".into());
+            }
+        }
         if let Some(runs) = self.runs {
             recipe.textile.damage_runs = runs;
         }
@@ -66,6 +90,30 @@ impl ExportOverrides {
             recipe.export.require_style_topology = true;
         }
         recipe.sanitize();
+        Ok(())
+    }
+}
+
+fn parse_body_axes(val: &str) -> Result<BodyAxesOverride, String> {
+    use BodyInputOrientation::*;
+    let orientation = match val {
+        "auto" => return Ok(BodyAxesOverride::Auto),
+        "y_up_positive_z" => YUpPositiveZ,
+        "y_up_negative_z" => YUpNegativeZ,
+        "z_up_positive_y" => ZUpPositiveY,
+        "z_up_negative_y" => ZUpNegativeY,
+        _ => return Err(format!("Invalid --body-axes value '{val}'")),
+    };
+    Ok(BodyAxesOverride::Explicit(orientation))
+}
+
+fn parse_body_units(val: &str) -> Result<BodyInputUnits, String> {
+    match val {
+        "m" => Ok(BodyInputUnits::M),
+        "dm" => Ok(BodyInputUnits::Dm),
+        "cm" => Ok(BodyInputUnits::Cm),
+        "mm" => Ok(BodyInputUnits::Mm),
+        _ => Err(format!("Invalid --body-units value '{val}' (expected 'm', 'dm', 'cm' or 'mm')")),
     }
 }
 
@@ -151,6 +199,22 @@ fn parse_common_flag(
                 .get(*i + 1)
                 .ok_or_else(|| "Missing value for --body".to_string())?;
             overrides.body = Some(val.clone());
+            *i += 2;
+            Ok(true)
+        }
+        "--body-axes" => {
+            let val = args
+                .get(*i + 1)
+                .ok_or_else(|| "Missing value for --body-axes".to_string())?;
+            overrides.body_axes = Some(parse_body_axes(val)?);
+            *i += 2;
+            Ok(true)
+        }
+        "--body-units" => {
+            let val = args
+                .get(*i + 1)
+                .ok_or_else(|| "Missing value for --body-units".to_string())?;
+            overrides.body_units = Some(parse_body_units(val)?);
             *i += 2;
             Ok(true)
         }
@@ -262,7 +326,10 @@ fn main() -> ExitCode {
                 overrides.new_recipe(None).unwrap()
             };
 
-            overrides.apply(&mut recipe);
+            if let Err(err) = overrides.apply(&mut recipe) {
+                eprintln!("{err}");
+                return ExitCode::FAILURE;
+            }
 
             match export_package(&recipe, &out_dir) {
                 Ok(report) => {
@@ -331,7 +398,10 @@ fn main() -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 };
-                overrides.apply(&mut recipe);
+                if let Err(err) = overrides.apply(&mut recipe) {
+                    eprintln!("{err}");
+                    return ExitCode::FAILURE;
+                }
                 let preset_dir = out_dir.join(preset.id);
                 match export_package(&recipe, &preset_dir) {
                     Ok(report) => {
@@ -398,8 +468,51 @@ mod tests {
         );
         let mut authored = Recipe::default();
         authored.silhouette.s_end = 0.77;
-        external.apply(&mut authored);
+        external.apply(&mut authored).unwrap();
         assert_eq!(authored.silhouette.s_end, 0.77);
+
+        let explicit = ExportOverrides {
+            body: Some("custom.obj".into()),
+            body_axes: Some(BodyAxesOverride::Explicit(BodyInputOrientation::ZUpPositiveY)),
+            body_units: Some(BodyInputUnits::Mm),
+            ..Default::default()
+        };
+        let mut fresh = explicit.new_recipe(Some("sheer_20d_black")).unwrap();
+        explicit.apply(&mut fresh).unwrap();
+        assert_eq!(fresh.silhouette.s_end, 0.78);
+        assert_eq!(fresh.body_input, Some(ExternalBodyInput {
+            orientation: BodyInputOrientation::ZUpPositiveY,
+            units: BodyInputUnits::Mm,
+        }));
+    }
+
+    #[test]
+    fn explicit_body_overrides_are_atomic_and_can_reset_to_auto() {
+        let mut recipe = Recipe::default();
+        let mut over = ExportOverrides {
+            body_axes: Some(parse_body_axes("z_up_positive_y").unwrap()),
+            body_units: Some(parse_body_units("mm").unwrap()),
+            ..Default::default()
+        };
+        assert!(over.apply(&mut recipe).is_err());
+        over.body = Some("body.obj".into());
+        over.apply(&mut recipe).unwrap();
+        assert_eq!(recipe.body_input, Some(ExternalBodyInput {
+            orientation: BodyInputOrientation::ZUpPositiveY,
+            units: BodyInputUnits::Mm,
+        }));
+        ExportOverrides::default().apply(&mut recipe).unwrap();
+        assert!(recipe.body_input.is_some());
+        over.body_units = None;
+        assert!(over.apply(&mut recipe).is_err());
+        over.body_axes = Some(parse_body_axes("auto").unwrap());
+        over.apply(&mut recipe).unwrap();
+        assert!(recipe.body_input.is_none());
+        over.body_axes = None;
+        over.body_units = Some(BodyInputUnits::Cm);
+        assert!(over.apply(&mut recipe).is_err());
+        assert!(parse_body_axes("x_up").is_err());
+        assert!(parse_body_units("inches").is_err());
     }
 
     #[test]
@@ -443,7 +556,7 @@ mod tests {
 
         assert!(overrides.optics_v1);
         let mut recipe = Recipe::default();
-        overrides.apply(&mut recipe);
+        overrides.apply(&mut recipe).unwrap();
         assert!(recipe.export.optics_v1);
         assert_eq!(recipe.export.macro_resolution, 512);
         assert_eq!(recipe.export.normal_convention, NormalConvention::OpenGL);

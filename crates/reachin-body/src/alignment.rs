@@ -1,10 +1,12 @@
 use glam::{DMat4, DQuat, DVec3, DVec4, Vec3};
+use reachin_core::{BodyInputOrientation, ExternalBodyInput};
 use serde_json::Value;
 
 /// The axis, scale and shift actually applied to the imported positions.
 #[derive(Debug, Clone, Copy)]
 pub struct BodyNormalization {
     pub rotated_z_up: bool,
+    pub explicit_input: Option<ExternalBodyInput>,
     pub meters_per_position_unit: f32,
     /// Subtracted after the rotation and scale, in canonical axes and meters.
     pub shift_meters: Vec3,
@@ -14,6 +16,15 @@ impl BodyNormalization {
     /// Maps a file position (OBJ) or POSITION accessor value (GLB) to canonical meters.
     pub fn canonical_from_positions(self) -> DMat4 {
         let s = f64::from(self.meters_per_position_unit);
+        if let Some(input) = self.explicit_input {
+            let axis = |v| explicit_to_canonical_axes(input.orientation, v).as_dvec3().extend(0.0);
+            return DMat4::from_cols(
+                s * axis(Vec3::X),
+                s * axis(Vec3::Y),
+                s * axis(Vec3::Z),
+                (-self.shift_meters.as_dvec3()).extend(1.0),
+            );
+        }
         let (y, z) = if self.rotated_z_up {
             (-DVec4::Z, DVec4::Y)
         } else {
@@ -25,6 +36,16 @@ impl BodyNormalization {
             s * z,
             (-self.shift_meters.as_dvec3()).extend(1.0),
         )
+    }
+}
+
+/// Rotations only: canonical +Y is up, +Z points forward and +X is the left side.
+pub(crate) fn explicit_to_canonical_axes(orientation: BodyInputOrientation, p: Vec3) -> Vec3 {
+    match orientation {
+        BodyInputOrientation::YUpPositiveZ => p,
+        BodyInputOrientation::YUpNegativeZ => Vec3::new(-p.x, p.y, -p.z),
+        BodyInputOrientation::ZUpPositiveY => Vec3::new(-p.x, p.z, p.y),
+        BodyInputOrientation::ZUpNegativeY => Vec3::new(p.x, p.z, -p.y),
     }
 }
 

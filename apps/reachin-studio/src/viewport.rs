@@ -25,7 +25,7 @@ pub struct NshStockingAdapter {
     inner: StockingRenderer,
     state: SharedViewportState,
     waker: WakerHandle,
-    last_emitted_stats: Option<(u64, MeshStats, Option<String>)>,
+    last_emitted_stats: Option<(u64, MeshStats, Option<String>, bool)>,
 }
 
 impl NshStockingAdapter {
@@ -48,7 +48,7 @@ impl GpuRenderer for NshStockingAdapter {
     fn animating(&self) -> bool {
         self.state
             .lock()
-            .map(|g| g.needs_animation())
+            .map(|g| g.body_mesh_pending || g.needs_animation())
             .unwrap_or(false)
     }
 
@@ -67,21 +67,22 @@ impl GpuRenderer for NshStockingAdapter {
         self.inner
             .render(&device, &queue, &target, format, width, height, encoder);
 
-        let (rev, stats, body_mesh_error, needs_more) = {
+        let (rev, stats, body_mesh_error, body_mesh_pending, needs_more) = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (
                 guard.recipe_revision,
                 guard.stats,
                 guard.body_mesh_error.clone(),
-                guard.needs_animation(),
+                guard.body_mesh_pending,
+                guard.body_mesh_pending || guard.needs_animation(),
             )
         };
         if needs_more {
-            // Ensure macOS display-link keeps ticking while a transition or walk cycle is active
-            // (present_on_render_thread returns ready=false in nsh-engine).
+            // A superseded mesh build has to redraw even when the UI's wake
+            // was coalesced with this frame; matching success/failure ends it.
             self.waker.wake();
         }
-        let observed = (rev, stats, body_mesh_error);
+        let observed = (rev, stats, body_mesh_error, body_mesh_pending);
         if self.last_emitted_stats.as_ref() != Some(&observed) {
             frame.emit(
                 "stats",
@@ -91,6 +92,7 @@ impl GpuRenderer for NshStockingAdapter {
                     "lod1_tris": stats.lod1_tris,
                     "lod2_tris": stats.lod2_tris,
                     "body_mesh_error": &observed.2,
+                    "body_mesh_pending": observed.3,
                 }),
             );
             self.last_emitted_stats = Some(observed);

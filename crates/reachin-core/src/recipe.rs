@@ -700,6 +700,45 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
+/// Orientation of the raw external mesh in right-handed source coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BodyInputOrientation {
+    YUpPositiveZ,
+    YUpNegativeZ,
+    ZUpPositiveY,
+    ZUpNegativeY,
+}
+
+/// Length represented by one raw source position unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BodyInputUnits {
+    M,
+    Dm,
+    Cm,
+    Mm,
+}
+
+impl BodyInputUnits {
+    pub fn meters_per_unit(self) -> f32 {
+        match self {
+            Self::M => 1.0,
+            Self::Dm => 0.1,
+            Self::Cm => 0.01,
+            Self::Mm => 0.001,
+        }
+    }
+}
+
+/// Explicit axes and units are an atomic choice. Omission keeps legacy Auto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalBodyInput {
+    pub orientation: BodyInputOrientation,
+    pub units: BodyInputUnits,
+}
+
 /// Complete deterministic garment recipe IR (`.rsk.json`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Recipe {
@@ -715,6 +754,9 @@ pub struct Recipe {
     /// Portable export snapshots require the external mannequin to be supplied again.
     #[serde(default, skip_serializing_if = "is_false")]
     pub body_mesh_required: bool,
+    /// Explicit interpretation of external raw positions; None uses legacy Auto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_input: Option<ExternalBodyInput>,
     #[serde(default)]
     pub pose: PoseParams,
 }
@@ -739,14 +781,17 @@ impl Recipe {
             export: ExportProfile::default(),
             body_mesh_path: None,
             body_mesh_required: false,
+            body_input: None,
             pose: PoseParams::default(),
         }
     }
 
     /// Initial cut height for this recipe's selected mannequin, not a constraint on an authored cut.
     pub fn default_s_end_for_cut(&self, cut: CutType) -> f32 {
-        let bundled_cc0 =
-            self.body_mesh_path.is_none() && !self.body_mesh_required && self.pose.use_cc0_mannequin;
+        let bundled_cc0 = self.body_mesh_path.is_none()
+            && !self.body_mesh_required
+            && self.body_input.is_none()
+            && self.pose.use_cc0_mannequin;
         if bundled_cc0 {
             match cut {
                 CutType::ThighHigh => 0.66,
@@ -863,6 +908,12 @@ mod tests {
             let mut requires_external = bundled.clone();
             requires_external.body_mesh_required = true;
             assert_eq!(requires_external.default_s_end_for_cut(cut), nominal_end);
+            let mut configured_missing = bundled.clone();
+            configured_missing.body_input = Some(ExternalBodyInput {
+                orientation: BodyInputOrientation::ZUpPositiveY,
+                units: BodyInputUnits::Mm,
+            });
+            assert_eq!(configured_missing.default_s_end_for_cut(cut), nominal_end);
         }
         for (cut, end) in [(CutType::ThighHigh, 0.78), (CutType::Pantyhose, 1.0)] {
             bundled.silhouette.cut_type = cut;
@@ -871,6 +922,34 @@ mod tests {
             let mut loaded = Recipe::from_json(&saved).unwrap();
             loaded.sanitize();
             assert_eq!(loaded, bundled);
+        }
+    }
+
+    #[test]
+    fn explicit_body_input_is_opt_in_and_a_complete_pair() {
+        let mut recipe = Recipe::default();
+        let old = serde_json::to_value(&recipe).unwrap();
+        assert!(old.get("body_input").is_none());
+        assert!(Recipe::from_json(&old.to_string()).unwrap().body_input.is_none());
+
+        recipe.body_input = Some(ExternalBodyInput {
+            orientation: BodyInputOrientation::ZUpPositiveY,
+            units: BodyInputUnits::Mm,
+        });
+        let saved = serde_json::to_value(&recipe).unwrap();
+        assert_eq!(saved["body_input"], serde_json::json!({
+            "orientation": "z_up_positive_y", "units": "mm"
+        }));
+        assert_eq!(Recipe::from_json(&saved.to_string()).unwrap(), recipe);
+        for invalid in [
+            serde_json::json!({"orientation": "z_up_positive_y"}),
+            serde_json::json!({"orientation": "left_handed", "units": "mm"}),
+            serde_json::json!({"orientation": "z_up_positive_y", "units": "inches"}),
+            serde_json::json!({"orientation": "z_up_positive_y", "units": "mm", "mirror": true}),
+        ] {
+            let mut malformed = saved.clone();
+            malformed["body_input"] = invalid;
+            assert!(Recipe::from_json(&malformed.to_string()).is_err());
         }
     }
 
