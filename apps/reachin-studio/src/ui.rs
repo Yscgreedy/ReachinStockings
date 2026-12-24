@@ -8,8 +8,8 @@ use std::{
 use nsh_core::prelude::*;
 use nsh_gpu::GpuViewExt;
 use reachin_core::{
-    CutType, DebugViewMode, LightingPreset, MannequinFinish, NormalConvention, OpenPbrSurface,
-    PRESETS, PatternType, PosePreset, Recipe, StyleProfile, WeaveType, find_preset,
+    CutType, DebugViewMode, GarmentCutTemplate, LightingPreset, MannequinFinish, NormalConvention,
+    OpenPbrSurface, PRESETS, PatternType, PosePreset, Recipe, StyleProfile, WeaveType, find_preset,
 };
 use reachin_export::export_package;
 use reachin_gpu::{SharedViewportState, ViewportState};
@@ -924,10 +924,7 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
                 move |v| c_s_end.mutate(|rc| rc.silhouette.s_end = v),
             ))
             .child(when(
-                move || {
-                    let rc = r_welt_check.get();
-                    rc.silhouette.cut_type.has_welt() && rc.silhouette.s_end < 0.98
-                },
+                move || r_welt_check.get().silhouette.has_welt(),
                 move || {
                     let cs = c_squish.clone();
                     let rs = r_squish;

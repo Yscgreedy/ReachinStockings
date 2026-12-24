@@ -227,6 +227,18 @@ impl Default for StockingSilhouette {
     }
 }
 
+impl StockingSilhouette {
+    /// Longitudinal bounds shared by the mesh, preview, and texture bake.
+    pub fn coverage_bounds(&self) -> [f32; 2] {
+        let start = if self.open_toe {
+            self.s_start().max(0.065)
+        } else {
+            self.s_start()
+        };
+        [start, self.s_end()]
+    }
+}
+
 impl GarmentCutTemplate for StockingSilhouette {
     fn s_start(&self) -> f32 {
         self.s_start.clamp(0.0, 0.9)

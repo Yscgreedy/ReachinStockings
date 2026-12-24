@@ -4,7 +4,7 @@ use reachin_body::{
     BodySource, SharedBodyProfile, Skeleton,
     pose::{LocalPose, blend_local_poses, sample_local_pose, solve_local_pose},
 };
-use reachin_core::{OpenPbrSurface, StockingSilhouette};
+use reachin_core::{GarmentCutTemplate, OpenPbrSurface, StockingSilhouette};
 use reachin_geometry::{GarmentVertex, generate_stocking_assets_for_body};
 use wgpu::util::DeviceExt;
 
@@ -586,7 +586,11 @@ impl StockingRenderer {
             }
         };
         self.skeleton = body.skeleton().clone();
-        Ok(generate_stocking_assets_for_body(recipe, body.as_ref()))
+        let assets = generate_stocking_assets_for_body(recipe, body.as_ref());
+        if assets.lod0.indices.is_empty() {
+            return Err("No garment triangles at this cut range on the selected body".to_owned());
+        }
+        Ok(assets)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -746,7 +750,7 @@ impl StockingRenderer {
         let encode_srgb = !format.is_srgb();
 
         let mut base_flags = 0u32;
-        if recipe.silhouette.cut_type.has_welt() && recipe.silhouette.s_end < 0.98 {
+        if recipe.silhouette.has_welt() {
             base_flags |= 2;
         }
         if recipe.silhouette.lace_welt {
@@ -773,6 +777,7 @@ impl StockingRenderer {
         let tex = &recipe.textile;
         let [tr, tg, tb] = tex.top_color.unwrap_or(pbr.base_color);
         let [pr, pg, pb] = tex.motif_dye();
+        let [s_start, s_end] = recipe.silhouette.coverage_bounds();
         let make_uniform = |is_stocking: bool| Uniforms {
             view_proj,
             camera_pos: [eye.x, eye.y, eye.z, 1.0],
@@ -792,7 +797,7 @@ impl StockingRenderer {
                 recipe.textile.sheen,
                 recipe.textile.oiliness,
                 pbr.stocking_ext.stretch_power,
-                recipe.silhouette.s_end,
+                s_end,
             ],
             params_b: [
                 recipe.silhouette.welt_height,
@@ -804,7 +809,7 @@ impl StockingRenderer {
                 recipe.textile.pattern_scale,
                 recipe.textile.pattern_opacity,
                 recipe.textile.damage_runs,
-                recipe.silhouette.s_start,
+                s_start,
             ],
             top_dye: [tr, tg, tb, tex.fiber_relief],
             motif_dye: [pr, pg, pb, tex.yarn_variation],

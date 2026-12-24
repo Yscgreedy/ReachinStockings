@@ -1,6 +1,6 @@
-//! Engineering asset exporter: glTF 2.0/GLB (with UE5/MetaHuman skeleton, skin weights,
-//! squish morph target, embedded PBR PNGs & OpenPBR KHR extensions), OBJ with native quads and remaining triangles,
-//! standalone PNG textures (including 8-bit BodyOcclusionMask and true 16-bit Displacement16),
+//! Engineering asset exporter: rigged glTF 2.0/GLB with a lower-body reference skeleton,
+//! optional thigh-release morph, embedded PBR PNGs and KHR extensions; OBJ with native quads
+//! and triangles; standalone PNG textures (including BodyOcclusionMask and 16-bit Displacement16),
 //! `openpbr_material.json`, MaterialX 1.39 `.mtlx` (`open_pbr_surface`), Blender import script,
 //! and UE5/Unity/Godot 4 shader templates.
 
@@ -120,7 +120,43 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     let body_source = BodySource::from_recipe(recipe)?;
     let body = body_source.load()?;
     let assets = generate_stocking_assets_for_body(recipe, body.as_ref());
+    if assets.lod0.indices.is_empty()
+        || (recipe.export.export_lods
+            && (assets.lod1.indices.is_empty() || assets.lod2.indices.is_empty()))
+    {
+        return Err("No garment triangles at this cut range on the selected body".to_owned());
+    }
     let skeleton = body.skeleton();
+    let lods = [
+        ("stocking_lod0.glb", &assets.lod0),
+        ("stocking_lod1.glb", &assets.lod1),
+        ("stocking_lod2.glb", &assets.lod2),
+    ];
+    let lod_count = if recipe.export.export_lods { lods.len() } else { 1 };
+    let lods = &lods[..lod_count];
+    let release_morphs = if recipe.export.export_body_squish_morph
+        && body_source == BodySource::Procedural
+        && lods.iter().any(|(_, mesh)| {
+            mesh.squish_morph_deltas
+                .iter()
+                .flatten()
+                .any(|&d| d != 0.0)
+        })
+    {
+        let mut release_recipe = recipe.clone();
+        release_recipe.silhouette.thigh_squish = 0.0;
+        let release_assets = generate_stocking_assets_for_body(&release_recipe, body.as_ref());
+        lods.iter()
+            .zip([
+                &release_assets.lod0,
+                &release_assets.lod1,
+                &release_assets.lod2,
+            ])
+            .map(|((_, basis), released)| glb::ThighReleaseMorph::from_endpoints(basis, released))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        lods.iter().map(|_| None).collect()
+    };
 
     let tex_dir = out_dir.join("textures");
     fs::create_dir_all(&tex_dir).map_err(|e| format!("create dir failed: {e}"))?;
@@ -157,7 +193,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         files.push(p);
     }
 
-    // 2. Rigged GLB files with embedded PBR textures, OpenPBR KHR extensions & squish morph target.
+    // 2. Rigged GLB with embedded PBR textures and an optional thigh-release morph.
     // The embedded normal follows the original mesh tangent frame (+Y),
     // independent of the selected standalone normal map convention.
     let glb_normal = if recipe.export.normal_convention == reachin_core::NormalConvention::DirectX {
@@ -168,25 +204,23 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     } else {
         n_png
     };
-    let write_glb = |filename: &str, mesh| -> Result<PathBuf, String> {
-        let bytes = glb::build_glb(
+    let mut release_files = Vec::new();
+    for ((filename, mesh), release) in lods.iter().zip(&release_morphs) {
+        let bytes = glb::build_glb_with_release(
             mesh,
             skeleton,
             &pbr,
-            recipe.export.export_body_squish_morph,
+            release.as_ref(),
             &bc_png,
             &glb_normal,
             &orm_png,
         );
-        let p = out_dir.join(filename);
-        fs::write(&p, bytes).map_err(|e| format!("write {filename} failed: {e}"))?;
-        Ok(p)
-    };
-
-    files.push(write_glb("stocking_lod0.glb", &assets.lod0)?);
-    if recipe.export.export_lods {
-        files.push(write_glb("stocking_lod1.glb", &assets.lod1)?);
-        files.push(write_glb("stocking_lod2.glb", &assets.lod2)?);
+        let path = out_dir.join(filename);
+        fs::write(&path, bytes).map_err(|e| format!("write {filename} failed: {e}"))?;
+        files.push(path);
+        if release.is_some() {
+            release_files.push(*filename);
+        }
     }
 
     // 3. Offline OBJ with native quads and any remaining triangles.
@@ -255,6 +289,14 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         .collect();
     exported_rel.push("manifest.json".to_string());
 
+    let thigh_release = (!release_files.is_empty()).then(|| {
+        serde_json::json!({
+            "target_name": glb::THIGH_RELEASE_TARGET,
+            "default_weight": 0.0,
+            "released_weight": 1.0,
+            "files": release_files,
+        })
+    });
     let manifest = serde_json::json!({
         "schema_version": recipe.schema_version,
         "material_standard": "OpenPBR 1.0 (MaterialX 1.39)",
@@ -271,6 +313,11 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         "micro_resolution": recipe.export.micro_resolution,
         "body_mesh_source": body_source.manifest_id(),
         "skeleton_joint_count": skeleton.joints.len(),
+        "skeleton_source": match body_source {
+            BodySource::Procedural => "reachin_procedural_reference",
+            _ => "reachin_estimated_from_geometry",
+        },
+        "thigh_release": thigh_release,
         "lod_budgets": {
             "lod0_tris": assets.lod0.tri_count(),
             "lod0_quads": assets.lod0.quad_count(),
@@ -336,6 +383,120 @@ mod tests {
             other => panic!("unexpected accessor type: {other}"),
         };
         comp_bytes * components
+    }
+
+    fn read_glb_json(glb: &[u8]) -> (serde_json::Value, &[u8]) {
+        let json_end = 20 + u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        (
+            serde_json::from_slice(&glb[20..json_end]).unwrap(),
+            &glb[json_end + 8..],
+        )
+    }
+
+    fn read_glb_attribute(
+        gltf: &serde_json::Value,
+        bin: &[u8],
+        index: &serde_json::Value,
+    ) -> Vec<f32> {
+        let accessor = &gltf["accessors"][index.as_u64().unwrap() as usize];
+        assert_eq!(accessor["componentType"], 5126);
+        let view = &gltf["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
+        let offset = view["byteOffset"].as_u64().unwrap() as usize;
+        let length = view["byteLength"].as_u64().unwrap() as usize;
+        bin[offset..offset + length]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&bytes| f32::from_le_bytes(bytes))
+            .collect()
+    }
+
+    fn assert_no_thigh_release(glb: &[u8]) {
+        let (gltf, _) = read_glb_json(glb);
+        let mesh = &gltf["meshes"][0];
+        assert!(mesh["primitives"][0]["targets"].is_null());
+        assert!(mesh["weights"].is_null());
+        assert!(mesh["extras"]["targetNames"].is_null());
+    }
+
+    #[test]
+    fn procedural_thigh_release_reaches_zero_strength_on_each_exported_lod() {
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.pose.use_cc0_mannequin = false;
+        recipe.silhouette.thigh_squish = 1.0;
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        let dir = std::env::temp_dir().join(format!("reachin_thigh_release_{}", std::process::id()));
+        export_package(&recipe, &dir).unwrap();
+
+        let basis = generate_stocking_assets(&recipe);
+        let mut zero_strength = recipe.clone();
+        zero_strength.silhouette.thigh_squish = 0.0;
+        let released = generate_stocking_assets(&zero_strength);
+        for (lod, (basis, released)) in [&basis.lod0, &basis.lod1, &basis.lod2]
+            .into_iter()
+            .zip([&released.lod0, &released.lod1, &released.lod2])
+            .enumerate()
+        {
+            let glb = fs::read(dir.join(format!("stocking_lod{lod}.glb"))).unwrap();
+            let (gltf, bin) = read_glb_json(&glb);
+            let mesh = &gltf["meshes"][0];
+            let primitive = &mesh["primitives"][0];
+            assert_eq!(mesh["weights"], serde_json::json!([0.0]));
+            assert_eq!(
+                mesh["extras"]["targetNames"],
+                serde_json::json!([glb::THIGH_RELEASE_TARGET])
+            );
+
+            for (name, stride) in [("POSITION", 3), ("NORMAL", 3), ("TANGENT", 4)] {
+                let start = read_glb_attribute(&gltf, bin, &primitive["attributes"][name]);
+                let delta = read_glb_attribute(&gltf, bin, &primitive["targets"][0][name]);
+                assert_eq!(start.len(), stride * basis.vertex_count());
+                assert_eq!(delta.len(), 3 * basis.vertex_count());
+                assert!(delta.iter().any(|d| d.abs() > 1e-5), "{name} must respond to release");
+                for (i, (start_vertex, end_vertex)) in
+                    basis.vertices.iter().zip(&released.vertices).enumerate()
+                {
+                    let components = |v: &GarmentVertex| match name {
+                        "POSITION" => [v.position[0], v.position[1], v.position[2], 0.0],
+                        "NORMAL" => [v.normal[0], v.normal[1], v.normal[2], 0.0],
+                        _ => v.tangent,
+                    };
+                    let a = components(start_vertex);
+                    let b = components(end_vertex);
+                    for j in 0..stride {
+                        assert_eq!(start[i * stride + j].to_bits(), a[j].to_bits());
+                        if j < 3 {
+                            assert!((start[i * stride + j] + delta[i * 3 + j] - b[j]).abs() <= 5e-7);
+                        } else {
+                            assert_eq!(a[j], b[j]);
+                        }
+                    }
+                }
+            }
+        }
+
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &fs::read(dir.join("manifest.json")).unwrap(),
+        ).unwrap();
+        assert_eq!(manifest["thigh_release"]["files"], serde_json::json!([
+            "stocking_lod0.glb", "stocking_lod1.glb", "stocking_lod2.glb"
+        ]));
+
+        for (name, mut control) in [("zero", zero_strength), ("disabled", recipe)] {
+            control.export.export_lods = false;
+            if name == "disabled" {
+                control.export.export_body_squish_morph = false;
+            }
+            let out = dir.join(name);
+            export_package(&control, &out).unwrap();
+            assert_no_thigh_release(&fs::read(out.join("stocking_lod0.glb")).unwrap());
+            let manifest: serde_json::Value = serde_json::from_slice(
+                &fs::read(out.join("manifest.json")).unwrap(),
+            ).unwrap();
+            assert!(manifest["thigh_release"].is_null());
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn assert_obj_faces(out_dir: &Path, mesh: &reachin_geometry::GeneratedMesh) -> (usize, usize) {
@@ -493,7 +654,7 @@ mod tests {
         let target_names = gltf["meshes"][0]["extras"]["targetNames"]
             .as_array()
             .unwrap();
-        assert_eq!(target_names[0].as_str().unwrap(), "BS_Stocking_ThighSquish");
+        assert_eq!(target_names[0].as_str().unwrap(), glb::THIGH_RELEASE_TARGET);
 
         // --- 16-bit Displacement PNG Header Verification ---
         let disp_bytes = fs::read(dir.join("textures/Displacement16.png")).unwrap();
@@ -696,8 +857,34 @@ mod tests {
             &fs::read(dir.join("manifest.json")).unwrap()
         ).unwrap();
         assert_eq!(manifest["body_mesh_source"], "builtin_cc0_female_lower");
+        assert_eq!(manifest["skeleton_source"], "reachin_estimated_from_geometry");
+        assert!(manifest["thigh_release"].is_null());
+        assert_no_thigh_release(&glb);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_rejects_a_cut_between_disconnected_body_surfaces_without_writes() {
+        let root = std::env::temp_dir()
+            .join(format!("reachin_export_empty_cut_{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let body = root.join("disconnected.obj");
+        fs::write(
+            &body,
+            "v 0 0 0\nv 0.1 0 0\nv 0 0 0.1\nv 0 1 0\nv 0.1 1 0\nv 0 1 0.1\nf 1 2 3\nf 4 5 6\n",
+        )
+        .unwrap();
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.body_mesh_path = Some(body.to_string_lossy().into_owned());
+        recipe.silhouette.s_start = 0.1;
+        recipe.silhouette.s_end = 0.8;
+        let out = root.join("out");
+        let result = export_package(&recipe, &out);
+        let wrote_output = out.exists();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(result.unwrap_err().contains("No garment triangles"));
+        assert!(!wrote_output);
     }
 
     #[test]
@@ -756,6 +943,9 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(out_dir.join("manifest.json")).unwrap())
                 .unwrap();
         assert_eq!(manifest["body_mesh_source"], "external");
+        assert_eq!(manifest["skeleton_source"], "reachin_estimated_from_geometry");
+        assert!(manifest["thigh_release"].is_null());
+        assert_no_thigh_release(&fs::read(out_dir.join("stocking_lod0.glb")).unwrap());
         let package_json = fs::read_to_string(out_dir.join("recipe.rsk.json")).unwrap();
         let packaged = Recipe::from_json(&package_json).unwrap();
         assert!(packaged.body_mesh_path.is_none());

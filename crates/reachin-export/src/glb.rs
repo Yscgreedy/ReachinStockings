@@ -33,18 +33,116 @@ fn min_max_vec3(iter: impl Iterator<Item = [f32; 3]>) -> ([f32; 3], [f32; 3]) {
     (mn, mx)
 }
 
-/// Build a valid glTF 2.0 binary (`.glb`) containing:
-/// - mesh attributes (`POSITION`, `NORMAL`, `TANGENT`, `TEXCOORD_0`, `JOINTS_0`, `WEIGHTS_0`)
-/// - UE5/MetaHuman-compatible skeleton hierarchy & `inverseBindMatrices`
-/// - optional `BS_Stocking_ThighSquish` morph target
-/// - embedded `BaseColor`, `Normal`, and `ORM` PNG textures
-/// - OpenPBR 1.0 material mapping via `KHR_materials_sheen`, `KHR_materials_clearcoat`,
-///   and `KHR_materials_anisotropy`
+pub(crate) const THIGH_RELEASE_TARGET: &str = "BS_Stocking_ThighRelease";
+
+type Vec3Deltas = Vec<[f32; 3]>;
+
+pub(crate) struct ThighReleaseMorph {
+    positions: Vec3Deltas,
+    normals: Option<Vec3Deltas>,
+    tangents: Option<Vec3Deltas>,
+}
+
+impl ThighReleaseMorph {
+    fn position_only(mesh: &GeneratedMesh) -> Option<Self> {
+        let deltas = &mesh.squish_morph_deltas;
+        if deltas.len() != mesh.vertices.len()
+            || !deltas.iter().flatten().all(|d| d.is_finite())
+            || !deltas.iter().flatten().any(|&d| d != 0.0)
+        {
+            return None;
+        }
+        Some(Self {
+            positions: deltas.iter().map(|delta| delta.map(|d| -d)).collect(),
+            normals: None,
+            tangents: None,
+        })
+    }
+
+    pub(crate) fn from_endpoints(
+        basis: &GeneratedMesh,
+        released: &GeneratedMesh,
+    ) -> Result<Option<Self>, String> {
+        let pairs = || basis.vertices.iter().zip(&released.vertices);
+        if basis.vertices.len() != released.vertices.len()
+            || basis.indices != released.indices
+            || !pairs().all(|(a, b)| {
+                a.uv == b.uv
+                    && a.joints == b.joints
+                    && a.weights == b.weights
+                    && a.tangent[3] == b.tangent[3]
+            })
+        {
+            return Err(format!(
+                "{}: thigh release requires matching topology, UVs, skin and tangent signs",
+                basis.name
+            ));
+        }
+
+        let delta = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| b[i] - a[i]);
+        let positions: Vec3Deltas = pairs()
+            .map(|(a, b)| delta(a.position, b.position))
+            .collect();
+        if !positions.iter().flatten().any(|&d| d != 0.0) {
+            return Ok(None);
+        }
+
+        let normals: Vec3Deltas = pairs().map(|(a, b)| delta(a.normal, b.normal)).collect();
+        let tangents: Vec3Deltas = pairs()
+            .map(|(a, b)| std::array::from_fn(|i| b.tangent[i] - a.tangent[i]))
+            .collect();
+        if [&positions, &normals, &tangents]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|d| !d.is_finite())
+        {
+            return Err(format!("{}: non-finite thigh release delta", basis.name));
+        }
+        Ok(Some(Self {
+            positions,
+            normals: Some(normals),
+            tangents: Some(tangents),
+        }))
+    }
+}
+
+/// Build a rigged glTF 2.0 binary with embedded PBR textures.
+///
+/// If requested and the supplied mesh has nonzero squish deltas, export the
+/// position-only `BS_Stocking_ThighRelease` shape. The supplied mesh stays the
+/// basis (weight 0); weight 1 removes its baked compression. Package exports
+/// also supply matched normal and tangent changes when available.
 pub fn build_glb(
     mesh: &GeneratedMesh,
     skeleton: &Skeleton,
     pbr: &OpenPbrSurface,
     include_squish_morph: bool,
+    base_color_png: &[u8],
+    normal_png: &[u8],
+    orm_png: &[u8],
+) -> Vec<u8> {
+    let release = if include_squish_morph {
+        ThighReleaseMorph::position_only(mesh)
+    } else {
+        None
+    };
+    build_glb_with_release(
+        mesh,
+        skeleton,
+        pbr,
+        release.as_ref(),
+        base_color_png,
+        normal_png,
+        orm_png,
+    )
+}
+
+pub(crate) fn build_glb_with_release(
+    mesh: &GeneratedMesh,
+    skeleton: &Skeleton,
+    pbr: &OpenPbrSurface,
+    release: Option<&ThighReleaseMorph>,
     base_color_png: &[u8],
     normal_png: &[u8],
     orm_png: &[u8],
@@ -70,7 +168,6 @@ pub fn build_glb(
         .collect();
 
     let (pos_min, pos_max) = min_max_vec3(positions.iter().copied());
-    let (morph_min, morph_max) = min_max_vec3(mesh.squish_morph_deltas.iter().copied());
 
     let (pos_off, pos_len) = push_bytes(&mut bin, bytemuck::cast_slice(&positions));
     let (nrm_off, nrm_len) = push_bytes(&mut bin, bytemuck::cast_slice(&normals));
@@ -122,22 +219,35 @@ pub fn build_glb(
         "material": 0
     });
 
-    let mut extras = json!({});
-    if include_squish_morph && mesh.squish_morph_deltas.len() == vcount {
-        let (m_off, m_len) = push_bytes(&mut bin, bytemuck::cast_slice(&mesh.squish_morph_deltas));
-        let bv_idx = buffer_views.len();
-        buffer_views.push(json!({"buffer": 0, "byteOffset": m_off, "byteLength": m_len, "target": 34962}));
-        let acc_idx = accessors.len();
-        accessors.push(json!({
-            "bufferView": bv_idx,
-            "componentType": 5126,
-            "count": vcount,
-            "type": "VEC3",
-            "min": morph_min,
-            "max": morph_max
-        }));
-        primitive["targets"] = json!([{"POSITION": acc_idx}]);
-        extras = json!({"targetNames": ["BS_Stocking_ThighSquish"]});
+    if let Some(release) = release {
+        let mut target = serde_json::Map::new();
+        for (name, deltas) in [
+            ("POSITION", Some(release.positions.as_slice())),
+            ("NORMAL", release.normals.as_deref()),
+            ("TANGENT", release.tangents.as_deref()),
+        ] {
+            let Some(deltas) = deltas else { continue };
+            let (offset, length) = push_bytes(&mut bin, bytemuck::cast_slice(deltas));
+            let view = buffer_views.len();
+            buffer_views.push(json!({
+                "buffer": 0,
+                "byteOffset": offset,
+                "byteLength": length,
+                "target": 34962
+            }));
+            let (min, max) = min_max_vec3(deltas.iter().copied());
+            let accessor = accessors.len();
+            accessors.push(json!({
+                "bufferView": view,
+                "componentType": 5126,
+                "count": vcount,
+                "type": "VEC3",
+                "min": min,
+                "max": max
+            }));
+            target.insert(name.into(), json!(accessor));
+        }
+        primitive["targets"] = json!([target]);
     }
 
     // Build glTF nodes: 0..joint_count are skeleton bones, last node is skinned garment mesh.
@@ -174,8 +284,8 @@ pub fn build_glb(
         "name": mesh.name,
         "primitives": [primitive]
     });
-    if include_squish_morph && mesh.squish_morph_deltas.len() == vcount {
-        mesh_obj["extras"] = extras;
+    if release.is_some() {
+        mesh_obj["extras"] = json!({"targetNames": [THIGH_RELEASE_TARGET]});
         mesh_obj["weights"] = json!([0.0]);
     }
 
