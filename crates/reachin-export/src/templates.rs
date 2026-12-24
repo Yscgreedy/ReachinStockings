@@ -1,6 +1,6 @@
 /// Ready-to-run Blender Python script to import the exported stocking asset and wire up
 /// canonical OpenPBR 1.0 parameters (`openpbr_material.json`) onto Blender 4.3+ Principled BSDF,
-/// MicroDetail normal tiling, BodyOcclusionMask reference, and 16-bit SubD displacement
+/// MicroDetail normal tiling, optional Optics V1 opacity, BodyOcclusionMask reference, and 16-bit SubD displacement
 /// (`Displacement16.png`).
 pub const BLENDER_IMPORT_PY: &str = r#"# ReachinStockings — Blender 4.3+ Auto-Import & OpenPBR 1.0 Shader Setup
 # Usage: blender --background --python import_blender.py
@@ -13,6 +13,7 @@ pub const BLENDER_IMPORT_PY: &str = r#"# ReachinStockings — Blender 4.3+ Auto-
 #   Normal.png               (Standalone map follows manifest; GLB embeds OpenGL Y+)
 #   ORM.png                  (R = AO, G = Roughness, B = Metallic)
 #   DenierStretchAlpha.png   (R = Denier/180, G = (Stretch-0.95)/1.45, B = Sheen, A = Alpha)
+#   OpticsV1.png             (Linear optical coverage/transmission; replaces baked alpha if declared)
 #   MicroDetail_Normal.png   (Tileable micro normal; converted from manifest convention)
 #   BodyOcclusionMask.png    (8-bit skin-culling mask; 0 = visible skin / fishnet / ladder hole)
 #   Displacement16.png       (16-bit grayscale height map for SubD micro-displacement; mid=0.5)
@@ -33,19 +34,155 @@ if os.path.exists(openpbr_path):
     with open(openpbr_path, "r", encoding="utf-8") as f:
         openpbr = json.load(f)
 
-def read_micro_normal_convention():
+def read_export_manifest():
     manifest_path = os.path.join(here, "manifest.json")
     try:
         with open(manifest_path, "r", encoding="utf-8") as f:
             manifest = json.load(f)
-        convention = manifest.get("normal_convention") if isinstance(manifest, dict) else None
+        return manifest if isinstance(manifest, dict) else {}
     except (OSError, ValueError):
-        convention = None
+        return {}
+
+
+def read_micro_normal_convention(manifest):
+    convention = manifest.get("normal_convention")
     if convention not in ("direct_x", "open_g_l"):
         print("ReachinStockings: skipped micro normal; manifest.json must specify "
               "normal_convention as direct_x or open_g_l. Keeping baked normal.")
         return None
     return convention
+
+
+OPTICS_V1_FILE = "textures/OpticsV1.png"
+OPTICS_V1_CHANNELS = {
+    "r": "dynamic_projected_coverage",
+    "g": "covered_transmission_at_normal_incidence",
+    "b": "static_opacity",
+}
+
+
+def load_optics_v1(manifest, alpha):
+    optics = manifest.get("optics")
+    if optics is None:
+        return None
+    if (not isinstance(optics, dict)
+            or type(optics.get("version")) is not int
+            or optics["version"] != 1
+            or optics.get("encoding") != "linear_rgb8"
+            or optics.get("file") != OPTICS_V1_FILE
+            or optics.get("channels") != OPTICS_V1_CHANNELS
+            or optics.get("stretch") != "baked_rest_fit"):
+        print("ReachinStockings: unsupported optics descriptor; keeping baked alpha.")
+        return None
+    beta = optics.get("fresnel_beta")
+    min_cosine = optics.get("min_abs_ndotv")
+    if (type(beta) not in (int, float) or not 0.01 <= beta <= 4.0
+            or type(min_cosine) not in (int, float) or not 0.01 <= min_cosine <= 1.0):
+        print("ReachinStockings: invalid optics parameters; keeping baked alpha.")
+        return None
+
+    # The original glTF image link also identifies the UV source to reuse.
+    if not alpha.is_linked:
+        return None
+    old_link = alpha.links[0]
+    source = old_link.from_node
+    if source.type != "TEX_IMAGE" or old_link.from_socket.name != "Alpha" or source.image is None:
+        print("ReachinStockings: cannot identify baked alpha image; keeping baked alpha.")
+        return None
+
+    path = os.path.join(tex_dir, "OpticsV1.png")
+    image = None
+    try:
+        with open(path, "rb") as f:
+            header = f.read(26)
+        if header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" or header[24:26] != b"\x08\x02":
+            raise ValueError("expected an 8-bit RGB PNG")
+        width = int.from_bytes(header[16:20], "big")
+        height = int.from_bytes(header[20:24], "big")
+        if not 256 <= width == height <= 1024 or (width, height) != tuple(source.image.size):
+            raise ValueError("image dimensions must match the baked alpha (256–1024)")
+        image = bpy.data.images.load(path, check_existing=False)
+        if tuple(image.size) != (width, height) or not len(image.pixels):
+            raise ValueError("image could not be decoded")
+        image.colorspace_settings.name = "Non-Color"
+    except (OSError, RuntimeError, TypeError, ValueError) as error:
+        if image is not None:
+            bpy.data.images.remove(image)
+        print(f"ReachinStockings: skipped Optics V1 ({error}); keeping baked alpha.")
+        return None
+    return image, beta, min_cosine, source
+
+
+def layer_optics_v1(tree, alpha, optics):
+    image, beta, min_cosine, source = optics
+    group = bpy.data.node_groups.new("Reachin Optics V1", "ShaderNodeTree")
+    group.interface.new_socket(name="UV", in_out="INPUT", socket_type="NodeSocketVector")
+    group.interface.new_socket(name="Opacity", in_out="OUTPUT", socket_type="NodeSocketFloat")
+
+    def node(kind, label, column, row):
+        n = group.nodes.new(kind)
+        n.label = label
+        n.location = (column * 200, row * -155)
+        return n
+
+    def math(operation, label, column, row, *operands, clamp=False):
+        n = node("ShaderNodeMath", label, column, row)
+        n.operation = operation
+        n.use_clamp = clamp
+        for index, value in enumerate(operands):
+            if isinstance(value, (int, float)):
+                n.inputs[index].default_value = value
+            else:
+                group.links.new(value, n.inputs[index])
+        return n.outputs[0]
+
+    uv = node("NodeGroupInput", "", 0, 0).outputs["UV"]
+    split = node("ShaderNodeSeparateXYZ", "Separate UV", 1, 0)
+    group.links.new(uv, split.inputs[0])
+    half_texel = 0.5 / image.size[1]
+    lo = math("MAXIMUM", "Clamp V at bottom texel", 2, 1, split.outputs["Y"], half_texel)
+    v = math("MINIMUM", "Clamp V at top texel", 3, 1, lo, 1.0 - half_texel)
+    uv_clamped = node("ShaderNodeCombineXYZ", "Repeat U, clamp V", 4, 0)
+    group.links.new(split.outputs["X"], uv_clamped.inputs["X"])
+    group.links.new(v, uv_clamped.inputs["Y"])
+    footprint = node("ShaderNodeTexImage", "Optical footprint (linear RGB)", 5, 0)
+    footprint.image = image
+    footprint.extension = "REPEAT"
+    group.links.new(uv_clamped.outputs[0], footprint.inputs["Vector"])
+    channels = node("ShaderNodeSeparateColor", "Coverage / transmission / static opacity", 7, 0)
+    channels.mode = "RGB"
+    group.links.new(footprint.outputs["Color"], channels.inputs[0])
+    coverage, covered_transmission, residual = (channels.outputs[c] for c in ("Red", "Green", "Blue"))
+
+    geo = node("ShaderNodeNewGeometry", "Unperturbed surface normal", 5, 3)
+    angle = node("ShaderNodeVectorMath", "Normal dot view", 6, 3)
+    angle.operation = "DOT_PRODUCT"
+    group.links.new(geo.outputs["Normal"], angle.inputs[0])
+    group.links.new(geo.outputs["Incoming"], angle.inputs[1])
+    cosine = math("ABSOLUTE", "Two-sided cosine", 7, 3, angle.outputs["Value"], clamp=True)
+    bounded_cosine = math("MAXIMUM", "Bound grazing path", 8, 3, cosine, min_cosine)
+    path = math("POWER", "Relative optical path", 9, 3, bounded_cosine, -beta)
+
+    safe_coverage = math("MAXIMUM", "Guard open pores", 8, 1, coverage, 1e-6)
+    t0 = math("DIVIDE", "Normal-incidence strand transmission", 9, 1,
+              covered_transmission, safe_coverage, clamp=True)
+    t = math("POWER", "Oblique strand transmission", 10, 1, t0, path)
+    strand_opacity = math("SUBTRACT", "Strand opacity", 11, 1, 1.0, t)
+    dynamic = math("MULTIPLY", "Area-weighted opacity", 12, 1, coverage, strand_opacity)
+    opacity = math("ADD", "Add angle-invariant opacity", 13, 0, residual, dynamic, clamp=True)
+    out = node("NodeGroupOutput", "", 14, 0)
+    group.links.new(opacity, out.inputs["Opacity"])
+
+    layered = tree.nodes.new("ShaderNodeGroup")
+    layered.node_tree = group
+    layered.label = "Reachin Optics V1 (replaces baked alpha)"
+    vector = source.inputs["Vector"]
+    if vector.is_linked:
+        uv = vector.links[0].from_socket
+    else:
+        uv = tree.nodes.new("ShaderNodeUVMap").outputs["UV"]
+    tree.links.new(uv, layered.inputs["UV"])
+    tree.links.new(layered.outputs["Opacity"], alpha)
 
 
 def layer_normals(tree, normal_input, micro):
@@ -169,8 +306,14 @@ if bsdf is not None:
             1.0,
         )
 
+    manifest = read_export_manifest()
+    alpha = bsdf.inputs["Alpha"]
+    optics = load_optics_v1(manifest, alpha)
+    if optics is not None:
+        layer_optics_v1(mat.node_tree, alpha, optics)
+
     micro_path = os.path.join(tex_dir, "MicroDetail_Normal.png")
-    micro_convention = read_micro_normal_convention() if os.path.exists(micro_path) else None
+    micro_convention = read_micro_normal_convention(manifest) if os.path.exists(micro_path) else None
     if micro_convention is not None:
         uv_node = nodes.new("ShaderNodeUVMap")
         mapping = nodes.new("ShaderNodeMapping")

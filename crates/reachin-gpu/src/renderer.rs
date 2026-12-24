@@ -998,7 +998,7 @@ mod tests {
     }
 
     fn request_test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::default();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
@@ -1007,6 +1007,7 @@ mod tests {
         }))
         .ok()?;
 
+        eprintln!("Test GPU: {:?}", adapter.get_info());
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("verify_device"),
             ..Default::default()
@@ -1020,7 +1021,23 @@ mod tests {
         renderer: &mut StockingRenderer,
         size: u32,
     ) -> Vec<u8> {
-        let format = wgpu::TextureFormat::Rgba8Unorm;
+        render_offscreen_with_format(
+            device,
+            queue,
+            renderer,
+            size,
+            wgpu::TextureFormat::Rgba8Unorm,
+        )
+    }
+
+    fn render_offscreen_with_format(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &mut StockingRenderer,
+        size: u32,
+        format: wgpu::TextureFormat,
+    ) -> Vec<u8> {
+        let pixel_bytes = format.block_copy_size(None).unwrap();
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("verify_target"),
             size: wgpu::Extent3d {
@@ -1037,7 +1054,7 @@ mod tests {
         });
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let bytes_per_row = (size * 4).div_ceil(256) * 256;
+        let bytes_per_row = (size * pixel_bytes).div_ceil(256) * 256;
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("verify_readback"),
             size: (bytes_per_row * size) as u64,
@@ -1079,10 +1096,10 @@ mod tests {
         rx.recv().unwrap().unwrap();
 
         let mapped = slice.get_mapped_range().expect("map range");
-        let mut pixels = Vec::with_capacity((size * size * 4) as usize);
+        let mut pixels = Vec::with_capacity((size * size * pixel_bytes) as usize);
         for row in 0..size {
             let start = (row * bytes_per_row) as usize;
-            let end = start + (size * 4) as usize;
+            let end = start + (size * pixel_bytes) as usize;
             pixels.extend_from_slice(&mapped[start..end]);
         }
         drop(mapped);
@@ -1274,6 +1291,164 @@ mod tests {
         shared.lock().unwrap().set_recipe(recipe);
         let dark = render_offscreen(&device, &queue, &mut renderer, 128);
         assert!(light.iter().zip(dark).filter(|(a, b)| **a != *b).count() > 1000);
+    }
+
+    #[test]
+    fn fiber_relief_preserves_optical_coverage_and_transmittance() {
+        let Some((device, queue)) = request_test_device() else {
+            assert!(
+                std::env::var_os("REACHIN_REQUIRE_TEST_GPU").is_none(),
+                "No GPU adapter available for the requested optical regression"
+            );
+            eprintln!("No GPU adapter available; skipping optical regression");
+            return;
+        };
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.silhouette.cut_type = reachin_core::CutType::ThighHigh;
+        recipe.silhouette.s_end = 0.62;
+        recipe.silhouette.lace_welt = false;
+        recipe.silhouette.back_seam = false;
+        recipe.silhouette.thigh_squish = 0.0;
+        recipe.textile.pattern = reachin_core::PatternType::None;
+        recipe.textile.pattern_opacity = 0.0;
+        recipe.textile.top_color = None;
+        recipe.textile.pattern_color = None;
+        recipe.textile.yarn_variation = 0.0;
+        recipe.textile.damage_runs = 0.0;
+        recipe.textile.reinforced_toe = false;
+        recipe.textile.reinforced_heel = false;
+        recipe.textile.reinforced_gusset = false;
+        recipe.pose.preset = PosePreset::APose;
+        recipe.pose.use_cc0_mannequin = true;
+        recipe.pose.knee_bend = 0.0;
+        recipe.pose.hip_shift = 0.0;
+        recipe.pose.heel_arch = 0.0;
+        recipe.pose.animate_walk = false;
+        recipe.pose.transition_duration = 0.0;
+
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
+        let mut beauty = StockingRenderer::new(shared.clone());
+        let mut optics = StockingRenderer::new(shared.clone());
+        optics.prepare(&device, &queue);
+        // Read pre-composite optics from the actual fragment, excluding solid cuffs.
+        // A negative channel tags garment pixels; normal color outputs are nonnegative.
+        let source = include_str!("shaders/stocking.wgsl");
+        let output = "return finish_output(lit_composite, final_alpha, encode_srgb);";
+        assert_eq!(source.matches(output).count(), 1);
+        let instrumented = source.replace(output, &format!(
+            "if (!in_solid_region) {{ return vec4<f32>(weave_alpha, transmittance, -ndotv_geo, 1.0); }}\n    {output}"
+        ));
+        optics.shader = Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("stocking_optics_readback"),
+            source: wgpu::ShaderSource::Wgsl(instrumented.into()),
+        }));
+
+        let read_optics = |renderer: &mut StockingRenderer, recipe: &reachin_core::Recipe| {
+            shared.lock().unwrap().set_recipe(recipe.clone());
+            render_offscreen_with_format(
+                &device,
+                &queue,
+                renderer,
+                768,
+                wgpu::TextureFormat::Rgba16Float,
+            )
+        };
+        let read_beauty = |renderer: &mut StockingRenderer, recipe: &reachin_core::Recipe| {
+            shared.lock().unwrap().set_recipe(recipe.clone());
+            render_offscreen(&device, &queue, renderer, 768)
+        };
+        let half = |lo, hi| {
+            let bits = u16::from_le_bytes([lo, hi]);
+            let mantissa = f32::from(bits & 1023);
+            let exponent = i32::from((bits >> 10) & 31);
+            if exponent == 0 {
+                mantissa * 2.0_f32.powi(-24)
+            } else {
+                (1.0 + mantissa / 1024.0) * 2.0_f32.powi(exponent - 15)
+            }
+        };
+
+        for distance in [0.18, 1.52] {
+            {
+                let mut state = shared.lock().unwrap();
+                if distance < 1.0 {
+                    state.camera.set_yarn_closeup(0.0, 0.62);
+                } else {
+                    state.camera.set_front();
+                }
+                state.camera.distance = distance;
+            }
+            recipe.textile.fiber_relief = 0.0;
+            let light = read_optics(&mut optics, &recipe);
+            let base_beauty = read_beauty(&mut beauty, &recipe);
+            let mut dense = recipe.clone();
+            dense.textile.denier = 45.0;
+            let heavy = read_optics(&mut optics, &dense);
+            let mut stretched = recipe.clone();
+            stretched.textile.stretch_ratio = 1.6;
+            let taut = read_optics(&mut optics, &stretched);
+            for relief in [1.0, 2.0] {
+                recipe.textile.fiber_relief = relief;
+                let changed = read_optics(&mut optics, &recipe);
+                let shade = read_beauty(&mut beauty, &recipe);
+                let mut n = [0; 3];
+                let mut outside_band_mismatch = 0;
+                let mut coverage_changed = [0; 3];
+                let mut trans_changed = [0; 3];
+                let mut beauty_changed = [0; 3];
+                let mut transmission = [[0.0; 3]; 3];
+                for (i, p) in light.chunks_exact(8).enumerate() {
+                    let px = i * 8;
+                    let is_garment = p[5] & 128 != 0;
+                    assert_eq!(is_garment, changed[px + 5] & 128 != 0);
+                    if !is_garment {
+                        continue;
+                    }
+                    let color = i * 4;
+                    assert_eq!(p[4..6], changed[px + 4..px + 6]);
+                    let deg = half(p[4], p[5] & 127).acos().to_degrees();
+                    let bin = match deg {
+                        0.0..=10.0 => 0,
+                        40.0..=50.0 => 1,
+                        70.0..=80.0 => 2,
+                        _ => {
+                            outside_band_mismatch += u32::from(p[..4] != changed[px..px + 4]);
+                            continue;
+                        }
+                    };
+                    assert_eq!(p[4..6], heavy[px + 4..px + 6]);
+                    assert_eq!(p[4..6], taut[px + 4..px + 6]);
+                    n[bin] += 1;
+                    coverage_changed[bin] += u32::from(p[..2] != changed[px..px + 2]);
+                    trans_changed[bin] += u32::from(p[2..4] != changed[px + 2..px + 4]);
+                    beauty_changed[bin] +=
+                        u32::from(base_beauty[color..color + 3] != shade[color..color + 3]);
+                    transmission[bin][0] += f64::from(half(p[2], p[3]));
+                    transmission[bin][1] += f64::from(half(heavy[px + 2], heavy[px + 3]));
+                    transmission[bin][2] += f64::from(half(taut[px + 2], taut[px + 3]));
+                }
+                let means = std::array::from_fn::<_, 3, _>(|i| {
+                    transmission[i].map(|x| x / f64::from(n[i]))
+                });
+                eprintln!(
+                    "distance={distance} relief={relief} samples={n:?} coverage_delta={coverage_changed:?} transmission_delta={trans_changed:?} beauty_delta={beauty_changed:?} outside_bin_delta={outside_band_mismatch} transmission[20D,45D,1.6x]={means:?}"
+                );
+                assert!(
+                    n.iter().all(|&n| n >= 32),
+                    "missing an incidence-angle band"
+                );
+                assert_eq!(coverage_changed, [0; 3]);
+                assert_eq!(trans_changed, [0; 3]);
+                assert_eq!(outside_band_mismatch, 0);
+                assert!(
+                    beauty_changed.iter().sum::<u32>() > 100,
+                    "fiber relief no longer affects shading"
+                );
+                for [base, heavier, tauter] in means {
+                    assert!(heavier < base && base < tauter);
+                }
+            }
+        }
     }
 
     #[test]

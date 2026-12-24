@@ -8,7 +8,7 @@ cargo run --release -p reachin-cli -- export --preset sheer_20d_black --out expo
 
 ## 数据与过滤
 
-`textures/OpticsV1.png` 是 **线性 RGB8 数据图**，与 `BaseColor.png` 同尺寸、UV 和行方向。U 重复、V Clamp；不要套用颜色管理或对通道分别进行非线性处理。旧 GLB、BaseColor 及 DenierStretchAlpha 仍使用原来的静态材质，该选项不替换默认节点。
+`textures/OpticsV1.png` 是 **线性 RGB8 数据图**，与 `BaseColor.png` 同尺寸、UV 和行方向。U 重复、V Clamp；不要套用颜色管理或对通道分别进行非线性处理。GLB、BaseColor 及 DenierStretchAlpha 不变。使用导出包自带的 `import_blender.py` 时，导入器只在清单和贴图有效时替换导入材质的 Alpha 接线；缺失或不受支持时保留 GLB 的静态透明度。
 
 | 通道 | 含义 |
 | --- | --- |
@@ -35,4 +35,4 @@ return saturate(Optics.b + coverage * (1.0 - pow(baseTransmission, path)));
 
 UE 将贴图设为非 sRGB 数据、保留三个通道，选择可混合透明的材质而非单纯二值 Masked。在 Blender 将图像设为 Non-Color，经 Separate Color 分出三路，用 Geometry Normal 与 Incoming 的点积、Absolute、Clamp、Power 等 Math 节点构造同式，结果接 Principled Alpha；保留原材质颜色及正常的漫反射/粗糙度/法线链。这个角度项不使用纹理扰动后的法线，也不会修复网格切线错误。GLB 导入仍以自带的静态 alpha 为后备。
 
-这是用于跨宿主观察、调参的**遮挡近似**，不是布料仿真、真实纤维测量、染色后的折射/散射或 Studio BRDF 的等价实现。UE 和 Blender 的接线参考不会自动修改场景或保证透明排序/实时渲染一致。
+这是用于跨宿主观察、调参的**遮挡近似**，不是布料仿真、真实纤维测量、染色后的折射/散射或 Studio BRDF 的等价实现。UE 仍需手动接线。Blender 自动接线及上述参考不保证透明排序或实时渲染一致。
