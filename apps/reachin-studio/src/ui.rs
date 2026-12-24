@@ -1309,6 +1309,9 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
     let transmission = ctx.clone();
     let c_o = ctx.clone();
     let r_o = ctx.recipe;
+    let c_coat_mode = ctx.clone();
+    let c_coat_weight = ctx.clone();
+    let r_coat = ctx.recipe;
     let c_sh = ctx.clone();
     let r_sh = ctx.recipe;
     let c_ms = ctx.clone();
@@ -1349,6 +1352,38 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
                 move || r_o.get().textile.oiliness,
                 |v| format!("{:.0}%", v * 100.0),
                 move |v| c_o.mutate(|rc| rc.textile.oiliness = v),
+            ))
+            .child(switch_row(
+                "独立基础 PBR 涂层",
+                move || r_coat.get().textile.coat_weight_override.is_some(),
+                move || {
+                    c_coat_mode.mutate(|rc| {
+                        rc.textile.coat_weight_override = if rc.textile.coat_weight_override.is_some() {
+                            None
+                        } else {
+                            Some(OpenPbrSurface::from_recipe(rc).coat_weight)
+                        };
+                    });
+                },
+            ))
+            .child(subtle_label("关闭时随油光和织法；独立时仅调基础涂层权重，粗糙度参数不变。"))
+            .child(when(
+                move || r_coat.get().textile.coat_weight_override.is_some(),
+                move || {
+                    let edit = c_coat_weight.clone();
+                    studio_slider(
+                        "基础涂层权重",
+                        0.0,
+                        1.0,
+                        move || r_coat.get().textile.coat_weight_override.unwrap_or_default(),
+                        |v| format!("{:.0}%", v * 100.0),
+                        move |v| edit.mutate(|rc| {
+                            if let Some(weight) = &mut rc.textile.coat_weight_override {
+                                *weight = v;
+                            }
+                        }),
+                    )
+                },
             ))
             .child(studio_slider(
                 "微纤维丝光",
@@ -1862,6 +1897,8 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
     let c_optics_dynamic_change = ctx.clone();
     let optics_hint_recipe = ctx.recipe;
     let optics_hint_color = ctx.recipe;
+    let c_sheen_label = ctx.clone();
+    let c_sheen_toggle = ctx.clone();
 
     let c_topology_warn1 = ctx.clone();
     let c_topology_warn2 = ctx.clone();
@@ -1959,6 +1996,18 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
                             text_muted()
                         }
                     }),
+            )
+            .child(switch_row(
+                "GLB 绒光按权重",
+                move || c_sheen_label.recipe.get().export.gltf_weighted_sheen,
+                move || c_sheen_toggle.mutate(|rc| {
+                    rc.export.gltf_weighted_sheen = !rc.export.gltf_weighted_sheen;
+                }),
+            ))
+            .child(
+                text("关闭沿用旧版 GLB；开启时将纱线丝光权重计入 glTF 绒光颜色。贴图、MaterialX 和 Blender 配套导入脚本不变。")
+                    .text_size(px(10.5))
+                    .text_color(text_muted()),
             )
             .child(subtle_label("版型拓扑校验"))
             .child(

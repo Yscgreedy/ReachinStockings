@@ -268,6 +268,13 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     }
 
     validate_optics_v1_resolution(&recipe.export)?;
+    if recipe
+        .textile
+        .coat_weight_override
+        .is_some_and(|value| !(0.0..=1.0).contains(&value))
+    {
+        return Err("coat_weight_override must be null or a finite number in 0..=1".to_owned());
+    }
 
     let neutral_recipe = (recipe.export.fit_basis == ExportFitBasis::TargetNeutral).then(|| {
         let mut neutral = recipe.clone();
@@ -418,9 +425,14 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     } else {
         n_png
     };
+    let sheen_mapping = if recipe.export.gltf_weighted_sheen {
+        glb::SheenMapping::WeightedFuzz
+    } else {
+        glb::SheenMapping::LegacyTint
+    };
     let mut release_files = Vec::new();
     for ((filename, _), prepared) in lods.iter().zip(&prepared_glbs) {
-        let bytes = prepared.build(skeleton, &pbr, &bc_png, &glb_normal, &orm_png);
+        let bytes = prepared.build(skeleton, &pbr, sheen_mapping, &bc_png, &glb_normal, &orm_png);
         let path = out_dir.join(filename);
         fs::write(&path, bytes).map_err(|e| format!("write {filename} failed: {e}"))?;
         files.push(path);
@@ -590,6 +602,12 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
             "stretch": "baked_rest_fit",
         });
     }
+    if recipe.export.gltf_weighted_sheen {
+        manifest["glb_sheen_mapping"] = serde_json::json!({
+            "version": 1,
+            "mode": "weighted_fuzz_color",
+        });
+    }
     if neutral_recipe.is_some() {
         manifest["garment_fit"] = serde_json::json!({
             "basis": ExportFitBasis::TargetNeutral,
@@ -729,6 +747,243 @@ mod tests {
         files.retain(|name| name != "textures/OpticsV1.png");
         assert_eq!(files.len(), count - 1);
         assert_eq!(emitted, original);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn assert_weighted_sheen_only(
+        legacy: &[u8],
+        weighted: &[u8],
+        pbr: &OpenPbrSurface,
+    ) {
+        let (legacy, legacy_bin) = read_glb_json(legacy);
+        let (mut weighted, weighted_bin) = read_glb_json(weighted);
+        assert!(legacy_bin == weighted_bin, "GLB binary payload changed");
+        assert!(weighted.get("extensionsRequired").is_none());
+        let original = &legacy["materials"][0]["extensions"]["KHR_materials_sheen"];
+        let updated = &mut weighted["materials"][0]["extensions"]["KHR_materials_sheen"];
+        let color = pbr.fuzz_color.map(|c| c.clamp(0.0, 1.0));
+        let factor = color.map(|c| c * pbr.fuzz_weight.clamp(0.0, 1.0));
+        assert_eq!(original["sheenColorFactor"], serde_json::json!(color));
+        assert_eq!(updated["sheenColorFactor"], serde_json::json!(factor));
+        assert_eq!(updated["sheenRoughnessFactor"], original["sheenRoughnessFactor"]);
+        updated["sheenColorFactor"] = original["sheenColorFactor"].clone();
+        assert_eq!(weighted, legacy);
+    }
+
+    #[test]
+    fn weighted_gltf_sheen_maps_canonical_fuzz_for_every_weave_and_lod() {
+        use reachin_core::WeaveType;
+        let body = BodySource::BundledCc0.load().unwrap();
+        let mut recipe = Recipe::default();
+        let mesh = reachin_geometry::generate_stocking_assets_for_body(&recipe, body.as_ref());
+        let lods = [&mesh.lod0, &mesh.lod1, &mesh.lod2]
+            .map(|mesh| glb::PreparedGlb::new(mesh, None, false).unwrap());
+        let png = encode_png(&BakedImage {
+            width: 1,
+            height: 1,
+            pixels: vec![128, 128, 255, 255],
+        })
+        .unwrap();
+        for weave in WeaveType::ALL {
+            recipe.textile.weave_type = weave;
+            let mut previous = [0.0; 3];
+            for sheen in [0.0, 0.2, 0.45, 1.0] {
+                recipe.textile.sheen = sheen;
+                let pbr = OpenPbrSurface::from_recipe(&recipe);
+                let factor = pbr.fuzz_color.map(|c| c * pbr.fuzz_weight);
+                assert!(factor.iter().zip(previous).all(|(&a, b)| a >= b));
+                if sheen == 0.0 {
+                    let expected = if weave == WeaveType::OpaqueVelvet { 0.55 } else { 0.0 };
+                    assert_eq!(pbr.fuzz_weight, expected);
+                    if expected == 0.0 {
+                        assert_eq!(factor, [0.0; 3]);
+                    }
+                }
+                previous = factor;
+                for lod in &lods {
+                    let legacy = lod.build(
+                        body.skeleton(), &pbr, glb::SheenMapping::LegacyTint, &png, &png, &png,
+                    );
+                    let weighted = lod.build(
+                        body.skeleton(), &pbr, glb::SheenMapping::WeightedFuzz, &png, &png, &png,
+                    );
+                    assert_weighted_sheen_only(&legacy, &weighted, &pbr);
+                }
+            }
+        }
+
+        let mut pbr = OpenPbrSurface::from_recipe(&recipe);
+        pbr.fuzz_color = [-0.1, 0.25, 1.2];
+        for weight in [-0.2, 1.3] {
+            pbr.fuzz_weight = weight;
+            let legacy = lods[0].build(
+                body.skeleton(), &pbr, glb::SheenMapping::LegacyTint, &png, &png, &png,
+            );
+            let weighted = lods[0].build(
+                body.skeleton(), &pbr, glb::SheenMapping::WeightedFuzz, &png, &png, &png,
+            );
+            assert_weighted_sheen_only(&legacy, &weighted, &pbr);
+        }
+    }
+
+    #[test]
+    fn weighted_gltf_sheen_changes_only_glb_factor_and_opt_in_metadata() {
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        recipe.export.require_style_topology = true;
+        let root = std::env::temp_dir()
+            .join(format!("reachin_glb_sheen_parity_{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+
+        for optics in [false, true] {
+            recipe.export.optics_v1 = optics;
+            recipe.export.gltf_weighted_sheen = false;
+            let legacy = root.join(format!("legacy-{optics}"));
+            let old = export_package(&recipe, &legacy).unwrap();
+            recipe.export.gltf_weighted_sheen = true;
+            let weighted = root.join(format!("weighted-{optics}"));
+            let new = export_package(&recipe, &weighted).unwrap();
+            assert_eq!(old.files.len(), new.files.len());
+
+            let pbr = OpenPbrSurface::from_recipe(&recipe);
+            for file in old.files {
+                let relative = file.strip_prefix(&legacy).unwrap();
+                let original = fs::read(&file).unwrap();
+                let updated = fs::read(weighted.join(relative)).unwrap();
+                match relative.to_str().unwrap() {
+                    "recipe.rsk.json" => {
+                        let old: serde_json::Value = serde_json::from_slice(&original).unwrap();
+                        let mut new: serde_json::Value = serde_json::from_slice(&updated).unwrap();
+                        assert_eq!(
+                            new["export"].as_object_mut().unwrap().remove("gltf_weighted_sheen"),
+                            Some(serde_json::Value::Bool(true)),
+                        );
+                        assert_eq!(old, new);
+                    }
+                    "manifest.json" => {
+                        let old: serde_json::Value = serde_json::from_slice(&original).unwrap();
+                        let mut new: serde_json::Value = serde_json::from_slice(&updated).unwrap();
+                        assert_eq!(
+                            new.as_object_mut().unwrap().remove("glb_sheen_mapping"),
+                            Some(serde_json::json!({"version": 1, "mode": "weighted_fuzz_color"})),
+                        );
+                        assert_eq!(old, new);
+                    }
+                    name if name.ends_with(".glb") => {
+                        assert_weighted_sheen_only(&original, &updated, &pbr);
+                    }
+                    name => assert!(original == updated, "{name} changed"),
+                }
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn independent_base_coat_changes_only_material_weight_and_recipe() {
+        use reachin_core::WeaveType;
+
+        let root = std::env::temp_dir()
+            .join(format!("reachin_base_coat_parity_{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        for (weave, optics, weighted_sheen, lace) in [
+            (WeaveType::PlainSheerNylon, false, false, false),
+            (WeaveType::MicroRib, true, false, false),
+            (WeaveType::Fishnet, false, true, false),
+            (WeaveType::OpaqueVelvet, true, true, false),
+            (WeaveType::PlainSheerNylon, true, true, true),
+        ] {
+            let mut recipe = find_preset("sheer_20d_black").unwrap();
+            recipe.silhouette.s_end = 0.62;
+            recipe.silhouette.lace_welt = lace;
+            recipe.silhouette.back_seam = lace;
+            recipe.textile.weave_type = weave;
+            recipe.export.macro_resolution = 256;
+            recipe.export.micro_resolution = 64;
+            recipe.export.optics_v1 = optics;
+            recipe.export.gltf_weighted_sheen = weighted_sheen;
+            recipe.export.require_style_topology = true;
+
+            let fixture = root.join(format!("{weave:?}-{lace}"));
+            let auto_dir = fixture.join("auto");
+            let auto = OpenPbrSurface::from_recipe(&recipe);
+            let baseline = export_package(&recipe, &auto_dir).unwrap();
+            let coat_input = |weight: f32| {
+                format!("<input name=\"coat_weight\" type=\"float\" value=\"{weight:.3}\" />")
+            };
+            for weight in [0.0, 0.25, 0.5, 1.0] {
+                recipe.textile.coat_weight_override = Some(weight);
+                let manual_dir = fixture.join(format!("{weight}"));
+                let manual = export_package(&recipe, &manual_dir).unwrap();
+                assert_eq!(baseline.files.len(), manual.files.len());
+                let mut expected = auto.clone();
+                expected.coat_weight = weight;
+
+                for file in &baseline.files {
+                    let relative = file.strip_prefix(&auto_dir).unwrap();
+                    let old = fs::read(file).unwrap();
+                    let new = fs::read(manual_dir.join(relative)).unwrap();
+                    match relative.to_str().unwrap() {
+                        "recipe.rsk.json" => {
+                            let original: serde_json::Value = serde_json::from_slice(&old).unwrap();
+                            let mut updated: serde_json::Value = serde_json::from_slice(&new).unwrap();
+                            assert_eq!(
+                                updated["textile"].as_object_mut().unwrap().remove("coat_weight_override"),
+                                Some(serde_json::json!(weight)),
+                            );
+                            assert_eq!(updated, original);
+                        }
+                        "openpbr_material.json" => {
+                            let updated: OpenPbrSurface = serde_json::from_slice(&new).unwrap();
+                            assert_eq!(updated, expected);
+                        }
+                        "stocking.mtlx" => {
+                            let original = std::str::from_utf8(&old).unwrap();
+                            assert_eq!(original.matches(&coat_input(auto.coat_weight)).count(), 1);
+                            assert_eq!(
+                                std::str::from_utf8(&new).unwrap(),
+                                original.replace(&coat_input(auto.coat_weight), &coat_input(weight)),
+                            );
+                        }
+                        path if path.ends_with(".glb") => {
+                            let (original, original_bin) = read_glb_json(&old);
+                            let (mut updated, updated_bin) = read_glb_json(&new);
+                            assert!(updated_bin == original_bin, "GLB binary payload changed");
+                            let clearcoat = &mut updated["materials"][0]["extensions"]["KHR_materials_clearcoat"];
+                            assert_eq!(clearcoat["clearcoatFactor"], serde_json::json!(weight));
+                            clearcoat["clearcoatFactor"] = original["materials"][0]["extensions"]
+                                ["KHR_materials_clearcoat"]["clearcoatFactor"].clone();
+                            assert_eq!(updated, original);
+                        }
+                        path => assert!(new == old, "{path} changed"),
+                    }
+                }
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn invalid_programmatic_coat_override_is_rejected_before_writes() {
+        let mut recipe = Recipe::default();
+        let root = std::env::temp_dir()
+            .join(format!("reachin_base_coat_invalid_{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let missing = root.join("missing");
+        let existing = root.join("existing");
+        fs::create_dir(&existing).unwrap();
+        fs::write(existing.join("keep"), b"unchanged").unwrap();
+        for value in [-0.01, 1.01, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            recipe.textile.coat_weight_override = Some(value);
+            for out in [&missing, &existing] {
+                let error = export_package(&recipe, out).unwrap_err();
+                assert!(error.contains("coat_weight_override"), "{error}");
+            }
+            assert!(!missing.exists());
+            assert_eq!(fs::read(existing.join("keep")).unwrap(), b"unchanged");
+            assert_eq!(fs::read_dir(&existing).unwrap().count(), 1);
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 

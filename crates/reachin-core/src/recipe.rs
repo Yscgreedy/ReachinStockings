@@ -440,6 +440,13 @@ pub struct TextileParams {
     pub sheen: f32,
     /// Oil-shine / glossy clearcoat specular intensity `[0, 1]`.
     pub oiliness: f32,
+    /// Base PBR coat weight, independent of oiliness; None follows the weave's oil-derived value.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_coat_weight_override"
+    )]
+    pub coat_weight_override: Option<f32>,
     /// Multiplier on local garment stretch, with 1.0 preserving the fitted size.
     #[serde(default = "default_stretch_ratio")]
     pub stretch_ratio: f32,
@@ -458,6 +465,19 @@ pub struct TextileParams {
     pub damage_runs: f32,
     #[serde(default = "default_damage_seed")]
     pub damage_seed: u32,
+}
+
+fn deserialize_coat_weight_override<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f32>, D::Error> {
+    let weight = Option::<f64>::deserialize(deserializer)?;
+    match weight {
+        None => Ok(None),
+        Some(value) if (0.0..=1.0).contains(&value) => Ok(Some(value as f32)),
+        Some(_) => Err(serde::de::Error::custom(
+            "coat_weight_override must be null or a finite number in 0..=1",
+        )),
+    }
 }
 
 impl TextileParams {
@@ -489,6 +509,7 @@ impl Default for TextileParams {
             micro_scale: 48.0,
             sheen: 0.48,
             oiliness: 0.28,
+            coat_weight_override: None,
             stretch_ratio: default_stretch_ratio(),
             stretch_power: 1.35,
             reinforced_toe: true,
@@ -558,6 +579,9 @@ pub struct ExportProfile {
     /// Optional downstream optical footprint; omitted from legacy recipe snapshots.
     #[serde(default, skip_serializing_if = "is_false")]
     pub optics_v1: bool,
+    /// Map canonical fuzz weight into the GLB sheen color factor.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gltf_weighted_sheen: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub require_style_topology: bool,
     #[serde(default, skip_serializing_if = "ExportFitBasis::is_preview_shape")]
@@ -573,6 +597,7 @@ impl Default for ExportProfile {
             export_lods: true,
             export_body_squish_morph: true,
             optics_v1: false,
+            gltf_weighted_sheen: false,
             require_style_topology: false,
             fit_basis: ExportFitBasis::PreviewShape,
         }
@@ -854,6 +879,10 @@ impl Recipe {
         }
         tex.fiber_relief = tex.fiber_relief.clamp(0.0, 2.0);
         tex.yarn_variation = tex.yarn_variation.clamp(0.0, 1.0);
+        tex.coat_weight_override = tex
+            .coat_weight_override
+            .filter(|weight| weight.is_finite())
+            .map(|weight| weight.clamp(0.0, 1.0));
         self.textile.denier = self.textile.denier.clamp(5.0, 180.0);
         self.textile.micro_scale = self.textile.micro_scale.clamp(8.0, 160.0);
         self.textile.sheen = self.textile.sheen.clamp(0.0, 1.0);
@@ -1059,6 +1088,46 @@ mod tests {
         assert_eq!(r.textile.fiber_relief, 2.0);
         assert_eq!(r.textile.yarn_variation, 0.0);
         assert_eq!(Recipe::from_json(&r.to_json_pretty().unwrap()).unwrap(), r);
+    }
+
+    #[test]
+    fn coat_override_absent_and_null_follow_auto_and_explicit_weights_roundtrip() {
+        let recipe = Recipe::default();
+        let legacy = recipe.to_json_pretty().unwrap();
+        assert!(!legacy.contains("coat_weight_override"));
+        let with_weight = |value: &str| {
+            legacy.replace(
+                "\"textile\": {",
+                &format!("\"textile\": {{\n    \"coat_weight_override\": {value},"),
+            )
+        };
+        let auto = Recipe::from_json(&with_weight("null")).unwrap();
+        assert_eq!(auto, recipe);
+        assert_eq!(auto.to_json_pretty().unwrap(), legacy);
+        for weight in [0.0_f32, 0.25, 0.5, 1.0, 0.123_456_79] {
+            let explicit = Recipe::from_json(&with_weight(&weight.to_string())).unwrap();
+            assert_eq!(explicit.textile.coat_weight_override, Some(weight));
+            assert_eq!(
+                Recipe::from_json(&explicit.to_json_pretty().unwrap()).unwrap(),
+                explicit
+            );
+        }
+        for invalid in ["-0.01", "1.01", "1e999", "\"auto\"", "false", "[]"] {
+            assert!(Recipe::from_json(&with_weight(invalid)).is_err(), "{invalid}");
+        }
+
+        let mut programmatic = recipe;
+        for (weight, expected) in [
+            (-0.25, Some(0.0)),
+            (1.25, Some(1.0)),
+            (f32::NAN, None),
+            (f32::INFINITY, None),
+            (f32::NEG_INFINITY, None),
+        ] {
+            programmatic.textile.coat_weight_override = Some(weight);
+            programmatic.sanitize();
+            assert_eq!(programmatic.textile.coat_weight_override, expected);
+        }
     }
 
     #[test]

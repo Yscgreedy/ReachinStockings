@@ -11,6 +11,8 @@
 
 Studio 新建时及内置预设都从无装饰的基本款开始，保留素面袜口、加固区、染色与织纹。Studio 暂不提供蕾丝、后缝线、花纹及仿旧抽丝的编辑控件；已保存的 `.rsk.json` 中显式设置的装饰仍会预览和导出。 若想把旧配方改回基本款，可在「款式」中选择「只移除装饰」。旧预设 ID 可继续使用，但会生成新版基本款；要复现之前的装饰款，请通过 `--recipe` 传入原来导出的配方。
 
+Studio「材质」的「独立基础 PBR 涂层」允许单独减弱镜面涂层而保留油光所决定的基础粗糙度等参数；开启时从当前自动权重开始，关闭时重新随织法和油光计算。CLI 导出可用 `--coat-weight 0.0` 至 `--coat-weight 1.0` 或 `--coat-weight auto`（配方 `textile.coat_weight_override`；省略或 null 均为自动）。不传此参数会保留已保存的配方设置。它只改变 OpenPBR 基础涂层权重及 GLB、MaterialX 和 Blender 配套导入脚本读取的对应材质参数，不改变几何、透肤、贴图或基础镜面/涂层粗糙度参数；改变涂层混合强度自然会影响最终高光外观。不控制旧装饰中的局部硅胶效果或 Anime NPR 的高光条带，也不等于关闭全部镜面反射。
+
 ## 导出
 
 ```sh
@@ -38,6 +40,8 @@ cargo run --release -p reachin-cli -- export --preset sheer_20d_black --body bod
 GLB 的默认几何保留配方设置的勒紧形状。启用 `export.export_body_squish_morph` 且程序化人台确有勒紧形变时，`BS_Stocking_ThighRelease` 从权重 `0` 的配方形状过渡到权重 `1` 的零力度形状（位置、法线、切线）；内置 CC0 和外部人台不导出无效的形态键。 静态贴图不会随形态键权重重新烘焙。`manifest.json` 的 `thigh_release` 记录实际导出的形态键和 LOD 文件。勒紧是解析形变，不是布料求解或防穿透保证；目标人台没有同步压痕时，选择导出「匹配原人台」，或在 CLI 加 `--fit-basis target-neutral`（配方 `export.fit_basis: "target_neutral"`）。导出网格和贴图均使用零压痕力度，保留设计力度与预览，只改变导出基准；`manifest.json` 的 `garment_fit` 记录两个力度。不选此项时沿用旧预览形状。该选项只消除人为压痕与原人台之间的差异，尖锐曲面或动态姿态仍可能穿插，必须检查实际贴合。GLB 提供的是参考/估算骨架，本工具不会保留外部角色的原始蒙皮或替代 Blender/UE 的重新绑定。
 
 GLB 导出在最终三角面上使用 MikkTSpace（纯 Rust 的 `bevy_mikktspace`，MIT/Apache-2.0 及 Zlib 许可）。不同角切线域共享一个源顶点时，按域复制 GLB 顶点及其蒙皮权重、UV 和变形目标数据，而不改变三角面顺序、预览网格或 OBJ 拓扑。GLB 的法线贴图采用 +Y 约定。无法生成有效角切线时，完整资产包通常在写入前报错。仅对不含真实变形目标的外部贴合网格，若缺失的 MikkTSpace 切线仅发生在 UV 面积恰为 0、几何面积非 0 的三角面上，且其他非退化 UV 面的切线均有效，则该 LOD 省略 GLB TANGENT，保留原有顶点、UV、面和蒙皮属性，允许导入器自行重建切线。CLI/Studio 提示与 `manifest.json` 的 `glb_tangent_space` 记录各 LOD 状态、受影响三角面和角数；坍缩的 UV 本身仍无法提供可靠方向性法线贴图，不保证这部分材质的渲染效果，可调整源网格或裁切（例如合理的开趾范围）。其他几何、非退化 UV 切线和变形端点错误仍会拒绝。Rust 低层 `try_build_glb` 同样返回错误；保留的 `build_glb` 兼容接口不得不回退时省略 TANGENT，交由导入器重建。
+
+需要让直接导入 GLB 的支持 `KHR_materials_sheen` 的工具响应配方丝光权重时，可在 Studio「工程资产导出」启用「GLB 绒光按权重」，或传入 CLI `--gltf-sheen weighted`（配方 `export.gltf_weighted_sheen = true`）。它近似以线性绒光颜色乘独立绒光权重来表示 glTF 的单一颜色强度；此扩展仍是可选的。只改变 GLB 绒光颜色因子和配方/清单的显式映射记录；几何、贴图、Optics V1、MaterialX、OpenPBR JSON 和 Blender 配套导入脚本的独立权重/颜色设置不变。未开启时沿用旧版 GLB；`--gltf-sheen legacy` 可明确恢复旧映射。不保证 UE 或其他导入器支持该扩展，也不声称两种材质模型的渲染完全等价。
 
 当前 GLB 输出为 14 骨下半身参考骨架、每顶点最多 4 个权重，可独立导入 Blender/UE5；不会继承外部角色的原骨架或权重。各 LOD 是独立文件，需在下游配置；贴合人台的 LOD 目前不减面。Unity/Godot/UE 的 HLSL 或模板是材质构建参考，尚未验收直接 Wardrobe、Chaos Cloth 或 UE 实时透肤效果。详见[下游导入与重绑定](docs/METAHUMAN_IMPORT.md)。
 
