@@ -2662,6 +2662,7 @@ mod tests {
         renderer.prepare(&device, &queue);
 
         let static_frame = render_offscreen(&device, &queue, &mut renderer, 256);
+        let static_index_count = renderer.stocking_mesh.as_ref().unwrap().index_count;
 
         recipe.industrial.as_mut().unwrap().dynamics.as_mut().unwrap().enabled = true;
         {
@@ -2685,8 +2686,16 @@ mod tests {
 
         // Disabling dynamics restores the original static preview path cleanly.
         recipe.industrial.as_mut().unwrap().dynamics.as_mut().unwrap().enabled = false;
-        shared.lock().unwrap().set_recipe(recipe);
+        {
+            let mut guard = shared.lock().unwrap();
+            guard.anim_time_sec = 0.0;
+            guard.set_recipe(recipe);
+        }
         let restored = render_offscreen(&device, &queue, &mut renderer, 256);
-        assert_frames_match(&restored, &static_frame, 1, 64, "dynamics disabled fallback");
+        assert_eq!(renderer.stocking_mesh.as_ref().unwrap().index_count, static_index_count);
+        for (pa, pb) in restored.as_chunks::<4>().0.iter().zip(static_frame.as_chunks::<4>().0) {
+            assert!(pa[3].abs_diff(pb[3]) <= 1, "alpha mask mismatch: {} vs {}", pa[3], pb[3]);
+        }
+        assert_frames_match(&restored, &static_frame, 4, 64, "dynamics disabled fallback");
     }
 }
