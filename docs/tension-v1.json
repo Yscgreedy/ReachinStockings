@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "fabric_source": "nominal",
+  "covering": "SCY",
+  "scy": {
+    "draft": 3.0,
+    "turns_per_m": 1800,
+    "hand": "Z",
+    "reference_mm": 5,
+    "core_kg_m3": 1200,
+    "cover_kg_m3": 1140
+  },
+  "components": [
+    {
+      "material": "PU",
+      "linear_density": 17,
+      "unit": "dtex",
+      "filaments": 1
+    },
+    {
+      "material": "PA66",
+      "linear_density": 20,
+      "unit": "D",
+      "filaments": 24
+    }
+  ],
+  "relaxed_circumference_mm": 160,
+  "relaxed_length_mm": 600,
+  "wales_per_cm": 25,
+  "courses_per_cm": 36,
+  "loop_length_mm": 1.8,
+  "needle_count": 400,
+  "cylinder_diameter_in": 4,
+  "tension": {
+    "hoop": {
+      "gauge_mm": 100,
+      "width_mm": 50,
+      "springs": [
+        {
+          "slack_mm": 100,
+          "gain": 1,
+          "stiffness_n_per_mm": 0.01
+        },
+        {
+          "slack_mm": 100,
+          "gain": 0.4,
+          "stiffness_n_per_mm": 0.05
+        },
+        {
+          "slack_mm": 135,
+          "gain": 0.5,
+          "stiffness_n_per_mm": 0.1
+        }
+      ]
+    },
+    "axial": {
+      "gauge_mm": 100,
+      "width_mm": 50,
+      "springs": [
+        {
+          "slack_mm": 100,
+          "gain": 1,
+          "stiffness_n_per_mm": 0.015
+        },
+        {
+          "slack_mm": 100,
+          "gain": 0.4,
+          "stiffness_n_per_mm": 0.07500000000000001
+        },
+        {
+          "slack_mm": 135,
+          "gain": 0.5,
+          "stiffness_n_per_mm": 0.15000000000000002
+        }
+      ]
+    },
+    "stiffness_scale": [
+      1,
+      1
+    ],
+    "previous_peak": [
+      1,
+      1
+    ],
+    "coupling_n_m": 5,
+    "shear_n_m": 4,
+    "poisson": 0.3,
+    "contact": true,
+    "half_response_n_m": 30
+  }
+}

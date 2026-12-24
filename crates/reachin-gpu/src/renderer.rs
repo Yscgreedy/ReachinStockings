@@ -22,6 +22,7 @@ struct GpuVertex {
     joints: [u32; 4],
     weights: [f32; 4],
     metric: [f32; 4],
+    gap: f32,
 }
 
 impl From<&GarmentVertex> for GpuVertex {
@@ -41,6 +42,7 @@ impl From<&GarmentVertex> for GpuVertex {
             ],
             weights: v.weights,
             metric: [0.; 4],
+            gap: -1.,
         }
     }
 }
@@ -74,6 +76,7 @@ struct Uniforms {
     extra_flags: [u32; 4],
     fabric: [f32; 4],
     winding: [[f32;4];9],
+    loads: [[f32;4];65],
 }
 
 struct MeshBuffers {
@@ -95,6 +98,7 @@ struct MeshKey {
     body_source: Result<BodySource, String>,
     body_revision: u64,
     silhouette: StockingSilhouette,
+    contact: Option<(reachin_core::tension::Profile, [f32; 2])>,
 }
 
 /// Pure `wgpu 30` renderer for the ReachinStockings 3D viewport.
@@ -119,6 +123,7 @@ pub struct StockingRenderer {
     uploaded_mesh_key: Option<MeshKey>,
     yarn_spec:Option<reachin_core::industrial::IndustrialSpec>,
     winding:reachin_core::covered::Table,
+    loads: [[f32;4];65],
     uploaded_recipe_rev: u64,
     last_local_pose: Option<LocalPose>,
     transition_from_local: Option<LocalPose>,
@@ -147,6 +152,7 @@ impl StockingRenderer {
             uploaded_mesh_key: None,
             yarn_spec:None,
             winding:Default::default(),
+            loads: [[0.;4];65],
             uploaded_recipe_rev: 0,
             last_local_pose: None,
             transition_from_local: None,
@@ -257,6 +263,7 @@ impl StockingRenderer {
         let init_u = Uniforms {
             fabric: [0.; 4],
             winding:[[0.;4];9],
+            loads: [[0.;4];65],
             view_proj: Mat4::IDENTITY.to_cols_array_2d(),
             camera_pos: [0.0, 0.5, 1.5, 1.0],
             base_color: [0.05, 0.05, 0.06, 20.0],
@@ -402,6 +409,11 @@ impl StockingRenderer {
                     offset: 56,
                     shader_location: 6,
                     format: wgpu::VertexFormat::Uint32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: 104,
+                    shader_location: 9,
+                    format: wgpu::VertexFormat::Float32,
                 },
                 wgpu::VertexAttribute {
                     offset: 88,
@@ -570,6 +582,7 @@ impl StockingRenderer {
         verts: &[GarmentVertex],
         indices: &[u32],
         garment: bool,
+        contact: Option<&reachin_geometry::contact::Contact>,
     ) -> MeshBuffers {
         let mut gpu_verts: Vec<GpuVertex> = verts.iter().map(GpuVertex::from).collect();
         if garment {
@@ -577,6 +590,9 @@ impl StockingRenderer {
             for (v, metric) in gpu_verts.iter_mut().zip(metrics) {
                 v.metric = metric;
             }
+        }
+        if let Some(c) = contact {
+            for (v, &h) in gpu_verts.iter_mut().zip(&c.gap) { v.gap = h; }
         }
         let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("reachin_vb"),
@@ -680,6 +696,10 @@ impl StockingRenderer {
             body_source: BodySource::from_recipe(&recipe),
             body_revision,
             silhouette: recipe.silhouette.clone(),
+            contact: reachin_core::strain::Reference::from_recipe(&recipe).and_then(|r| {
+                let p=recipe.industrial.as_ref()?.tension.as_ref()?;
+                p.contact.then(||(p.clone(),r.metres))
+            }),
         };
         let mesh_changed = self.uploaded_mesh_key.as_ref() != Some(&mesh_key);
         let retry_failed = self.body_mesh.is_none() && rev != self.uploaded_recipe_rev;
@@ -699,12 +719,14 @@ impl StockingRenderer {
                         &assets.body_preview.vertices,
                         &assets.body_preview.indices,
                         false,
+                        None,
                     ));
                     self.stocking_mesh = Some(Self::upload_mesh(
                         device,
                         &assets.lod0.vertices,
                         &assets.lod0.indices,
                         true,
+                        assets.contact.as_ref(),
                     ));
                     (
                         MeshStats {
@@ -826,10 +848,13 @@ impl StockingRenderer {
         if self.yarn_spec != recipe.industrial {
             self.winding=recipe.industrial.as_ref().and_then(reachin_core::covered::Bundle::from_spec)
                 .map(|b|b.table()).unwrap_or_default();
+            self.loads = recipe.industrial.as_ref().and_then(|s| s.tension.as_ref()?.table())
+                .map_or([[0.;4];65], |t| t.0);
             self.yarn_spec=recipe.industrial.clone();
         }
         let make_uniform = |is_stocking: bool| Uniforms {
             winding:self.winding.0,
+            loads: self.loads,
             fabric,
             view_proj,
             camera_pos: [eye.x, eye.y, eye.z, 1.0],
@@ -1324,7 +1349,95 @@ mod tests {
         let process=spec.scy.take();
         assert!(render(Some(spec.clone()))!=loose);
         spec.scy=process;
+        assert!(render(Some(spec.clone()))==loose);
         assert!(render(Some(spec))==loose);
+    }
+
+    #[test]
+    fn contact_debug_and_fallback() {
+        use reachin_core::{DebugViewMode,industrial::IndustrialSpec};
+        let Some((device,queue))=request_test_device() else {
+            assert!(std::env::var_os("REACHIN_REQUIRE_TEST_GPU").is_none());
+            return;
+        };
+        let mut recipe=find_preset("sheer_20d_black").unwrap();
+        recipe.industrial=Some(IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap());
+        let mut state=ViewportState::new(recipe.clone());
+        state.camera.distance=0.62;
+        state.camera.target=glam::Vec3::new(0.,0.21,0.025);
+        state.camera.yaw=0.68;
+        let shared=Arc::new(Mutex::new(state));
+        let mut renderer=StockingRenderer::new(shared.clone());
+        renderer.prepare(&device,&queue);
+        let size=448;
+        let mut render=|mode,enabled|{
+            recipe.style.debug_view=mode;
+            recipe.industrial.as_mut().unwrap().tension.as_mut().unwrap().contact=enabled;
+            shared.lock().unwrap().set_recipe(recipe.clone());
+            render_offscreen(&device,&queue,&mut renderer,size)
+        };
+        let original=render(DebugViewMode::Shaded,false);
+        let solved=render(DebugViewMode::Shaded,true);
+        assert!(original.iter().zip(&solved).filter(|(a,b)|a!=b).count()>100);
+        let gap=render(DebugViewMode::Gap,true);
+        let contact=render(DebugViewMode::Contact,true);
+        assert!(gap!=contact);
+        assert!(render(DebugViewMode::Gap,false)!=gap);
+        assert!(render(DebugViewMode::Shaded,false)==original);
+        if let Some(path)=std::env::var_os("REACHIN_CONTACT_PREVIEW"){
+            let row=size as usize*4;
+            let mut strip=Vec::new();
+            for y in 0..size as usize {
+                for image in [&solved,&gap,&contact] {
+                    strip.extend_from_slice(&image[y*row..(y+1)*row]);
+                }
+            }
+            save_rgba_png(Path::new(&path),3*size,size,&strip);
+        }
+    }
+
+    #[test]
+    fn tension_macro_and_cache_invalidation() {
+        use reachin_core::industrial::IndustrialSpec;
+        let Some((device, queue)) = request_test_device() else {
+            assert!(std::env::var_os("REACHIN_REQUIRE_TEST_GPU").is_none());
+            return;
+        };
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        let mut spec = IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
+        let profile = spec.tension.take();
+        let mut state = ViewportState::new(recipe.clone());
+        state.camera.set_yarn_closeup(0., 0.78);
+        state.camera.distance = 0.11;
+        let shared = Arc::new(Mutex::new(state));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+        let size = 640;
+        let mut render = |s: &IndustrialSpec| {
+            recipe.industrial = Some(s.clone());
+            shared.lock().unwrap().set_recipe(recipe.clone());
+            render_offscreen(&device, &queue, &mut renderer, size)
+        };
+        let original = render(&spec);
+        spec.tension = profile;
+        let loaded = render(&spec);
+        spec.tension.as_mut().unwrap().previous_peak = [2.5; 2];
+        let returned = render(&spec);
+        for other in [&original, &returned] {
+            assert!(loaded.iter().zip(other).filter(|(a,b)| a != b).count() > 1000);
+        }
+        if let Some(path) = std::env::var_os("REACHIN_TENSION_PREVIEW") {
+            let mut strip = Vec::new();
+            let row = size as usize * 4;
+            for y in 0..size as usize {
+                for image in [&original, &loaded, &returned] {
+                    strip.extend_from_slice(&image[y * row..(y + 1) * row]);
+                }
+            }
+            save_rgba_png(Path::new(&path), 3 * size, size, &strip);
+        }
+        spec.tension = None;
+        assert!(render(&spec) == original);
     }
 
     #[test]

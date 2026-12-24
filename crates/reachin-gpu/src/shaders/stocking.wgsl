@@ -16,6 +16,7 @@ struct Uniforms {
     extra_flags: vec4<u32>,   // x = pattern_type, y = lighting_preset, z = damage_seed, w = 0
     fabric: vec4<f32>, // metres per UV interval, stitch counts per UV interval
     winding: array<vec4<f32>, 9>, // phase-integrated SCY samples
+    loads: array<vec4<f32>, 65>,
     // pass_flags bitmask: 1=is_stocking, 2=has_welt, 4=lace_welt, 8=back_seam, 16=reinf_toe, 32=reinf_heel, 64=reinf_gusset, 128=srgb_encode
 };
 
@@ -45,6 +46,14 @@ fn knit_sample(uv: vec2<f32>, layer: f32, bank: i32, lod: f32) -> vec4<f32> {
     return mix(a, b, fract(layer));
 }
 
+fn loaded_cell(uv: vec2<f32>, layer: f32, bank: i32, lod: f32, load: f32) -> vec4<f32> {
+    let w = 2.0 * saturate(load);
+    let offset = bank + 18 * i32(w);
+    let a = knit_sample(uv, layer, offset, lod);
+    if (fract(w) == 0.0) { return a; }
+    return mix(a, knit_sample(uv, layer, offset + 18, lod), fract(w));
+}
+
 struct VertexIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -55,6 +64,7 @@ struct VertexIn {
     @location(6) joints: vec4<u32>,
     @location(7) weights: vec4<f32>,
     @location(8) metric: vec4<f32>,
+    @location(9) gap: f32,
 };
 
 struct VertexOut {
@@ -67,6 +77,7 @@ struct VertexOut {
     @location(5) s_param: f32,
     @location(6) metric: vec4<f32>,
     @location(7) rest_pos: vec3<f32>,
+    @location(8) gap: f32,
 };
 
 struct BackdropOut {
@@ -617,6 +628,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.world_pos = posed_pos;
     out.rest_pos = in.position;
     out.metric = in.metric;
+    out.gap = in.gap;
     out.normal = posed_n;
     out.tangent = vec4<f32>(posed_t, in.tangent.w);
     out.uv = in.uv;
@@ -858,6 +870,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
 
     // --- Stocking Debug Modes ---
+    if (debug_view == 8u || debug_view == 9u) {
+        if (in.gap < 0.0) { return finish_output(vec3<f32>(0.18), 1.0, encode_srgb); }
+        let mask = vec3<f32>(select(0.0, 1.0, in.gap <= 0.00005));
+        return finish_output(select(heat_ramp(saturate(in.gap / 0.004)), mask, debug_view == 9u), 1.0, encode_srgb);
+    }
     if (debug_view == 1u) {
         let t = (stretch - 0.75) / 2.05;
         return finish_output(heat_ramp(t) * 1.1, 1.0, encode_srgb);
@@ -930,7 +947,29 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var in_solid_region = false;
     var in_lace_region = false;
 
-    let tension = smoothstep(0.8, 2.4, stretch);
+    var tension = smoothstep(0.8, 2.4, stretch);
+    var bias = 0.0;
+    var loop_load = 0.0;
+    // Mirror reachin_core::tension::Table for the current material axes.
+    if (measured && u.loads[0].w > 0.0) {
+        let e = clamp(strain.xy - 1.0, vec2<f32>(0.0), vec2<f32>(2.0));
+        let f = e * 32.0;
+        let i = min(vec2<u32>(f), vec2<u32>(63u));
+        let w = f - vec2<f32>(i);
+        let signed_e = clamp(strain.xy - 1.0, vec2<f32>(-1.0), vec2<f32>(2.0));
+        let g = u.loads[1].z;
+        let nu = u.loads[1].w;
+        let elastic = (2.0*g/(1.0-nu))*(signed_e + nu*signed_e.yx);
+        let load = max(vec2<f32>(0.0), elastic + vec2<f32>(
+            mix(u.loads[i.x].x, u.loads[i.x + 1u].x, w.x),
+            mix(u.loads[i.y].y, u.loads[i.y + 1u].y, w.y)
+        ) + u.loads[0].z * e.x * e.y * e.yx);
+        let total = load.x + load.y + g * abs(strain.z);
+        let d = total + u.loads[0].w;
+        tension = total / d;
+        bias = (load.x - load.y) / d;
+        loop_load = tension;
+    }
     var strand_mass = 1.0;
     var strand_axis = vec2<f32>(0.0, 1.0);
     var coherence = select(1.0, 0.6, weave_type <= 1u);
@@ -947,11 +986,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let detail = select(macro_weight, 1.0, ribbed) * resolved;
         silk = select(1.0 - detail, 0.0, ribbed);
         var opening = stretch;
-        if (measured) { opening = sqrt(strain.w) * strain.x / strain.y; }
+        if (measured) { opening = sqrt(strain.w) * strain.x / strain.y * (1.0 + 0.25 * bias); }
         let layer = clamp((opening - 0.75) * 4.0, 0.0, 8.0);
         // The last mip integrates a whole stitch. Its mean optical mass is
         // one by construction, so changing gauge cannot change distant dye.
-        let mean_cover = knit_sample(vec2<f32>(0.5), layer, 0, 7.0).a;
+        let mean_cover = loaded_cell(vec2<f32>(0.5), layer, 0, 7.0, loop_load).a;
         // A grazing ray crosses the sides of loops as well as their tops.
         // Keep the same total mass when redistributing it over that area.
         let grazing = 1.0 - clamp(ndotv_geo, 0.0, 1.0);
@@ -970,8 +1009,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         if (detail > 0.0) {
             let lod = log2(max(1.0, 128.0 * footprint));
             let cell = in.uv * freq + vec2<f32>(0.32, -0.21) * grain;
-            let surface = knit_sample(cell, layer, 0, lod);
-            let optical = knit_sample(cell, layer, 9, lod);
+            let surface = loaded_cell(cell, layer, 0, lod, loop_load);
+            let optical = loaded_cell(cell, layer, 9, lod, loop_load);
             weave_alpha = mix(projected_cover, saturate(surface.a * cover_scale), detail);
             strand_mass = mix(1.0, 4.0 * optical.z, detail) / max(0.01, weave_alpha);
             n_pert = (surface.xy * 255.0 - 128.0) / 127.0 * (0.58 * detail / sqrt(stretch));
@@ -1185,7 +1224,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
 
     // 1. Exact same studio-lit skin color inside stocking pass (no grey muddy blending!).
-    let skin_lit = eval_studio_skin(n_geo, v_dir, in.world_pos, skin_lin, style, rig, under_welt_shadow);
+    // Attenuate only transmitted skin, leaving yarn reflection and baked AO alone.
+    let air = max(0.0, in.gap);
+    let penumbra = 1.0 - 0.14 * smoothstep(0.0, 0.003, air) * (1.0 - ndotv_geo);
+    let skin_lit = penumbra * eval_studio_skin(n_geo, v_dir, in.world_pos - air * n_geo, skin_lin, style, rig, under_welt_shadow);
 
     // 2. Beer-Lambert attenuation uses the garment angle, not the shading normal.
     let k = max(u.pbr_ext.y, 0.015);

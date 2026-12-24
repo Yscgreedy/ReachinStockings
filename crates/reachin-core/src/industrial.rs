@@ -74,6 +74,8 @@ pub enum Source {
 #[serde(deny_unknown_fields)]
 pub struct IndustrialSpec {
     pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tension: Option<crate::tension::Profile>,
     /// Provenance of the relaxed fabric data, not of the machine settings.
     pub fabric_source: Source,
     pub covering: Covering,
@@ -104,6 +106,9 @@ impl IndustrialSpec {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(profile) = &self.tension {
+            profile.validate()?;
+        }
         if self.version != 1 {
             return Err(format!("unsupported industrial.version {}", self.version));
         }

@@ -174,6 +174,73 @@ pub(super) fn build(ctx: StudioCtx) -> impl IntoElement {
         }
         body = body.child(field(d, label, move |s| &mut s.fabric[i]));
     }
+    let mut modes = segmented_well();
+    for (label, enabled) in [("面积估算", false), ("双向张力", true)] {
+        modes = modes.child(seg_item(
+            label,
+            move || d.get().tension_enabled == enabled,
+            move || {
+                let mut next = d.get();
+                if enabled && next.profile.is_none() {
+                    let sample =
+                        IndustrialSpec::parse(include_str!("../../../../docs/tension-v1.json"))
+                            .unwrap();
+                    let demo = Draft::new(Some(&sample));
+                    next.profile = demo.profile;
+                    next.response = demo.response;
+                }
+                next.tension_enabled = enabled;
+                d.set(next);
+            },
+        ));
+    }
+    body = body
+        .child(card_title("受力与织纹"))
+        .child(modes)
+        .child(subtle_label("首次启用使用标称试样 · 峰值 1 表示直接拉伸"))
+        .child(when(
+            move || d.get().tension_enabled,
+            move || {
+                let mut fields = view().flex_col().gap(px(5.));
+                for (i, label) in [
+                    "环向刚度倍率",
+                    "轴向刚度倍率",
+                    "环向历史峰值",
+                    "轴向历史峰值",
+                    "耦合 N/m",
+                    "半响应张力 N/m",
+                    "剪切刚度 N/m",
+                    "泊松比 0–0.49",
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    fields = fields.child(field(d, label, move |s| &mut s.response[i]));
+                }
+                fields = fields.child(switch_row(
+                    "静态接触求解",
+                    move || d.get().profile.is_some_and(|t| t.contact),
+                    move || {
+                        let mut draft = d.get();
+                        if let Some(t) = &mut draft.profile {
+                            t.contact = !t.contact;
+                        }
+                        d.set(draft);
+                    },
+                ));
+                fields.child(openpbr_row("双向 1.5 倍 · 环 / 轴", move || {
+                    d.get()
+                        .parse()
+                        .ok()
+                        .and_then(|s| s.tension?.table())
+                        .map(|t| {
+                            let [a, b] = t.loads([1.5; 2]);
+                            format!("{a:.1} / {b:.1} N/m")
+                        })
+                        .unwrap_or_else(|| "—".into())
+                }))
+            },
+        ));
     let clear = ctx.clone();
     body.child(openpbr_row("推导机号", move || {
         d.get()

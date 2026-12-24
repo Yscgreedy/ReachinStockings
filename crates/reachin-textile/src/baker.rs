@@ -79,6 +79,7 @@ fn yarn_grain(u: f32, v: f32) -> f32 {
 struct Fit {
     stretch: f32,
     local: Option<(Reference, Strain)>,
+    response: Option<[f32; 2]>,
     winding:[f32;4],
 }
 
@@ -87,6 +88,7 @@ impl Fit {
         Self {
             stretch,
             local: None,
+            response: None,
             winding:[0.;4],
         }
     }
@@ -112,12 +114,17 @@ fn eval_micro_weave(
             let ([columns, rows], opening) = fit
                 .local
                 .map_or(([columns, rows], stretch), |(reference, s)| {
-                    (reference.frequency, s.opening())
+                    let opening = fit.response.map_or_else(|| s.opening(), |[_, bias]| {
+                        (s.area.sqrt() * s.hoop / s.axial * (1. + 0.25 * bias)).clamp(0.75, 2.75)
+                    });
+                    (reference.frequency, opening)
                 });
-            let stitch = reachin_core::knit::atlas().sample(
+            let load=fit.response.map_or(0.,|r|r[0]);
+            let stitch = reachin_core::knit::atlas().sample_loaded(
                 [u * columns + 0.32 * grain, v * rows - 0.21 * grain],
                 opening,
                 rows.max(columns) / resolution as f32,
+                load,
             );
             let rib = if ribbed {
                 if fit.local.is_some() {
@@ -131,7 +138,7 @@ fn eval_micro_weave(
             let relief = 0.58 / stretch.sqrt();
             let mut coverage=stitch.coverage;
             if fit.winding[0]>0. {
-                let mean=reachin_core::knit::atlas().sample([0.5;2],opening,1.).coverage;
+                let mean=reachin_core::knit::atlas().sample_loaded([0.5;2],opening,1.,load).coverage;
                 coverage=(coverage*(-(-fit.winding[0]/stretch).exp_m1())/mean).min(1.);
             }
             let slopes = [
@@ -420,6 +427,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
     let has_welt = sil.has_welt();
 
     let reference = Reference::from_recipe(recipe);
+    let loads = recipe.industrial.as_ref().and_then(|s| s.tension.as_ref()?.table());
     let table=recipe.industrial.as_ref().and_then(reachin_core::covered::Bundle::from_spec).map(|b|b.table());
     let mut strains = vec![Strain::default(); size as usize];
     for y in 0..size {
@@ -446,7 +454,8 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
             } else {
                 fallback
             };
-            let tension = smoothstep(0.8, 2.4, stretch);
+            let response = local.and_then(|_| loads.as_ref().map(|t| t.response_at([s.hoop, s.axial], s.shear)));
+            let tension = response.map_or_else(|| smoothstep(0.8, 2.4, stretch), |[t, _]| t);
             let extinction = if local.is_some() {
                 pbr.stocking_ext.absorption_k / stretch.powf(tex.stretch_power)
             } else {
@@ -459,7 +468,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
                 u,
                 v,
                 tex.micro_scale,
-                Fit { stretch, local,winding },
+                Fit { stretch, local, winding, response },
                 size,
                 grain,
             );
@@ -781,6 +790,15 @@ mod tests {
         {
             assert_eq!(x[1], y[1]);
         }
+        let mut loaded = r.clone();
+        loaded.industrial.as_mut().unwrap().tension =
+            reachin_core::industrial::IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap().tension;
+        let (first, first_optics) = sample(&loaded, 1.5, 1.);
+        check_normal_incidence(&first, &first_optics.unwrap());
+        loaded.industrial.as_mut().unwrap().tension.as_mut().unwrap().previous_peak = [2.5; 2];
+        let (returned, _) = sample(&loaded, 1.5, 1.);
+        assert!(first.normal.pixels != returned.normal.pixels);
+        assert!(first.orm.pixels != returned.orm.pixels);
         r.textile.stretch_ratio = 0.7;
         let (again, oc) = sample(&r, 1.5, 1.);
         assert!(again.denier_stretch_alpha.pixels == a.denier_stretch_alpha.pixels);

@@ -6,7 +6,8 @@ pub const SIZE: u32 = 128;
 pub const MIPS: u32 = SIZE.ilog2() + 1;
 // 0.75, 1.00, ... 2.75. The second bank stores optical and directional data.
 const STEPS: u32 = 9;
-pub const LAYERS: u32 = STEPS * 2;
+const STATES: u32 = 3;
+pub const LAYERS: u32 = STEPS * 2 * STATES;
 const SEGMENTS: u32 = 128;
 
 struct BilinearFootprint {
@@ -72,15 +73,138 @@ pub fn center(t: f32, width: f32) -> [f32; 3] {
     ]
 }
 
+/// A periodic course. Coordinates use row pitch as length unit.
+pub struct LoopPath {
+    pub points: Vec<[f32; 3]>,
+    pub radius: f32,
+    pub aspect: f32,
+}
+
+impl LoopPath {
+    pub fn point(&self, t: f32) -> [f32; 3] {
+        let f = t.clamp(0., 1.) * SEGMENTS as f32;
+        if f >= SEGMENTS as f32 {
+            return self.points[SEGMENTS as usize];
+        }
+        let i = f as usize;
+        // Periodic cubic tangents avoid a kink in the filament frame at each knot.
+        let n = SEGMENTS as usize;
+        let u = f - i as f32;
+        std::array::from_fn(|k| {
+            let period = self.points[n][k] - self.points[0][k];
+            let a = if i == 0 {
+                self.points[n - 1][k] - period
+            } else {
+                self.points[i - 1][k]
+            };
+            let b = self.points[i][k];
+            let c = self.points[i + 1][k];
+            let d = if i + 2 > n {
+                self.points[1][k] + period
+            } else {
+                self.points[i + 2][k]
+            };
+            b + 0.5
+                * u
+                * ((c - a) + u * ((2. * a - 5. * b + 4. * c - d) + u * (3. * (b - c) + d - a)))
+        })
+    }
+}
+
+/// Redistribute arc length between crown and legs, then project periodic
+/// crossing contacts. Between fixed stitch centres the yarn can slide.
+pub fn loop_path(opening: f32, load: f32) -> LoopPath {
+    let width = opening.clamp(0.75, 2.75).sqrt();
+    let load = load.clamp(0., 1.);
+    let n = SEGMENTS as usize;
+    let base = 0.154 / width.sqrt();
+    let flatten = 1. - 0.24 * load;
+    let radius = base / flatten.sqrt();
+    let mut points: Vec<_> = (0..n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            let [x, y, z] = center(t, width);
+            [
+                x + load * 0.048 * (2. * TAU * t).sin(),
+                y * (1. - 0.09 * load),
+                z * flatten,
+            ]
+        })
+        .collect();
+    if load > 0. {
+        let anchor = points.clone();
+        for iteration in 0..68 {
+            if iteration < 44 {
+                let old = points.clone();
+                for (i, p) in points.iter_mut().enumerate() {
+                    let a = old[(i + n - 1) % n];
+                    let b = old[(i + 1) % n];
+                    for k in 0..3 {
+                        let wrap = if k != 0 {
+                            0.
+                        } else if i == 0 {
+                            -width
+                        } else if i == n - 1 {
+                            width
+                        } else {
+                            0.
+                        };
+                        let mobility = if k == 2 { 0.4 } else { 0.24 };
+                        p[k] += mobility * (a[k] + b[k] + wrap - 2. * p[k])
+                            + 0.04 * (anchor[i][k] - p[k]);
+                    }
+                }
+            }
+            // Nearest periodic image. Skip neighbours along the same strand.
+            for i in 0..n {
+                for j in i + 1..n {
+                    let dx = points[j][0] - points[i][0];
+                    let dy = points[j][1] - points[i][1];
+                    let col = (dx / width).round();
+                    let row = dy.round();
+                    if row == 0. && ((j - i) as f32 - col * n as f32).abs() < n as f32 * 0.19 {
+                        continue;
+                    }
+                    let h2 =
+                        (2. * radius).powi(2) - (dx - col * width).powi(2) - (dy - row).powi(2);
+                    if h2 <= 0. {
+                        continue;
+                    }
+                    let dz = points[j][2] - points[i][2];
+                    let separation = flatten * h2.sqrt();
+                    if dz.abs() < separation {
+                        let shift = 0.5 * (separation - dz.abs()) * dz.signum();
+                        points[i][2] -= shift;
+                        points[j][2] += shift;
+                    }
+                }
+            }
+        }
+    }
+    let [x, y, z] = points[0];
+    points.push([x + width, y, z]);
+    LoopPath {
+        points,
+        radius,
+        aspect: flatten,
+    }
+}
+
+#[cfg(test)]
 fn project(stretch: f32) -> Vec<Hit> {
+    project_loaded(stretch, 0.)
+}
+
+fn project_loaded(stretch: f32, load: f32) -> Vec<Hit> {
     let width = stretch.sqrt();
-    let radius = 0.154 / width.sqrt();
+    let path = loop_path(stretch, load);
+    let radius = path.radius;
     let mut hits = vec![Hit::default(); (SIZE * SIZE) as usize];
     let n = SIZE as f32;
     for i in 0..SEGMENTS {
-        let [x, y, z] = center(i as f32 / SEGMENTS as f32, width);
-        let [ex, ey, ez] = center((i + 1) as f32 / SEGMENTS as f32, width);
-        let (dx, dy, dz) = (ex - x, ey - y, ez - z);
+        let [x, y, z] = path.points[i as usize];
+        let [ex, ey, ez] = path.points[i as usize + 1];
+        let (dx, dy, dz) = (ex - x, ey - y, (ez - z) / path.aspect);
         let inv = (dx * dx + dy * dy).recip();
         // Store the double angle: opposite directions of a yarn have
         // identical reflectance and must not cancel during mip filtering.
@@ -108,14 +232,15 @@ fn project(stretch: f32) -> Vec<Hit> {
                 if chord2(front) < 0.0 || chord2(back) < 0.0 {
                     continue;
                 }
-                let upper = 0.5 + z + front * dz + chord2(front).sqrt();
-                let lower = 0.5 + z + back * dz - chord2(back).sqrt();
+                let upper = 0.5 + z + path.aspect * (front * dz + chord2(front).sqrt());
+                let lower = 0.5 + z + path.aspect * (back * dz - chord2(back).sqrt());
                 let row = j.rem_euclid(SIZE as i32) as u32;
                 let col = k.rem_euclid(SIZE as i32) as u32;
                 let hit = &mut hits[(row * SIZE + col) as usize];
                 let lo = (lower * 64.0) as u32;
                 let hi = (upper * 64.0).ceil() as u32;
-                hit.occupied |= (1u64 << hi) - (1u64 << lo);
+                let mask = |end: u32| u64::MAX.checked_shl(end).unwrap_or(0);
+                hit.occupied |= mask(lo) & !mask(hi);
                 if upper > hit.z {
                     hit.z = upper;
                     hit.normal = [(px - front * dx) / radius, (py - front * dy) / radius];
@@ -130,12 +255,14 @@ fn project(stretch: f32) -> Vec<Hit> {
 impl KnitAtlas {
     fn build() -> Self {
         let mut levels = vec![Vec::new(); (LAYERS * MIPS) as usize];
-        for step in 0..STEPS {
-            let hits = project(0.75 + step as f32 * 0.25);
+        for cell in 0..STEPS * STATES {
+            let step = cell % STEPS;
+            let state = cell / STEPS;
+            let hits = project_loaded(0.75 + step as f32 * 0.25, state as f32 / 2.);
             let mean = hits.iter().map(|h| h.occupied.count_ones()).sum::<u32>() as f32
                 / hits.len() as f32;
             for bank in 0..2 {
-                let base = ((step + bank * STEPS) * MIPS) as usize;
+                let base = ((step + (bank + 2 * state) * STEPS) * MIPS) as usize;
                 let mut pixels = Vec::with_capacity(hits.len() * 4);
                 for h in &hits {
                     let pair = if bank == 0 { h.normal } else { h.axis };
@@ -182,6 +309,10 @@ impl KnitAtlas {
     }
 
     pub fn sample(&self, uv: [f32; 2], stretch: f32, footprint: f32) -> Stitch {
+        self.sample_loaded(uv, stretch, footprint, 0.)
+    }
+
+    pub fn sample_loaded(&self, uv: [f32; 2], stretch: f32, footprint: f32, load: f32) -> Stitch {
         let layer = ((stretch - 0.75) * 4.0).clamp(0.0, (STEPS - 1) as f32);
         let lo = layer as u32;
         let hi = (lo + 1).min(STEPS - 1);
@@ -191,10 +322,20 @@ impl KnitAtlas {
             .round()
             .min((MIPS - 1) as f32) as u32;
         let bilinear = BilinearFootprint::new(mip, uv);
-        let read = |bank| -> [f32; 4] {
+        let sample = |bank| -> [f32; 4] {
             let a = bilinear.sample(self.pixels(lo + bank, mip));
             let b = bilinear.sample(self.pixels(hi + bank, mip));
             std::array::from_fn(|i| a[i] + (b[i] - a[i]) * layer.fract())
+        };
+        let read = |bank: u32| {
+            let w = 2. * load.clamp(0., 1.);
+            let offset = bank + 2 * STEPS * w.floor() as u32;
+            let a = sample(offset);
+            if w.fract() == 0. {
+                return a;
+            }
+            let b = sample(offset + 2 * STEPS);
+            std::array::from_fn(|k| a[k] + w.fract() * (b[k] - a[k]))
         };
         let [x, y, z, coverage] = read(0);
         let mass = read(STEPS)[2] * 4.0;
@@ -217,6 +358,44 @@ pub struct Stitch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loaded_periodic_crossings_and_mass() {
+        for step in 0..STEPS {
+            let opening = 0.75 + step as f32 * 0.25;
+            for load in [0.5, 1.] {
+                let p = loop_path(opening, load);
+                let width = opening.sqrt();
+                assert_eq!(p.point(0.)[1..], p.point(1.)[1..]);
+                assert!((p.point(1.)[0] - p.point(0.)[0] - width).abs() < 1e-5);
+                assert!((p.radius.powi(2) * p.aspect - 0.154f32.powi(2) / width).abs() < 1e-6);
+                let mut contacts = 0;
+                for a in &p.points {
+                    for b in &p.points {
+                        let dy = a[1] - b[1];
+                        if dy.round() != 1. {
+                            continue;
+                        }
+                        let dx = a[0] - b[0];
+                        let dist2 = (dx - width * (dx / width).round()).powi(2)
+                            + (dy - 1.).powi(2)
+                            + ((a[2] - b[2]) / p.aspect).powi(2);
+                        if dist2 < 4.1 * p.radius.powi(2) {
+                            contacts += 1;
+                        }
+                        assert!(
+                            dist2.sqrt() > 2. * p.radius - 0.002,
+                            "{opening} {load} {}",
+                            dist2.sqrt() - 2. * p.radius
+                        );
+                    }
+                }
+                assert!(contacts > 0);
+                let m = atlas().sample_loaded([0.5; 2], opening, 1., load);
+                assert!((m.mass - 1.).abs() < 0.05);
+            }
+        }
+    }
 
     #[test]
     fn bilinear_footprint_wraps_both_uv_axes() {

@@ -75,7 +75,7 @@ fn preview(strands: &[Strand], w: usize, h: usize) -> Result<Vec<u8>, String> {
                     if chord <= 0. {
                         continue;
                     }
-                    let dz = z - c;
+                    let dz = (z - c) / s.aspect;
                     let t =
                         (nearest + dz * inv * (chord / (1. + dz * dz * inv)).sqrt()).clamp(0., 1.);
                     let (nx, ny) = ((u - t * dx) / r, (v - t * dy) / r);
@@ -84,7 +84,7 @@ fn preview(strands: &[Strand], w: usize, h: usize) -> Result<Vec<u8>, String> {
                         continue;
                     }
                     let nz = nz2.sqrt();
-                    let d = c + (z - c) * t + r * nz;
+                    let d = c + (z - c) * t + r * nz * s.aspect;
                     let k = j * w + i;
                     if d <= depth[k] {
                         continue;
@@ -105,7 +105,16 @@ pub fn export_sample(s: &IndustrialSpec, stretch: f64, out: &Path) -> Result<(),
     let b =
         Bundle::from_spec(s).ok_or("Expected a valid SCY specification with scy process data")?;
     let straight = swatch(&b, None, stretch)?;
-    let stitch = swatch(&b, Some(s.loop_length_mm), stretch)?;
+    let path = s.tension.as_ref().and_then(|t| t.table()).map(|table| {
+        let [load, bias] = table.response([stretch as f32; 2]);
+        reachin_core::knit::loop_path(stretch as f32 * (1. + 0.25 * bias), load)
+    });
+    let stitch = reachin_geometry::yarn::swatch_with_path(
+        &b,
+        Some(s.loop_length_mm),
+        stretch,
+        path.as_ref(),
+    )?;
     let start = std::time::Instant::now();
     let table = b.table();
     let elapsed = start.elapsed();
@@ -127,6 +136,7 @@ pub fn export_sample(s: &IndustrialSpec, stretch: f64, out: &Path) -> Result<(),
     let tpm = b.process.turns_per_m;
     let length = b.process.reference_mm;
     let report = serde_json::json!({
+        "loop_section_aspect":stitch[0].aspect,
         "spec":s,"stretch":stretch,"pitch_mm":b.pitch(stretch),"turns":length*tpm/1000.,
         "core_radius_mm":b.core_radius/stretch.sqrt(),"filament_radii_mm":b.fibers.iter().map(|&f|b.radius_at(f,stretch)).collect::<Vec<_>>(),
         "cover_angles_deg":angles,"core_feed_mm":length/b.process.draft,"cover_mean_feed_mm":length*b.cover_feed_ratio(),

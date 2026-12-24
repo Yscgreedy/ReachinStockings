@@ -324,6 +324,11 @@ fn validate_industrial(args: &[String]) -> Result<(), String> {
         println!("SCY {:?}, draft {:.2}, {:.1} turns/m, pitch {:.4} mm, estimated finished {:.2} D",
             b.process.hand, b.process.draft, b.process.turns_per_m, b.pitch(1.), b.finished_denier());
     }
+    if let Some(t) = &spec.tension {
+        let table = t.table().ok_or("Invalid tension model")?;
+        let [u, v] = table.loads([1.5; 2]);
+        println!("Tension at 1.5x biaxial stretch: hoop {u:.2} N/m, axial {v:.2} N/m, prior peaks {:?}",t.previous_peak);
+    }
     if let Some(gauge) = spec.machine_gauge() {
         println!("Machine gauge {gauge:.2} needles/in");
     }

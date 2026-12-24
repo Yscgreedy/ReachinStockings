@@ -49,6 +49,7 @@ impl GeneratedMesh {
 /// Complete multi-LOD stocking asset bundle plus reference preview body.
 #[derive(Debug, Clone)]
 pub struct StockingAssetSet {
+    pub contact: Option<crate::contact::Contact>,
     pub lod0: GeneratedMesh,
     pub lod1: GeneratedMesh,
     pub lod2: GeneratedMesh,
@@ -321,6 +322,21 @@ pub fn generate_stocking_assets_for_body(
     recipe: &Recipe,
     body: &dyn BodyProfile,
 ) -> StockingAssetSet {
+    let mut assets=build_unsolved(recipe,body);
+    if let Some(p)=recipe.industrial.as_ref().and_then(|s|s.tension.as_ref())
+        && p.contact
+        && let Some(r)=reachin_core::strain::Reference::from_recipe(recipe)
+        && let Some(t)=p.table() {
+        assets.contact=crate::contact::solve(&mut assets.lod0,r,&t);
+        if assets.contact.is_some() {
+            crate::contact::solve(&mut assets.lod1,r,&t);
+            crate::contact::solve(&mut assets.lod2,r,&t);
+        }
+    }
+    assets
+}
+
+fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
     let sil = &recipe.silhouette;
     let [s_start, s_end] = sil.coverage_bounds();
     let cap_closed_toe = !sil.open_toe && s_start <= 1e-4;
@@ -373,6 +389,7 @@ pub fn generate_stocking_assets_for_body(
             squish_s_end,
         );
         return StockingAssetSet {
+            contact:None,
             lod0,
             lod1,
             lod2,
@@ -425,6 +442,7 @@ pub fn generate_stocking_assets_for_body(
     let body_preview = build_sculpted_body_preview(body, squish_s_end, squish_strength);
 
     StockingAssetSet {
+        contact:None,
         lod0,
         lod1,
         lod2,
@@ -1063,7 +1081,7 @@ fn smooth_pelvis_weights(mesh: &mut GeneratedMesh, s_min: f32, s_max: f32) {
 
 /// Recompute position-welded, area-weighted smooth vertex normals so specular highlights
 /// glide continuously across UV seams, pelvis/leg joins, crotch arch, and rounded caps.
-fn recompute_smooth_normals(mesh: &mut GeneratedMesh) {
+pub(crate) fn recompute_smooth_normals(mesh: &mut GeneratedMesh) {
     use std::collections::HashMap;
 
     let vcount = mesh.vertices.len();

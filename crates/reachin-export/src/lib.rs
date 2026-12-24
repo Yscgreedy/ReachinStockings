@@ -528,6 +528,15 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         "material_standard": "OpenPBR 1.0 (MaterialX 1.39)",
         "garment_class": recipe.garment_class,
         "cut_type": recipe.silhouette.cut_type,
+        "static_contact_lod0": assets.contact.as_ref().map(|c| serde_json::json!({
+            "iterations": c.iterations,
+            "last_step_m": c.residual_m,
+            "max_gap_m": c.gap.iter().copied().fold(0.,f32::max),
+            "mean_gap_m": c.gap.iter().sum::<f32>() / c.gap.len() as f32,
+            "contact_vertices": c.gap.iter().filter(|&&h|h<=0.00005).count(),
+            "vertices": c.gap.len(),
+            "reference": "mesher offset envelope"
+        })),
         "style_topology": {
             "require_style_topology": recipe.export.require_style_topology,
             "weld_tolerance_position_units": STYLE_WELD_TOLERANCE,
