@@ -1,5 +1,5 @@
 use crate::recipe::{
-    CutType, LightingPreset, PatternType, Recipe, StockingSilhouette, StyleParams, StyleProfile,
+    CutType, LightingPreset, Recipe, StockingSilhouette, StyleParams, StyleProfile,
     TextileParams, WeaveType,
 };
 
@@ -15,7 +15,7 @@ pub const PRESETS: [PresetDescriptor; 9] = [
     PresetDescriptor {
         id: "sheer_20d_black",
         label: "20D Sheer",
-        description: "Classic 20D sheer black thigh-high nylon with scalloped lace welt & back seam",
+        description: "Classic 20D sheer black thigh-high nylon with a solid welt",
     },
     PresetDescriptor {
         id: "glossy_oil_15d",
@@ -44,18 +44,18 @@ pub const PRESETS: [PresetDescriptor; 9] = [
     },
     PresetDescriptor {
         id: "white_lace_bridal",
-        label: "Bridal Lace",
-        description: "Sheer ivory-white bridal thigh-high with wide scalloped lace welt & back seam",
+        label: "25D Ivory",
+        description: "Sheer ivory-white 25D thigh-high with a wide solid welt",
     },
     PresetDescriptor {
         id: "jk_striped_overknee",
-        label: "JK Stripes",
-        description: "Anime NPR over-knee stocking with crisp double top stripes & AnimeKey lighting",
+        label: "65D Ribbed",
+        description: "65D micro-rib over-knee stocking with AnimeKey lighting",
     },
     PresetDescriptor {
         id: "ripped_fishnet_punk",
-        label: "Ripped Net",
-        description: "Distressed diamond fishnet thigh-high with procedural runs/ladders & DramaticDark lighting",
+        label: "95D Fishnet",
+        description: "95D diamond fishnet thigh-high with DramaticDark lighting",
     },
 ];
 
@@ -70,8 +70,6 @@ pub fn find_preset(id: &str) -> Option<Recipe> {
                 cut_type: CutType::ThighHigh,
                 s_end: 0.78,
                 welt_height: 0.068,
-                lace_welt: true,
-                back_seam: true,
                 thigh_squish: 0.38,
                 ..Default::default()
             },
@@ -94,8 +92,6 @@ pub fn find_preset(id: &str) -> Option<Recipe> {
             silhouette: StockingSilhouette {
                 cut_type: CutType::Pantyhose,
                 s_end: 1.0,
-                lace_welt: false,
-                back_seam: false,
                 thigh_squish: 0.0,
                 ..Default::default()
             },
@@ -121,8 +117,6 @@ pub fn find_preset(id: &str) -> Option<Recipe> {
                 cut_type: CutType::ThighHigh,
                 s_end: 0.76,
                 welt_height: 0.06,
-                lace_welt: true,
-                back_seam: false,
                 thigh_squish: 0.55,
                 ..Default::default()
             },
@@ -147,8 +141,6 @@ pub fn find_preset(id: &str) -> Option<Recipe> {
                 cut_type: CutType::OverKnee,
                 s_end: 0.62,
                 welt_height: 0.045,
-                lace_welt: false,
-                back_seam: false,
                 thigh_squish: 0.48,
                 ..Default::default()
             },
@@ -174,8 +166,6 @@ pub fn find_preset(id: &str) -> Option<Recipe> {
             silhouette: StockingSilhouette {
                 cut_type: CutType::Pantyhose,
                 s_end: 1.0,
-                lace_welt: false,
-                back_seam: true,
                 thigh_squish: 0.0,
                 ..Default::default()
             },
@@ -201,8 +191,6 @@ pub fn find_preset(id: &str) -> Option<Recipe> {
             silhouette: StockingSilhouette {
                 cut_type: CutType::Pantyhose,
                 s_end: 1.0,
-                lace_welt: false,
-                back_seam: false,
                 thigh_squish: 0.0,
                 ..Default::default()
             },
@@ -228,8 +216,6 @@ pub fn find_preset(id: &str) -> Option<Recipe> {
                 cut_type: CutType::ThighHigh,
                 s_end: 0.77,
                 welt_height: 0.075,
-                lace_welt: true,
-                back_seam: true,
                 thigh_squish: 0.36,
                 ..Default::default()
             },
@@ -255,8 +241,6 @@ pub fn find_preset(id: &str) -> Option<Recipe> {
                 cut_type: CutType::OverKnee,
                 s_end: 0.64,
                 welt_height: 0.055,
-                lace_welt: false,
-                back_seam: false,
                 thigh_squish: 0.50,
                 ..Default::default()
             },
@@ -267,9 +251,6 @@ pub fn find_preset(id: &str) -> Option<Recipe> {
                 micro_scale: 42.0,
                 sheen: 0.45,
                 oiliness: 0.25,
-                pattern: PatternType::TopStripes,
-                pattern_scale: 1.0,
-                pattern_opacity: 0.96,
                 ..Default::default()
             },
             style: StyleParams {
@@ -287,8 +268,6 @@ pub fn find_preset(id: &str) -> Option<Recipe> {
                 cut_type: CutType::ThighHigh,
                 s_end: 0.78,
                 welt_height: 0.062,
-                lace_welt: true,
-                back_seam: false,
                 thigh_squish: 0.58,
                 ..Default::default()
             },
@@ -300,8 +279,6 @@ pub fn find_preset(id: &str) -> Option<Recipe> {
                 sheen: 0.32,
                 oiliness: 0.18,
                 stretch_power: 1.0,
-                damage_runs: 0.42,
-                damage_seed: 17,
                 ..Default::default()
             },
             style: StyleParams {
@@ -321,6 +298,7 @@ pub fn find_preset(id: &str) -> Option<Recipe> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{GarmentCutTemplate, PatternType};
     use std::collections::HashSet;
 
     #[test]
@@ -354,18 +332,37 @@ mod tests {
         assert!(find_preset("does_not_exist").is_none());
     }
 
+
     #[test]
-    fn new_presets_have_expected_characteristics() {
-        let nude = find_preset("sheer_nude_10d").expect("sheer_nude_10d preset");
+    fn defaults_and_presets_start_without_decoration() {
+        assert!(!Recipe::default().has_legacy_decoration());
+        for preset in PRESETS {
+            let recipe = find_preset(preset.id).unwrap();
+            assert!(!recipe.has_legacy_decoration(), "{}", preset.id);
+            assert_eq!(recipe.textile.pattern, PatternType::None);
+        }
+    }
+
+    #[test]
+    fn presets_keep_their_structural_and_material_characteristics() {
+        let nude = find_preset("sheer_nude_10d").unwrap();
         assert_eq!(nude.silhouette.cut_type, CutType::Pantyhose);
         assert_eq!(nude.textile.denier, 10.0);
-        assert!(!nude.silhouette.lace_welt);
-        assert!(!nude.silhouette.back_seam);
 
-        let bridal = find_preset("white_lace_bridal").expect("white_lace_bridal preset");
-        assert_eq!(bridal.silhouette.cut_type, CutType::ThighHigh);
-        assert!(bridal.silhouette.lace_welt);
-        assert!(bridal.silhouette.back_seam);
-        assert!(bridal.textile.base_color[0] > 0.8);
+        let ivory = find_preset("white_lace_bridal").unwrap();
+        assert_eq!(ivory.silhouette.cut_type, CutType::ThighHigh);
+        assert!(ivory.silhouette.has_welt());
+        assert_eq!(ivory.silhouette.welt_height, 0.075);
+        assert_eq!(ivory.textile.base_color, [0.88, 0.85, 0.82]);
+        assert!(ivory.textile.reinforced_toe && ivory.textile.reinforced_heel);
+
+        let ribbed = find_preset("jk_striped_overknee").unwrap();
+        assert_eq!(ribbed.silhouette.cut_type, CutType::OverKnee);
+        assert_eq!(ribbed.textile.weave_type, WeaveType::MicroRib);
+        assert_eq!(ribbed.textile.denier, 65.0);
+
+        let fishnet = find_preset("ripped_fishnet_punk").unwrap();
+        assert_eq!(fishnet.textile.weave_type, WeaveType::Fishnet);
+        assert_eq!(fishnet.textile.denier, 95.0);
     }
 }

@@ -784,6 +784,9 @@ mod tests {
         );
 
         let mut recipe = reachin_core::find_preset("ripped_fishnet_punk").unwrap();
+        recipe.silhouette.lace_welt = true;
+        recipe.textile.damage_runs = 0.42;
+        recipe.textile.damage_seed = 17;
         recipe.export.macro_resolution = 256;
         recipe.export.micro_resolution = 64;
         recipe.silhouette.open_toe = true;

@@ -1369,7 +1369,7 @@ mod tests {
                 dist: 1.18,
                 target_y: 0.56,
             },
-            // BL: ripped_fishnet_punk (DramaticDark, 3/4 view with runs/ladders)
+            // BL: 95D fishnet (DramaticDark, 3/4 view)
             Shot {
                 tx: 0,
                 ty: 1,
@@ -1380,7 +1380,7 @@ mod tests {
                 dist: 1.38,
                 target_y: 0.52,
             },
-            // BR: jk_striped_overknee (AnimeKey, 3/4 view with top stripes & Anime NPR)
+            // BR: 65D ribbed over-knee (AnimeKey, 3/4 view)
             Shot {
                 tx: 1,
                 ty: 1,

@@ -5,7 +5,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use reachin_core::{GarmentClass, Recipe, SCHEMA_VERSION};
+use reachin_core::{GarmentClass, PatternType, Recipe, SCHEMA_VERSION};
 
 fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_reachin-cli"))
@@ -310,6 +310,83 @@ fn fit_style_optics_flags_compose_and_replay_without_overwriting_on_error() {
         }
         assert!(!missing.exists());
         assert_same_package(&replay, true);
+    }
+
+    let resolved = root.canonicalize().unwrap();
+    assert_eq!(resolved.parent(), Some(temp.as_path()));
+    fs::remove_dir_all(resolved).unwrap();
+}
+
+#[test]
+fn explicit_legacy_decoration_survives_cli_export_and_replay() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    let root = temp.join(format!("reachin-cli-legacy-{}-{nonce}", process::id()));
+    fs::create_dir(&root).unwrap();
+
+    let fixture = include_str!("fixtures/explicit-legacy-decoration.rsk.json");
+    let original_recipe = Recipe::from_json(fixture).unwrap();
+    assert!(original_recipe.silhouette.lace_welt);
+    assert!(original_recipe.silhouette.back_seam);
+    assert_eq!(original_recipe.textile.pattern, PatternType::TopStripes);
+    assert_eq!(original_recipe.textile.pattern_color, Some([0.8, 0.3, 0.1]));
+    assert_eq!(original_recipe.textile.damage_runs, 0.42);
+
+    let input = root.join("legacy.rsk.json");
+    fs::write(&input, fixture).unwrap();
+    let decorated_dir = root.join("decorated");
+    let decorated = export_recipe(&input, &decorated_dir);
+    assert!(
+        decorated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&decorated.stderr)
+    );
+    let saved = decorated_dir.join("recipe.rsk.json");
+    let exported = Recipe::from_json(&fs::read_to_string(&saved).unwrap()).unwrap();
+    assert_eq!(original_recipe, exported);
+
+    let replay_dir = root.join("replay");
+    let replay = export_recipe(&saved, &replay_dir);
+    assert!(
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    let files = relative_files(&decorated_dir, &decorated_dir);
+    assert_eq!(files, relative_files(&replay_dir, &replay_dir));
+    for file in files {
+        assert_eq!(
+            fs::read(decorated_dir.join(&file)).unwrap(),
+            fs::read(replay_dir.join(&file)).unwrap(),
+            "{file:?} changed on legacy decoration replay",
+        );
+    }
+
+    let mut neutral = exported;
+    neutral.clear_legacy_decoration();
+    let neutral_path = root.join("neutral.rsk.json");
+    fs::write(&neutral_path, neutral.to_json_pretty().unwrap()).unwrap();
+    let neutral_dir = root.join("neutral");
+    let stripped = export_recipe(&neutral_path, &neutral_dir);
+    assert!(
+        stripped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stripped.stderr)
+    );
+    assert_eq!(
+        fs::read(decorated_dir.join("stocking_subd.obj")).unwrap(),
+        fs::read(neutral_dir.join("stocking_subd.obj")).unwrap(),
+        "clearing decoration changed the mesh",
+    );
+    for texture in ["BaseColor.png", "DenierStretchAlpha.png"] {
+        assert_ne!(
+            fs::read(decorated_dir.join("textures").join(texture)).unwrap(),
+            fs::read(neutral_dir.join("textures").join(texture)).unwrap(),
+            "legacy decoration did not affect {texture}",
+        );
     }
 
     let resolved = root.canonicalize().unwrap();

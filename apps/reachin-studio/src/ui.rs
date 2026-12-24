@@ -9,8 +9,8 @@ use nsh_core::prelude::*;
 use nsh_gpu::GpuViewExt;
 use reachin_core::{
     CutType, DebugViewMode, ExportFitBasis, GarmentCutTemplate, LightingPreset, MannequinFinish,
-    NormalConvention,
-    OpenPbrSurface, PRESETS, PatternType, PosePreset, Recipe, StyleProfile, WeaveType, find_preset,
+    NormalConvention, OpenPbrSurface, PRESETS, PosePreset, Recipe, StyleProfile, WeaveType,
+    find_preset,
 };
 use reachin_export::export_package;
 use reachin_gpu::{SharedViewportState, ViewportState};
@@ -74,16 +74,6 @@ fn weave_label(w: WeaveType) -> &'static str {
     }
 }
 
-fn pattern_label(p: PatternType) -> &'static str {
-    match p {
-        PatternType::None => "无",
-        PatternType::TopStripes => "条纹",
-        PatternType::PolkaDot => "波点",
-        PatternType::Argyle => "菱格",
-        PatternType::HeartMotif => "爱心",
-    }
-}
-
 fn style_label(s: StyleProfile) -> &'static str {
     match s {
         StyleProfile::PhotorealPbr => "写实 PBR",
@@ -138,9 +128,9 @@ fn preset_meta(id: &str) -> (&'static str, u32) {
         "anime_jk_overknee" => ("二次元过膝", 0x1f222d),
         "velvet_120d_matte" => ("120D 天鹅绒", 0x141418),
         "sheer_nude_10d" => ("10D 裸感", 0xd6b49e),
-        "white_lace_bridal" => ("白色蕾丝", 0xedeaf0),
-        "jk_striped_overknee" => ("JK 条纹", 0x2c3040),
-        "ripped_fishnet_punk" => ("破洞渔网", 0x3a2028),
+        "white_lace_bridal" => ("25D 象牙白", 0xedeaf0),
+        "jk_striped_overknee" => ("65D 罗纹", 0x2c3040),
+        "ripped_fishnet_punk" => ("95D 渔网", 0x3a2028),
         _ => ("预设", 0x7c6cf0),
     }
 }
@@ -900,6 +890,23 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
             .child(preset_grid),
     );
 
+    let recipe = ctx.recipe;
+    let clear_decoration = ctx.clone();
+    panel = panel.child(when(
+        move || recipe.get().has_legacy_decoration(),
+        move || {
+            let c = clear_decoration.clone();
+            card()
+                .child(card_title("旧版装饰"))
+                .child(subtle_label("此配方的旧版装饰仍会预览和导出。"))
+                .child(action_button(
+                    "只移除装饰",
+                    || false,
+                    move || c.mutate(Recipe::clear_legacy_decoration),
+                ))
+        },
+    ));
+
     // 2. Cut & Silhouette (progressive disclosure for welt controls)
     let mut cut_seg = segmented_well().w_full();
     for cut in CutType::ALL {
@@ -925,8 +932,6 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
     let r_welt_check = ctx.recipe;
     let c_squish = ctx.clone();
     let r_squish = ctx.recipe;
-    let c_lace1 = ctx.clone();
-    let c_lace2 = ctx.clone();
 
     panel = panel.child(
         card()
@@ -996,8 +1001,6 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
                 move || {
                     let cs = c_squish.clone();
                     let rs = r_squish;
-                    let cl1 = c_lace1.clone();
-                    let cl2 = c_lace2.clone();
                     let cw = c_welt_height.clone();
                     let rw = r_welt_height;
                     view()
@@ -1020,28 +1023,16 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
                             |v| format!("{:.1}% 全长", v * 100.0),
                             move |v| cw.mutate(|rc| rc.silhouette.welt_height = v),
                         ))
-                        .child(switch_row(
-                            "蕾丝花边袜口",
-                            move || cl1.recipe.get().silhouette.lace_welt,
-                            move || cl2.mutate(|rc| rc.silhouette.lace_welt = !rc.silhouette.lace_welt),
-                        ))
                 },
             )),
     );
 
     // 3. Key Detail Switches
-    let c_seam1 = ctx.clone();
-    let c_seam2 = ctx.clone();
     let c_toe1 = ctx.clone();
     let c_toe2 = ctx.clone();
     panel = panel.child(
         card()
             .child(card_title("细节开关"))
-            .child(switch_row(
-                "后缝线",
-                move || c_seam1.recipe.get().silhouette.back_seam,
-                move || c_seam2.mutate(|rc| rc.silhouette.back_seam = !rc.silhouette.back_seam),
-            ))
             .child(switch_row(
                 "露趾设计",
                 move || c_toe1.recipe.get().silhouette.open_toe,
@@ -1317,100 +1308,7 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
             )),
     );
 
-    // 3. Pattern & Runs (progressive disclosure)
-    let mut pat_seg = segmented_well().w_full();
-    for pat in PatternType::ALL {
-        let c1 = ctx.clone();
-        let c2 = ctx.clone();
-        pat_seg = pat_seg.child(seg_item(
-            pattern_label(pat),
-            move || c1.recipe.get().textile.pattern == pat,
-            move || c2.mutate(|rc| rc.textile.pattern = pat),
-        ));
-    }
-    let pattern_edit = ctx.clone();
-    let r_pat_check = ctx.recipe;
-    let c_ps = ctx.clone();
-    let r_ps = ctx.recipe;
-    let c_po = ctx.clone();
-    let r_po = ctx.recipe;
-    let c_runs = ctx.clone();
-    let r_runs = ctx.recipe;
-    let r_runs_check = ctx.recipe;
-    let c_seed = ctx.clone();
-    let r_seed = ctx.recipe;
-
-    panel = panel.child(
-        card()
-            .child(card_title("花纹与做旧"))
-            .child(pat_seg)
-            .child(when(
-                move || r_pat_check.get().textile.pattern != PatternType::None,
-                move || {
-                    let cps = c_ps.clone();
-                    let rps = r_ps;
-                    let cpo = c_po.clone();
-                    let rpo = r_po;
-                    view()
-                        .flex_col()
-                        .gap(px(7.0))
-                        .child(studio_slider(
-                            "花纹缩放",
-                            0.25,
-                            4.0,
-                            move || rps.get().textile.pattern_scale,
-                            |v| format!("{v:.2}x"),
-                            move |v| cps.mutate(|rc| rc.textile.pattern_scale = v),
-                        ))
-                        .child(studio_slider(
-                            "花纹浓度",
-                            0.0,
-                            1.0,
-                            move || rpo.get().textile.pattern_opacity,
-                            |v| format!("{:.0}%", v * 100.0),
-                            move |v| cpo.mutate(|rc| rc.textile.pattern_opacity = v),
-                        ))
-                        .child(optional_color(
-                            pattern_edit.clone(),
-                            "自定义花纹颜色",
-                            |rc| rc.textile.pattern_color,
-                            |rc, color| rc.textile.pattern_color = color,
-                            [0.85, 0.83, 0.87],
-                        ))
-                },
-            ))
-            .child(studio_slider(
-                "勾丝 / 抽丝",
-                0.0,
-                1.0,
-                move || r_runs.get().textile.damage_runs,
-                |v| format!("{:.0}%", v * 100.0),
-                move |v| c_runs.mutate(|rc| rc.textile.damage_runs = v),
-            ))
-            .child(when(
-                move || r_runs_check.get().textile.damage_runs > 0.01,
-                move || {
-                    let cs = c_seed.clone();
-                    let rs = r_seed;
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            text(move || format!("随机种子：{}", rs.get().textile.damage_seed))
-                                .text_size(px(10.5))
-                                .text_color(text_muted()),
-                        )
-                        .child(action_button("换一组", || false, move || {
-                            cs.mutate(|rc| {
-                                rc.textile.damage_seed = rc.textile.damage_seed.wrapping_add(1);
-                            });
-                        }))
-                },
-            )),
-    );
-
-    // 4. Style Compiler & Debug View
+    // 3. Style Compiler & Debug View
     let mut style_seg = segmented_well().w_full();
     for st in StyleProfile::ALL {
         let c1 = ctx.clone();
