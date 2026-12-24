@@ -719,9 +719,20 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     }
     if let Some(reference) = reference {
         if let Some(yarn) = recipe.industrial.as_ref().and_then(reachin_core::covered::Bundle::from_spec) {
-            manifest["scy"] = serde_json::json!({
+            if yarn.covering == reachin_core::industrial::Covering::SCY {
+                manifest["scy"] = serde_json::json!({
+                    "version": 1,
+                    "finished_reference_denier": yarn.finished_denier(),
+                    "pitch_mm": yarn.pitch(1.0),
+                    "stretch_source": "sqrt_area_ratio",
+                    "optical_denier_source": "textile.denier",
+                });
+            }
+            manifest["covered_yarn"] = serde_json::json!({
                 "version": 1,
+                "covering": yarn.covering,
                 "finished_reference_denier": yarn.finished_denier(),
+                "layers": yarn.layers.len(),
                 "pitch_mm": yarn.pitch(1.0),
                 "stretch_source": "sqrt_area_ratio",
                 "optical_denier_source": "textile.denier",
