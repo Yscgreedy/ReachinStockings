@@ -13,8 +13,8 @@ const STUDIO_TITLE: &str = "ReachinStockings Studio";
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const STUDIO_SIZE: (i32, i32) = (1360, 860);
 
-#[cfg(target_os = "windows")]
-mod windows_studio {
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod studio_window {
     use nsh_core::{element::desktop, prelude::*};
 
     use super::{STUDIO_SIZE, STUDIO_TITLE, ui};
@@ -33,10 +33,7 @@ mod windows_studio {
 fn main() -> std::process::ExitCode {
     use studio_host::{AppOptions, AppSource, Root, run_app};
 
-    #[cfg(target_os = "macos")]
-    let root = Root::of::<ui::StudioApp>();
-    #[cfg(target_os = "windows")]
-    let root = Root::of::<windows_studio::StudioWindow>();
+    let root = Root::of::<studio_window::StudioWindow>();
 
     run_app(
         AppSource::Rust(root),
