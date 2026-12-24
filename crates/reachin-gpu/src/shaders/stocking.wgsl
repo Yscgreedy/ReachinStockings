@@ -722,6 +722,28 @@ fn eval_pattern(kind: u32, uv: vec2<f32>, fw: vec2<f32>, sc: f32) -> f32 {
     return 1.0 - smoothstep(-aa, aa, q*q*q - p.x*p.x*p.y*p.y*p.y);
 }
 
+// Periodic value and transverse slope. Keep in sync with baker.rs.
+fn filament_node(ij: vec2<u32>, grid: vec2<u32>) -> f32 {
+    let q = ij % grid;
+    var k = q.x | (q.y << 16u);
+    k = (k ^ (k >> 16u)) * 0x7feb352du;
+    k = (k ^ (k >> 15u)) * 0x846ca68bu;
+    return f32((k ^ (k >> 16u)) & 65535u) / 32767.5 - 1.0;
+}
+
+fn filament_band(uv: vec2<f32>, fw: vec2<f32>, grid: vec2<u32>) -> vec2<f32> {
+    let pitch = fw * vec2<f32>(grid);
+    let fade = 1.0 - smoothstep(0.35, 0.95, max(pitch.x, pitch.y));
+    if (fade == 0.0) { return vec2<f32>(0.0); }
+    let p = fract(uv) * vec2<f32>(grid);
+    let ij = vec2<u32>(p);
+    let t = fract(p);
+    let w = t * t * (3.0 - 2.0 * t);
+    let a = mix(filament_node(ij, grid), filament_node(ij + vec2<u32>(0, 1), grid), w.y);
+    let b = mix(filament_node(ij + vec2<u32>(1, 0), grid), filament_node(ij + vec2<u32>(1, 1), grid), w.y);
+    return fade * vec2<f32>(mix(a, b, w.x), (b - a) * 6.0 * t.x * (1.0 - t.x));
+}
+
 fn yarn_grain(uv: vec2<f32>, fw: vec2<f32>) -> f32 {
     let drift = sin(TAU * (3.0 * uv.x + 2.0 * uv.y));
     let grain = 0.5 * sin(TAU * (17.0 * uv.x + uv.y) + drift)
@@ -880,7 +902,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let eye_distance = distance(u.camera_pos.xyz, in.world_pos);
     let macro_weight = 1.0 - smoothstep(0.15, 0.38, eye_distance);
     let plain = weave_type == 0u;
-    let grain = yarn_grain(in.uv, uv_fw) * u.motif_dye.w * select(1.0, mix(0.18, 1.0, macro_weight), plain);
+    var filament = vec2<f32>(0.0);
+    if (plain) {
+        filament = vec2<f32>(u.motif_dye.w, 0.1 + 0.6 * u.motif_dye.w) * (
+            0.16 * filament_band(in.uv, uv_fw, vec2<u32>(96, 54))
+            + 0.32 * filament_band(in.uv, uv_fw, vec2<u32>(352, 248))
+            + 0.32 * filament_band(in.uv, uv_fw, vec2<u32>(960, 1088))
+            + 0.20 * filament_band(in.uv, uv_fw, vec2<u32>(1728, 2688)));
+    }
+    let grain = 2.0 * filament.x + yarn_grain(in.uv, uv_fw) * u.motif_dye.w * select(1.0, mix(0.18, 1.0, macro_weight), plain);
     let dye = mix(u.base_color.rgb, u.top_dye.rgb, smoothstep(u.params_c.w, s_end, in.s_param));
     var denier = u.base_color.w * (1.0 + 0.09 * grain);
     var yarn = saturate(dye * (1.0 - 0.12 * grain));
@@ -899,12 +929,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var silk = 0.0;
     if (weave_type <= 1u) {
         let ribbed = weave_type == 1u;
-        let wale = floor(micro_scale * select(1.0, 0.85, ribbed) + 0.5);
-        let freq = vec2<f32>(5.0 * wale, floor(12.0 * micro_scale + 0.5));
+        let gauge = micro_scale * select(2.0, 1.0, ribbed);
+        let wale = floor(gauge * select(1.0, 0.85, ribbed) + 0.5);
+        let freq = vec2<f32>(5.0 * wale, floor(12.0 * gauge + 0.5));
         let pitch = uv_fw * freq;
         let footprint = max(pitch.x, pitch.y);
         let resolved = 1.0 - smoothstep(0.12, 0.46, footprint);
-        let detail = select(macro_weight, 1.0, ribbed) * resolved;
+        // Average the pore and mass together as the fine bundle becomes unresolved.
+        let pore = 1.0 - smoothstep(0.035, 0.24, footprint);
+        let detail = select(macro_weight * pore * pore, 1.0, ribbed) * resolved;
         silk = select(1.0 - detail, 0.0, ribbed);
         let layer = clamp((stretch - 0.75) * 4.0, 0.0, 8.0);
         // The last mip integrates a whole stitch. Its mean optical mass is
@@ -934,6 +967,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                 strand_axis = vec2<f32>(cos(angle), sin(angle));
             }
         }
+        n_pert.x -= 0.76 * filament.y * weave_alpha / sqrt(stretch);
         if (ribbed) {
             let fade = 1.0 - smoothstep(0.16, 0.58, uv_fw.x * wale);
             n_pert.x += 0.25 * sin(in.uv.x * wale * TAU) * fade;

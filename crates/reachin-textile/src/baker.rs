@@ -74,8 +74,45 @@ fn yarn_grain(u: f32, v: f32) -> f32 {
         + 0.2 * (TAU * (2.0 * u + 67.0 * v) + drift).sin()
 }
 
+// Periodic value noise and transverse derivative in lattice units.
+// Match filament_band in stocking.wgsl, including wrapping u32 arithmetic.
+fn filament_band(u: f32, v: f32, grid: [u32; 2], resolution: u32) -> [f32; 2] {
+    let [w, h] = grid;
+    let fade = 1.0 - smoothstep(0.35, 0.95, w.max(h) as f32 / resolution as f32);
+    if fade == 0.0 {
+        return [0.0; 2];
+    }
+    let x = u.rem_euclid(1.0) * w as f32;
+    let y = v.rem_euclid(1.0) * h as f32;
+    let node = |i: u32, j: u32| {
+        let mut n = (i % w) | ((j % h) << 16);
+        n = (n ^ (n >> 16)).wrapping_mul(0x7feb352d);
+        n = (n ^ (n >> 15)).wrapping_mul(0x846ca68b);
+        ((n ^ (n >> 16)) & 65535) as f32 / 32767.5 - 1.0
+    };
+    let column = |i| {
+        let a = node(i, y as u32);
+        a + (node(i, y as u32 + 1) - a) * smoothstep(0.0, 1.0, y.fract())
+    };
+    let left = column(x as u32);
+    let delta = column(x as u32 + 1) - left;
+    let t = x.fract();
+    [
+        fade * (left + delta * smoothstep(0.0, 1.0, t)),
+        fade * delta * 6.0 * t * (1.0 - t),
+    ]
+}
+
+fn filament_field(u: f32, v: f32, resolution: u32) -> [f32; 2] {
+    let broad = filament_band(u, v, [96, 54], resolution);
+    let fine = filament_band(u, v, [352, 248], resolution);
+    let twist = filament_band(u, v, [960, 1088], resolution);
+    let tips = filament_band(u, v, [1728, 2688], resolution);
+    std::array::from_fn(|i| 0.16 * broad[i] + 0.32 * fine[i] + 0.32 * twist[i] + 0.2 * tips[i])
+}
+
 /// Tangent slopes, optical mass per covered area, coverage and displacement.
-fn eval_micro_weave(
+fn eval_micro_weave<const TILE: bool>(
     weave: WeaveType,
     u: f32,
     v: f32,
@@ -88,19 +125,40 @@ fn eval_micro_weave(
     match weave {
         WeaveType::PlainSheerNylon | WeaveType::MicroRib => {
             let ribbed = weave == WeaveType::MicroRib;
-            let columns = (scale * if ribbed { 0.85 } else { 1.0 }).round() * 5.0;
-            let rows = (scale * 12.0).round();
-            let stitch = reachin_core::knit::atlas().sample(
-                [u * columns + 0.32 * grain, v * rows - 0.21 * grain],
-                stretch,
-                rows / resolution as f32,
-            );
+            // Fine jersey has twice the linear stitch density of the base gauge.
+            let gauge = if ribbed || TILE { scale } else { 2.0 * scale };
+            let columns = (gauge * if ribbed { 0.85 } else { 1.0 }).round() * 5.0;
+            let rows = (gauge * 12.0).round();
+            let atlas = reachin_core::knit::atlas();
+            let footprint = rows / resolution as f32;
+            // Blend coverage and mass before dividing. When the stitch is
+            // unresolved, use the last mip directly to avoid a second lookup.
+            let detail = if ribbed || TILE {
+                1.0
+            } else {
+                (1.0 - smoothstep(0.035, 0.24, footprint)).powi(2)
+                    * (1.0 - smoothstep(0.12, 0.46, footprint))
+            };
+            let mut stitch = if detail == 0.0 {
+                atlas.sample([0.5; 2], stretch, 1.0)
+            } else {
+                atlas.sample(
+                    [u * columns + 0.32 * grain, v * rows - 0.21 * grain],
+                    stretch,
+                    footprint,
+                )
+            };
+            if detail > 0.0 && detail < 1.0 {
+                let mean = atlas.sample([0.5; 2], stretch, 1.0);
+                stitch.coverage = mean.coverage + detail * (stitch.coverage - mean.coverage);
+                stitch.mass = mean.mass + detail * (stitch.mass - mean.mass);
+            }
             let rib = if ribbed {
                 phase(u, 0.85).sin_cos()
             } else {
                 (0.0, 0.0)
             };
-            let relief = 0.58 / stretch.sqrt();
+            let relief = 0.58 * detail / stretch.sqrt();
             (
                 relief * stitch.normal[0] + 0.25 * rib.0,
                 relief * stitch.normal[1],
@@ -374,16 +432,26 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
             let px_idx = (y * size + x) as usize;
             let idx = px_idx * 4;
 
-            let grain = yarn_grain(u, v) * tex.yarn_variation;
+            let [density, slope] =
+                if tex.weave_type == WeaveType::PlainSheerNylon {
+                    filament_field(u, v, size)
+                } else {
+                    [0.0; 2]
+                };
+            let grain = (yarn_grain(u, v) + 2.0 * density) * tex.yarn_variation;
             let (mut nx, mut ny, mass, weave_mask, weave_height) =
-                eval_micro_weave(tex.weave_type, u, v, tex.micro_scale, stretch, size, grain);
+                eval_micro_weave::<false>(tex.weave_type, u, v, tex.micro_scale, stretch, size, grain);
 
             let nz = 1.0;
             let relief = tex.fiber_relief * (1.0 + 0.24 * grain);
+            // Even uniformly dyed yarn retains surface relief.
+            let bundle = (0.1 + 0.6 * tex.yarn_variation) * weave_mask / stretch.sqrt();
+            nx -= 0.76 * slope * bundle;
             nx *= relief;
             ny *= relief;
             let mut denier = tex.denier * (1.0 + 0.09 * grain);
-            let mut height = 0.5 + weave_height * relief;
+            let filament_height = 0.04 * density * bundle;
+            let mut height = 0.5 + (weave_height + filament_height) * relief;
             let mut alpha = match tex.weave_type {
                 WeaveType::Fishnet => weave_mask,
                 WeaveType::OpaqueVelvet => 1.0 - (-extinction * denier).exp(),
@@ -584,7 +652,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
         for x in 0..micro_size {
             let u = (x as f32 + 0.5) / micro_size as f32;
             let idx = ((y * micro_size + x) * 4) as usize;
-            let (nx, ny, _, _, _) = eval_micro_weave(
+            let (nx, ny, _, _, _) = eval_micro_weave::<true>(
                 tex.weave_type,
                 u,
                 v,
@@ -941,10 +1009,27 @@ mod tests {
     }
 
     #[test]
+    fn filament_field_wraps_and_filters_unresolved_bands() {
+        for i in 0..64 {
+            let t = i as f32 / 64.0;
+            let sample = |x, y| filament_field(x, y, 4096);
+            assert_eq!(sample(0.0, t), sample(1.0, t));
+            assert_eq!(sample(t, 0.0), sample(t, 1.0));
+            assert_eq!(filament_field(t, t, 64), [0.0; 2]);
+        }
+        let sample = |x| filament_band(x, 0.31, [96, 54], 1024);
+        let x = 0.234;
+        let dx = 0.00001;
+        let gradient = (sample(x + dx)[0] - sample(x - dx)[0]) / (192.0 * dx);
+        assert!(gradient.abs() > 0.01);
+        assert!((gradient - sample(x)[1]).abs() < 0.003);
+    }
+
+    #[test]
     fn fractional_weave_scales_join_on_both_axes() {
         for weave in WeaveType::ALL {
             let sample = |x, y| {
-                let (a, b, c, d, e) = eval_micro_weave(weave, x, y, 37.45, 1.62, 1024, 0.0);
+                let (a, b, c, d, e) = eval_micro_weave::<false>(weave, x, y, 37.45, 1.62, 1024, 0.0);
                 [a, b, c, d, e]
             };
             for i in 0..50 {
