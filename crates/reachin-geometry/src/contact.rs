@@ -196,12 +196,11 @@ mod tests {
     #[test]
     fn contact_mannequin() {
         let mut r = reachin_core::find_preset("sheer_20d_black").unwrap();
-        r.industrial = Some(
+        r.industrial =
             reachin_core::industrial::IndustrialSpec::parse(include_str!(
                 "../../../docs/tension-v1.json"
             ))
-            .unwrap(),
-        );
+            .unwrap();
         let body = reachin_body::BodySource::BundledCc0.load().unwrap();
         let imported = crate::generate_stocking_assets_for_body(&r, body.as_ref());
         let contact = imported.contact.unwrap();
@@ -290,12 +289,11 @@ mod tests {
         .expect("synthetic external OBJ mesh must load");
 
         let mut r = reachin_core::find_preset("sheer_20d_black").unwrap();
-        r.industrial = Some(
+        r.industrial =
             reachin_core::industrial::IndustrialSpec::parse(include_str!(
                 "../../../docs/tension-v1.json"
             ))
-            .unwrap(),
-        );
+            .unwrap();
         let assets = crate::generate_stocking_assets_for_body(&r, &body);
         let c = assets.contact.expect("static contact must solve on external OBJ");
         let max_gap = c.gap.iter().copied().fold(0., f32::max);
@@ -323,10 +321,10 @@ mod tests {
             }
         }
 
-        // Disabling contact or removing industrial spec falls back cleanly.
-        r.industrial.as_mut().unwrap().tension.as_mut().unwrap().contact = false;
+        // Disabling contact or removing tension profile falls back cleanly.
+        r.industrial.tension.as_mut().unwrap().contact = false;
         assert!(crate::generate_stocking_assets_for_body(&r, &body).contact.is_none());
-        r.industrial = None;
+        r.industrial.tension = None;
         assert!(crate::generate_stocking_assets_for_body(&r, &body).contact.is_none());
     }
 }

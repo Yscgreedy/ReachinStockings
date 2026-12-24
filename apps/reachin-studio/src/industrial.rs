@@ -57,8 +57,6 @@ pub struct Draft {
     pub dcy_hands: [Hand; 2],
     pub acy_enabled: bool,
     pub acy_fields: [String; 6],
-    pub filament_optics: bool,
-    pub tension_enabled: bool,
     pub profile: Option<reachin_core::tension::Profile>,
     pub response: [String; 8],
     pub dynamics: reachin_core::dynamics::DynamicConfig,
@@ -107,7 +105,12 @@ fn number<T: std::str::FromStr>(s: &str, name: &str) -> Result<T, String> {
 }
 
 impl Draft {
-    pub fn new(spec: Option<&IndustrialSpec>) -> Self {
+    pub fn new(spec: &IndustrialSpec) -> Self {
+        let profile = spec
+            .tension
+            .clone()
+            .unwrap_or_else(reachin_core::tension::default_nominal_profile);
+        let d = spec.dynamics.unwrap_or_default();
         let mut draft = Self {
             yarns: std::array::from_fn(|_| YarnDraft {
                 material: String::new(),
@@ -116,9 +119,19 @@ impl Draft {
                 unit: Unit::D,
                 original: None,
             }),
-            covering: Covering::Plain,
-            source: Source::Nominal,
-            fabric: Default::default(),
+            covering: spec.covering,
+            source: spec.fabric_source,
+            fabric: [
+                spec.relaxed_circumference_mm.to_string(),
+                spec.relaxed_length_mm.to_string(),
+                spec.wales_per_cm.to_string(),
+                spec.courses_per_cm.to_string(),
+                spec.loop_length_mm.to_string(),
+                spec.needle_count.map(|n| n.to_string()).unwrap_or_default(),
+                spec.cylinder_diameter_in
+                    .map(|n| n.to_string())
+                    .unwrap_or_default(),
+            ],
             scy_enabled: false,
             winding: ["3", "1800", "5", "1200", "1140"].map(String::from),
             hand: Hand::Z,
@@ -127,90 +140,91 @@ impl Draft {
             dcy_hands: [Hand::S, Hand::Z],
             acy_enabled: false,
             acy_fields: ["2.8", "120", "0.6", "20", "1200", "1140"].map(String::from),
-            filament_optics: spec.is_some_and(|s| s.filament_optics),
-            tension_enabled: spec.is_some_and(|s| s.tension.is_some()),
-            profile: spec.and_then(|s| s.tension.clone()),
-            response: Default::default(),
-            dynamics: spec.and_then(|s| s.dynamics).unwrap_or_default(),
-            dynamics_fields: {
-                let d = spec.and_then(|s| s.dynamics).unwrap_or_default();
-                [d.friction, d.bending_stiffness, d.damping].map(|v| v.to_string())
-            },
+            response: [
+                profile.stiffness_scale[0],
+                profile.stiffness_scale[1],
+                profile.previous_peak[0],
+                profile.previous_peak[1],
+                profile.coupling_n_m,
+                profile.half_response_n_m,
+                profile.shear_n_m,
+                profile.poisson,
+            ]
+            .map(|x| x.to_string()),
+            profile: Some(profile),
+            dynamics: d,
+            dynamics_fields: [d.friction, d.bending_stiffness, d.damping].map(|v| v.to_string()),
         };
-        if let Some(t) = &draft.profile {
-            draft.response = [
-                t.stiffness_scale[0],
-                t.stiffness_scale[1],
-                t.previous_peak[0],
-                t.previous_peak[1],
-                t.coupling_n_m,
-                t.half_response_n_m,
-                t.shear_n_m,
-                t.poisson,
+        if let Some(p) = spec.scy {
+            draft.scy_enabled = true;
+            draft.hand = p.hand;
+            draft.winding = [
+                p.draft,
+                p.turns_per_m,
+                p.reference_mm,
+                p.core_kg_m3,
+                p.cover_kg_m3,
             ]
             .map(|x| x.to_string());
         }
-        if let Some(s) = spec {
-            draft.covering = s.covering;
-            if let Some(p) = s.scy {
-                draft.scy_enabled = true;
-                draft.hand = p.hand;
-                draft.winding = [
-                    p.draft,
-                    p.turns_per_m,
-                    p.reference_mm,
-                    p.core_kg_m3,
-                    p.cover_kg_m3,
-                ]
-                .map(|x| x.to_string());
-            }
-            if let Some(p) = s.dcy {
-                draft.dcy_enabled = true;
-                draft.dcy_hands = [p.inner_hand, p.outer_hand];
-                draft.dcy_fields = [
-                    p.draft,
-                    p.inner_turns_per_m,
-                    p.outer_turns_per_m,
-                    p.reference_mm,
-                    p.core_kg_m3,
-                    p.inner_kg_m3,
-                    p.outer_kg_m3,
-                ]
-                .map(|x| x.to_string());
-            }
-            if let Some(p) = s.acy {
-                draft.acy_enabled = true;
-                draft.acy_fields = [
-                    p.draft,
-                    p.nips_per_m,
-                    p.entangle_factor,
-                    p.reference_mm,
-                    p.core_kg_m3,
-                    p.cover_kg_m3,
-                ]
-                .map(|x| x.to_string());
-            }
-            draft.source = s.fabric_source;
-            for (row, y) in draft.yarns.iter_mut().zip(&s.components) {
-                row.material = y.material.clone();
-                row.density = YarnDraft::display(y.linear_density);
-                row.original = Some((y.linear_density, y.unit));
-                row.unit = y.unit;
-                row.filaments = y.filaments.to_string();
-            }
-            draft.fabric = [
-                s.relaxed_circumference_mm.to_string(),
-                s.relaxed_length_mm.to_string(),
-                s.wales_per_cm.to_string(),
-                s.courses_per_cm.to_string(),
-                s.loop_length_mm.to_string(),
-                s.needle_count.map(|n| n.to_string()).unwrap_or_default(),
-                s.cylinder_diameter_in
-                    .map(|n| n.to_string())
-                    .unwrap_or_default(),
-            ];
+        if let Some(p) = spec.dcy {
+            draft.dcy_enabled = true;
+            draft.dcy_hands = [p.inner_hand, p.outer_hand];
+            draft.dcy_fields = [
+                p.draft,
+                p.inner_turns_per_m,
+                p.outer_turns_per_m,
+                p.reference_mm,
+                p.core_kg_m3,
+                p.inner_kg_m3,
+                p.outer_kg_m3,
+            ]
+            .map(|x| x.to_string());
+        }
+        if let Some(p) = spec.acy {
+            draft.acy_enabled = true;
+            draft.acy_fields = [
+                p.draft,
+                p.nips_per_m,
+                p.entangle_factor,
+                p.reference_mm,
+                p.core_kg_m3,
+                p.cover_kg_m3,
+            ]
+            .map(|x| x.to_string());
+        }
+        for (row, y) in draft.yarns.iter_mut().zip(&spec.components) {
+            row.material = y.material.clone();
+            row.density = YarnDraft::display(y.linear_density);
+            row.original = Some((y.linear_density, y.unit));
+            row.unit = y.unit;
+            row.filaments = y.filaments.to_string();
         }
         draft
+    }
+
+    pub fn set_covering(&mut self, kind: Covering) {
+        self.covering = kind;
+        self.scy_enabled = kind == Covering::SCY;
+        self.dcy_enabled = kind == Covering::DCY;
+        self.acy_enabled = kind == Covering::ACY;
+        for row in self.yarns.iter_mut().take(kind.count()).skip(1) {
+            if row.material.trim().is_empty()
+                || row.density.trim().is_empty()
+                || row.filaments.trim().is_empty()
+            {
+                let (mat, den, fil) = if kind == Covering::ACY {
+                    ("PA66", "40", "36")
+                } else {
+                    ("PA66", "20", "24")
+                };
+                row.material = mat.to_owned();
+                row.density = den.to_owned();
+                row.filaments = fil.to_owned();
+                row.unit = Unit::D;
+                row.original = None;
+            }
+        }
     }
 
     pub fn parse(&self) -> Result<IndustrialSpec, String> {
@@ -267,19 +281,15 @@ impl Draft {
         } else {
             None
         };
-        let mut tension = if self.tension_enabled {
-            self.profile.clone()
-        } else {
-            None
-        };
-        if let Some(t) = &mut tension {
+        let mut tension = self.profile.clone().unwrap_or_else(reachin_core::tension::default_nominal_profile);
+        {
             let f = &self.response;
-            t.stiffness_scale = [number(&f[0], "环向刚度")?, number(&f[1], "轴向刚度")?];
-            t.previous_peak = [number(&f[2], "环向峰值")?, number(&f[3], "轴向峰值")?];
-            t.coupling_n_m = number(&f[4], "耦合")?;
-            t.half_response_n_m = number(&f[5], "半响应张力")?;
-            t.shear_n_m = number(&f[6], "剪切刚度")?;
-            t.poisson = number(&f[7], "泊松比")?;
+            tension.stiffness_scale = [number(&f[0], "环向刚度")?, number(&f[1], "轴向刚度")?];
+            tension.previous_peak = [number(&f[2], "环向峰值")?, number(&f[3], "轴向峰值")?];
+            tension.coupling_n_m = number(&f[4], "耦合")?;
+            tension.half_response_n_m = number(&f[5], "半响应张力")?;
+            tension.shear_n_m = number(&f[6], "剪切刚度")?;
+            tension.poisson = number(&f[7], "泊松比")?;
         }
         let dynamics = if self.dynamics.enabled {
             let mut d = self.dynamics;
@@ -292,8 +302,7 @@ impl Draft {
             None
         };
         let spec = IndustrialSpec {
-            filament_optics: self.filament_optics,
-            tension,
+            tension: Some(tension),
             dynamics,
             scy,
             dcy,
@@ -325,15 +334,9 @@ mod tests {
     #[test]
     fn tension_draft_roundtrip() {
         let s = IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
-        let mut draft = Draft::new(Some(&s));
+        let mut draft = Draft::new(&s);
         assert_eq!(draft.parse().unwrap(), s);
-        draft.filament_optics = true;
-        let edited = draft.parse().unwrap();
-        assert!(Draft::new(Some(&edited)).filament_optics);
         draft.response[2] = "2.1".into();
-        draft.tension_enabled = false;
-        assert!(draft.parse().unwrap().tension.is_none());
-        draft.tension_enabled = true;
         let t = draft.parse().unwrap().tension.unwrap();
         assert_eq!(t.previous_peak, [2.1, 1.]);
         assert_eq!(t.hoop, s.tension.unwrap().hoop);
@@ -359,7 +362,8 @@ mod tests {
             inner_kg_m3: 1140.0,
             outer_kg_m3: 1140.0,
         });
-        assert_eq!(Draft::new(Some(&s)).parse().unwrap(), s);
+        s.tension = Some(reachin_core::tension::default_nominal_profile());
+        assert_eq!(Draft::new(&s).parse().unwrap(), s);
 
         let mut a =
             IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
@@ -373,13 +377,14 @@ mod tests {
             core_kg_m3: 1200.0,
             cover_kg_m3: 1140.0,
         });
-        assert_eq!(Draft::new(Some(&a)).parse().unwrap(), a);
+        a.tension = Some(reachin_core::tension::default_nominal_profile());
+        assert_eq!(Draft::new(&a).parse().unwrap(), a);
     }
 
     #[test]
     fn dynamics_draft_roundtrip() {
         let s = IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
-        let mut draft = Draft::new(Some(&s));
+        let mut draft = Draft::new(&s);
         assert!(!draft.dynamics.enabled);
         assert!(draft.parse().unwrap().dynamics.is_none());
 
@@ -388,7 +393,7 @@ mod tests {
         draft.dynamics.hysteresis = false;
         draft.dynamics_fields = ["0.55".into(), "0.001".into(), "0.04".into()];
         let parsed = draft.parse().unwrap();
-        let back = Draft::new(Some(&parsed));
+        let back = Draft::new(&parsed);
         assert!(back.dynamics.enabled);
         assert_eq!(back.dynamics.region, reachin_core::dynamics::DynamicRegion::Ankle);
         assert!(!back.dynamics.hysteresis);
@@ -402,8 +407,9 @@ mod tests {
 
     #[test]
     fn industrial_draft_roundtrip() {
-        let s = IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
-        let mut d = Draft::new(Some(&s));
+        let mut s = IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
+        s.tension = Some(reachin_core::tension::default_nominal_profile());
+        let mut d = Draft::new(&s);
         assert_eq!(d.parse().unwrap(), s);
         for _ in 0..10 {
             d.yarns[1].switch_unit(Unit::Dtex);
@@ -420,6 +426,19 @@ mod tests {
         d.covering = Covering::Plain;
         d.fabric[6].clear();
         assert!(d.parse().unwrap().machine_gauge().is_none());
-        assert!(Draft::new(None).parse().is_err());
+    }
+
+    #[test]
+    fn switching_covering_from_plain_seeds_valid_draft() {
+        let mut plain = IndustrialSpec::for_weave_default(reachin_core::WeaveType::MicroRib);
+        assert_eq!(plain.covering, Covering::Plain);
+        plain.tension = Some(reachin_core::tension::default_nominal_profile());
+        for kind in [Covering::SCY, Covering::DCY, Covering::ACY, Covering::Plain] {
+            let mut draft = Draft::new(&plain);
+            draft.set_covering(kind);
+            let parsed = draft.parse().unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+            assert_eq!(parsed.covering, kind);
+            assert_eq!(parsed.components.len(), kind.count());
+        }
     }
 }

@@ -925,10 +925,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let mask = vec3<f32>(select(0.0, 1.0, in.gap <= 0.00005));
         return finish_output(select(heat_ramp(saturate(in.gap / 0.004)), mask, debug_view == 9u), 1.0, encode_srgb);
     }
-    if (debug_view == 1u) {
-        let t = (stretch - 0.75) / 2.05;
-        return finish_output(heat_ramp(t) * 1.1, 1.0, encode_srgb);
-    } else if (debug_view >= 4u && debug_view <= 7u) {
+    if (debug_view >= 4u && debug_view <= 7u) {
         if (!measured) { return finish_output(vec3<f32>(0.18), 1.0, encode_srgb); }
         let value = raw[debug_view - 4u];
         let t = select(0.5 + 0.5 * log2(max(value, 1e-5)), 0.5 + 0.5 * value, debug_view == 6u);
@@ -966,9 +963,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         return finish_output(wire_col, 1.0, encode_srgb);
     }
 
-    // --- Procedural Micro-Weave with fwidth Anti-Aliasing ---
+    // --- Unified Industrial Micro-Weave with fwidth Anti-Aliasing ---
     let weave_type = u.flags.x;
-    let micro_scale = u.skin_color.w;
     let sheen = u.params_a.x;
     let oiliness = u.params_a.y;
     let stretch_power = u.params_a.z;
@@ -1024,14 +1020,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var strand_axis = vec2<f32>(0.0, 1.0);
     var coherence = select(1.0, 0.6, weave_type <= 1u);
     var silk = 0.0;
-    let use_filaments = u.extra_flags.w != 0u && measured && style == 0u && weave_type <= 1u;
+    let use_filaments = measured && style == 0u;
     var tilt = 0.0;
     var winding_roughness = 0.0;
     if (weave_type <= 1u) {
         let ribbed = weave_type == 1u;
-        let base_wale = floor(micro_scale * select(1.0, 0.85, ribbed) + 0.5);
-        let freq = select(vec2<f32>(5.0 * base_wale, floor(12.0 * micro_scale + 0.5)), u.fabric.zw, measured);
-        let wale = floor(freq.x / 5.0 + 0.5);
+        let freq = u.fabric.zw;
+        let wale = max(floor(freq.x / 5.0 + 0.5), 1.0);
         let pitch = uv_fw * freq;
         let footprint = max(pitch.x, pitch.y);
         if (use_filaments) { tilt = filament_tilt(in.uv * freq, footprint); }
@@ -1097,15 +1092,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                 strain.w / strain.x * strand_axis.y));
         }
     } else if (weave_type == 2u) {
-        let lambda = clamp(stretch, 1.0, 2.2);
-        let sx = floor(micro_scale * 0.55 + 0.5);
-        let sy = floor(micro_scale * 0.78 + 0.5);
+        let lambda = clamp(select(stretch, sqrt(strain.w), measured), 0.75, 2.5);
+        let sx = max(floor(u.fabric.z + 0.5), 4.0);
+        let sy = max(floor(u.fabric.w + 0.5), 4.0);
 
         let c1 = in.uv.x * sx + in.uv.y * sy;
         let c2 = in.uv.x * sx - in.uv.y * sy;
         let d1 = abs(fract(c1) - 0.5);
         let d2 = abs(fract(c2) - 0.5);
         let f_diag = uv_fw.x * sx + uv_fw.y * sy;
+        if (use_filaments) { tilt = filament_tilt(in.uv * vec2<f32>(sx, sy), f_diag); }
 
         let rope_half = 0.082 / sqrt(lambda);
         let aa = max(f_diag * 0.75, 0.018);
@@ -1127,18 +1123,34 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let b = fract(c2) - 0.5;
         let sa = clamp(a / rope_half, -1.0, 1.0) * r1;
         let sb = clamp(b / rope_half, -1.0, 1.0) * r2;
-        strand_axis = normalize(vec2<f32>(sy * stretch, select(sx, -sx, d1 < d2)));
+        strand_axis = normalize(vec2<f32>(sy * lambda, select(sx, -sx, d1 < d2)));
         coherence = (1.0 - knot) * (1.0 - far_fade);
         let knot_bump = 2.0 * vec2<f32>(a + b, a - b) * knot;
         n_pert = (0.44 * vec2<f32>(sa + sb, sa - sb) + knot_bump) * (1.0 - far_fade);
+        if (measured) {
+            let nx = n_pert.x / strain.x;
+            let ny = (n_pert.y - strain.y * strain.z * nx) * strain.x / strain.w;
+            n_pert = clamp(vec2<f32>(nx, ny), vec2<f32>(-2.0), vec2<f32>(2.0));
+            strand_axis = normalize(vec2<f32>(
+                strain.x * strand_axis.x + strain.y * strain.z * strand_axis.y,
+                strain.w / strain.x * strand_axis.y));
+        }
         knot_highlight = knot * (1.0 - far_fade);
         denier = max(denier, 128.0 * weave_alpha + 45.0 * knot_highlight);
     } else {
-        let f_rate = max(uv_fw.x, uv_fw.y) * micro_scale * 1.4;
+        let v_freq = max(u.fabric.zw, vec2<f32>(16.0));
+        let f_rate = max(uv_fw.x * v_freq.x, uv_fw.y * v_freq.y);
         let aa_fade = 1.0 - smoothstep(0.20, 0.65, f_rate);
-        let fx = sin(in.uv.x * floor(micro_scale * 1.4 + 0.5) * TAU);
-        let fy = sin(in.uv.y * floor(micro_scale * 1.4 + 0.5) * TAU);
+        let fx = sin(in.uv.x * floor(v_freq.x + 0.5) * TAU);
+        let fy = sin(in.uv.y * floor(v_freq.y + 0.5) * TAU);
         n_pert = vec2<f32>(fx * 0.10, fy * 0.10) * aa_fade;
+        if (measured && u.winding[0].x > 0.0) {
+            let f = clamp((sqrt(strain.w) - 0.75) * 4.0, 0.0, 8.0);
+            let i = u32(f);
+            let twist = mix(u.winding[i], u.winding[min(i + 1u, 8u)], fract(f));
+            winding_roughness = 0.12 * twist.w;
+            coherence *= 1.0 - twist.y;
+        }
         weave_alpha = 0.99;
     }
 

@@ -104,6 +104,68 @@ pub struct Profile {
     pub half_response_n_m: f32,
 }
 
+/// Default nominal biaxial tension profile with static contact enabled.
+/// Values mirror `docs/tension-v1.json` (nominal, not target-hosiery measured).
+pub fn default_nominal_profile() -> Profile {
+    Profile {
+        hoop: Axis {
+            gauge_mm: 100.0,
+            width_mm: 50.0,
+            springs: vec![
+                Spring {
+                    slack_mm: 100.0,
+                    gain: 1.0,
+                    stiffness_n_per_mm: 0.01,
+                },
+                Spring {
+                    slack_mm: 100.0,
+                    gain: 0.4,
+                    stiffness_n_per_mm: 0.05,
+                },
+                Spring {
+                    slack_mm: 135.0,
+                    gain: 0.5,
+                    stiffness_n_per_mm: 0.1,
+                },
+            ],
+        },
+        axial: Axis {
+            gauge_mm: 100.0,
+            width_mm: 50.0,
+            springs: vec![
+                Spring {
+                    slack_mm: 100.0,
+                    gain: 1.0,
+                    stiffness_n_per_mm: 0.015,
+                },
+                Spring {
+                    slack_mm: 100.0,
+                    gain: 0.4,
+                    stiffness_n_per_mm: 0.075,
+                },
+                Spring {
+                    slack_mm: 135.0,
+                    gain: 0.5,
+                    stiffness_n_per_mm: 0.15,
+                },
+            ],
+        },
+        stiffness_scale: [1.0, 1.0],
+        previous_peak: [1.0, 1.0],
+        coupling_n_m: 5.0,
+        shear_n_m: 4.0,
+        poisson: 0.3,
+        contact: true,
+        half_response_n_m: 30.0,
+    }
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        default_nominal_profile()
+    }
+}
+
 /// Each row holds two nominal membrane tensions (N/m) at 1+i/32 stretch.
 /// Row zero also carries the cross stiffness and optical response scale.
 #[derive(Clone, Copy)]

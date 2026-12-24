@@ -10,7 +10,7 @@ use nsh_gpu::GpuViewExt;
 use reachin_core::{
     AccessoryKit, BodyInputOrientation, BodyInputUnits, CutType, DebugViewMode, ExportFitBasis,
     ExportProfile, ExternalBodyInput, GarmentCutTemplate, LightingPreset, MannequinFinish,
-    NormalConvention, OpenPbrSurface, PRESETS, PosePreset, PresetCutDefaults, PresetGeneration,
+    NormalConvention, OpenPbrSurface, PRESETS, PosePreset, PresetCutDefaults,
     Recipe, StyleProfile, WeaveType, create_design, create_design_for_body,
 };
 use reachin_export::{export_package, validate_optics_v1_resolution};
@@ -91,7 +91,6 @@ fn style_label(s: StyleProfile) -> &'static str {
 fn debug_label(d: DebugViewMode) -> &'static str {
     match d {
         DebugViewMode::Shaded => "正常",
-        DebugViewMode::StretchHeatmap => "拉伸",
         DebugViewMode::UvGrid => "UV",
         DebugViewMode::QuadWireframe => "线框",
         DebugViewMode::HoopStretch => "环向",
@@ -384,7 +383,7 @@ impl StudioCtx {
         self.sync_stats();
         self.active_preset.set(None);
         self.body_input_draft.set(BodyInputDraft::from_recipe(&next));
-        self.industrial_draft.set(Draft::new(next.industrial.as_ref()));
+        self.industrial_draft.set(Draft::new(&next.industrial));
         self.recipe.set(next);
         self.waker.wake();
         self.schedule_stats_refresh();
@@ -401,7 +400,7 @@ impl StudioCtx {
 
     fn apply_preset(&self, id: &'static str) {
         let current = self.recipe.get();
-        if let Some(mut r) = create_design_for_body(id, &current, PresetGeneration::Industrial) {
+        if let Some(mut r) = create_design_for_body(id, &current) {
             if self.keep_accessories_on_preset.get() {
                 r.accessories = current.accessories;
             } else {
@@ -1432,7 +1431,19 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
         weave_seg = weave_seg.child(seg_item(
             weave_label(w),
             move || c1.recipe.get().textile.weave_type == w,
-            move || c2.mutate(|rc| rc.textile.weave_type = w),
+            move || {
+                let mut changed = false;
+                c2.mutate(|rc| {
+                    if rc.textile.weave_type != w {
+                        rc.textile.weave_type = w;
+                        rc.industrial = reachin_core::industrial::IndustrialSpec::for_weave_default(w);
+                        changed = true;
+                    }
+                });
+                if changed {
+                    c2.industrial_draft.set(Draft::new(&c2.recipe.get().industrial));
+                }
+            },
         ));
     }
     let mut yarn_row = view().flex_row().items_center().justify_between();
@@ -1465,40 +1476,23 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
             .child(skin_row),
     );
 
-    let industrial = ctx.clone();
-    panel = panel.child(collapsible_card("工业规格", "V1 · 松弛态", signal(false),
-        move || industrial_panel::build(industrial.clone())));
-    // 2. Optical Parameters
+    // 2. Yarn & Fabric Structure (Primary Card)
+    panel = panel.child(industrial_panel::build_structure_card(ctx.clone()));
+
+    // 3. Optical Appearance (Primary Card)
     let c_d = ctx.clone();
     let r_d = ctx.recipe;
-    let fit = ctx.clone();
     let transmission = ctx.clone();
     let c_o = ctx.clone();
     let r_o = ctx.recipe;
-    let c_coat_mode = ctx.clone();
-    let c_coat_weight = ctx.clone();
-    let r_coat = ctx.recipe;
     let c_sh = ctx.clone();
     let r_sh = ctx.recipe;
-    let c_ms = ctx.clone();
-    let r_ms = ctx.recipe;
+    let r_m = ctx.recipe;
     let relief = ctx.clone();
     let variation = ctx.clone();
     panel = panel.child(
         card()
-            .child(card_title("光学质感"))
-            .child(when(
-                move || reachin_core::strain::Reference::from_recipe(&r_d.get()).is_some(),
-                || subtle_label("工业规格已启用 · 拉伸倍率与织纹密度仅作回退"),
-            ))
-            .child(when(
-                move || {
-                    let recipe = r_d.get();
-                    recipe.industrial.is_some()
-                        && reachin_core::strain::Reference::from_recipe(&recipe).is_none()
-                },
-                || subtle_label("规格已保存 · 当前织法或参考不可用，使用旧版织纹"),
-            ))
+            .child(card_title("光学外观"))
             .child(studio_slider(
                 "光学等效旦数",
                 5.0,
@@ -1506,14 +1500,6 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
                 move || r_d.get().textile.denier,
                 format_denier,
                 move |v| c_d.mutate(|rc| rc.textile.denier = v),
-            ))
-            .child(studio_slider(
-                "穿着拉伸倍率",
-                0.65,
-                1.75,
-                move || r_d.get().textile.stretch_ratio,
-                |v| format!("{v:.2}×"),
-                move |v| fit.mutate(|rc| rc.textile.stretch_ratio = v),
             ))
             .child(studio_slider(
                 "透肤对拉伸的敏感度",
@@ -1531,38 +1517,6 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
                 |v| format!("{:.0}%", v * 100.0),
                 move |v| c_o.mutate(|rc| rc.textile.oiliness = v),
             ))
-            .child(switch_row(
-                "独立基础 PBR 涂层",
-                move || r_coat.get().textile.coat_weight_override.is_some(),
-                move || {
-                    c_coat_mode.mutate(|rc| {
-                        rc.textile.coat_weight_override = if rc.textile.coat_weight_override.is_some() {
-                            None
-                        } else {
-                            Some(OpenPbrSurface::from_recipe(rc).coat_weight)
-                        };
-                    });
-                },
-            ))
-            .child(subtle_label("关闭时随油光和织法；独立时仅调基础涂层权重，粗糙度参数不变。"))
-            .child(when(
-                move || r_coat.get().textile.coat_weight_override.is_some(),
-                move || {
-                    let edit = c_coat_weight.clone();
-                    studio_slider(
-                        "基础涂层权重",
-                        0.0,
-                        1.0,
-                        move || r_coat.get().textile.coat_weight_override.unwrap_or_default(),
-                        |v| format!("{:.0}%", v * 100.0),
-                        move |v| edit.mutate(|rc| {
-                            if let Some(weight) = &mut rc.textile.coat_weight_override {
-                                *weight = v;
-                            }
-                        }),
-                    )
-                },
-            ))
             .child(studio_slider(
                 "微纤维丝光",
                 0.0,
@@ -1572,18 +1526,10 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
                 move |v| c_sh.mutate(|rc| rc.textile.sheen = v),
             ))
             .child(studio_slider(
-                "织纹密度",
-                12.0,
-                120.0,
-                move || r_ms.get().textile.micro_scale,
-                |v| format!("{v:.0}x"),
-                move |v| c_ms.mutate(|rc| rc.textile.micro_scale = v),
-            ))
-            .child(studio_slider(
                 "纤维起伏",
                 0.0,
                 2.0,
-                move || r_ms.get().textile.fiber_relief,
+                move || r_m.get().textile.fiber_relief,
                 |v| format!("{v:.2}×"),
                 move |v| relief.mutate(|rc| rc.textile.fiber_relief = v),
             ))
@@ -1591,13 +1537,17 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
                 "纱线不均度",
                 0.0,
                 1.0,
-                move || r_ms.get().textile.yarn_variation,
+                move || r_m.get().textile.yarn_variation,
                 |v| format!("{:.0}%", v * 100.0),
                 move |v| variation.mutate(|rc| rc.textile.yarn_variation = v),
-            )),
+            ))
+            .child(subtle_label("写实模式下默认启用单丝方向散射与微闪光")),
     );
 
-    // 3. Style Compiler & Debug View
+    // 4. Mechanics, Contact & Dynamics (Primary Card)
+    panel = panel.child(industrial_panel::build_mechanics_card(ctx.clone()));
+
+    // 5. Render Style & Debug View
     let mut style_seg = segmented_well().w_full();
     for st in StyleProfile::ALL {
         let c1 = ctx.clone();
@@ -1618,7 +1568,7 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
             move || c1.recipe.get().style.debug_view == dv,
             move || c2.mutate(|rc| rc.style.debug_view = dv),
         );
-        if dv.as_u32() >= 4 {
+        if dv.as_u32() >= 4 && dv.as_u32() <= 7 {
             strain_seg = strain_seg.child(button);
         } else {
             debug_seg = debug_seg.child(button);
@@ -1658,34 +1608,66 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
             ))
             .child(subtle_label("调试视图"))
             .child(debug_seg)
-            .child(subtle_label("工业规格应变 · 灰色表示无有效参考"))
-            .child(strain_seg)
-            .child(subtle_label("蓝 → 红  0.5× 至 2×  ·  剪切 −1 至 +1")),
+            .child(subtle_label("织物应变 · 蓝 → 红  0.5× 至 2×  ·  剪切 −1 至 +1"))
+            .child(strain_seg),
     );
 
-    // 5. Collapsible OpenPBR 1.39 Read-Only Parameters
-    let r1 = ctx.recipe;
-    let r2 = ctx.recipe;
-    let r3 = ctx.recipe;
-    let r4 = ctx.recipe;
-    let r5 = ctx.recipe;
-    let r6 = ctx.recipe;
-    let r7 = ctx.recipe;
+    // 6. Advanced & Engineering Parameters (Collapsed by default)
+    let adv_ctx = ctx.clone();
     panel = panel.child(collapsible_card(
-        "OpenPBR 1.39 参数",
-        "只读实时 IR",
+        "高级与工程参数",
+        "本构 · 机号 · OpenPBR",
         openpbr_open,
         move || {
-            let r1 = r1;
-            let r2 = r2;
-            let r3 = r3;
-            let r4 = r4;
-            let r5 = r5;
-            let r6 = r6;
-            let r7 = r7;
+            let c_coat_mode = adv_ctx.clone();
+            let c_coat_weight = adv_ctx.clone();
+            let r_coat = adv_ctx.recipe;
+            let r1 = adv_ctx.recipe;
+            let r2 = adv_ctx.recipe;
+            let r3 = adv_ctx.recipe;
+            let r4 = adv_ctx.recipe;
+            let r5 = adv_ctx.recipe;
+            let r6 = adv_ctx.recipe;
+            let r7 = adv_ctx.recipe;
             view()
                 .flex_col()
-                .gap(px(3.0))
+                .gap(px(8.0))
+                .child(industrial_panel::build_advanced_section(adv_ctx.clone()))
+                .child(card_title("基础涂层覆写"))
+                .child(switch_row(
+                    "独立基础 PBR 涂层",
+                    move || r_coat.get().textile.coat_weight_override.is_some(),
+                    move || {
+                        c_coat_mode.mutate(|rc| {
+                            rc.textile.coat_weight_override =
+                                if rc.textile.coat_weight_override.is_some() {
+                                    None
+                                } else {
+                                    Some(OpenPbrSurface::from_recipe(rc).coat_weight)
+                                };
+                        });
+                    },
+                ))
+                .child(subtle_label("关闭时随油光和织法；独立时仅调基础涂层权重，粗糙度不变。"))
+                .child(when(
+                    move || r_coat.get().textile.coat_weight_override.is_some(),
+                    move || {
+                        let edit = c_coat_weight.clone();
+                        studio_slider(
+                            "基础涂层权重",
+                            0.0,
+                            1.0,
+                            move || r_coat.get().textile.coat_weight_override.unwrap_or_default(),
+                            |v| format!("{:.0}%", v * 100.0),
+                            move |v| edit.mutate(|rc| {
+                                if let Some(weight) = &mut rc.textile.coat_weight_override {
+                                    *weight = v;
+                                }
+                            }),
+                        )
+                    },
+                ))
+                .child(card_title("OpenPBR 1.39 只读 IR"))
                 .child(openpbr_row("Base Roughness", move || {
                     format!("{:.2}", OpenPbrSurface::from_recipe(&r1.get()).base_diffuse_roughness)
                 }))
@@ -2386,7 +2368,6 @@ pub fn StudioApp() -> impl IntoElement {
     let initial = create_design(
         Some("sheer_20d_black"),
         PresetCutDefaults::BundledCc0,
-        PresetGeneration::Industrial,
     )
     .expect("built-in startup preset");
     let shared: SharedViewportState = Arc::new(Mutex::new(ViewportState::new(initial.clone())));
@@ -2407,7 +2388,7 @@ pub fn StudioApp() -> impl IntoElement {
     let ctx = StudioCtx {
         shared: shared.clone(),
         waker: waker.clone(),
-        industrial_draft: signal(Draft::new(initial.industrial.as_ref())),
+        industrial_draft: signal(Draft::new(&initial.industrial)),
         recipe: signal(initial),
         active_preset: signal(Some("sheer_20d_black")),
         active_tab: signal(InspectorTab::Style),

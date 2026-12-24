@@ -6,7 +6,7 @@ use std::{
 };
 
 use reachin_core::{
-    GarmentClass, PRESETS, PatternType, PresetCutDefaults, PresetGeneration, Recipe, SCHEMA_VERSION,
+    GarmentClass, PRESETS, PatternType, PresetCutDefaults, Recipe, SCHEMA_VERSION,
     create_design, find_preset,
 };
 
@@ -252,12 +252,12 @@ fn fresh_bundled_presets_and_default_export_with_strict_topology() {
     for (package, expected) in PRESETS
         .map(|preset| (
             all.join(preset.id),
-            create_design(Some(preset.id), PresetCutDefaults::BundledCc0, PresetGeneration::Industrial).unwrap()
+            create_design(Some(preset.id), PresetCutDefaults::BundledCc0).unwrap()
         ))
         .into_iter()
         .chain(std::iter::once((
             default,
-            create_design(None, PresetCutDefaults::BundledCc0, PresetGeneration::Industrial).unwrap()
+            create_design(None, PresetCutDefaults::BundledCc0).unwrap()
         )))
     {
         let saved = Recipe::from_json(
@@ -314,7 +314,6 @@ fn optics_v1_cli_snapshot_replays_without_a_flag() {
     let mut studio_selection = create_design(
         Some("sheer_20d_black"),
         PresetCutDefaults::BundledCc0,
-        PresetGeneration::Industrial,
     ).unwrap();
     assert!(!studio_selection.export.optics_v1);
     studio_selection.export.macro_resolution = 256;

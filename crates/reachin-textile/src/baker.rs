@@ -99,21 +99,20 @@ fn eval_micro_weave(
     weave: WeaveType,
     u: f32,
     v: f32,
-    scale: f32,
+    tile_scale: f32,
     fit: Fit,
     resolution: u32,
     grain: f32,
 ) -> (f32, f32, f32, f32, f32) {
     let stretch = fit.stretch;
-    let phase = |coord: f32, rate: f32| coord * (scale * rate).round() * TAU;
     match weave {
         WeaveType::PlainSheerNylon | WeaveType::MicroRib => {
             let ribbed = weave == WeaveType::MicroRib;
-            let columns = (scale * if ribbed { 0.85 } else { 1.0 }).round() * 5.0;
-            let rows = (scale * 12.0).round();
+            let base_cols = (tile_scale * if ribbed { 0.85 } else { 1.0 }).round() * 5.0;
+            let base_rows = (tile_scale * 12.0).round();
             let ([columns, rows], opening) = fit
                 .local
-                .map_or(([columns, rows], stretch), |(reference, s)| {
+                .map_or(([base_cols, base_rows], stretch), |(reference, s)| {
                     let opening = fit.response.map_or_else(|| s.opening(), |[_, bias]| {
                         (s.area.sqrt() * s.hoop / s.axial * (1. + 0.25 * bias)).clamp(0.75, 2.75)
                     });
@@ -130,7 +129,7 @@ fn eval_micro_weave(
                 if fit.local.is_some() {
                     (u * (columns / 5.).round() * TAU).sin_cos()
                 } else {
-                    phase(u, 0.85).sin_cos()
+                    (u * (tile_scale * 0.85).round() * TAU).sin_cos()
                 }
             } else {
                 (0.0, 0.0)
@@ -159,29 +158,40 @@ fn eval_micro_weave(
             )
         }
         WeaveType::Fishnet => {
-            // Let stretch thin the cords without changing the number of
-            // diamonds between rings (a varying repeat count tears the seam).
-            let x = u * (scale * 0.55).round();
-            let y = v * (scale * 0.78).round();
+            // Use industrial diamond repeat frequency directly; thin cords with local stretch.
+            let [sx, sy] = fit
+                .local
+                .map_or([tile_scale.max(4.0), tile_scale.max(4.0)], |(r, _)| {
+                    [r.frequency[0].round().max(4.0), r.frequency[1].round().max(4.0)]
+                });
+            let x = u * sx;
+            let y = v * sy;
             let a = (x + y).rem_euclid(1.0) - 0.5;
             let b = (x - y).rem_euclid(1.0) - 0.5;
-            let width = 0.082 / stretch.clamp(1.0, 2.2).sqrt();
+            let width = 0.082 / stretch.clamp(0.75, 2.8).sqrt();
             let cord = |d: f32| 1.0 - smoothstep(width - 0.018, width + 0.018, d.abs());
             let (ra, rb) = (cord(a), cord(b));
             let rope = ra.max(rb);
             let knot = 1.0 - smoothstep(0.085, 0.135, (a * a + b * b).sqrt());
-            // Blend both slopes at crossings so ties cannot flip the normal.
             let sa = (a / width).clamp(-1.0, 1.0) * ra;
             let sb = (b / width).clamp(-1.0, 1.0) * rb;
-            let nx = 0.44 * (sa + sb) + 2.0 * (a + b) * knot;
-            let ny = 0.44 * (sa - sb) + 2.0 * (a - b) * knot;
+            let raw_slopes = [
+                0.44 * (sa + sb) + 2.0 * (a + b) * knot,
+                0.44 * (sa - sb) + 2.0 * (a - b) * knot,
+            ];
+            let [nx, ny] = fit.local.map_or(raw_slopes, |(_, s)| s.slope(raw_slopes));
             let radius = (a.abs().min(b.abs()) / width).min(1.0);
             let height = 0.24 * rope * (1.0 - 0.6 * radius * radius) + 0.16 * knot;
             (nx, ny, 1.0, rope.max(knot), height)
         }
         WeaveType::OpaqueVelvet => {
-            let (sx, cx) = phase(u, 1.4).sin_cos();
-            let (sy, cy) = phase(v, 1.4).sin_cos();
+            let [fx, fy] = fit
+                .local
+                .map_or([tile_scale.max(16.0), tile_scale.max(16.0)], |(r, _)| {
+                    [r.frequency[0].round().max(16.0), r.frequency[1].round().max(16.0)]
+                });
+            let (sx, cx) = (u * fx * TAU).sin_cos();
+            let (sy, cy) = (v * fy * TAU).sin_cos();
             (0.10 * sx, 0.10 * sy, 1.0, 1.0, 0.03 * (cx + cy))
         }
     }
@@ -427,8 +437,8 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
     let has_welt = sil.has_welt();
 
     let reference = Reference::from_recipe(recipe);
-    let loads = recipe.industrial.as_ref().and_then(|s| s.tension.as_ref()?.table());
-    let table=recipe.industrial.as_ref().and_then(reachin_core::covered::Bundle::from_spec).map(|b|b.table());
+    let loads = recipe.industrial.tension.as_ref().and_then(|t| t.table());
+    let table = reachin_core::covered::Bundle::from_spec(&recipe.industrial).map(|b| b.table());
     let mut strains = vec![Strain::default(); size as usize];
     for y in 0..size {
         if reference.is_some() {
@@ -439,7 +449,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
         let t = smoothstep(s_start, s_end, v);
         let base_yarn: [f32; 3] =
             std::array::from_fn(|i| pbr.base_color[i] * (1.0 - t) + top[i] * t);
-        let fallback = (stretch_at(v) * tex.stretch_ratio).clamp(0.75, 2.8);
+        let fallback = stretch_at(v).clamp(0.75, 2.8);
         let fallback_extinction = pbr.stocking_ext.absorption_k / fallback.powf(tex.stretch_power);
 
         for x in 0..size {
@@ -467,7 +477,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
                 tex.weave_type,
                 u,
                 v,
-                tex.micro_scale,
+                16.0,
                 Fit { stretch, local, winding, response },
                 size,
                 grain,
@@ -684,11 +694,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
                 u,
                 v,
                 tile_freq,
-                Fit::legacy(if reference.is_some() {
-                    1.0
-                } else {
-                    tex.stretch_ratio.clamp(0.75, 2.8)
-                }),
+                Fit::legacy(1.0),
                 micro_size,
                 0.0,
             );
@@ -757,7 +763,7 @@ mod tests {
         // Resolve 16 x 24 stitches without changing length per unit area.
         spec.relaxed_circumference_mm = 160. / spec.wales_per_cm;
         spec.relaxed_length_mm = 240. / spec.courses_per_cm;
-        r.industrial = Some(spec);
+        r.industrial = spec;
         let sample = |recipe: &Recipe, hoop: f32, axial: f32| {
             bake_with_field(
                 recipe,
@@ -791,24 +797,23 @@ mod tests {
             assert_eq!(x[1], y[1]);
         }
         let mut loaded = r.clone();
-        loaded.industrial.as_mut().unwrap().tension =
+        loaded.industrial.tension =
             reachin_core::industrial::IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap().tension;
         let (first, first_optics) = sample(&loaded, 1.5, 1.);
         check_normal_incidence(&first, &first_optics.unwrap());
-        loaded.industrial.as_mut().unwrap().tension.as_mut().unwrap().previous_peak = [2.5; 2];
+        loaded.industrial.tension.as_mut().unwrap().previous_peak = [2.5; 2];
         let (returned, _) = sample(&loaded, 1.5, 1.);
         assert!(first.normal.pixels != returned.normal.pixels);
         assert!(first.orm.pixels != returned.orm.pixels);
-        r.textile.stretch_ratio = 0.7;
         let (again, oc) = sample(&r, 1.5, 1.);
         assert!(again.denier_stretch_alpha.pixels == a.denier_stretch_alpha.pixels);
         assert!(oc.unwrap().pixels_rgb == oa.pixels_rgb);
-        let spec = r.industrial.as_mut().unwrap();
+        let spec = &mut r.industrial;
         spec.components[1].filaments=7;
         let (seven, seven_optics)=sample(&r,1.5,1.);
         assert!(seven.orm.pixels!=a.orm.pixels);
         assert!(seven_optics.unwrap().pixels_rgb!=oa.pixels_rgb);
-        r.industrial.as_mut().unwrap().scy=None;
+        r.industrial.scy=None;
         let (legacy, plain)=sample(&r,1.5,1.);
         assert!(legacy.normal.pixels!=seven.normal.pixels);
         check_normal_incidence(&legacy,&plain.unwrap());
@@ -823,7 +828,7 @@ mod tests {
         recipe.silhouette.open_toe = false;
         recipe.silhouette.back_seam = false;
         recipe.textile.weave_type = weave;
-        recipe.textile.stretch_ratio = 1.0;
+        recipe.industrial.relaxed_circumference_mm = 240.0;
         recipe.textile.yarn_variation = 0.0;
         recipe.textile.reinforced_toe = false;
         recipe.textile.reinforced_heel = false;
@@ -1085,7 +1090,7 @@ mod tests {
             r.textile.weave_type = weave;
             let mut last = [256.0; 3];
             for ratio in [0.70, 1.0, 1.6] {
-                r.textile.stretch_ratio = ratio;
+                r.industrial.relaxed_circumference_mm = 240.0 / ratio;
                 let baked = bake_textile_maps_with_stretch(&r, |_| 1.3);
                 let mean = |img: &BakedImage, channel: usize| {
                     let row = &img.pixels.as_chunks::<4>().0[128 * 256..129 * 256];

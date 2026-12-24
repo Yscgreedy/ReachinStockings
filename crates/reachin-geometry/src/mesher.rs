@@ -329,7 +329,7 @@ pub fn generate_stocking_assets_for_body(
     body: &dyn BodyProfile,
 ) -> StockingAssetSet {
     let mut assets=build_unsolved(recipe,body);
-    if let Some(p)=recipe.industrial.as_ref().and_then(|s|s.tension.as_ref())
+    if let Some(p) = &recipe.industrial.tension
         && p.contact
         && let Some(r)=reachin_core::strain::Reference::from_recipe(recipe)
         && let Some(t)=p.table() {

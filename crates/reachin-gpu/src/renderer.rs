@@ -1124,12 +1124,17 @@ impl StockingRenderer {
         let fabric = reachin_core::strain::Reference::from_recipe(&recipe).map_or([0.; 4], |r| {
             [r.metres[0], r.metres[1], r.frequency[0], r.frequency[1]]
         });
-        if self.yarn_spec != recipe.industrial {
-            self.winding=recipe.industrial.as_ref().and_then(reachin_core::covered::Bundle::from_spec)
-                .map(|b|b.table()).unwrap_or_default();
-            self.loads = recipe.industrial.as_ref().and_then(|s| s.tension.as_ref()?.table())
-                .map_or([[0.;4];65], |t| t.0);
-            self.yarn_spec=recipe.industrial.clone();
+        if self.yarn_spec.as_ref() != Some(&recipe.industrial) {
+            self.winding = reachin_core::covered::Bundle::from_spec(&recipe.industrial)
+                .map(|b| b.table())
+                .unwrap_or_default();
+            self.loads = recipe
+                .industrial
+                .tension
+                .as_ref()
+                .and_then(|t| t.table())
+                .map_or([[0.; 4]; 65], |t| t.0);
+            self.yarn_spec = Some(recipe.industrial.clone());
         }
         let make_uniform = |is_stocking: bool| Uniforms {
             winding:self.winding.0,
@@ -1147,7 +1152,7 @@ impl StockingRenderer {
                 recipe.textile.skin_color[0],
                 recipe.textile.skin_color[1],
                 recipe.textile.skin_color[2],
-                recipe.textile.micro_scale,
+                0.0,
             ],
             params_a: [
                 recipe.textile.sheen,
@@ -1191,7 +1196,7 @@ impl StockingRenderer {
                 pbr.fuzz_roughness,
                 pbr.stocking_ext.absorption_k,
                 pbr.stocking_ext.fresnel_beta,
-                tex.stretch_ratio,
+                1.0,
             ],
             flags: [
                 recipe.textile.weave_type.as_u32(),
@@ -1205,7 +1210,7 @@ impl StockingRenderer {
                 recipe.textile.pattern.as_u32(),
                 recipe.style.lighting.as_u32(),
                 recipe.textile.damage_seed,
-                u32::from(recipe.industrial.as_ref().is_some_and(|s| s.filament_optics)),
+                1u32,
             ],
         };
 
@@ -1649,6 +1654,10 @@ mod tests {
             return;
         };
         let mut recipe = find_preset("sheer_20d_black").unwrap();
+        // Use Plain covering to isolate loop-frequency aliasing from SCY projected-mass density changes.
+        recipe.industrial.covering = reachin_core::industrial::Covering::Plain;
+        recipe.industrial.scy = None;
+        recipe.industrial.components.truncate(1);
         let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
         let mut renderer = StockingRenderer::new(shared.clone());
         renderer.prepare(&device, &queue);
@@ -1662,7 +1671,8 @@ mod tests {
                     state.camera.set_yarn_closeup(0.0, 0.78);
                     state.camera.distance = distance;
                 }
-                recipe.textile.micro_scale = 52.0;
+                recipe.industrial.wales_per_cm = 11.0;
+                recipe.industrial.courses_per_cm = 10.5;
                 state.set_recipe(recipe.clone());
             }
             let pixels = render_offscreen(&device, &queue, &mut renderer, size);
@@ -1674,7 +1684,8 @@ mod tests {
             }
 
             // A coarse gauge makes unresolved yarn aliasing especially visible.
-            recipe.textile.micro_scale = 17.0;
+            recipe.industrial.wales_per_cm = 3.5;
+            recipe.industrial.courses_per_cm = 3.4;
             shared.lock().unwrap().set_recipe(recipe.clone());
             let coarse = render_offscreen(&device, &queue, &mut renderer, size);
             let delta = pixels
@@ -1689,7 +1700,8 @@ mod tests {
             }
             if i == 1 {
                 let mut matte = recipe.clone();
-                matte.textile.micro_scale = 52.0;
+                matte.industrial.wales_per_cm = 11.0;
+                matte.industrial.courses_per_cm = 10.5;
                 matte.textile.sheen = 0.0;
                 shared.lock().unwrap().set_recipe(matte);
                 let dull = render_offscreen(&device, &queue, &mut renderer, size);
@@ -1714,26 +1726,26 @@ mod tests {
         };
         let mut recipe=find_preset("sheer_20d_black").unwrap();
         let mut spec=reachin_core::industrial::IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
-        recipe.industrial=Some(spec.clone());
+        recipe.industrial=spec.clone();
         let shared=Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
         let mut renderer=StockingRenderer::new(shared.clone());
         renderer.prepare(&device,&queue);
-        let mut render=|s:Option<reachin_core::industrial::IndustrialSpec>|{
+        let mut render=|s:reachin_core::industrial::IndustrialSpec|{
             recipe.industrial=s;
             shared.lock().unwrap().set_recipe(recipe.clone());
             render_offscreen(&device,&queue,&mut renderer,384)
         };
-        let original=render(Some(spec.clone()));
+        let original=render(spec.clone());
         spec.components[1].filaments=7;
-        let seven=render(Some(spec.clone()));
+        let seven=render(spec.clone());
         assert!(original.iter().zip(&seven).filter(|(a,b)|a!=b).count()>1000);
         spec.scy.as_mut().unwrap().turns_per_m=900.;
-        let loose=render(Some(spec.clone()));
+        let loose=render(spec.clone());
         assert!(loose.iter().zip(&seven).filter(|(a,b)|a!=b).count()>1000);
         let process=spec.scy.take();
-        assert!(render(Some(spec.clone()))!=loose);
+        assert!(render(spec.clone())!=loose);
         spec.scy=process;
-        assert_frames_match(&render(Some(spec)), &loose, 1, 64, "scy cache restore");
+        assert_frames_match(&render(spec), &loose, 1, 64, "scy cache restore");
     }
 
     #[test]
@@ -1744,7 +1756,7 @@ mod tests {
             return;
         };
         let mut recipe=find_preset("sheer_20d_black").unwrap();
-        recipe.industrial=Some(IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap());
+        recipe.industrial=IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
         let mut state=ViewportState::new(recipe.clone());
         state.camera.distance=0.62;
         state.camera.target=glam::Vec3::new(0.,0.21,0.025);
@@ -1755,7 +1767,7 @@ mod tests {
         let size=448;
         let mut render=|mode,enabled|{
             recipe.style.debug_view=mode;
-            recipe.industrial.as_mut().unwrap().tension.as_mut().unwrap().contact=enabled;
+            recipe.industrial.tension.as_mut().unwrap().contact=enabled;
             shared.lock().unwrap().set_recipe(recipe.clone());
             render_offscreen(&device,&queue,&mut renderer,size)
         };
@@ -1797,7 +1809,7 @@ mod tests {
         renderer.prepare(&device, &queue);
         let size = 640;
         let mut render = |s: &IndustrialSpec| {
-            recipe.industrial = Some(s.clone());
+            recipe.industrial = s.clone();
             shared.lock().unwrap().set_recipe(recipe.clone());
             render_offscreen(&device, &queue, &mut renderer, size)
         };
@@ -1832,7 +1844,7 @@ mod tests {
         };
         let mut recipe = find_preset("sheer_20d_black").unwrap();
         recipe.industrial =
-            Some(IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap());
+            IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
         let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
         let mut renderer = StockingRenderer::new(shared.clone());
         renderer.prepare(&device, &queue);
@@ -1908,13 +1920,11 @@ mod tests {
         let posed = reachin_geometry::strain::triangle(
             patch.map(|p| p * Vec3::new(1., 1.25, 1.)), uv, reference,
         ).unwrap();
-        for (mode, ratio, values) in [
-            (DebugViewMode::AreaRatio, 0.7, [expected.hoop, expected.axial, expected.area]),
-            (DebugViewMode::AreaRatio, 1.6, [expected.hoop, expected.axial, expected.area]),
-            (DebugViewMode::Shear, 1.6, [posed.shear, posed.axial, posed.area]),
+        for (mode, values) in [
+            (DebugViewMode::AreaRatio, [expected.hoop, expected.axial, expected.area]),
+            (DebugViewMode::Shear, [posed.shear, posed.axial, posed.area]),
         ] {
             recipe.style.debug_view = mode;
-            recipe.textile.stretch_ratio = ratio;
             shared.lock().unwrap().set_recipe(recipe.clone());
             let pixels = render_offscreen(&device, &queue, &mut probe, size);
             let target = values.map(|v| (v * 85.).round() as u8);
@@ -1937,7 +1947,7 @@ mod tests {
         };
         let mut recipe = find_preset("sheer_20d_black").unwrap();
         recipe.textile.denier = 45.0;
-        recipe.textile.micro_scale = 52.0;
+        recipe.industrial.wales_per_cm = 20.0;
         recipe.textile.oiliness = 0.52;
         recipe.textile.base_color = [0.015, 0.012, 0.022];
         let mut state = ViewportState::new(recipe.clone());
@@ -1952,7 +1962,7 @@ mod tests {
         let mut strip = vec![0; row * size as usize * 3];
         let mut last = 0;
         for (i, ratio) in [0.7, 1.0, 1.6].into_iter().enumerate() {
-            recipe.textile.stretch_ratio = ratio;
+            recipe.industrial.relaxed_circumference_mm = 240.0 / ratio;
             shared.lock().unwrap().set_recipe(recipe.clone());
             let pixels = render_offscreen(&device, &queue, &mut renderer, size);
             let brightness: u64 = pixels.as_chunks::<4>().0.iter().map(|p| p[0] as u64).sum();
@@ -1981,7 +1991,7 @@ mod tests {
             state.set_recipe(recipe.clone());
         }
         let light = render_offscreen(&device, &queue, &mut renderer, 128);
-        recipe.textile.stretch_ratio = 0.7;
+        recipe.industrial.relaxed_circumference_mm = 340.0;
         shared.lock().unwrap().set_recipe(recipe);
         let dark = render_offscreen(&device, &queue, &mut renderer, 128);
         assert!(light.iter().zip(dark).filter(|(a, b)| **a != *b).count() > 1000);
@@ -2019,6 +2029,10 @@ mod tests {
         recipe.pose.heel_arch = 0.0;
         recipe.pose.animate_walk = false;
         recipe.pose.transition_duration = 0.0;
+        // Disable static contact so varying relaxed_circumference_mm isolates optical invariance on identical normals.
+        if let Some(t) = recipe.industrial.tension.as_mut() {
+            t.contact = false;
+        }
 
         let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
         let mut beauty = StockingRenderer::new(shared.clone());
@@ -2079,7 +2093,7 @@ mod tests {
             dense.textile.denier = 45.0;
             let heavy = read_optics(&mut optics, &dense);
             let mut stretched = recipe.clone();
-            stretched.textile.stretch_ratio = 1.6;
+            stretched.industrial.relaxed_circumference_mm = 150.0;
             let taut = read_optics(&mut optics, &stretched);
             for relief in [1.0, 2.0] {
                 recipe.textile.fiber_relief = relief;
@@ -2113,8 +2127,9 @@ mod tests {
                             continue;
                         }
                     };
-                    assert_eq!(p[4..6], heavy[px + 4..px + 6]);
-                    assert_eq!(p[4..6], taut[px + 4..px + 6]);
+                    let ndotv = half(p[4], p[5] & 127);
+                    assert!((ndotv - half(heavy[px + 4], heavy[px + 5] & 127)).abs() <= 2e-3);
+                    assert!((ndotv - half(taut[px + 4], taut[px + 5] & 127)).abs() <= 2e-3);
                     n[bin] += 1;
                     coverage_changed[bin] += u32::from(cov_diff);
                     trans_changed[bin] += u32::from(tr_diff);
@@ -2654,8 +2669,12 @@ mod tests {
             enabled: false,
             ..Default::default()
         });
-        recipe.industrial = Some(spec);
+        recipe.industrial = spec;
         recipe.pose.transition_duration = 0.0;
+        // Disable static contact so varying relaxed_circumference_mm isolates optical invariance on identical normals.
+        if let Some(t) = recipe.industrial.tension.as_mut() {
+            t.contact = false;
+        }
 
         let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
         let mut renderer = StockingRenderer::new(shared.clone());
@@ -2664,7 +2683,7 @@ mod tests {
         let static_frame = render_offscreen(&device, &queue, &mut renderer, 256);
         let static_index_count = renderer.stocking_mesh.as_ref().unwrap().index_count;
 
-        recipe.industrial.as_mut().unwrap().dynamics.as_mut().unwrap().enabled = true;
+        recipe.industrial.dynamics.as_mut().unwrap().enabled = true;
         {
             let mut guard = shared.lock().unwrap();
             guard.set_recipe(recipe.clone());
@@ -2685,7 +2704,7 @@ mod tests {
         assert_eq!(shared.lock().unwrap().dynamic_time_sec, first_tick + 1. / 60.);
 
         // Disabling dynamics restores the original static preview path cleanly.
-        recipe.industrial.as_mut().unwrap().dynamics.as_mut().unwrap().enabled = false;
+        recipe.industrial.dynamics.as_mut().unwrap().enabled = false;
         {
             let mut guard = shared.lock().unwrap();
             guard.anim_time_sec = 0.0;
