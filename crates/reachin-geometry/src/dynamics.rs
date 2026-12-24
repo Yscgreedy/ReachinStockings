@@ -14,10 +14,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use glam::{Mat4, Vec2, Vec3};
-use reachin_body::{
-    Skeleton,
-    pose::{evaluate_pose, sample_local_pose, solve_local_pose},
-};
+use reachin_body::{Skeleton, pose::evaluate_pose};
 use reachin_core::{
     PoseParams, PosePreset, Recipe,
     dynamics::{
@@ -25,6 +22,7 @@ use reachin_core::{
         MarkerSample, MotionPhase,
     },
     strain::Reference,
+    tension::{Profile, Tension},
 };
 
 use crate::{GeneratedMesh, StockingAssetSet};
@@ -58,7 +56,11 @@ fn smoothstep(t: f32) -> f32 {
 ///
 /// Endpoints `t = 0.0` (`Extend`) and `t = 2.0` (`Return`) share the exact same
 /// straight `APose` so residual deformation and marker slip measure true history effects.
-pub fn sequence_pose(base: &PoseParams, region: DynamicRegion, time_sec: f32) -> (PoseParams, MotionPhase) {
+pub fn sequence_pose(
+    base: &PoseParams,
+    region: DynamicRegion,
+    time_sec: f32,
+) -> (PoseParams, MotionPhase) {
     let t = time_sec.clamp(0.0, SEQUENCE_DURATION_SEC);
     let (amount, phase) = if t < 0.25 {
         (0.0, MotionPhase::Extend)
@@ -127,6 +129,7 @@ struct Node {
     kin_pos: Vec3,
     /// Initial skin anchor in the collider's barycentric frame (for slip tracking).
     ref_tri: Option<(usize, Vec3)>,
+    initial_tangent: Vec2,
     /// Current closest skin position on the collider.
     skin_pos: Vec3,
     /// Normal lift (metres) above `skin_pos + SKIN_OFFSET_M * n_skin`.
@@ -143,11 +146,61 @@ struct StretchEdge {
     a: usize,
     b: usize,
     rest_len: f32,
-    stiffness_n_m: f32,
-    slide_ratio: f32,
-    initial_stretch: f32,
-    peak_stretch: f32,
+    worn_len: f32,
+    preload: f32,
+    weights: Vec2,
+    width: f32,
+    history: Option<[Tension; 2]>,
     lambda: f32,
+}
+
+impl StretchEdge {
+    // Rank-one edge strain projected onto the two material axes.
+    fn strains(&self, len: f32) -> [f32; 2] {
+        (self.weights * (len / self.rest_len - 1.).clamp(0., 2.)).to_array()
+    }
+
+    fn reset(&mut self, profile: Option<&Profile>, history: bool) {
+        self.lambda = 0.;
+        self.history = profile.map(|p| {
+            let mut axes = std::array::from_fn(|j| {
+                let axis = [&p.hoop, &p.axial][j];
+                Tension::new(&axis.springs, axis.gauge_mm * f64::from(p.previous_peak[j]))
+                    .expect("validated tension profile")
+            });
+            Self::advance(&mut axes, p, self.strains(self.worn_len));
+            axes
+        });
+        // The worn geometry already balances its static preload. Only drive
+        // increments above that equilibrium during motion.
+        self.preload = self.force(profile, self.worn_len, history);
+    }
+
+    fn advance(axes: &mut [Tension; 2], p: &Profile, e: [f32; 2]) {
+        for (j, axis) in [&p.hoop, &p.axial].iter().enumerate() {
+            axes[j].advance(axis.gauge_mm * (1. + f64::from(e[j])));
+        }
+    }
+
+    fn force(&self, profile: Option<&Profile>, len: f32, history: bool) -> f32 {
+        let e = self.strains(len);
+        let (Some(p), Some(axes)) = (profile, &self.history) else {
+            return self.width
+                * self.weights.dot(Vec2::new(55., 42.))
+                * (len / self.rest_len - 1.).max(0.);
+        };
+        // Same tensile cross term and plane stress contribution as Table::stress.
+        let modulus = 2. * p.shear_n_m / (1. - p.poisson);
+        let loads = std::array::from_fn(|j| {
+            let axis = [&p.hoop, &p.axial][j];
+            let height = axis.gauge_mm * (1. + f64::from(e[j]));
+            let force = axes[j].trial_force(height, history);
+            (1000. * force / axis.width_mm) as f32 * p.stiffness_scale[j]
+                + p.coupling_n_m * e[0] * e[1] * e[1 - j]
+                + modulus * (e[j] + p.poisson * e[1 - j])
+        });
+        self.width * self.weights.dot(Vec2::from_array(loads))
+    }
 }
 
 #[derive(Clone)]
@@ -253,6 +306,8 @@ pub struct LocalDynamicSolver {
     base_pose: PoseParams,
     vert_to_node: Vec<usize>,
     nodes: Vec<Node>,
+    profile: Option<Profile>,
+    step_penetration: f32,
     stretch_edges: Vec<StretchEdge>,
     bend_edges: Vec<BendEdge>,
     markers: Vec<MarkerDef>,
@@ -275,28 +330,8 @@ impl LocalDynamicSolver {
     ) -> Self {
         let lod0 = &assets.lod0;
         let reference = Reference::from_recipe(recipe);
-        let tension_profile = recipe
-            .industrial
-            .as_ref()
-            .and_then(|s| s.tension.as_ref());
-        let table = tension_profile.and_then(|p| p.table());
-
-        // Weighted mean sliding ratio across hoop/axial springs (0 = purely elastic).
-        let slide_ratio = tension_profile.map_or(0.22_f32, |p| {
-            let mut w_sum = 0.0_f64;
-            let mut gain_sum = 0.0_f64;
-            for axis in [&p.hoop, &p.axial] {
-                for s in &axis.springs {
-                    w_sum += s.stiffness_n_per_mm;
-                    gain_sum += s.stiffness_n_per_mm * s.gain;
-                }
-            }
-            if w_sum > 0.0 {
-                (1.0 - gain_sum / w_sum).clamp(0.0, 0.85) as f32
-            } else {
-                0.22
-            }
-        });
+        let tension_profile = recipe.industrial.as_ref().and_then(|s| s.tension.as_ref());
+        let profile = tension_profile.filter(|p| p.validate().is_ok()).cloned();
 
         // Weld UV-seam vertices deterministically so seams stay watertight.
         let mut weld_map: HashMap<[i32; 3], usize> = HashMap::new();
@@ -326,6 +361,7 @@ impl LocalDynamicSolver {
                     vel: Vec3::ZERO,
                     kin_pos: p,
                     ref_tri: None,
+                    initial_tangent: Vec2::ZERO,
                     skin_pos: p,
                     gap: 0.0,
                     penetration: 0.0,
@@ -367,7 +403,9 @@ impl LocalDynamicSolver {
             for &id in &ni {
                 node_mass[id] += area * AREAL_DENSITY_KG_M2 / 3.0;
             }
-            for (k, (a_idx, b_idx, c_idx)) in [(0, 1, 2), (1, 2, 0), (2, 0, 1)].into_iter().enumerate() {
+            for (k, (a_idx, b_idx, c_idx)) in
+                [(0, 1, 2), (1, 2, 0), (2, 0, 1)].into_iter().enumerate()
+            {
                 let _ = k;
                 let na = ni[a_idx];
                 let nb = ni[b_idx];
@@ -416,7 +454,10 @@ impl LocalDynamicSolver {
                     nodes[na].rest_pos.distance(nodes[nb].rest_pos)
                 };
                 info.rest_len_sum += edge_len;
-                info.uv_dir_sum += duv.normalize_or_zero();
+                // Shared faces traverse each edge in opposite directions.
+                let chart = reference.map_or(duv, |r| duv * Vec2::from_array(r.metres));
+                let dir = chart.normalize_or_zero();
+                info.uv_dir_sum += dir * dir;
                 info.samples += 1;
             }
         }
@@ -441,12 +482,6 @@ impl LocalDynamicSolver {
         }
 
         // Build directional anisotropic stretch edges and opposite-vertex bend edges.
-        let (k_hoop_nom, k_axial_nom) = if let Some(t) = &table {
-            let [h, a] = t.loads([1.35, 1.35]);
-            ((h / 0.35).clamp(20.0, 260.0), (a / 0.35).clamp(18.0, 220.0))
-        } else {
-            (55.0_f32, 42.0_f32)
-        };
         let mut stretch_edges = Vec::new();
         let mut bend_edges = Vec::new();
         for (&(a, b), info) in edge_order.iter().zip(&edge_infos) {
@@ -454,21 +489,21 @@ impl LocalDynamicSolver {
             if free_edge {
                 let geom_len = nodes[a].rest_pos.distance(nodes[b].rest_pos).max(1e-5);
                 let ref_len = (info.rest_len_sum / info.samples.max(1) as f32).max(1e-5);
-                // Keep initial garment tautness consistent with the worn rest pose while
-                // preserving directional anisotropy from the relaxed chart.
-                let dir = info.uv_dir_sum.normalize_or(Vec2::Y);
-                let dir_k = k_hoop_nom * dir.x * dir.x + k_axial_nom * dir.y * dir.y;
-                let width = (info.area_sum / geom_len).max(0.002);
-                let stiffness_n_m = (dir_k * width / 0.015).clamp(12.0, 260.0);
-                let initial_stretch = (geom_len / ref_len).clamp(0.75, 2.5);
+                let sum = info.uv_dir_sum.element_sum();
+                let weights = if sum > 0. {
+                    info.uv_dir_sum / sum
+                } else {
+                    Vec2::splat(0.5)
+                };
                 stretch_edges.push(StretchEdge {
                     a,
                     b,
-                    rest_len: geom_len,
-                    stiffness_n_m,
-                    slide_ratio,
-                    initial_stretch,
-                    peak_stretch: initial_stretch,
+                    rest_len: if profile.is_some() { ref_len } else { geom_len },
+                    worn_len: geom_len,
+                    preload: 0.,
+                    weights,
+                    width: info.area_sum / (3. * geom_len),
+                    history: None,
                     lambda: 0.0,
                 });
             }
@@ -537,6 +572,8 @@ impl LocalDynamicSolver {
             base_pose,
             vert_to_node,
             nodes,
+            profile,
+            step_penetration: 0.,
             stretch_edges,
             bend_edges,
             markers,
@@ -597,8 +634,7 @@ impl LocalDynamicSolver {
         self.recompute_body_normals_and_hash();
 
         for e in &mut self.stretch_edges {
-            e.peak_stretch = e.initial_stretch;
-            e.lambda = 0.0;
+            e.reset(self.profile.as_ref(), self.config.hysteresis);
         }
         for b in &mut self.bend_edges {
             b.lambda = 0.0;
@@ -613,11 +649,13 @@ impl LocalDynamicSolver {
             );
             let is_free = self.nodes[i].free;
             let hit = if is_free {
-                self.find_closest_skin(p)
+                self.closest_skin(p, true)
             } else {
                 None
             };
+            let bias = hit.map_or(Vec2::ZERO, |h| self.tangent_offset(h.tri, h.bary, p));
             let n = &mut self.nodes[i];
+            n.initial_tangent = bias;
             n.pos = p;
             n.prev_pos = p;
             n.kin_pos = p;
@@ -637,16 +675,70 @@ impl LocalDynamicSolver {
         }
     }
 
+    fn tangent_offset(&self, ti: usize, bary: Vec3, pos: Vec3) -> Vec2 {
+        let [a, b, c] = self.body_tris[ti].v.map(|i| &self.body_verts[i]);
+        let anchor = a.curr_pos * bary.x + b.curr_pos * bary.y + c.curr_pos * bary.z;
+        let normal =
+            (a.normal * bary.x + b.normal * bary.y + c.normal * bary.z).normalize_or(Vec3::Y);
+        let v = normal
+            .cross(b.curr_pos - a.curr_pos)
+            .normalize_or(normal.any_orthonormal_vector());
+        let d = pos - anchor;
+        Vec2::new(d.dot(v.cross(normal)), d.dot(v))
+    }
+
+    fn measure_contact(&mut self, i: usize, project: bool) {
+        let mut p = self.nodes[i].pos;
+        let mut remaining = if project { 4 } else { 0 };
+        loop {
+            let Some(hit) = self.closest_skin(p, true) else {
+                self.nodes[i].gap = 0.;
+                self.nodes[i].penetration = 0.;
+                break;
+            };
+            let sd = (p - hit.point).dot(hit.normal) - SKIN_OFFSET_M;
+            if remaining == 0 || sd >= -1e-7 || hit.dist_sq > MAX_COLLIDER_DIST_M.powi(2) {
+                self.nodes[i].gap = sd.max(0.);
+                self.nodes[i].penetration = (-sd).max(0.);
+                self.nodes[i].skin_pos = hit.point;
+                self.step_penetration = self.step_penetration.max((-sd).max(0.));
+                break;
+            }
+            p -= hit.normal * sd;
+            remaining -= 1;
+        }
+        self.nodes[i].pos = p;
+        if let Some((tri, bary)) = self.nodes[i].ref_tri {
+            self.nodes[i].slip = self
+                .tangent_offset(tri, bary, p)
+                .distance(self.nodes[i].initial_tangent);
+        }
+    }
+
     /// Advance the simulation from `self.time_sec` by `dt_sec` along the sequence.
     pub fn step(&mut self, dt_sec: f32) -> MotionPhase {
-        let dt = dt_sec.clamp(1.0 / 480.0, 0.05);
+        self.step_penetration = 0.;
+        let remaining = SEQUENCE_DURATION_SEC - self.time_sec;
+        if remaining <= 0. {
+            return MotionPhase::Return;
+        }
+        let requested = dt_sec.clamp(1.0 / 480.0, 1.0 / 15.0);
+        let dt = if remaining <= requested + 0.00002 {
+            remaining
+        } else {
+            requested
+        };
         let substeps = self.config.substeps.clamp(1, 8);
         let sub_dt = dt / substeps as f32;
         let t_start = self.time_sec;
         let mut last_phase = MotionPhase::Extend;
 
         for step_idx in 0..substeps {
-            let t_curr = (t_start + (step_idx + 1) as f32 * sub_dt).min(SEQUENCE_DURATION_SEC);
+            let t_curr = if step_idx + 1 == substeps && dt == remaining {
+                SEQUENCE_DURATION_SEC
+            } else {
+                (t_start + (step_idx + 1) as f32 * sub_dt).min(SEQUENCE_DURATION_SEC)
+            };
             let (pose, phase) = sequence_pose(&self.base_pose, self.config.region, t_curr);
             last_phase = phase;
             let mats = palette_mat4s(&self.skeleton, &pose);
@@ -662,7 +754,7 @@ impl LocalDynamicSolver {
             for n in &mut self.nodes {
                 let kin = skin_point(n.rest_pos, &n.joints, &n.weights, &mats);
                 n.kin_pos = kin;
-                if n.free {
+                if n.free && self.config.enabled {
                     n.prev_pos = n.pos;
                     n.pos += n.vel * sub_dt;
                 } else {
@@ -681,7 +773,11 @@ impl LocalDynamicSolver {
             }
 
             let inv_dt2 = 1.0 / (sub_dt * sub_dt);
-            let iterations = self.config.iterations.clamp(1, 32);
+            let iterations = if self.config.enabled {
+                self.config.iterations.clamp(1, 32)
+            } else {
+                0
+            };
             let hysteresis = self.config.hysteresis;
             let bend_k = self.config.bending_stiffness;
             let mu_s = self.config.friction;
@@ -701,21 +797,15 @@ impl LocalDynamicSolver {
                     if len <= 1e-6 {
                         continue;
                     }
-                    let cur_stretch = e.initial_stretch * (len / e.rest_len);
-                    if hysteresis && cur_stretch > e.peak_stretch {
-                        e.peak_stretch = cur_stretch.min(2.8);
-                    }
-                    let effective_rest = if hysteresis {
-                        e.rest_len * (1.0 + e.slide_ratio * (e.peak_stretch - e.initial_stretch).max(0.0) * 0.45)
-                    } else {
-                        e.rest_len
-                    };
-                    // Tension-only: allow compression zones to buckle naturally.
-                    let c = len - effective_rest;
-                    if c <= 0.0 {
+                    let c = len - e.worn_len;
+                    if c <= 0. {
                         continue;
                     }
-                    let alpha = (1.0 / e.stiffness_n_m.max(1e-3)) * inv_dt2;
+                    let force = e.force(self.profile.as_ref(), len, hysteresis) - e.preload;
+                    if force <= 0. {
+                        continue;
+                    }
+                    let alpha = c / force * inv_dt2;
                     let dl = (-c - alpha * e.lambda) / (w_sum + alpha);
                     e.lambda += dl;
                     let corr = (d / len) * dl;
@@ -788,30 +878,25 @@ impl LocalDynamicSolver {
                 if !self.nodes[i].free {
                     continue;
                 }
-                let mut p = self.nodes[i].pos;
-                if let Some(hit) = self.find_closest_skin(p) {
-                    let sd = (p - hit.point).dot(hit.normal) - SKIN_OFFSET_M;
-                    if sd < 0.0 {
-                        p += hit.normal * (-sd);
-                        self.nodes[i].pos = p;
-                    }
-                    let final_sd = (p - hit.point).dot(hit.normal) - SKIN_OFFSET_M;
-                    self.nodes[i].gap = final_sd.max(0.0);
-                    self.nodes[i].penetration = (-final_sd).max(0.0);
-                    self.nodes[i].skin_pos = hit.point;
-                }
+                self.measure_contact(i, self.config.enabled);
                 let mut v = ((self.nodes[i].pos - self.nodes[i].prev_pos) / sub_dt) * damp;
                 let speed = v.length();
                 if speed > MAX_SPEED_M_S {
                     v *= MAX_SPEED_M_S / speed;
                 }
                 self.nodes[i].vel = if v.is_finite() { v } else { Vec3::ZERO };
-                if let Some((ref_tri, bary)) = self.nodes[i].ref_tri {
-                    let tri = &self.body_tris[ref_tri];
-                    let skin_anchor = self.body_verts[tri.v[0]].curr_pos * bary.x
-                        + self.body_verts[tri.v[1]].curr_pos * bary.y
-                        + self.body_verts[tri.v[2]].curr_pos * bary.z;
-                    self.nodes[i].slip = self.nodes[i].pos.distance(skin_anchor);
+            }
+
+            // Only the accepted substep contributes to material history.
+            if self.config.enabled
+                && hysteresis
+                && let Some(p) = &self.profile
+            {
+                for edge in &mut self.stretch_edges {
+                    let e = edge.strains(self.nodes[edge.a].pos.distance(self.nodes[edge.b].pos));
+                    if let Some(axes) = &mut edge.history {
+                        StretchEdge::advance(axes, p, e);
+                    }
                 }
             }
 
@@ -852,57 +937,65 @@ impl LocalDynamicSolver {
     }
 
     fn find_closest_skin(&self, p: Vec3) -> Option<ClosestHit> {
-        let max_d2 = MAX_COLLIDER_DIST_M * MAX_COLLIDER_DIST_M;
+        self.closest_skin(p, false)
+    }
+
+    fn closest_skin(&self, p: Vec3, measure: bool) -> Option<ClosestHit> {
+        let max_d2 = if measure {
+            f32::INFINITY
+        } else {
+            MAX_COLLIDER_DIST_M.powi(2)
+        };
         let mut best: Option<ClosestHit> = None;
         let c = cell_coord(p);
-        let mut tested = false;
+
+        let candidate = |ti: usize, best: &mut Option<ClosestHit>| {
+            let [a, b, cv] = self.body_tris[ti].v.map(|i| &self.body_verts[i]);
+            let (q, bary) = closest_point_on_tri(p, a.curr_pos, b.curr_pos, cv.curr_pos);
+            let d2 = p.distance_squared(q);
+            if d2 <= max_d2
+                && best.is_none_or(|b| d2 < b.dist_sq || (d2 == b.dist_sq && ti < b.tri))
+            {
+                let normal = (a.normal * bary.x + b.normal * bary.y + cv.normal * bary.z)
+                    .normalize_or(Vec3::Y);
+                *best = Some(ClosestHit {
+                    tri: ti,
+                    bary,
+                    point: q,
+                    normal,
+                    dist_sq: d2,
+                });
+            }
+        };
+        // Start in the containing cell. Skip neighbors beyond the best known distance.
+        if let Some(list) = self.spatial_hash.get(&c) {
+            for &ti in list {
+                candidate(ti, &mut best);
+            }
+        }
+        let size = Vec3::splat(HASH_CELL_M);
         for dz in -1..=1 {
             for dy in -1..=1 {
                 for dx in -1..=1 {
-                    let Some(list) = self.spatial_hash.get(&[c[0] + dx, c[1] + dy, c[2] + dz]) else {
+                    let key = [c[0] + dx, c[1] + dy, c[2] + dz];
+                    let lo = Vec3::from_array(key.map(|v| v as f32)) * size;
+                    if key == c
+                        || best
+                            .is_some_and(|h| p.distance_squared(p.clamp(lo, lo + size)) > h.dist_sq)
+                    {
                         continue;
-                    };
-                    for &ti in list {
-                        tested = true;
-                        let tri = &self.body_tris[ti];
-                        let a = &self.body_verts[tri.v[0]];
-                        let b = &self.body_verts[tri.v[1]];
-                        let cv = &self.body_verts[tri.v[2]];
-                        let (q, bary) = closest_point_on_tri(p, a.curr_pos, b.curr_pos, cv.curr_pos);
-                        let d2 = p.distance_squared(q);
-                        if d2 <= max_d2 && best.is_none_or(|b| d2 < b.dist_sq) {
-                            let n = (a.normal * bary.x + b.normal * bary.y + cv.normal * bary.z)
-                                .normalize_or(Vec3::Y);
-                            best = Some(ClosestHit {
-                                tri: ti,
-                                bary,
-                                point: q,
-                                normal: n,
-                                dist_sq: d2,
-                            });
+                    }
+                    if let Some(list) = self.spatial_hash.get(&key) {
+                        for &ti in list {
+                            candidate(ti, &mut best);
                         }
                     }
                 }
             }
         }
-        if !tested {
-            for (ti, tri) in self.body_tris.iter().enumerate() {
-                let a = &self.body_verts[tri.v[0]];
-                let b = &self.body_verts[tri.v[1]];
-                let cv = &self.body_verts[tri.v[2]];
-                let (q, bary) = closest_point_on_tri(p, a.curr_pos, b.curr_pos, cv.curr_pos);
-                let d2 = p.distance_squared(q);
-                if d2 <= max_d2 && best.is_none_or(|b| d2 < b.dist_sq) {
-                    let n = (a.normal * bary.x + b.normal * bary.y + cv.normal * bary.z)
-                        .normalize_or(Vec3::Y);
-                    best = Some(ClosestHit {
-                        tri: ti,
-                        bary,
-                        point: q,
-                        normal: n,
-                        dist_sq: d2,
-                    });
-                }
+        if best.is_none_or(|h| h.dist_sq > HASH_CELL_M.powi(2)) {
+            for ti in 0..self.body_tris.len() {
+                candidate(ti, &mut best);
             }
         }
         best
@@ -978,7 +1071,16 @@ impl LocalDynamicSolver {
         let mut res_sum = 0.0_f32;
         let mut res_n = 0usize;
 
-        for n in &self.nodes {
+        let mut neighbors = vec![(0_f32, 0_u32); self.nodes.len()];
+        for edge in &self.stretch_edges {
+            for (i, j) in [(edge.a, edge.b), (edge.b, edge.a)] {
+                if self.nodes[j].free {
+                    neighbors[i].0 += self.nodes[j].gap;
+                    neighbors[i].1 += 1;
+                }
+            }
+        }
+        for (i, n) in self.nodes.iter().enumerate() {
             if !n.free {
                 continue;
             }
@@ -996,9 +1098,11 @@ impl LocalDynamicSolver {
                 DynamicRegion::Knee => n.theta.cos() < -0.25 && (n.s_param - s_mid).abs() < 0.12,
                 DynamicRegion::Ankle => n.theta.cos() > 0.25 && (n.s_param - s_mid).abs() < 0.10,
             };
-            if is_compression {
-                wrinkle_sq_sum += n.gap * n.gap;
-                wrinkle_max = wrinkle_max.max(n.gap);
+            let (sum, count) = neighbors[i];
+            if is_compression && count > 0 {
+                let wrinkle = (n.gap - sum / count as f32).abs();
+                wrinkle_sq_sum += wrinkle * wrinkle;
+                wrinkle_max = wrinkle_max.max(wrinkle);
                 wrinkle_n += 1;
             }
         }
@@ -1006,7 +1110,11 @@ impl LocalDynamicSolver {
             label: label.to_owned(),
             time_sec: self.time_sec,
             phase,
-            mean_slip_mm: if slip_n > 0 { 1000.0 * slip_sum / slip_n as f32 } else { 0.0 },
+            mean_slip_mm: if slip_n > 0 {
+                1000.0 * slip_sum / slip_n as f32
+            } else {
+                0.0
+            },
             max_slip_mm: 1000.0 * max_slip,
             compression_wrinkle_rms_mm: if wrinkle_n > 0 {
                 1000.0 * (wrinkle_sq_sum / wrinkle_n as f32).sqrt()
@@ -1081,7 +1189,7 @@ pub fn run_sequence(
     capture_meshes: bool,
 ) -> SequenceRunOutput {
     let mut solver = LocalDynamicSolver::new(assets, skeleton, recipe, config);
-    let total_frames = (SEQUENCE_DURATION_SEC / dt_sec).round().max(4.0) as usize;
+    let mut total_frames = 0;
     let mut markers = Vec::new();
     let mut keyframes = Vec::new();
     let mut keyframes_stocking = Vec::new();
@@ -1101,27 +1209,9 @@ pub fn run_sequence(
     let mut flex_peak_kinematic = assets.lod0.clone();
 
     let start = Instant::now();
-    for frame in 0..total_frames {
-        let phase = if config.enabled {
-            solver.step(dt_sec)
-        } else {
-            let t = ((frame + 1) as f32 * dt_sec).min(SEQUENCE_DURATION_SEC);
-            let (pose, phase) = sequence_pose(&recipe.pose, config.region, t);
-            let mats = palette_mat4s(skeleton, &pose);
-            solver.time_sec = t;
-            solver.last_pose = pose;
-            solver.last_mats = mats;
-            for n in &mut solver.nodes {
-                let p = skin_point(n.rest_pos, &n.joints, &n.weights, &mats);
-                n.pos = p;
-                n.kin_pos = p;
-                n.gap = 0.0;
-                n.penetration = 0.0;
-                n.slip = 0.0;
-            }
-            phase
-        };
-
+    while solver.time_sec < SEQUENCE_DURATION_SEC {
+        total_frames += 1;
+        let phase = solver.step(dt_sec);
         let sample_markers = solver.sample_markers(solver.time_sec, phase);
         for m in &sample_markers {
             peak_max_slip_mm = peak_max_slip_mm.max(m.slip_mm);
@@ -1131,10 +1221,17 @@ pub fn run_sequence(
         let cur = solver.summarize("frame", phase);
         peak_compression_wrinkle_mm =
             peak_compression_wrinkle_mm.max(cur.compression_wrinkle_max_mm);
-        worst_penetration_mm = worst_penetration_mm.max(cur.max_penetration_mm);
+        worst_penetration_mm = worst_penetration_mm.max(1000. * solver.step_penetration);
 
         for (i, &(kf_label, kf_t)) in targets.iter().enumerate() {
-            if !captured[i] && (solver.time_sec >= kf_t - 0.5 * dt_sec || frame + 1 == total_frames)
+            if !captured[i]
+                && solver.time_sec
+                    >= kf_t
+                        - if kf_t == SEQUENCE_DURATION_SEC {
+                            0.
+                        } else {
+                            0.5 * dt_sec
+                        }
             {
                 captured[i] = true;
                 keyframes.push(solver.summarize(kf_label, phase));
@@ -1297,6 +1394,7 @@ pub fn run_experiment_suite(
         preset: preset.to_owned(),
         region,
         baseline,
+        primary: primary_out.metrics.clone(),
         ablations,
         timestep_sweep,
         limits: vec![
@@ -1306,9 +1404,6 @@ pub fn run_experiment_suite(
             "Static exports remain unchanged when dynamics are disabled.".into(),
         ],
     };
-
-    // Keep unused local pose helper warning-free.
-    let _ = solve_local_pose(skeleton, &sample_local_pose(skeleton, &recipe.pose, 0.0));
 
     (report, primary_out)
 }
@@ -1335,6 +1430,67 @@ mod tests {
     }
 
     #[test]
+    fn shared_edges_keep_material_axes_and_unloading_history() {
+        for region in [DynamicRegion::Knee, DynamicRegion::Ankle] {
+            let (assets, skeleton, recipe) = test_fixture(region);
+            let cfg = recipe.industrial.as_ref().unwrap().dynamics.unwrap();
+            let mut solver = LocalDynamicSolver::new(&assets, &skeleton, &recipe, cfg);
+            let edges = &mut solver.stretch_edges;
+            for axis in [0, 1] {
+                assert!(edges.iter().filter(|e| e.weights[axis] > 0.99).count() > edges.len() / 10);
+            }
+            assert!(edges.iter().any(|e| e.weights.min_element() > 0.01));
+            let p = solver.profile.as_ref().unwrap();
+            let edge = edges.iter_mut().find(|e| e.weights.x > 0.99).unwrap();
+            let len = edge.rest_len * 1.2;
+            let elastic = edge.force(Some(p), len, false);
+            StretchEdge::advance(edge.history.as_mut().unwrap(), p, [0.8, 0.]);
+            assert!(edge.force(Some(p), len, true) < elastic);
+            assert_eq!(edge.force(Some(p), len, false), elastic);
+        }
+    }
+
+    #[test]
+    fn normal_motion_and_uniform_lift_are_not_slip_or_wrinkles() {
+        let (assets, skeleton, recipe) = test_fixture(DynamicRegion::Knee);
+        let cfg = recipe.industrial.as_ref().unwrap().dynamics.unwrap();
+        let mut solver = LocalDynamicSolver::new(&assets, &skeleton, &recipe, cfg);
+        let i = solver.markers[0].node;
+        let p = solver.nodes[i].pos;
+        let normal = solver.find_closest_skin(p).unwrap().normal;
+        solver.nodes[i].pos += normal * 0.005;
+        solver.measure_contact(i, false);
+        assert!(solver.nodes[i].slip < 1e-6);
+        solver.nodes[i].pos += normal.any_orthonormal_vector() * 0.003;
+        solver.measure_contact(i, false);
+        assert!((solver.nodes[i].slip - 0.003).abs() < 1e-6);
+        for n in &mut solver.nodes {
+            n.gap = 0.005;
+        }
+        assert!(
+            solver
+                .summarize("uniform", MotionPhase::Extend)
+                .compression_wrinkle_max_mm
+                < 1e-4
+        );
+
+        solver.reset();
+        for _ in 0..15 {
+            solver.step(0.061);
+        }
+        for n in solver.nodes.iter().filter(|n| n.free) {
+            let hit = solver.closest_skin(n.pos, true).unwrap();
+            let depth = (SKIN_OFFSET_M - (n.pos - hit.point).dot(hit.normal)).max(0.);
+            assert_eq!(n.penetration, depth);
+            assert!(depth <= solver.step_penetration);
+        }
+        while solver.time_sec() < SEQUENCE_DURATION_SEC {
+            solver.step(0.061);
+        }
+        assert_eq!(solver.time_sec(), 2.);
+    }
+
+    #[test]
     fn dynamic_sequence_produces_keyframes_and_marker_slip() {
         let (assets, skeleton, recipe) = test_fixture(DynamicRegion::Knee);
         let cfg = recipe.industrial.as_ref().unwrap().dynamics.unwrap();
@@ -1342,17 +1498,29 @@ mod tests {
         let b = run_sequence(&assets, &skeleton, &recipe, cfg, "b", 1.0 / 60.0, false);
 
         assert_eq!(a.metrics.keyframes.len(), 4);
+        assert!(a.metrics.keyframes[0].mean_slip_mm < 0.05);
         assert_eq!(a.keyframes_stocking.len(), 4);
         assert!(a.metrics.active_free_vertices > 20);
-        assert!(a.metrics.worst_penetration_mm < 1.0, "pen={}", a.metrics.worst_penetration_mm);
-        assert!(a.metrics.peak_max_slip_mm > 0.05, "slip={}", a.metrics.peak_max_slip_mm);
+        assert!(
+            a.metrics.worst_penetration_mm < 1.0,
+            "pen={}",
+            a.metrics.worst_penetration_mm
+        );
+        assert!(
+            a.metrics.peak_max_slip_mm > 0.05,
+            "slip={}",
+            a.metrics.peak_max_slip_mm
+        );
         assert!(
             a.metrics.peak_compression_wrinkle_mm > 0.05,
             "wrinkle={}",
             a.metrics.peak_compression_wrinkle_mm
         );
         // Deterministic replay must match bit-for-bit.
-        assert_eq!(a.metrics.peak_max_slip_mm.to_bits(), b.metrics.peak_max_slip_mm.to_bits());
+        assert_eq!(
+            a.metrics.peak_max_slip_mm.to_bits(),
+            b.metrics.peak_max_slip_mm.to_bits()
+        );
         assert_eq!(
             a.metrics.return_residual_mean_mm.to_bits(),
             b.metrics.return_residual_mean_mm.to_bits()
@@ -1429,6 +1597,8 @@ mod tests {
         cfg.enabled = false;
         let off = run_sequence(&assets, &skeleton, &recipe, cfg, "off", 1.0 / 60.0, false);
         assert!(!off.metrics.enabled);
+        assert!(off.markers.iter().any(|m| m.slip_mm > 0.));
+        assert!(off.markers.iter().all(|m| m.slip_mm.is_finite()));
         assert_eq!(off.metrics.return_residual_mean_mm, 0.0);
     }
 }

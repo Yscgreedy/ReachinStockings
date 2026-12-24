@@ -23,6 +23,20 @@ pub(crate) fn dynamic_config(recipe: &Recipe) -> Option<reachin_core::dynamics::
     cfg.enabled.then_some(cfg)
 }
 
+fn dynamic_inputs(
+    recipe: &Recipe,
+) -> Option<(
+    reachin_core::dynamics::DynamicConfig,
+    Option<reachin_core::tension::Profile>,
+    Option<[f32; 2]>,
+)> {
+    Some((
+        dynamic_config(recipe)?,
+        recipe.industrial.as_ref()?.tension.clone(),
+        reachin_core::strain::Reference::from_recipe(recipe).map(|r| r.metres),
+    ))
+}
+
 pub use camera::OrbitCamera;
 pub use renderer::StockingRenderer;
 
@@ -184,10 +198,10 @@ impl ViewportState {
         let old_silhouette = self.recipe.silhouette.clone();
         let old_acc_geo = self.recipe.accessories_geometry_key();
         let old_contact = contact_mesh_key(&self.recipe);
-        let old_dyn = dynamic_config(&self.recipe);
+        let old_dyn = dynamic_inputs(&self.recipe);
         f(&mut self.recipe);
         self.recipe.sanitize();
-        let new_dyn = dynamic_config(&self.recipe);
+        let new_dyn = dynamic_inputs(&self.recipe);
         if BodySource::from_recipe(&self.recipe) != old_source {
             self.mark_body_reload();
             self.reset_dynamic_simulation();
@@ -208,9 +222,8 @@ impl ViewportState {
         let old_pose = self.recipe.pose.clone();
         let old_acc_geo = self.recipe.accessories_geometry_key();
         let old_contact = contact_mesh_key(&self.recipe);
-        let old_dyn = dynamic_config(&self.recipe);
         recipe.sanitize();
-        let new_dyn = dynamic_config(&recipe);
+        let reset_playback = dynamic_config(&self.recipe).is_some() || dynamic_config(&recipe).is_some();
         if recipe.body_mesh_path.is_some()
             || BodySource::from_recipe(&self.recipe) != BodySource::from_recipe(&recipe)
         {
@@ -222,7 +235,8 @@ impl ViewportState {
         {
             self.mark_mesh_pending();
             self.reset_dynamic_simulation();
-        } else if new_dyn != old_dyn {
+        } else if reset_playback {
+            // Loading a recipe starts a fresh experiment even if parameters match.
             self.reset_dynamic_simulation();
         }
         self.recipe = recipe;
@@ -626,9 +640,24 @@ mod viewport_state_tests {
             enabled: true,
             ..Default::default()
         });
+        spec.tension.as_mut().unwrap().contact = false;
         recipe.industrial = Some(spec);
         state.set_recipe(recipe.clone());
         assert_eq!(state.dynamic_reset_rev, 1);
+        state.play_dynamic_sequence();
+        state.update_recipe(|r| {
+            r.industrial
+                .as_mut()
+                .unwrap()
+                .tension
+                .as_mut()
+                .unwrap()
+                .stiffness_scale[0] *= 2.;
+        });
+        assert!(!state.dynamic_playing);
+        state.play_dynamic_sequence();
+        state.set_recipe(recipe);
+        assert!(!state.dynamic_playing);
 
         state.play_dynamic_sequence();
         assert!(state.dynamic_playing && !state.dynamic_paused);

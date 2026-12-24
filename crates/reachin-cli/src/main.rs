@@ -419,7 +419,7 @@ fn run_dynamic_experiment(args: &[String]) -> Result<(), String> {
         b.bending_edges,
         b.collider_triangles
     );
-    for run in std::iter::once(&report.baseline)
+    for run in [&report.baseline, &report.primary].into_iter()
         .chain(report.ablations.iter())
         .chain(report.timestep_sweep.iter())
     {

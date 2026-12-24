@@ -208,6 +208,7 @@ pub struct DynamicExperimentReport {
     pub preset: String,
     pub region: DynamicRegion,
     pub baseline: DynamicRunMetrics,
+    pub primary: DynamicRunMetrics,
     pub ablations: Vec<DynamicRunMetrics>,
     pub timestep_sweep: Vec<DynamicRunMetrics>,
     pub limits: Vec<String>,

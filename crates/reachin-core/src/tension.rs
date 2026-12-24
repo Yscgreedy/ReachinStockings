@@ -43,6 +43,24 @@ impl Tension {
         })
     }
 
+    /// Evaluate a solver trial without committing an intermediate iterate.
+    /// Disabling history preserves the measured loading envelope.
+    pub fn trial_force(&self, height_mm: f64, history: bool) -> f64 {
+        let delta = height_mm - self.previous_mm;
+        self.elements
+            .iter()
+            .map(|(s, extension)| {
+                let limit = s.gain * (height_mm - s.slack_mm).max(0.0);
+                let x = if history {
+                    (extension + delta).clamp(0.0, limit)
+                } else {
+                    limit
+                };
+                x * s.stiffness_n_per_mm
+            })
+            .sum()
+    }
+
     /// Advance in acquisition order and return tensile force in newtons.
     pub fn advance(&mut self, height_mm: f64) -> Option<f64> {
         if !height_mm.is_finite() || height_mm < 0.0 {
