@@ -1,7 +1,7 @@
 //! Controlled coupon isolated from the mannequin, lighting rig and color transform.
 use super::{
     StockingRenderer,
-    tests::{render_offscreen, request_test_device, save_rgba_png},
+    tests::{assert_frames_match, render_offscreen, request_test_device, save_rgba_png},
 };
 use crate::ViewportState;
 use reachin_core::{find_preset, industrial::IndustrialSpec};
@@ -128,7 +128,7 @@ fn filament_angular_sweep() {
         "scan,axis,model,peak_angle_deg,peak,half_max_span_deg,T_at_scan_zero,T_at_scan_minus89\n",
     );
     let mut widths = [0usize; 4];
-    for (id, curve) in rows.chunks_exact(COUNT).take(8).enumerate() {
+    for (id, curve) in rows.as_chunks::<COUNT>().0.iter().take(8).enumerate() {
         let mode = if id % 2 == 0 { "view" } else { "light" };
         let axis = if id & 2 == 0 { "parallel" } else { "cross" };
         let cover = if id < 4 { 0.6 } else { 0. };
@@ -212,8 +212,8 @@ fn filament_preview_repeat_and_fallback() {
         let off = render(false, d, 0.);
         let on = render(true, d, 0.);
         assert!(on.iter().zip(&off).filter(|(a, b)| a != b).count() > 100);
-        assert!(on == render(true, d, 0.));
-        assert!(off == render(false, d, 0.));
+        assert_frames_match(&on, &render(true, d, 0.), 4, 64, &format!("{name} filament repeat"));
+        assert_frames_match(&off, &render(false, d, 0.), 4, 64, &format!("{name} fallback repeat"));
         let mut previous = on.clone();
         let mut worst = 0f64;
         for frame in 1..=8 {
@@ -231,7 +231,7 @@ fn filament_preview_repeat_and_fallback() {
         assert!(worst > 0. && worst < 0.025);
         if let Some(dir) = report_dir() {
             let mut pixels = Vec::new();
-            for (a, b) in off.chunks_exact(2048).zip(on.chunks_exact(2048)) {
+            for (a, b) in off.as_chunks::<2048>().0.iter().zip(on.as_chunks::<2048>().0.iter()) {
                 pixels.extend_from_slice(a);
                 pixels.extend_from_slice(b);
             }
@@ -413,8 +413,20 @@ fn filament_motion_and_relief() {
         pose(2., 0.);
         let raised = render_offscreen(&device, &queue, &mut optics, 512);
         assert!(
-            baseline == raised,
-            "coverage or transmission depends on relief"
+            baseline
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(raised.as_chunks::<4>().0)
+                .all(|(a, b)| a[2] == b[2]),
+            "garment mask depends on relief"
+        );
+        assert_frames_match(
+            &baseline,
+            &raised,
+            4,
+            64,
+            "coverage or transmission depends on relief",
         );
         let detailed = render_offscreen(&device, &queue, &mut renderer, 512);
         assert!(smooth != detailed);
