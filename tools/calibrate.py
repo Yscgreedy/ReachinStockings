@@ -28,11 +28,15 @@ FILES = {
 }
 
 
+def sha256_file(path):
+    with path.open("rb") as fp:
+        return hashlib.file_digest(fp, "sha256").hexdigest()
+
+
 def check_source(folder):
     for name, expected in FILES.items():
-        with (folder / name).open("rb") as fp:
-            if hashlib.file_digest(fp, "sha256").hexdigest() != expected:
-                raise ValueError(f"Wrong version or incomplete file: {name}")
+        if sha256_file(folder / name) != expected:
+            raise ValueError(f"Wrong version or incomplete file: {name}")
 
 
 def cycles(length):
@@ -373,11 +377,488 @@ def optics(folder, out):
     return {"sample": meta, "observations": rows}
 
 
+# Specimen dimensions from Sperl et al. (SIGGRAPH 2022), Section 4.3 / Fig. 4.
+YLF_GAUGE_MM = 100.0
+YLF_WIDTH_MM = 60.0
+YLF_MAX_SLACK_RATIO = 2.95
+
+
+def _load_stretch_csv(path):
+    """Load YarnLevelFabrics elongation,force,tag CSV in acquisition order."""
+    elongation, force, tags = [], [], []
+    with path.open(encoding="utf-8-sig", newline="") as fp:
+        for row in csv.DictReader(fp):
+            e = float(row["elongation"])
+            f = float(row["force"])
+            t = row["tag"].strip().lower()
+            if t not in ("loading", "unloading"):
+                raise ValueError(f"Unexpected tag {t!r} in {path}")
+            elongation.append(e)
+            force.append(f)
+            tags.append(t)
+    elong = np.asarray(elongation, dtype=float)
+    forces = np.asarray(force, dtype=float)
+    if elong.size < 6 or not np.isfinite(elong).all() or not np.isfinite(forces).all():
+        raise ValueError(f"Invalid stretch curve: {path}")
+    return elong, forces, np.asarray(tags)
+
+
+def fit_tension_single_cycle(length, force, low, high, left, right):
+    """Fit nonnegative sliding-spring bundle on a single loading/unloading cycle.
+
+    Forces inside the open holdout interval (left, right) never enter nnls,
+    while displacement state advances continuously across the ordered sequence.
+    """
+    knots = np.array([0.0, 0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 0.975, 0.99])
+    max_slack = min(high, YLF_GAUGE_MM * YLF_MAX_SLACK_RATIO - 1e-6)
+    min_slack = max(low, YLF_GAUGE_MM)
+    slack_vals = np.clip(min_slack + (max(max_slack, min_slack) - min_slack) * knots, YLF_GAUGE_MM, YLF_GAUGE_MM * YLF_MAX_SLACK_RATIO - 1e-6)
+    slack, gain = np.meshgrid(slack_vals, [1.0, 0.8, 0.5, 0.25, 0.1, 0.04])
+    slack, gain = slack.ravel(), gain.ravel()
+
+    basis = np.empty((len(length), len(slack)))
+    state = np.maximum(length[0] - slack, 0.0) * gain
+    previous = length[0]
+    for i, x in enumerate(length):
+        cap = gain * np.maximum(x - slack, 0.0)
+        state = np.minimum(np.maximum(state + (x - previous), 0.0), cap)
+        basis[i] = state
+        previous = x
+
+    train = (length <= left) | (length >= right)
+    if not train.any():
+        raise ValueError("Empty training set after excluding holdout interval")
+
+    def solve(mask):
+        coefficients, _ = nnls(basis[train][:, mask], force[train])
+        return coefficients, basis[:, mask] @ coefficients
+
+    _, elastic = solve(gain == 1.0)
+    weights, predicted = solve(np.ones_like(gain, dtype=bool))
+    springs = [
+        {"slack_mm": float(s), "gain": float(g), "stiffness_n_per_mm": float(k)}
+        for s, g, k in zip(slack, gain, weights)
+        if k > 0.0
+    ]
+    return springs, elastic, predicted
+
+
+def _fit_ylf_axis(path, *, run_replay=True):
+    elong, force, tags = _load_stretch_csv(path)
+    length = YLF_GAUGE_MM * (1.0 + elong)
+    low, high = float(length.min()), float(length.max())
+    left = low + 0.4 * (high - low)
+    right = low + 0.6 * (high - low)
+    springs, elastic, predicted = fit_tension_single_cycle(length, force, low, high, left, right)
+
+    holdout = (length > left) & (length < right)
+    metrics = {}
+    for branch in ("loading", "unloading"):
+        sel = holdout & (tags == branch)
+        if sel.any():
+            metrics[branch] = {
+                "n": int(sel.sum()),
+                "elastic": errors(elastic[sel], force[sel]),
+                "history": errors(predicted[sel], force[sel]),
+            }
+
+    load_mask = tags == "loading"
+    unload_mask = tags == "unloading"
+    work_load = float(np.trapezoid(force[load_mask], length[load_mask])) if load_mask.sum() > 1 else 0.0
+    work_unload = float(np.trapezoid(force[unload_mask], length[unload_mask])) if unload_mask.sum() > 1 else 0.0
+    # Signed loop work over full ordered sequence (mJ = N * mm).
+    loop_work_mJ = float(np.trapezoid(force, length))
+
+    result = {
+        "samples": int(len(length)),
+        "max_elongation": float(elong.max()),
+        "max_force_N": float(force.max()),
+        "domain_mm": [low, high],
+        "holdout_length_mm": [left, right],
+        "loading_work_mJ": work_load,
+        "unloading_work_mJ": work_unload,
+        "loop_work_mJ": loop_work_mJ,
+        "full_elastic": errors(elastic, force),
+        "full_history": errors(predicted, force),
+        "holdout_metrics": metrics,
+        "spring_count": len(springs),
+        "springs": springs,
+    }
+    if run_replay and springs:
+        result["rust_max_abs_error_N"] = replay(springs, length, predicted)
+    return result
+
+
+def _fit_poisson_csv(path):
+    elong, comp = [], []
+    with path.open(encoding="utf-8-sig", newline="") as fp:
+        for row in csv.DictReader(fp):
+            e = float(row["elongation"])
+            c = float(row["compression"])
+            if e > 0.0 and np.isfinite(e) and np.isfinite(c):
+                elong.append(e)
+                comp.append(c)
+    if not elong:
+        return {"samples": 0, "raw_poisson": None, "clamped_poisson": 0.0, "mae_compression": None}
+    e_arr = np.asarray(elong, dtype=float)
+    c_arr = np.asarray(comp, dtype=float)
+    nu_raw = float(np.dot(e_arr, c_arr) / np.dot(e_arr, e_arr))
+    mae = float(np.mean(np.abs(c_arr - nu_raw * e_arr)))
+    return {
+        "samples": int(e_arr.size),
+        "max_elongation": float(e_arr.max()),
+        "max_compression": float(c_arr.max()),
+        "raw_poisson": nu_raw,
+        "clamped_poisson": float(np.clip(nu_raw, 0.0, 0.49)),
+        "mae_compression": mae,
+    }
+
+
+def _fit_bias_shear(path):
+    elong, force, tags = _load_stretch_csv(path)
+    load = tags == "loading"
+    e_load = elong[load]
+    t_load = force[load] / (YLF_WIDTH_MM / 1000.0)  # N/m
+    regime = (e_load >= 0.05) & (e_load <= 0.30)
+    if regime.sum() < 2:
+        regime = e_load > 0.0
+    x = e_load[regime]
+    y = t_load[regime]
+    if x.size < 2 or np.dot(x, x) <= 0.0:
+        return {"samples": int(x.size), "shear_n_m": 0.0, "slope_n_m": 0.0, "mae_n_m": None}
+    slope = float(np.dot(x, y) / np.dot(x, x))
+    shear = float(np.clip(0.25 * max(slope, 0.0), 0.0, 1e6))
+    mae = float(np.mean(np.abs(y - slope * x)))
+    return {
+        "samples": int(x.size),
+        "regime_elongation": [float(x.min()), float(x.max())],
+        "slope_n_m": slope,
+        "shear_n_m": shear,
+        "mae_n_m": mae,
+    }
+
+
+def _summarize_pearloop(path):
+    distances, heights, widths, ratios = [], [], [], []
+    with path.open(encoding="utf-8-sig", newline="") as fp:
+        for row in csv.DictReader(fp):
+            d = float(row["distance"])
+            h = float(row["loop_height"])
+            w = float(row["loop_width"])
+            if np.isfinite(d) and np.isfinite(h) and np.isfinite(w) and w > 0.0:
+                distances.append(d)
+                heights.append(h)
+                widths.append(w)
+                ratios.append(h / w)
+    if not ratios:
+        return {"samples": 0}
+    d_arr = np.asarray(distances, dtype=float)
+    h_arr = np.asarray(heights, dtype=float)
+    r_arr = np.asarray(ratios, dtype=float)
+    idx_ref = int(np.argmin(np.abs(d_arr - 0.06)))
+    return {
+        "samples": int(r_arr.size),
+        "distance_range_m": [float(d_arr.min()), float(d_arr.max())],
+        "aspect_ratio_min": float(r_arr.min()),
+        "aspect_ratio_median": float(np.median(r_arr)),
+        "aspect_ratio_max": float(r_arr.max()),
+        "ref_distance_m": float(d_arr[idx_ref]),
+        "ref_loop_height_m": float(h_arr[idx_ref]),
+        "ref_aspect_ratio": float(r_arr[idx_ref]),
+    }
+
+
+def _parse_yarn_spec(name, yarns_meta):
+    meta = yarns_meta.get(name, {})
+    denier = float(meta.get("denier_g_9000m", 0.0))
+    if denier <= 0.0:
+        m = re.search(r"(\d+(?:\.\d+)?)\s*D", name)
+        denier = float(m.group(1)) if m else 20.0
+    fm = re.search(r"/\s*(\d+)\s*F", name)
+    filaments = int(fm.group(1)) if fm else 1
+    return {
+        "material": name,
+        "linear_density": denier,
+        "unit": "D",
+        "filaments": max(filaments, 1),
+    }
+
+
+def _select_ylf_fabrics(fabrics_meta, *, fabrics_arg=None, all_fabrics=False):
+    if all_fabrics:
+        return sorted(fabrics_meta.keys())
+    if fabrics_arg:
+        selected = [x.strip() for x in fabrics_arg.split(",") if x.strip()]
+        missing = [x for x in selected if x not in fabrics_meta]
+        if missing:
+            raise ValueError(f"Unknown fabric IDs: {', '.join(missing)}")
+        return selected
+    elastane_sj = [
+        name
+        for name, info in sorted(fabrics_meta.items())
+        if name.startswith("SJ")
+        and any(
+            any(k in c["name"].lower() for k in ("spandex", "lycra", "elastane"))
+            for c in info.get("composition", [])
+        )
+    ]
+    return elastane_sj if elastane_sj else sorted(fabrics_meta.keys())
+
+
+def yarn_level(folder, out, *, fabrics_arg=None, all_fabrics=False, run_replay=True):
+    data_dir = folder / "data" if (folder / "data" / "fabrics.json").is_file() else folder
+    fabrics_path = data_dir / "fabrics.json"
+    yarns_path = data_dir / "yarns.json"
+    fabrics_meta = json.loads(fabrics_path.read_text(encoding="utf-8"))
+    yarns_meta = json.loads(yarns_path.read_text(encoding="utf-8"))
+    selected = _select_ylf_fabrics(fabrics_meta, fabrics_arg=fabrics_arg, all_fabrics=all_fabrics)
+
+    profiles_dir = out / "profiles"
+    profiles_dir.mkdir(parents=True, exist_ok=True)
+
+    results = {}
+    summary_rows = []
+    file_hashes = {
+        "fabrics.json": sha256_file(fabrics_path),
+        "yarns.json": sha256_file(yarns_path),
+    }
+
+    for name in selected:
+        info = fabrics_meta[name]
+        rep_w, rep_h = [float(x) for x in info["repeat_size_mm"]]
+        wales_per_cm = 10.0 / rep_w
+        courses_per_cm = 10.0 / rep_h
+
+        weft_path = data_dir / info["stretch"]["weft"]
+        warp_path = data_dir / info["stretch"]["warp"]
+        bias_path = data_dir / info["stretch"]["bias"]
+        for p in (weft_path, warp_path, bias_path):
+            file_hashes[str(p.relative_to(data_dir))] = sha256_file(p)
+
+        weft_fit = _fit_ylf_axis(weft_path, run_replay=run_replay)
+        warp_fit = _fit_ylf_axis(warp_path, run_replay=run_replay)
+        bias_shear = _fit_bias_shear(bias_path)
+
+        poisson = {}
+        for direction in ("weft", "warp", "bias"):
+            p = data_dir / info["poisson"][direction]
+            file_hashes[str(p.relative_to(data_dir))] = sha256_file(p)
+            poisson[direction] = _fit_poisson_csv(p)
+
+        pearloop = {}
+        for direction in ("weft", "warp", "bias"):
+            p = data_dir / info["pearloop"][direction]
+            file_hashes[str(p.relative_to(data_dir))] = sha256_file(p)
+            pearloop[direction] = _summarize_pearloop(p)
+
+        # Build a schema-valid candidate IndustrialSpec (external output only).
+        primary_comp = max(info["composition"], key=lambda c: float(c.get("percentage", 0.0)))
+        poisson_clamped = float(
+            np.clip(
+                np.mean(
+                    [
+                        poisson["weft"]["clamped_poisson"],
+                        poisson["warp"]["clamped_poisson"],
+                    ]
+                ),
+                0.0,
+                0.49,
+            )
+        )
+        candidate_spec = {
+            "version": 1,
+            "fabric_source": "measured",
+            "covering": "Plain",
+            "components": [_parse_yarn_spec(primary_comp["name"], yarns_meta)],
+            "relaxed_circumference_mm": YLF_WIDTH_MM,
+            "relaxed_length_mm": YLF_GAUGE_MM,
+            "wales_per_cm": round(wales_per_cm, 4),
+            "courses_per_cm": round(courses_per_cm, 4),
+            "loop_length_mm": round(2.0 * (rep_w + rep_h), 4),
+            "tension": {
+                "hoop": {
+                    "gauge_mm": YLF_GAUGE_MM,
+                    "width_mm": YLF_WIDTH_MM,
+                    "springs": weft_fit["springs"][:128],
+                },
+                "axial": {
+                    "gauge_mm": YLF_GAUGE_MM,
+                    "width_mm": YLF_WIDTH_MM,
+                    "springs": warp_fit["springs"][:128],
+                },
+                "stiffness_scale": [1.0, 1.0],
+                "previous_peak": [1.0, 1.0],
+                "coupling_n_m": 0.0,
+                "shear_n_m": round(bias_shear["shear_n_m"], 4),
+                "poisson": round(poisson_clamped, 4),
+                "contact": True,
+                "half_response_n_m": 12.0,
+            },
+        }
+        profile_path = profiles_dir / f"{name}.industrial.json"
+        if weft_fit["springs"] and warp_fit["springs"]:
+            profile_path.write_text(
+                json.dumps(candidate_spec, ensure_ascii=False, indent=2, allow_nan=False),
+                encoding="utf-8",
+            )
+
+        results[name] = {
+            "composition": info["composition"],
+            "density_g_m2": float(info["density_g_m2"]),
+            "density_kg_m2": float(info["density_g_m2"]) / 1000.0,
+            "thickness_mm": float(info["thickness_mm"]),
+            "repeat_size_mm": [rep_w, rep_h],
+            "wales_per_cm": wales_per_cm,
+            "courses_per_cm": courses_per_cm,
+            "finishes": info.get("finishes", []),
+            "weft": weft_fit,
+            "warp": warp_fit,
+            "bias_shear": bias_shear,
+            "poisson": poisson,
+            "pearloop": pearloop,
+            "candidate_profile": str(profile_path.relative_to(out))
+            if profile_path.exists()
+            else None,
+        }
+
+        def _holdout_mae(axis_fit, branch, model):
+            m = axis_fit["holdout_metrics"].get(branch)
+            return m[model]["mae_N"] if m else ""
+
+        summary_rows.append(
+            {
+                "fabric": name,
+                "density_g_m2": info["density_g_m2"],
+                "thickness_mm": info["thickness_mm"],
+                "weft_load_elastic_mae_N": _holdout_mae(weft_fit, "loading", "elastic"),
+                "weft_load_history_mae_N": _holdout_mae(weft_fit, "loading", "history"),
+                "weft_unload_elastic_mae_N": _holdout_mae(weft_fit, "unloading", "elastic"),
+                "weft_unload_history_mae_N": _holdout_mae(weft_fit, "unloading", "history"),
+                "weft_rust_max_err_N": weft_fit.get("rust_max_abs_error_N", ""),
+                "warp_load_elastic_mae_N": _holdout_mae(warp_fit, "loading", "elastic"),
+                "warp_load_history_mae_N": _holdout_mae(warp_fit, "loading", "history"),
+                "warp_unload_elastic_mae_N": _holdout_mae(warp_fit, "unloading", "elastic"),
+                "warp_unload_history_mae_N": _holdout_mae(warp_fit, "unloading", "history"),
+                "warp_rust_max_err_N": warp_fit.get("rust_max_abs_error_N", ""),
+                "poisson_weft_raw": poisson["weft"]["raw_poisson"],
+                "poisson_warp_raw": poisson["warp"]["raw_poisson"],
+                "bias_shear_n_m": bias_shear["shear_n_m"],
+                "pearloop_weft_ref_ratio": pearloop["weft"].get("ref_aspect_ratio", ""),
+                "pearloop_warp_ref_ratio": pearloop["warp"].get("ref_aspect_ratio", ""),
+            }
+        )
+
+    if summary_rows:
+        with (out / "yarn_level_summary.csv").open("w", newline="", encoding="utf-8") as fp:
+            writer = csv.DictWriter(fp, fieldnames=list(summary_rows[0].keys()))
+            writer.writeheader()
+            writer.writerows(summary_rows)
+
+    return {
+        "source": "https://mslab.es/projects/YarnLevelFabrics/",
+        "credit": "Georg Sperl, Rosa M. Sánchez-Banderas, Manwen Li, Chris Wojtan, Miguel A. Otaduy (SIGGRAPH 2022)",
+        "license": "MIT",
+        "kind": "measured",
+        "status": "industrial activewear knit benchmark, not a calibrated sheer hosiery recipe",
+        "specimen_dimensions_mm": {"gauge_mm": YLF_GAUGE_MM, "width_mm": YLF_WIDTH_MM},
+        "repeat_orientation_note": "wales_per_cm = 10/repeat_size_mm[0] (weft), courses_per_cm = 10/repeat_size_mm[1] (warp)",
+        "selected_fabrics": selected,
+        "files_sha256": file_hashes,
+        "fabrics": results,
+    }
+
+
+def _srgb_to_linear(arr):
+    a = np.clip(arr.astype(np.float64), 0.0, 1.0)
+    return np.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4)
+
+
+def rt_pair(folder, out):
+    """Proxy analysis of paired sRGB reflection/transmission PNGs (e.g. FabricBTDF-Recovery).
+
+    No blank-exposure normalization is available, so values are tagged as
+    uncalibrated relative R/T proxies rather than absolute BTDF/transmittance.
+    """
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise RuntimeError(
+            "rt-pair mode requires Pillow (e.g. run with `uv run --with pillow ...`)"
+        ) from exc
+
+    r_files = sorted(folder.glob("*_R.png"))
+    pairs = []
+    for r_path in r_files:
+        stem = r_path.name[: -len("_R.png")]
+        t_path = folder / f"{stem}_T.png"
+        if not t_path.is_file():
+            continue
+        r_img = np.asarray(Image.open(r_path).convert("RGB"), dtype=np.float64) / 255.0
+        t_img = np.asarray(Image.open(t_path).convert("RGB"), dtype=np.float64) / 255.0
+        if r_img.shape != t_img.shape:
+            raise ValueError(f"Mismatched R/T dimensions for {stem}: {r_img.shape} vs {t_img.shape}")
+        weights = np.array([0.2126, 0.7152, 0.0722])
+        r_lum = _srgb_to_linear(r_img) @ weights
+        t_lum = _srgb_to_linear(t_img) @ weights
+        r_mean = float(r_lum.mean())
+        t_mean = float(t_lum.mean())
+        r_std = float(r_lum.std())
+        t_std = float(t_lum.std())
+        pairs.append(
+            {
+                "sample_id": stem,
+                "height": int(r_img.shape[0]),
+                "width": int(r_img.shape[1]),
+                "sha256_r": sha256_file(r_path),
+                "sha256_t": sha256_file(t_path),
+                "r_mean": r_mean,
+                "r_std": r_std,
+                "r_contrast": float(r_std / r_mean) if r_mean > 0 else None,
+                "r_p05_p50_p95": np.percentile(r_lum, [5, 50, 95]).tolist(),
+                "t_mean": t_mean,
+                "t_std": t_std,
+                "t_contrast": float(t_std / t_mean) if t_mean > 0 else None,
+                "t_p05_p50_p95": np.percentile(t_lum, [5, 50, 95]).tolist(),
+                "t_over_r_ratio": float(t_mean / r_mean) if r_mean > 0 else None,
+            }
+        )
+    if not pairs:
+        raise ValueError(f"No *_R.png / *_T.png pairs found in {folder}")
+
+    with (out / "rt_pair_summary.csv").open("w", newline="", encoding="utf-8") as fp:
+        fields = [
+            "sample_id",
+            "width",
+            "height",
+            "r_mean",
+            "r_contrast",
+            "t_mean",
+            "t_contrast",
+            "t_over_r_ratio",
+        ]
+        writer = csv.DictWriter(fp, fieldnames=fields)
+        writer.writeheader()
+        for row in pairs:
+            writer.writerow({k: row[k] for k in fields})
+
+    return {
+        "source": "https://github.com/lxtyin/FabricBTDF-Recovery",
+        "credit": "Yingjie Tang, Zixuan Li, Miloš Hašan, Jian Yang, Beibei Wang (SIGGRAPH 2024)",
+        "kind": "proxy_uncalibrated_srgb_rt_pair",
+        "radiometric_calibration": False,
+        "notes": "No blank-exposure normalization; inverse-sRGB linearized relative R/T ratios for woven fabrics only.",
+        "pair_count": len(pairs),
+        "pairs": pairs,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["zenodo", "optics"])
+    parser.add_argument("mode", choices=["zenodo", "optics", "yarn-level", "rt-pair"])
     parser.add_argument("folder", type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--fabrics", default=None, help="Comma-separated fabric IDs for yarn-level")
+    parser.add_argument("--all-fabrics", action="store_true", help="Analyze all fabrics in yarn-level")
     args = parser.parse_args()
     folder, out = args.folder.resolve(), args.out.resolve()
     if any(p.is_relative_to(ROOT) for p in (folder, out)):
@@ -385,7 +866,16 @@ def main():
     if out == folder:
         parser.error("Use a separate output directory")
     out.mkdir(parents=True, exist_ok=True)
-    report = (zenodo if args.mode == "zenodo" else optics)(folder, out)
+    if args.mode == "zenodo":
+        report = zenodo(folder, out)
+    elif args.mode == "optics":
+        report = optics(folder, out)
+    elif args.mode == "yarn-level":
+        report = yarn_level(
+            folder, out, fabrics_arg=args.fabrics, all_fabrics=args.all_fabrics
+        )
+    else:
+        report = rt_pair(folder, out)
     target = out / (args.mode + ".json")
     target.write_text(
         json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8"

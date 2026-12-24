@@ -47,32 +47,94 @@ uv run --python 3.14 tools/calibrate.py optics ../measurements/optics --out ../r
 
 `optics.json` 按角度输出覆布与空白平均亮度之比、逐像素亮度差的均值、标准差及分位数。反射图另给出均值与第 99 百分位，供观察高光随角度的变化。亮度比受测量几何影响，不能直接写入材质 alpha。配对背光流程目前只用合成输入验证。实际反射对照使用下述独立样本。
 
-## #22 实测反射对照
+## YarnLevelFabrics（多向拉伸、泊松收缩与梨形环弯曲）
 
-从 [UBOFAB19 mat0216](https://cg.cs.uni-bonn.de/btf/UBOFAB19/val/html/mat0216.html) 获取 `mat0216_pan.exr`、`mat0216_xyz_rot000.exr` 和 `mat0216_calibration.mat`，保持文件名和内容不变。按[发布者说明](https://cg.cs.uni-bonn.de/data/bonn-svbrdf-database)用于研究。原始数据、方向及观测报告均保留在仓库外。此步骤需 GPU。
+从 [YarnLevelFabrics](https://mslab.es/projects/YarnLevelFabrics/)（MIT 许可）获取 `dataset.zip` 并解压到仓库外（如 `../measurements/yarn-level-fabrics/dataset`）。脚本按论文第 4.3 节固定试样尺寸（标距 `100 mm`、宽度 `60 mm`）对含氨纶/莱卡单面平针面料（默认 `SJ1`–`SJ10`、`SJ12`，共 11 款；支持 `--fabrics` 或 `--all-fabrics`）执行：
+
+- 纬向（`weft` → `hoop`）与经向（`warp` → `axial`）单循环加载/卸载迟滞拟合：剔除中间 `[40%, 60%]` 开区间作为留出集，不进入 `nnls`；连续推进完整位移序列并用 Rust `tension_probe` 逐点核对到 `1e-9 N` 以内。
+- 泊松收缩（`poisson-{weft,warp}.csv`）：零截距线性拟合原始收缩斜率 `raw_poisson`，同时给出限幅至 `[0, 0.49]` 的兼容值。
+- 45° 斜向剪切估算（`stretch-bias.csv`）：在舒适拉伸区间 `5%–30%` 估算等效面内剪切刚度 `shear_n_m`（N/m）。
+- 梨形环弯曲统计（`pearloop-{weft,warp,bias}.csv`）：汇总参考夹距（最近 `0.06 m`）下的高宽比 `h/p` 与面密度，供 `#24` 弯曲刚度参考。
+- 在仓库外输出目录生成通过 schema 校验的候选 `profiles/<FABRIC>.industrial.json`。
 
 ```sh
-uv run --python 3.14 tools/filament_reference.py ../measurements/mat0216 --out ../reports/filament
+uv run --python 3.14 tools/calibrate.py yarn-level ../measurements/yarn-level-fabrics/dataset --out ../reports/yarn-level
+cargo run --locked --release -p reachin-cli -- validate-industrial --spec ../reports/yarn-level/profiles/SJ1.industrial.json
 ```
 
-按发布者的零度坐标约定，将中心 33×33 区域的平均三维位置与每组相机、LED 位置相减并归一化。使用原始坐标，排除经过材质拟合优化的坐标。以平面 +Z 法线和 +X 纤维为假设，在同一 GPU 上评估两种模型的方向响应。目标是该区域全色通道的平均线性亮度。
+本机实测汇总（macOS ARM64 / Apple M4；`history` 相比纯弹性 `elastic` 在全部 11 款面料、双轴向与加/卸载留出区间均大幅降误差，Rust 回放最大绝对误差均 ≤ `1.81e-13 N`）：
 
-分别只用 rot000 的 116 组拟合亮度比例与常数偏移。其余 272 组作为留出组。`reflection.csv` 包含原始与缩放后的预测，`reflection.json` 包含留出误差、版本指纹与峰值方向。此对照只衡量指定几何假设下的相对反射趋势。离散采集角度不等于连续扫角，不能直接从它推导完整高光半高宽。
+| 面料 | 密度 (g/m²) | 纬向加载 MAE: 弹性 / 迟滞 (N) | 纬向卸载 MAE: 弹性 / 迟滞 (N) | 经向加载 MAE: 弹性 / 迟滞 (N) | 经向卸载 MAE: 弹性 / 迟滞 (N) | 泊松比 raw (纬 / 经) | 斜向剪切 (N/m) | 梨形环 h/p (纬 / 经) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `SJ1` | 159 | 1.202 / 0.088 | 1.302 / 0.042 | 1.218 / 0.119 | 1.361 / 0.033 | 0.216 / 0.254 | 13.81 | 1.80 / 1.69 |
+| `SJ2` | 176 | 1.305 / 0.029 | 1.340 / 0.040 | 0.861 / 0.074 | 0.940 / 0.036 | 0.249 / 0.186 | 11.89 | 1.75 / 1.71 |
+| `SJ3` | 238 | 2.191 / 0.035 | 2.237 / 0.026 | 1.452 / 0.036 | 1.506 / 0.051 | 0.238 / 0.279 | 23.89 | 1.58 / 1.60 |
+| `SJ4` | 240 | 2.567 / 0.026 | 2.619 / 0.056 | 1.624 / 0.023 | 1.627 / 0.039 | 0.213 / 0.270 | 27.95 | 1.59 / 1.59 |
+| `SJ5` | 250 | 2.521 / 0.021 | 2.556 / 0.049 | 1.755 / 0.043 | 1.810 / 0.043 | 0.168 / 0.390 | 11.06 | 1.73 / 1.70 |
+| `SJ6` | 168 | 1.510 / 0.045 | 1.577 / 0.023 | 1.402 / 0.105 | 1.542 / 0.026 | 0.216 / 0.248 | 13.38 | 1.64 / 1.72 |
+| `SJ7` | 166 | 2.032 / 0.042 | 2.079 / 0.028 | 1.510 / 0.052 | 1.587 / 0.019 | 0.302 / 0.204 | 12.21 | 1.76 / 1.74 |
+| `SJ8` | 140 | 1.535 / 0.049 | 1.609 / 0.028 | 1.195 / 0.118 | 1.331 / 0.038 | 0.232 / 0.248 | 12.82 | 1.73 / 1.66 |
+| `SJ9` | 158 | 1.591 / 0.031 | 1.635 / 0.032 | 1.422 / 0.083 | 1.524 / 0.037 | 0.264 / 0.283 | 11.34 | 1.66 / 1.56 |
+| `SJ10` | 144 | 2.239 / 0.024 | 2.230 / 0.067 | 1.240 / 0.087 | 1.340 / 0.030 | **0.613 / 0.799** | 31.19 | 1.67 / 1.56 |
+| `SJ12` | 182 | 1.542 / 0.039 | 1.589 / 0.039 | 1.566 / 0.062 | 1.645 / 0.039 | 0.297 / 0.352 | 14.80 | 1.69 / 1.70 |
 
-本地对照中 GGX/Fuzz 与单丝模型的留出 MAE 分别为 0.02628、0.02569，RMSE 分别为 0.04388、0.03881。两个模型都未命中最亮的实测方向。该样本没有配对透射通道，报告中保留 null。日本专利的比较例 4 是另一种 SCY 织物的照度比，测量方式见第 9 页，结果见第 10 页。不能把它和波恩样本拼成一个反射与透射样本。
+局限：`YarnLevelFabrics` 属于运动服/成衣单面平针（140–250 g/m²），不含超薄丝袜透光与光学测量，且 `SJ10` 实测泊松收缩率超过当前 `Profile::validate()` 上限 `0.49`。后续在 `#20` / `#23` 升级本构模型时需考虑放宽该限制。
+
+## #22 实测反射对照（UBOFAB19 多样本弹性尼龙）
+
+从 [UBOFAB19](https://cg.cs.uni-bonn.de/data/bonn-svbrdf-database) 获取验证集中的 4 组弹性尼龙（`stretch nylon`）样本 `mat0216`、`mat0217`、`mat0226`、`mat0227`，每个子目录放置 `<id>.txt`、`<id>_pan.exr`、`<id>_xyz_rot000.exr` 和 `<id>_calibration.mat`（均保留在仓库外）。按[发布者说明](https://cg.cs.uni-bonn.de/data/bonn-svbrdf-database)用于研究。此步骤需 GPU。
+
+```sh
+uv run --python 3.14 tools/filament_reference.py ../measurements/ubofab19 --out ../reports/ubofab19-stretch-nylon
+```
+
+按发布者的零度坐标约定，动态取各样本中心 33×33 区域的平均三维位置与每组相机、LED 位置相减并归一化。使用原始坐标，排除经过材质拟合优化的坐标。脚本同时报告两组评估（均仅用 `rot000` 116 组拟合，其余 272 组留出）：
+
+1. **固定标称基线**：平面 +Z 法线、+X 纤维、`rough = 0.32`（与此前单样本 `mat0216` 协议完全一致）。
+2. **`rot000` 无泄漏方位与粗糙度扫描**：在 GPU 单批扫描 `phi ∈ {0°, 15°, ..., 165°}` 与 `rough ∈ {0.16, 0.24, 0.32, 0.45, 0.60}`，仅按 `rot000` 训练 RMSE 独立选择最优 `(phi*, rough*)`，再在留出方位上评分。
+
+本机 Apple M4 Metal 留出集结果：
+
+| 样本 | 光泽 / F₀ | 标称 GGX MAE / RMSE | 标称 Filament MAE / RMSE | 标定 GGX (`φ`, `r`) MAE / RMSE | 标定 Filament (`φ`, `r`) MAE / RMSE |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `mat0216` | high / 0.2081 | 0.02628 / 0.04388 | **0.02569 / 0.03881** | 0.02202 / 0.04419 (0°, 0.60) | 0.02278 / **0.03633** (0°, 0.60) |
+| `mat0217` | medium / 0.1262 | 0.01307 / 0.01647 | 0.01313 / 0.01662 | 0.01193 / 0.01601 (0°, 0.60) | 0.01260 / 0.01626 (0°, 0.60) |
+| `mat0226` | high / 0.2191 | 0.02137 / 0.05835 | 0.02609 / 0.06944 | 0.03645 / **0.25811** (0°, 0.16) | 0.02568 / 0.06885 (0°, 0.24) |
+| `mat0227` | high / 0.0479 | 0.01678 / 0.05096 | 0.01701 / **0.04188** | 0.01473 / 0.05658 (90°, 0.16) | 0.02334 / 0.05712 (90°, 0.16) |
+
+观察：
+- 在 `mat0216` 上与此前结果逐位一致，Filament 的 RMSE 在 `mat0216` 与 `mat0227` 均明显优于 GGX/Fuzz。
+- 在 `mat0226` 上，单一方位 `rot000` 标定尖锐 GGX（`rough=0.16`）导致留出 RMSE 严重过拟合发散（`0.05835 → 0.25811`），而 Filament 模型保持稳定（`0.06944 → 0.06885`）。
+- 4 个样本均没有配对透射通道（`transmission: null`）；单一方位 `rot000` 不足以唯一约束高光各向异性峰值方向。
+
+## 反射/透射配对代理对照（FabricBTDF-Recovery）
+
+从 [lxtyin/FabricBTDF-Recovery](https://github.com/lxtyin/FabricBTDF-Recovery) 获取真实配对的 `*_R.png` 与 `*_T.png`（仓库外存放），运行：
+
+```sh
+uv run --python 3.14 --with pillow tools/calibrate.py rt-pair ../measurements/fabric-btdf --out ../reports/fabric-btdf
+```
+
+脚本执行逆 sRGB 线性化并输出相对均值、空间对比度（`std/mean`）与 `T/R` 比值。该样本集为未做空白背光辐射标定的 8 位 sRGB 梭织布图像（`kind: proxy_uncalibrated_srgb_rt_pair`），**不能**作为丝袜绝对透过率或 BTDF 标定真值，仅用于验证 R/T 配对统计流程与织纹空间对比趋势（本机 9 组中，缎面 `satin1–3` 的 `T/R` 为 `0.92–1.17`、对比度 `0.57–0.94`，高于斜纹 `twill1–6` 的 `0.09–0.73`）。
+
+## 皮肤-织物摩擦文献先验区间（#24 参考）
+
+公开仓库目前缺少可直接逐点回放的“尼龙/氨纶丝袜-皮肤”摩擦原始数据表。根据袜类/织物-皮肤摩擦学研究（如 dry/moist skin–nylon 与 Lorica soft® 仿皮对照文献），`reachin_core::dynamics::DynamicConfig` 中的库仑静摩擦默认标称值 `μ = 0.35`（消融范围 `0.05–0.65`）属于合理文献先验区间，但尚未针对目标丝袜与具体肤质/湿度条件实测标定，因此在 `#24` 中仍标记为未标定先验。
 
 ## 致谢与引用
 
-感谢以下作者与机构公开研究成果。第一项用于单轴力学验证，第四项用于反射验证，其他文献提供方法与对照参考。
+感谢以下作者与机构公开研究成果。
 
 1. Samuel Poincloux，[Zenodo 第二版实验数据](https://doi.org/10.5281/zenodo.17075127)（[初版](https://zenodo.org/records/17044072)），[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。本地报告对原始记录做分段、重采样、三角化与统计。相关论文见 Poincloux、Adda-Bedia 和 Lechenault，[Geometry and Elasticity of a Knitted Fabric](https://doi.org/10.1103/PhysRevX.8.021075)，2018。
 2. Miloš Lozo、Ivo Lovričević、Željka Pavlović、Zlatko Vrljičak，[Designing compression of preventive compression stockings](https://journals.sagepub.com/doi/full/10.1177/15589250211060406)，2021。供袜筒压力与工业规格研究参考。
 3. [日本专利 JP2008231606A，第 9–10 页](https://patentimages.storage.googleapis.com/90/d3/b6/2979ec104e1ab7/JP2008231606A.pdf#page=10)，2008。参考包覆纱比较例与照度透射测试方法。
-4. 波恩大学 [UBOFAB19 验证样本 mat0216](https://cg.cs.uni-bonn.de/btf/UBOFAB19/val/html/mat0216.html)。Sebastian Merzbach、Max Hermann、Martin Rump、Reinhard Klein，Learned Fitting of Spatially Varying BRDFs，Computer Graphics Forum 38(4)，2019。
-5. Georg Sperl、Rosa M. Sánchez-Banderas、Manwen Li、Chris Wojtan、Miguel A. Otaduy，[Estimation of Yarn-Level Simulation Models for Production Fabrics](https://mslab.es/projects/YarnLevelFabrics/)，2022。供纱线级模型反演与验证设计参考。
+4. 波恩大学 [UBOFAB19 验证样本](https://cg.cs.uni-bonn.de/data/bonn-svbrdf-database)。Sebastian Merzbach、Max Hermann、Martin Rump、Reinhard Klein，Learned Fitting of Spatially Varying BRDFs，Computer Graphics Forum 38(4)，2019。
+5. Georg Sperl、Rosa M. Sánchez-Banderas、Manwen Li、Chris Wojtan、Miguel A. Otaduy，[Estimation of Yarn-Level Simulation Models for Production Fabrics](https://mslab.es/projects/YarnLevelFabrics/)（MIT License），ACM TOG / SIGGRAPH 2022。
+6. Yingjie Tang、Zixuan Li、Miloš Hašan、Jian Yang、Beibei Wang，[Woven Fabric Capture with a Reflection-Transmission Photo Pair](https://github.com/lxtyin/FabricBTDF-Recovery)，SIGGRAPH 2024。
 
 ## 运行合成测试
 
 ```sh
+uv run --python 3.14 --with numpy==2.5.5 --with h5py==3.16.0 --with scipy==1.18.1 --with pillow python -B -m unittest discover -s tools -p test_calibrate.py -v
 uv run --python 3.14 --with numpy==2.5.5 --with h5py==3.16.0 --with scipy==1.18.1 python -B -m unittest discover -s tools -p test_calibrate.py
 ```
