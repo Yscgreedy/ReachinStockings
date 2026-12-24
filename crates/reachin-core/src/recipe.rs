@@ -325,6 +325,18 @@ impl LightingPreset {
     }
 }
 
+fn default_fiber_relief() -> f32 {
+    1.0
+}
+
+fn default_yarn_variation() -> f32 {
+    0.25
+}
+
+fn default_stretch_ratio() -> f32 {
+    1.0
+}
+
 fn default_pattern_scale() -> f32 {
     1.0
 }
@@ -342,8 +354,20 @@ fn default_damage_seed() -> u32 {
 pub struct TextileParams {
     /// Optical yarn thickness in Denier (`5.0` ultra-sheer to `180.0` opaque).
     pub denier: f32,
-    /// Linear/sRGB yarn base color `[r, g, b]`.
+    /// Linear RGB yarn base color `[r, g, b]`.
     pub base_color: [f32; 3],
+    /// Optional linear RGB at the welt, blended along the garment.
+    #[serde(default)]
+    pub top_color: Option<[f32; 3]>,
+    /// Linear RGB for motifs. None selects automatic contrast.
+    #[serde(default)]
+    pub pattern_color: Option<[f32; 3]>,
+    /// Weave normal and displacement amplitude, independent of coverage.
+    #[serde(default = "default_fiber_relief")]
+    pub fiber_relief: f32,
+    /// Correlated dye, density and roughness variation.
+    #[serde(default = "default_yarn_variation")]
+    pub yarn_variation: f32,
     /// Reference preview skin tone `[r, g, b]`.
     pub skin_color: [f32; 3],
     pub weave_type: WeaveType,
@@ -353,6 +377,9 @@ pub struct TextileParams {
     pub sheen: f32,
     /// Oil-shine / glossy clearcoat specular intensity `[0, 1]`.
     pub oiliness: f32,
+    /// Multiplier on local garment stretch, with 1.0 preserving the fitted size.
+    #[serde(default = "default_stretch_ratio")]
+    pub stretch_ratio: f32,
     /// Exponent controlling how strongly stretch increases transmittance.
     pub stretch_power: f32,
     pub reinforced_toe: bool,
@@ -370,16 +397,36 @@ pub struct TextileParams {
     pub damage_seed: u32,
 }
 
+impl TextileParams {
+    /// Use one accent for the entire garment so a gradient cannot split motifs.
+    pub fn motif_dye(&self) -> [f32; 3] {
+        self.pattern_color.unwrap_or_else(|| {
+            let luminance = |[r, g, b]: [f32; 3]| 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let top = self.top_color.unwrap_or(self.base_color);
+            if (luminance(self.base_color) + luminance(top)) * 0.5 > 0.35 {
+                [0.025, 0.025, 0.032]
+            } else {
+                [0.84, 0.85, 0.88]
+            }
+        })
+    }
+}
+
 impl Default for TextileParams {
     fn default() -> Self {
         Self {
             denier: 20.0,
             base_color: [0.055, 0.05, 0.06],
+            top_color: None,
+            pattern_color: None,
+            fiber_relief: default_fiber_relief(),
+            yarn_variation: default_yarn_variation(),
             skin_color: [0.89, 0.72, 0.62],
             weave_type: WeaveType::PlainSheerNylon,
             micro_scale: 48.0,
             sheen: 0.48,
             oiliness: 0.28,
+            stretch_ratio: default_stretch_ratio(),
             stretch_power: 1.35,
             reinforced_toe: true,
             reinforced_heel: true,
@@ -611,10 +658,24 @@ impl Recipe {
         self.silhouette.lod0_rings = self.silhouette.lod0_rings.clamp(12, 96);
         self.silhouette.lod0_segments = self.silhouette.lod0_segments.clamp(10, 64);
 
+        let tex = &mut self.textile;
+        for color in [
+            Some(&mut tex.base_color),
+            tex.top_color.as_mut(),
+            tex.pattern_color.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *color = color.map(|c| c.clamp(0.0, 1.0));
+        }
+        tex.fiber_relief = tex.fiber_relief.clamp(0.0, 2.0);
+        tex.yarn_variation = tex.yarn_variation.clamp(0.0, 1.0);
         self.textile.denier = self.textile.denier.clamp(5.0, 180.0);
         self.textile.micro_scale = self.textile.micro_scale.clamp(8.0, 160.0);
         self.textile.sheen = self.textile.sheen.clamp(0.0, 1.0);
         self.textile.oiliness = self.textile.oiliness.clamp(0.0, 1.0);
+        self.textile.stretch_ratio = self.textile.stretch_ratio.clamp(0.65, 1.75);
         self.textile.stretch_power = self.textile.stretch_power.clamp(0.2, 3.0);
         self.textile.pattern_scale = self.textile.pattern_scale.clamp(0.25, 4.0);
         self.textile.pattern_opacity = self.textile.pattern_opacity.clamp(0.0, 1.0);
@@ -637,6 +698,48 @@ impl Recipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_textile_defaults_and_custom_dyes() {
+        let mut json = serde_json::to_value(Recipe::default()).unwrap();
+        for key in [
+            "top_color",
+            "pattern_color",
+            "fiber_relief",
+            "yarn_variation",
+            "stretch_ratio",
+        ] {
+            json["textile"].as_object_mut().unwrap().remove(key);
+        }
+        let mut r: Recipe = serde_json::from_value(json).unwrap();
+        assert_eq!(r, Recipe::default());
+        r.textile.top_color = Some([-0.2, 0.4, 1.2]);
+        r.textile.pattern_color = Some([0.5, 0.8, 0.1]);
+        r.textile.fiber_relief = 3.0;
+        r.textile.yarn_variation = -1.0;
+        r.sanitize();
+        assert_eq!(r.textile.top_color, Some([0.0, 0.4, 1.0]));
+        assert_eq!(r.textile.fiber_relief, 2.0);
+        assert_eq!(r.textile.yarn_variation, 0.0);
+        assert_eq!(Recipe::from_json(&r.to_json_pretty().unwrap()).unwrap(), r);
+    }
+
+    #[test]
+    fn stretch_controls_clamp_and_roundtrip_independently() {
+        let mut r = Recipe::default();
+        assert_eq!(r.textile.stretch_ratio, 1.0);
+        for (ratio, power, expected) in [
+            (0.1, 4.0, (0.65, 3.0)),
+            (2.0, 0.0, (1.75, 0.2)),
+            (1.25, 1.65, (1.25, 1.65)),
+        ] {
+            r.textile.stretch_ratio = ratio;
+            r.textile.stretch_power = power;
+            r.sanitize();
+            assert_eq!((r.textile.stretch_ratio, r.textile.stretch_power), expected);
+            assert_eq!(Recipe::from_json(&r.to_json_pretty().unwrap()).unwrap(), r);
+        }
+    }
 
     #[test]
     fn recipe_json_roundtrip() {

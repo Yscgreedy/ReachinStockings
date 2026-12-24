@@ -2,6 +2,7 @@
 //! Defines the declarative Recipe IR, built-in presets, and reusable
 //! garment/domain traits for generalizing beyond stockings.
 
+pub mod knit;
 pub mod openpbr;
 pub mod presets;
 pub mod recipe;

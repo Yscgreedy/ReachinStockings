@@ -28,7 +28,7 @@ impl OrbitCamera {
 
     pub fn zoom(&mut self, delta: f32) {
         let factor = (1.0 - delta * 0.0025).clamp(0.75, 1.25);
-        self.distance = (self.distance * factor).clamp(0.38, 3.8);
+        self.distance = (self.distance * factor).clamp(0.18, 3.8);
     }
 
     pub fn pan(&mut self, dx: f32, dy: f32) {
@@ -75,6 +75,15 @@ impl OrbitCamera {
         self.target = Vec3::new(0.0, 0.62, 0.02);
     }
 
+    /// Aim at the lower leg for long cuts and below the cuff for ankle socks.
+    pub fn set_yarn_closeup(&mut self, start: f32, end: f32) {
+        self.yaw = 0.12;
+        self.pitch = 0.03;
+        self.distance = 0.18;
+        let height = 0.42_f32.clamp(start + 0.25 * (end - start), start + 0.68 * (end - start));
+        self.target = Vec3::new(0.095, height, 0.025);
+    }
+
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -91,7 +100,7 @@ impl OrbitCamera {
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
         let eye = self.eye_position();
         let view = Mat4::look_at_rh(eye, self.target, Vec3::Y);
-        let proj = Mat4::perspective_rh(40.0_f32.to_radians(), aspect.max(0.1), 0.05, 25.0);
+        let proj = Mat4::perspective_rh(40.0_f32.to_radians(), aspect.max(0.1), 0.015, 25.0);
         proj * view
     }
 }
@@ -118,7 +127,7 @@ mod tests {
         for _ in 0..40 {
             cam.zoom(1000.0);
         }
-        assert!((cam.distance - 0.38).abs() < 1e-4);
+        assert!((cam.distance - 0.18).abs() < 1e-4);
 
         for _ in 0..60 {
             cam.zoom(-1000.0);

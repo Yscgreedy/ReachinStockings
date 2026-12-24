@@ -17,8 +17,10 @@ use std::{
 
 use reachin_body::{BodyProfile, ImportedBodyMesh, ReferenceMannequin};
 use reachin_core::{OpenPbrSurface, Recipe};
-use reachin_geometry::{generate_stocking_assets, generate_stocking_assets_for_body};
-use reachin_textile::{BakedImage, bake_textile_maps};
+use reachin_geometry::{
+    GarmentVertex, generate_stocking_assets, generate_stocking_assets_for_body,
+};
+use reachin_textile::{BakedImage, bake_textile_maps_with_stretch};
 
 /// Summary returned after exporting a full asset package.
 #[derive(Debug, Clone)]
@@ -75,6 +77,33 @@ fn encode_displacement16_png(width: u32, height: u32, data: &[u16]) -> Result<Ve
     Ok(buf)
 }
 
+/// Both legs share the same texture. Average each narrow band of the garment
+/// in UV space, then interpolate between its actual (nonuniform) ring heights.
+fn garment_stretch(vertices: &[GarmentVertex]) -> impl Fn(f32) -> f32 {
+    const BANDS: usize = 256;
+    let mut bands = [(0.0, 0.0, 0u32); BANDS];
+    for v in vertices {
+        let index = ((v.s_param * BANDS as f32) as usize).min(BANDS - 1);
+        let band = &mut bands[index];
+        band.0 += v.s_param;
+        band.1 += v.stretch;
+        band.2 += 1;
+    }
+    let samples: Vec<_> = bands
+        .into_iter()
+        .filter(|&(_, _, n)| n > 0)
+        .map(|(s, stretch, n)| (s / n as f32, stretch / n as f32))
+        .collect();
+    move |s| {
+        let next = samples.partition_point(|&(height, _)| height < s);
+        match (samples[..next].last(), samples.get(next)) {
+            (Some(&(a, lo)), Some(&(b, hi))) => lo + (hi - lo) * ((s - a) / (b - a)),
+            (Some(&(_, value)), None) | (None, Some(&(_, value))) => value,
+            (None, None) => 1.0,
+        }
+    }
+}
+
 /// Export a complete game + offline CG asset package for `recipe` into `out_dir`.
 pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, String> {
     let tex_dir = out_dir.join("textures");
@@ -92,7 +121,8 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         let aset = generate_stocking_assets(recipe);
         (aset, skel)
     };
-    let textures = bake_textile_maps(recipe);
+    let mut textures =
+        bake_textile_maps_with_stretch(recipe, garment_stretch(&assets.lod0.vertices));
     let pbr = OpenPbrSurface::from_recipe(recipe);
 
     let bc_png = encode_png(&textures.base_color)?;
@@ -125,6 +155,16 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     }
 
     // 2. Rigged GLB files with embedded PBR textures, OpenPBR KHR extensions & squish morph target.
+    // The embedded normal follows the original mesh tangent frame (+Y),
+    // independent of the selected standalone normal map convention.
+    let glb_normal = if recipe.export.normal_convention == reachin_core::NormalConvention::DirectX {
+        for pixel in textures.normal.pixels.as_chunks_mut::<4>().0 {
+            pixel[1] = 255 - pixel[1];
+        }
+        encode_png(&textures.normal)?
+    } else {
+        n_png
+    };
     let write_glb = |filename: &str, mesh| -> Result<PathBuf, String> {
         let bytes = glb::build_glb(
             mesh,
@@ -132,7 +172,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
             &pbr,
             recipe.export.export_body_squish_morph,
             &bc_png,
-            &n_png,
+            &glb_normal,
             &orm_png,
         );
         let p = out_dir.join(filename);
@@ -252,6 +292,23 @@ mod tests {
     use super::*;
     use reachin_core::find_preset;
 
+    #[test]
+    fn garment_stretch_averages_rings_and_interpolates_missing_rows() {
+        use bytemuck::Zeroable;
+        let vertices =
+            [(0.75, 2.0), (0.25, 1.0), (0.25, 1.5)].map(|(s_param, stretch)| GarmentVertex {
+                s_param,
+                stretch,
+                ..GarmentVertex::zeroed()
+            });
+        let sample = garment_stretch(&vertices);
+        assert_eq!(sample(0.0), 1.25);
+        assert_eq!(sample(0.25), 1.25);
+        assert_eq!(sample(0.5), 1.625);
+        assert_eq!(sample(1.0), 2.0);
+        assert_eq!(garment_stretch(&[])(0.5), 1.0);
+    }
+
     fn accessor_element_size(component_type: u64, acc_type: &str) -> usize {
         let comp_bytes = match component_type {
             5120 | 5121 => 1,
@@ -353,6 +410,20 @@ mod tests {
                 pos_count,
                 "{attr} count must match POSITION"
             );
+        }
+
+        assert_eq!(
+            gltf["materials"][0]["pbrMetallicRoughness"]["roughnessFactor"],
+            1.0
+        );
+        let uv_acc = &accessors[prim["attributes"]["TEXCOORD_0"].as_u64().unwrap() as usize];
+        let view = &buffer_views[uv_acc["bufferView"].as_u64().unwrap() as usize];
+        let offset = json_end + 8 + view["byteOffset"].as_u64().unwrap() as usize;
+        let mesh = generate_stocking_assets(&recipe).lod0;
+        for (i, vertex) in mesh.vertices.iter().enumerate() {
+            let start = offset + i * 8 + 4;
+            let v = f32::from_le_bytes(glb_bytes[start..start + 4].try_into().unwrap());
+            assert_eq!(v, 1.0 - vertex.uv[1]);
         }
 
         // Skin joint count matches inverseBindMatrices accessor count.

@@ -5,11 +5,13 @@ struct Uniforms {
     skin_color: vec4<f32>,    // rgb = skin color, w = micro_scale
     params_a: vec4<f32>,      // x = sheen, y = oiliness, z = stretch_power, w = s_end
     params_b: vec4<f32>,      // x = welt_height, y = npr_steps, z = highlight_width, w = rim_strength
-    params_c: vec4<f32>,      // x = pattern_scale, y = pattern_opacity, z = damage_runs, w = 0.0
+    params_c: vec4<f32>,      // x = pattern_scale, y = pattern_opacity, z = damage_runs, w = s_start
+    top_dye: vec4<f32>,       // linear RGB, w = fiber relief
+    motif_dye: vec4<f32>,     // linear RGB, w = yarn variation
     pbr_spec: vec4<f32>,      // x = base_diffuse_roughness, y = specular_roughness, z = specular_roughness_anisotropy, w = specular_ior
     pbr_coat: vec4<f32>,      // x = coat_weight, y = coat_roughness, z = coat_darkening, w = coat_ior
     pbr_fuzz: vec4<f32>,      // rgb = fuzz_color, w = fuzz_weight
-    pbr_ext: vec4<f32>,       // x = fuzz_roughness, y = absorption_k, z = fresnel_beta, w = 0.0
+    pbr_ext: vec4<f32>,       // x = fuzz_roughness, y = absorption_k, z = fresnel_beta, w = fit ratio
     flags: vec4<u32>,         // x = weave_type, y = style_profile, z = debug_view, w = pass_flags
     extra_flags: vec4<u32>,   // x = pattern_type, y = lighting_preset, z = damage_seed, w = 0
     // pass_flags bitmask: 1=is_stocking, 2=has_welt, 4=lace_welt, 8=back_seam, 16=reinf_toe, 32=reinf_heel, 64=reinf_gusset, 128=srgb_encode
@@ -27,6 +29,19 @@ struct SkinUniforms {
 
 @group(0) @binding(1)
 var<uniform> skin: SkinUniforms;
+
+@group(0) @binding(2) var knit_cells: texture_2d_array<f32>;
+@group(0) @binding(3) var knit_filter: sampler;
+
+// Two banks from reachin_core::knit. Explicit LOD keeps sampling legal
+// after cutout branches and filters entire stitches at viewing distance.
+fn knit_sample(uv: vec2<f32>, layer: f32, bank: i32, lod: f32) -> vec4<f32> {
+    let lo = i32(layer);
+    let hi = min(lo + 1, 8);
+    let a = textureSampleLevel(knit_cells, knit_filter, uv, lo + bank, lod);
+    let b = textureSampleLevel(knit_cells, knit_filter, uv, hi + bank, lod);
+    return mix(a, b, fract(layer));
+}
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
@@ -590,7 +605,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
     let knee_stretch = 0.62 * knee_flex * front * exp(-dk_front * dk_front);
     let knee_compress = -0.30 * knee_flex * back * exp(-dk_back * dk_back);
     let glute_stretch = 0.42 * hip_flex * back * exp(-dh_back * dh_back);
-    let dyn_stretch = clamp(in.stretch + knee_stretch + knee_compress + glute_stretch, 0.75, 2.8);
+    let dyn_stretch = clamp((in.stretch + knee_stretch + knee_compress + glute_stretch) * u.pbr_ext.w, 0.75, 2.8);
 
     var out: VertexOut;
     out.clip_pos = u.view_proj * vec4<f32>(posed_pos, 1.0);
@@ -672,87 +687,47 @@ fn eval_lace(u_coord: f32, s: f32, s_end: f32, welt_h: f32, uv_fw: vec2<f32>) ->
 
 // ============================================================================
 // Procedural Patterns (TopStripes, PolkaDot, Argyle, HeartMotif)
-// Returns vec4(color_rgb, mask_alpha).
+// Returns motif coverage before opacity.
 // ============================================================================
 
-fn eval_pattern(
-    pattern_type: u32,
-    uv: vec2<f32>,
-    uv_fw: vec2<f32>,
-    s: f32,
-    s_end: f32,
-    welt_h: f32,
-    yarn_lin: vec3<f32>,
-    p_scale: f32,
-    p_opacity: f32,
-) -> vec4<f32> {
-    if (pattern_type == 0u || p_opacity <= 0.001) {
-        return vec4<f32>(yarn_lin, 0.0);
+// Match baker.rs in garment space, widening boundaries at a distance.
+fn eval_pattern(kind: u32, uv: vec2<f32>, fw: vec2<f32>, sc: f32) -> f32 {
+    if (kind == 0u) { return 0.0; }
+    if (kind == 1u) {
+        let d = (u.params_a.w - uv.y) * max(sc, 0.5) - 0.045;
+        let nearest = clamp(round(d / 0.032), 0.0, 2.0);
+        let aa = max(0.0010625, fw.y * max(sc, 0.5) * 0.5);
+        return 1.0 - smoothstep(0.0074375 - aa, 0.0074375 + aa, abs(d - nearest * 0.032));
     }
-
-    let lum = dot(yarn_lin, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let accent = select(
-        vec3<f32>(0.025, 0.025, 0.032),
-        vec3<f32>(0.84, 0.85, 0.88),
-        lum < 0.25,
-    );
-    let sc = max(p_scale, 0.25);
-
-    if (pattern_type == 1u) {
-        // TopStripes: crisp horizontal varsity rings right below the top welt.
-        let band_top = s_end - welt_h * 0.55;
-        let band_span = 0.135 / sc;
-        let t = (band_top - s) / max(band_span, 0.02);
-        if (t < -0.05 || t > 1.05) {
-            return vec4<f32>(accent, 0.0);
-        }
-        let aa = max(uv_fw.y / max(band_span, 0.02) * 1.15, 0.02);
-        let r1 = 1.0 - smoothstep(0.11 - aa, 0.11 + aa, abs(t - 0.18));
-        let r2 = 1.0 - smoothstep(0.065 - aa, 0.065 + aa, abs(t - 0.48));
-        let r3 = 1.0 - smoothstep(0.11 - aa, 0.11 + aa, abs(t - 0.78));
-        let mask = clamp(max(r1, max(r2, r3)), 0.0, 1.0) * p_opacity;
-        return vec4<f32>(accent, mask);
-    } else if (pattern_type == 2u) {
-        // PolkaDot: staggered anti-aliased dots.
-        let freq = vec2<f32>(8.0, 14.0) * sc;
+    if (kind == 2u) {
+        let freq = max(floor(vec2<f32>(10.0, 14.0) * sc + 0.5), vec2<f32>(3.0, 4.0));
         let g = uv * freq;
-        let row = floor(g.y);
-        let cell = fract(vec2<f32>(g.x + (row % 2.0) * 0.5, g.y)) - 0.5;
-        let d = length(vec2<f32>(cell.x, cell.y * 1.05));
-        let aa = max(length(uv_fw * freq) * 0.85, 0.025);
-        let dot_mask = (1.0 - smoothstep(0.17 - aa, 0.17 + aa, d)) * p_opacity;
-        return vec4<f32>(accent, dot_mask);
-    } else if (pattern_type == 3u) {
-        // Argyle: woven diamonds + delicate diagonal stitch lines.
-        let freq = vec2<f32>(5.0, 8.5) * sc;
-        let g = uv * freq;
-        let f_cell = fract(g) - 0.5;
-        let manhattan = abs(f_cell.x) + abs(f_cell.y);
-        let diamond_aa = max(length(uv_fw * freq) * 0.9, 0.02);
-        let diamond = 1.0 - smoothstep(0.46 - diamond_aa, 0.46 + diamond_aa, manhattan);
-
-        let d1 = abs(fract(g.x + g.y) - 0.5);
-        let d2 = abs(fract(g.x - g.y) - 0.5);
-        let stitch = aa_stripe(min(d1, d2), 0.022, length(uv_fw * freq));
-        let tint_a = mix(yarn_lin, accent, 0.24);
-        let col = mix(tint_a, accent, clamp(stitch * 0.85, 0.0, 1.0));
-        let mask = clamp(max(diamond * 0.55, stitch * 0.9), 0.0, 1.0) * p_opacity;
-        return vec4<f32>(col, mask);
-    } else {
-        // HeartMotif: micro jacquard hearts.
-        let freq = vec2<f32>(7.0, 12.0) * sc;
-        let g = uv * freq;
-        let row = floor(g.y);
-        var p = fract(vec2<f32>(g.x + (row % 2.0) * 0.5, g.y)) - 0.5;
-        p = vec2<f32>(abs(p.x), p.y + 0.18) * 2.6;
-        let h_d = length(p - vec2<f32>(0.25, 0.52)) - 0.28;
-        let b_d = dot(p - vec2<f32>(0.0, 0.05), normalize(vec2<f32>(0.76, -0.65)));
-        let sdf = select(min(h_d, length(p - vec2<f32>(0.0, 0.24)) - 0.26), b_d, p.y < 0.30);
-        let aa = max(length(uv_fw * freq) * 1.9, 0.045);
-        let heart_col = mix(accent, vec3<f32>(0.72, 0.16, 0.24), 0.35);
-        let mask = (1.0 - smoothstep(-aa, aa, sdf)) * p_opacity;
-        return vec4<f32>(heart_col, mask);
+        let cell = fract(vec2<f32>(g.x + (floor(g.y) % 2.0) * 0.5, g.y)) - 0.5;
+        let aa = max(length(fw * freq) * 0.5, 0.025);
+        return 1.0 - smoothstep(0.185 - aa, 0.185 + aa, length(cell));
     }
+    if (kind == 3u) {
+        let freq = max(floor(vec2<f32>(6.0, 9.0) * sc + 0.5), vec2<f32>(2.0, 3.0));
+        let cell = abs(fract(uv * freq) - 0.5);
+        let d = cell.x + cell.y - 0.48;
+        let aa = max(0.02, 0.5 * length(fw * freq));
+        let diamond = 1.0 - smoothstep(-aa, aa, d);
+        let stitch = 1.0 - smoothstep(0.03 - aa, 0.03 + aa, abs(d));
+        return min(1.0, diamond * 0.60 + stitch * 0.90);
+    }
+    let freq = max(floor(vec2<f32>(8.0, 12.0) * sc + 0.5), vec2<f32>(3.0, 4.0));
+    let p = (fract(uv * freq) - 0.5) * 2.8 + vec2<f32>(0.0, 0.15);
+    let q = dot(p, p) - 1.0;
+    let aa = max(0.08, length(fw * freq) * 1.5);
+    return 1.0 - smoothstep(-aa, aa, q*q*q - p.x*p.x*p.y*p.y*p.y);
+}
+
+fn yarn_grain(uv: vec2<f32>, fw: vec2<f32>) -> f32 {
+    let drift = sin(TAU * (3.0 * uv.x + 2.0 * uv.y));
+    let grain = 0.5 * sin(TAU * (17.0 * uv.x + uv.y) + drift)
+        + 0.3 * sin(TAU * (41.0 * uv.x - 5.0 * uv.y) + 1.7 * drift)
+        + 0.2 * sin(TAU * (2.0 * uv.x + 67.0 * uv.y) + drift);
+    return grain * (1.0 - smoothstep(0.22, 0.68, max(fw.x * 41.0, fw.y * 67.0)));
 }
 
 // ============================================================================
@@ -851,7 +826,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     // --- Stocking Debug Modes ---
     if (debug_view == 1u) {
-        let t = (in.stretch - 0.95) / 1.15;
+        let t = (in.stretch - 0.75) / 2.05;
         return finish_output(heat_ramp(t) * 1.1, 1.0, encode_srgb);
     } else if (debug_view == 2u) {
         let g_uv = in.uv * vec2<f32>(16.0, 24.0);
@@ -900,8 +875,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let pattern_opacity = u.params_c.y;
     let damage_runs = u.params_c.z;
 
-    var denier = u.base_color.w;
-    var yarn = srgb_to_linear_vec(u.base_color.rgb);
+    // Physical viewing distance prevents high-DPI displays from resolving
+    // individual loops in a full garment view. Pixel footprint further limits
+    // detail at grazing angles and on smaller render targets.
+    let eye_distance = distance(u.camera_pos.xyz, in.world_pos);
+    let macro_weight = 1.0 - smoothstep(0.15, 0.38, eye_distance);
+    let plain = weave_type == 0u;
+    let grain = yarn_grain(in.uv, uv_fw) * u.motif_dye.w * select(1.0, mix(0.18, 1.0, macro_weight), plain);
+    let dye = mix(u.base_color.rgb, u.top_dye.rgb, smoothstep(u.params_c.w, s_end, in.s_param));
+    var denier = u.base_color.w * (1.0 + 0.09 * grain);
+    var yarn = saturate(dye * (1.0 - 0.12 * grain));
     var n_pert = vec2<f32>(0.0, 0.0);
     var weave_alpha = 1.0;
     var knot_highlight = 0.0;
@@ -910,29 +893,56 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var in_solid_region = false;
     var in_lace_region = false;
 
-    if (weave_type == 0u) {
-        let fx_rate = uv_fw.x * micro_scale;
-        let fy_rate = uv_fw.y * micro_scale * 1.35;
-        let aa_fade = 1.0 - smoothstep(0.18, 0.62, max(fx_rate, fy_rate));
-        let fx = sin(in.uv.x * micro_scale * TAU);
-        let fy = cos(in.uv.y * micro_scale * 1.35 * TAU);
-        n_pert = vec2<f32>(
-            cos(in.uv.x * micro_scale * TAU) * 0.085,
-            -sin(in.uv.y * micro_scale * 1.35 * TAU) * 0.065,
-        ) * aa_fade;
-        weave_alpha = mix(0.98, 0.95 + 0.05 * fx * fy, aa_fade);
-    } else if (weave_type == 1u) {
-        let freq = micro_scale * 0.85;
-        let aa_fade = 1.0 - smoothstep(0.16, 0.58, uv_fw.x * freq);
-        let ph = in.uv.x * freq * TAU;
-        n_pert = vec2<f32>(cos(ph) * 0.34 * aa_fade, 0.0);
-        let rib = sin(ph) * 0.5 + 0.5;
-        denier *= mix(1.0, 0.78 + 0.44 * rib, aa_fade);
-        weave_alpha = mix(0.96, 0.90 + 0.10 * rib, aa_fade);
+    let tension = smoothstep(0.8, 2.4, stretch);
+    var strand_mass = 1.0;
+    var strand_axis = vec2<f32>(0.0, 1.0);
+    var coherence = select(1.0, 0.6, weave_type <= 1u);
+    var silk = 0.0;
+    if (weave_type <= 1u) {
+        let ribbed = weave_type == 1u;
+        let wale = floor(micro_scale * select(1.0, 0.85, ribbed) + 0.5);
+        let freq = vec2<f32>(5.0 * wale, floor(12.0 * micro_scale + 0.5));
+        let pitch = uv_fw * freq;
+        let footprint = max(pitch.x, pitch.y);
+        let resolved = 1.0 - smoothstep(0.12, 0.46, footprint);
+        let detail = select(macro_weight, 1.0, ribbed) * resolved;
+        silk = select(1.0 - detail, 0.0, ribbed);
+        let layer = clamp((stretch - 0.75) * 4.0, 0.0, 8.0);
+        // The last mip integrates a whole stitch. Its mean optical mass is
+        // one by construction, so changing gauge cannot change distant dye.
+        let mean_cover = knit_sample(vec2<f32>(0.5), layer, 0, 7.0).a;
+        // A grazing ray crosses the sides of loops as well as their tops.
+        // Keep the same total mass when redistributing it over that area.
+        let grazing = 1.0 - clamp(ndotv_geo, 0.0, 1.0);
+        let projected_cover = mix(mean_cover, 1.0, silk * grazing * (2.0 - grazing));
+        weave_alpha = projected_cover;
+        strand_mass = 1.0 / projected_cover;
+        if (detail > 0.0) {
+            let lod = log2(max(1.0, 128.0 * footprint));
+            let cell = in.uv * freq + vec2<f32>(0.32, -0.21) * grain;
+            let surface = knit_sample(cell, layer, 0, lod);
+            let optical = knit_sample(cell, layer, 9, lod);
+            weave_alpha = mix(projected_cover, surface.a, detail);
+            strand_mass = mix(1.0, 4.0 * optical.z, detail) / max(0.01, weave_alpha);
+            n_pert = (surface.xy * 255.0 - 128.0) / 127.0 * (0.58 * detail / sqrt(stretch));
+
+            // Blend unoriented fiber axes before decoding the half angle.
+            let axis2 = (optical.xy * 255.0 - 128.0) / 127.0;
+            let axis = mix(vec2<f32>(-0.6, 0.0), axis2 / max(0.01, surface.a), detail);
+            coherence = saturate(length(axis));
+            if (coherence > 0.025) {
+                let angle = 0.5 * atan2(axis.y, axis.x);
+                strand_axis = vec2<f32>(cos(angle), sin(angle));
+            }
+        }
+        if (ribbed) {
+            let fade = 1.0 - smoothstep(0.16, 0.58, uv_fw.x * wale);
+            n_pert.x += 0.25 * sin(in.uv.x * wale * TAU) * fade;
+        }
     } else if (weave_type == 2u) {
         let lambda = clamp(stretch, 1.0, 2.2);
-        let sx = micro_scale * 0.55 / safe_pow(lambda, 0.72);
-        let sy = micro_scale * 0.78 * safe_pow(lambda, 0.22);
+        let sx = floor(micro_scale * 0.55 + 0.5);
+        let sy = floor(micro_scale * 0.78 + 0.5);
 
         let c1 = in.uv.x * sx + in.uv.y * sy;
         let c2 = in.uv.x * sx - in.uv.y * sy;
@@ -940,8 +950,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let d2 = abs(fract(c2) - 0.5);
         let f_diag = uv_fw.x * sx + uv_fw.y * sy;
 
-        let rope_half = 0.068;
-        let aa = max(f_diag * 0.75, 0.012);
+        let rope_half = 0.082 / sqrt(lambda);
+        let aa = max(f_diag * 0.75, 0.018);
         let r1 = 1.0 - smoothstep(rope_half - aa, rope_half + aa, d1);
         let r2 = 1.0 - smoothstep(rope_half - aa, rope_half + aa, d2);
         let rope = max(r1, r2);
@@ -956,41 +966,34 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         weave_alpha = mix(combined, avg_density, far_fade);
         cutout_alpha = weave_alpha;
 
-        let strand_slope = select(-0.34, 0.34, d1 < d2);
-        let knot_bump = vec2<f32>(
-            select(0.24, -0.24, fract(c1) < 0.5) * knot,
-            select(0.24, -0.24, fract(c2) < 0.5) * knot,
-        );
-        n_pert = (vec2<f32>(strand_slope * rope, 0.26 * rope) + knot_bump) * (1.0 - far_fade);
+        let a = fract(c1) - 0.5;
+        let b = fract(c2) - 0.5;
+        let sa = clamp(a / rope_half, -1.0, 1.0) * r1;
+        let sb = clamp(b / rope_half, -1.0, 1.0) * r2;
+        strand_axis = normalize(vec2<f32>(sy * stretch, select(sx, -sx, d1 < d2)));
+        coherence = (1.0 - knot) * (1.0 - far_fade);
+        let knot_bump = 2.0 * vec2<f32>(a + b, a - b) * knot;
+        n_pert = (0.44 * vec2<f32>(sa + sb, sa - sb) + knot_bump) * (1.0 - far_fade);
         knot_highlight = knot * (1.0 - far_fade);
         denier = max(denier, 128.0 * weave_alpha + 45.0 * knot_highlight);
     } else {
         let f_rate = max(uv_fw.x, uv_fw.y) * micro_scale * 1.4;
         let aa_fade = 1.0 - smoothstep(0.20, 0.65, f_rate);
-        let fx = sin(in.uv.x * micro_scale * 1.4 * TAU);
-        let fy = sin(in.uv.y * micro_scale * 1.4 * TAU);
+        let fx = sin(in.uv.x * floor(micro_scale * 1.4 + 0.5) * TAU);
+        let fy = sin(in.uv.y * floor(micro_scale * 1.4 + 0.5) * TAU);
         n_pert = vec2<f32>(fx * 0.10, fy * 0.10) * aa_fade;
         weave_alpha = 0.99;
     }
 
     // Procedural patterns (stripes, dots, argyle, hearts) applied over knit body.
-    let pat = eval_pattern(
-        pattern_type,
-        in.uv,
-        uv_fw,
-        in.s_param,
-        s_end,
-        welt_h,
-        yarn,
-        pattern_scale,
-        pattern_opacity,
-    );
-    if (pat.a > 0.001) {
-        yarn = mix(yarn, pat.rgb, pat.a);
-        denier = max(denier, mix(denier, 95.0, pat.a));
-        weave_alpha = max(weave_alpha, mix(weave_alpha, 0.98, pat.a));
+    n_pert *= u.top_dye.w * (1.0 + 0.24 * grain);
+    let pat = eval_pattern(pattern_type, in.uv, uv_fw, pattern_scale) * pattern_opacity;
+    if (pat > 0.001) {
+        yarn = mix(yarn, u.motif_dye.rgb, pat);
+        denier = max(denier, mix(denier, 125.0, pat));
+        weave_alpha = max(weave_alpha, mix(weave_alpha, 0.98, pat));
         if (weave_type == 2u) {
-            cutout_alpha = max(cutout_alpha, pat.a);
+            cutout_alpha = max(cutout_alpha, pat);
         }
     }
 
@@ -1106,6 +1109,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let t_dir = normalize(in.tangent.xyz);
     let b_dir = normalize(cross(n_geo, t_dir)) * in.tangent.w;
     let n = normalize(n_geo + t_dir * n_pert.x * 0.34 + b_dir * n_pert.y * 0.34);
+    let strand = t_dir * strand_axis.x + b_dir * strand_axis.y;
+    let fiber_t = normalize(cross(strand, n));
+    let fiber_b = cross(n, fiber_t);
     let ndotv = max(dot(n, v_dir), 0.03);
 
     // Subtle skin contact darkening right underneath the welt cuff edge.
@@ -1122,30 +1128,44 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let k = max(u.pbr_ext.y, 0.015);
     let beta = max(u.pbr_ext.z, 0.5);
     let eff_thick = (k * denier) / (safe_pow(stretch, stretch_power) * safe_pow(max(ndotv, 0.09), beta));
-    var transmittance = exp(-eff_thick);
+    // Dense overlays bridge holes and do not inherit the empty yarn path.
+    let overlay = select(max(pat, reinf_mask_max), 1.0, in_solid_region || in_lace_region);
+    let path = mix(strand_mass, 1.0, overlay);
+    var transmittance = 1.0 - (1.0 - exp(-eff_thick * path)) * weave_alpha;
 
-    if (weave_type == 2u && !in_solid_region) {
-        transmittance = clamp(1.0 - weave_alpha, 0.0, 1.0);
+    // The cutout already blends with the body in the framebuffer.
+    if ((weave_type == 2u || in_lace_region) && !in_solid_region) {
+        transmittance = exp(-eff_thick);
     }
     if (ladder_open > 0.01) {
         transmittance = mix(transmittance, 0.96 - 0.38 * ladder_rungs, ladder_open);
     }
 
     // Realistic dye tinting on transmitted skin (dark nylon tints skin smoky charcoal).
-    let dye_tint = mix(yarn, vec3<f32>(1.0), 0.14);
+    // Open pores transmit unfiltered skin light. Tint only the part
+    // transmitted through nylon, not the uncovered fraction.
+    let through_fiber = max(0.0, transmittance - (1.0 - weave_alpha));
+    let tint_fraction = through_fiber / max(transmittance, 0.001);
+    let tint = mix(0.86, 0.86 * tint_fraction, select(0.0, 1.0, plain));
+    let dye_tint = mix(vec3<f32>(1.0), yarn, tint);
     let transmitted_skin = skin_lit * mix(dye_tint, vec3<f32>(1.0), transmittance) * transmittance;
 
     // 3. Unified OpenPBR Surface BRDF Evaluation.
     let base_diff_rough = u.pbr_spec.x;
-    let spec_rough = u.pbr_spec.y;
-    let spec_aniso = u.pbr_spec.z;
+    // Fold the variance of unresolved fiber normals into the highlight
+    // width so the relief control still works without resolving stitches.
+    let fiber_variance = silk * (1.0 - overlay) * sqr(0.14 * u.top_dye.w) / stretch;
+    let rough = u.pbr_spec.y * (1.06 - 0.30 * tension) + 0.06 * grain
+        + 0.03 * (1.0 - weave_alpha) + 0.05 * pat;
+    let spec_rough = clamp(sqrt(sqr(rough) + fiber_variance), 0.12, 0.92);
+    let spec_aniso = min(0.95, u.pbr_spec.z * (0.48 + 0.52 * coherence) + 0.16 * tension);
     let spec_ior = u.pbr_spec.w;
     let coat_weight = clamp(u.pbr_coat.x + silicone_band * 0.45, 0.0, 1.0);
-    let coat_rough = u.pbr_coat.y;
+    let coat_rough = u.pbr_coat.y * (1.04 - 0.22 * tension);
     let coat_darkening = u.pbr_coat.z;
     let coat_ior = u.pbr_coat.w;
-    let fuzz_color = srgb_to_linear_vec(u.pbr_fuzz.rgb);
-    let fuzz_weight = u.pbr_fuzz.w;
+    let fuzz_color = u.pbr_fuzz.rgb + 0.45 * (yarn - u.base_color.rgb);
+    let fuzz_weight = u.pbr_fuzz.w * (1.0 - 0.32 * tension);
     let fuzz_rough = u.pbr_ext.x;
 
     let spec_f0 = sqr((spec_ior - 1.0) / (spec_ior + 1.0));
@@ -1158,7 +1178,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         base_color_darkened / max(yarn, vec3<f32>(0.01)),
         clamp(coat_weight * coat_darkening, 0.0, 1.0),
     );
-    let coated_yarn = yarn * coat_darken_tint;
+    let contact = 1.0 - 0.14 * smoothstep(1.4, 3.2, strand_mass) * (1.0 - overlay);
+    let coated_yarn = yarn * coat_darken_tint * contact;
 
     // Fujii Oren-Nayar rough diffuse driven by base_diffuse_roughness.
     let diff_k = max(dot(n, rig.l_key), 0.0);
@@ -1174,23 +1195,29 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let rim = safe_pow(1.0 - ndotv, 2.5) * max(dot(n, rig.l_rim) * 0.5 + 0.5, 0.12) * rig.rim_boost;
     let r_dir = reflect(-v_dir, n);
 
+    // No fiber glints in a resolved pore. The fishnet and lace passes
+    // already apply geometric coverage during framebuffer compositing.
+    let surface_cover = select(weave_alpha, 1.0, weave_type == 2u || in_lace_region);
     let yarn_cover = clamp(1.0 - transmittance, 0.0, 1.0);
     let yarn_luma = dot(yarn, vec3<f32>(0.2126, 0.7152, 0.0722));
     var lit_composite = vec3<f32>(0.0);
 
     if (style == 0u) {
         // Photoreal PBR (OpenPBR 1.0): Oren-Nayar diffuse + Aniso GGX + strip softbox + coat + Charlie fuzz.
-        let spec_k = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0);
-        let spec_f = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_fill, spec_rough, spec_aniso, spec_f0);
-        let coat_k = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_key, coat_rough, 0.25, coat_f0) * coat_weight;
+        let spec_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0);
+        let spec_f = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_fill, spec_rough, spec_aniso, spec_f0);
+        let coat_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, coat_rough, 0.25, coat_f0) * coat_weight;
 
         // Dual vertical strip softbox reflections driven by OpenPBR specular & coat roughness.
         let sb_rough = mix(spec_rough, coat_rough, coat_weight * 0.65);
-        let sb_w = mix(0.10, 0.18, clamp(spec_aniso, 0.0, 1.0));
+        // Unresolved fiber orientations spread the softbox into a wide,
+        // low-intensity lobe. Stretch gathers the lobe along the leg.
+        let satin = silk * (1.0 - overlay) * sheen * (1.0 - 0.25 * tension);
+        let sb_w = mix(0.16, 0.095, tension) + 0.14 * satin + 0.65 * fiber_variance;
         let sb_l = eval_strip_softbox(r_dir, n, v_dir, rig.sb_left_dir, sb_w, sb_rough);
         let sb_r = eval_strip_softbox(r_dir, n, v_dir, rig.sb_right_dir, sb_w * 0.85, sb_rough);
         let strip_energy = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r)
-            * mix(0.08, 0.30, coat_weight * 0.7 + sheen * 0.3)
+            * (mix(0.08, 0.30, coat_weight * 0.7 + sheen * 0.3) + 0.56 * satin)
             * mix(0.28, 1.0, yarn_cover);
 
         // Top-layer Zeltner/Charlie fuzz sheen.
@@ -1210,11 +1237,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             + fuzz_energy
         ) * rig.exposure;
 
-        lit_composite = transmitted_skin + direct_yarn * yarn_cover + sss_bleed + spec_total;
+        lit_composite = transmitted_skin + direct_yarn * yarn_cover + (sss_bleed + spec_total) * surface_cover;
     } else if (style == 1u) {
         // Stylized PBR (OpenPBR 1.0 + sculpted satin ribbon + boosted rim silhouette).
-        let spec_k = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0);
-        let coat_k = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_key, coat_rough, 0.22, coat_f0) * coat_weight;
+        let spec_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0);
+        let coat_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, coat_rough, 0.22, coat_f0) * coat_weight;
         let band = smoothstep(1.0 - hi_width * 0.65, 1.0 - hi_width * 0.2, ndoth);
         let sb_rough = mix(spec_rough, coat_rough, coat_weight * 0.60);
         let sb_l = eval_strip_softbox(r_dir, n, v_dir, rig.sb_left_dir, 0.095, sb_rough);
@@ -1237,7 +1264,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             + rig.c_rim * rim * rim_strength * 0.46
         ) * rig.exposure;
 
-        lit_composite = trans_s + direct_yarn * cover_s + spec_total;
+        lit_composite = trans_s + direct_yarn * cover_s + spec_total * surface_cover;
     } else {
         // Anime NPR: crisp stepped Fresnel sheer ramp, iconic vertical leg specular ribbon & cool shadow shift.
         let q_steps = max(npr_steps, 2.0);
@@ -1280,7 +1307,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         ) * rig.exposure;
 
         let trans_n = skin_lit * mix(dye_tint, vec3<f32>(1.0), 1.0 - cover_n) * (1.0 - cover_n);
-        lit_composite = trans_n + direct_yarn * cover_n + anime_spec;
+        lit_composite = trans_n + direct_yarn * cover_n + anime_spec * surface_cover;
     }
 
     // Use premultiplied alpha transparency ONLY at true cutout/edge regions.

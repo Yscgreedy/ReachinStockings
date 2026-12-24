@@ -1,6 +1,6 @@
 use std::f32::consts::TAU;
 
-use reachin_core::{NormalConvention, PatternType, Recipe, WeaveType};
+use reachin_core::{NormalConvention, OpenPbrSurface, PatternType, Recipe, WeaveType};
 
 /// Raw RGBA8 baked texture image.
 #[derive(Debug, Clone)]
@@ -52,61 +52,75 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Evaluates seamless micro-weave tangent normal `(nx, ny, nz)`, fiber mask, and height offset.
+/// Periodic dye and twist variation in garment UVs. Integer circumferential
+/// frequencies keep the front join continuous even at fractional weave scales.
+fn yarn_grain(u: f32, v: f32) -> f32 {
+    let drift = (TAU * (3.0 * u + 2.0 * v)).sin();
+    0.5 * (TAU * (17.0 * u + v) + drift).sin()
+        + 0.3 * (TAU * (41.0 * u - 5.0 * v) + 1.7 * drift).sin()
+        + 0.2 * (TAU * (2.0 * u + 67.0 * v) + drift).sin()
+}
+
+/// Tangent slopes, optical mass per covered area, coverage and displacement.
 fn eval_micro_weave(
     weave: WeaveType,
     u: f32,
     v: f32,
     scale: f32,
     stretch: f32,
+    resolution: u32,
+    grain: f32,
 ) -> (f32, f32, f32, f32, f32) {
+    let phase = |coord: f32, rate: f32| coord * (scale * rate).round() * TAU;
     match weave {
-        WeaveType::PlainSheerNylon => {
-            let fx = (u * scale * TAU).sin();
-            let fy = (v * scale * 1.35 * TAU).cos();
-            let nx = (u * scale * TAU).cos() * 0.08;
-            let ny = -(v * scale * 1.35 * TAU).sin() * 0.06;
-            let mask = 0.94 + 0.06 * fx * fy;
-            let height = 0.04 * fx * fy;
-            (nx, ny, 1.0, mask, height)
-        }
-        WeaveType::MicroRib => {
-            let rib_phase = u * scale * 0.85 * TAU;
-            let rib = rib_phase.sin();
-            let nx = rib_phase.cos() * 0.30;
-            let ny = (v * scale * 1.6 * TAU).cos() * 0.04;
-            let rib01 = rib * 0.5 + 0.5;
-            let mask = 0.88 + 0.12 * rib01;
-            let height = 0.18 * rib01 - 0.04;
-            (nx, ny, 1.0, mask, height)
+        WeaveType::PlainSheerNylon | WeaveType::MicroRib => {
+            let ribbed = weave == WeaveType::MicroRib;
+            let columns = (scale * if ribbed { 0.85 } else { 1.0 }).round() * 5.0;
+            let rows = (scale * 12.0).round();
+            let stitch = reachin_core::knit::atlas().sample(
+                [u * columns + 0.32 * grain, v * rows - 0.21 * grain],
+                stretch,
+                rows / resolution as f32,
+            );
+            let rib = if ribbed {
+                phase(u, 0.85).sin_cos()
+            } else {
+                (0.0, 0.0)
+            };
+            let relief = 0.58 / stretch.sqrt();
+            (
+                relief * stitch.normal[0] + 0.25 * rib.0,
+                relief * stitch.normal[1],
+                stitch.mass / stitch.coverage.max(0.01),
+                stitch.coverage,
+                relief * 0.6 * stitch.height + 0.07 * rib.1,
+            )
         }
         WeaveType::Fishnet => {
-            // Stretch-warped diamond fishnet matching stocking.wgsl with knot relief at crossings.
-            let s_x = scale * 0.55 / stretch.clamp(1.0, 2.2);
-            let s_y = scale * 0.78;
-            let d1 = ((u * s_x + v * s_y).rem_euclid(1.0) - 0.5).abs();
-            let d2 = ((u * s_x - v * s_y).rem_euclid(1.0) - 0.5).abs();
-            let rope1 = 1.0 - smoothstep(0.05, 0.105, d1);
-            let rope2 = 1.0 - smoothstep(0.05, 0.105, d2);
-            let rope = rope1.max(rope2);
-            let knot = (1.0 - smoothstep(0.035, 0.115, d1.max(d2))).clamp(0.0, 1.0);
-            let twist = ((u * s_x + v * s_y) * 8.0 * TAU).sin() * 0.08 * rope;
-            let nx = if d1 < d2 {
-                0.35 * rope + twist
-            } else {
-                -0.35 * rope - twist
-            };
-            let ny = 0.28 * rope + knot * 0.18;
-            let height = rope * 0.24 + knot * 0.16;
-            (nx, ny, 1.0, rope, height)
+            // Let stretch thin the cords without changing the number of
+            // diamonds between rings (a varying repeat count tears the seam).
+            let x = u * (scale * 0.55).round();
+            let y = v * (scale * 0.78).round();
+            let a = (x + y).rem_euclid(1.0) - 0.5;
+            let b = (x - y).rem_euclid(1.0) - 0.5;
+            let width = 0.082 / stretch.clamp(1.0, 2.2).sqrt();
+            let cord = |d: f32| 1.0 - smoothstep(width - 0.018, width + 0.018, d.abs());
+            let (ra, rb) = (cord(a), cord(b));
+            let rope = ra.max(rb);
+            let knot = 1.0 - smoothstep(0.085, 0.135, (a * a + b * b).sqrt());
+            // Blend both slopes at crossings so ties cannot flip the normal.
+            let sa = (a / width).clamp(-1.0, 1.0) * ra;
+            let sb = (b / width).clamp(-1.0, 1.0) * rb;
+            let nx = 0.44 * (sa + sb) + 2.0 * (a + b) * knot;
+            let ny = 0.44 * (sa - sb) + 2.0 * (a - b) * knot;
+            let radius = (a.abs().min(b.abs()) / width).min(1.0);
+            let height = 0.24 * rope * (1.0 - 0.6 * radius * radius) + 0.16 * knot;
+            (nx, ny, 1.0, rope.max(knot), height)
         }
         WeaveType::OpaqueVelvet => {
-            let fx = (u * scale * 1.4 * TAU).sin();
-            let fy = (v * scale * 1.4 * TAU).sin();
-            let nx = fx * 0.10;
-            let ny = fy * 0.10;
-            let height = 0.03 * (fx + fy);
-            (nx, ny, 1.0, 1.0, height)
+            let (sx, cx) = phase(u, 1.4).sin_cos();
+            let (sy, cy) = phase(v, 1.4).sin_cos();
+            (0.10 * sx, 0.10 * sy, 1.0, 1.0, 0.03 * (cx + cy))
         }
     }
 }
@@ -263,7 +277,15 @@ fn eval_damage_runs(
 
 /// Bake deterministic Macro (1K–4K) and seamless Micro (256–512) texture maps matching `Recipe`.
 pub fn bake_textile_maps(recipe: &Recipe) -> BakedTextureSet {
-    let size = recipe.export.macro_resolution.clamp(256, 2048);
+    bake_textile_maps_with_stretch(recipe, |v| 1.08 + 0.72 * smoothstep(0.18, 0.80, v))
+}
+
+/// The supplied stretch profile is the garment at rest, before the fit adjustment.
+pub fn bake_textile_maps_with_stretch(
+    recipe: &Recipe,
+    stretch_at: impl Fn(f32) -> f32,
+) -> BakedTextureSet {
+    let size = recipe.export.macro_resolution.clamp(256, 4096);
     let micro_size = recipe.export.micro_resolution.clamp(64, 1024);
     let flip_y = matches!(recipe.export.normal_convention, NormalConvention::DirectX);
 
@@ -277,37 +299,45 @@ pub fn bake_textile_maps(recipe: &Recipe) -> BakedTextureSet {
 
     let sil = &recipe.silhouette;
     let tex = &recipe.textile;
-    let base_yarn = tex.base_color;
+    let pbr = OpenPbrSurface::from_recipe(recipe);
+    let contrast_tint = tex.motif_dye();
+    let top = tex.top_color.unwrap_or(pbr.base_color);
     let s_start = sil.s_start;
     let s_end = sil.s_end;
 
     for y in 0..size {
         // v = 1 at top row (y=0), v = 0 at bottom (y=size-1) for standard UV orientation.
         let v = 1.0 - (y as f32 + 0.5) / size as f32;
-        let approx_stretch = 1.08 + 0.72 * smoothstep(0.18, 0.80, v);
+        let t = smoothstep(s_start, s_end, v);
+        let base_yarn: [f32; 3] =
+            std::array::from_fn(|i| pbr.base_color[i] * (1.0 - t) + top[i] * t);
+        let stretch = (stretch_at(v) * tex.stretch_ratio).clamp(0.75, 2.8);
+        let tension = smoothstep(0.8, 2.4, stretch);
+        let extinction = pbr.stocking_ext.absorption_k / stretch.powf(tex.stretch_power);
 
         for x in 0..size {
             let u = (x as f32 + 0.5) / size as f32;
             let px_idx = (y * size + x) as usize;
             let idx = px_idx * 4;
 
-            let (mut nx, mut ny, nz, weave_mask, weave_height) =
-                eval_micro_weave(tex.weave_type, u, v, tex.micro_scale, approx_stretch);
+            let grain = yarn_grain(u, v) * tex.yarn_variation;
+            let (mut nx, mut ny, mass, weave_mask, weave_height) =
+                eval_micro_weave(tex.weave_type, u, v, tex.micro_scale, stretch, size, grain);
 
-            let mut denier = tex.denier;
-            let mut height = 0.5 + weave_height;
+            let nz = 1.0;
+            let relief = tex.fiber_relief * (1.0 + 0.24 * grain);
+            nx *= relief;
+            ny *= relief;
+            let mut denier = tex.denier * (1.0 + 0.09 * grain);
+            let mut height = 0.5 + weave_height * relief;
             let mut alpha = match tex.weave_type {
                 WeaveType::Fishnet => weave_mask,
-                WeaveType::OpaqueVelvet => 0.99,
-                _ => {
-                    let base_op =
-                        1.0 - (-0.022 * denier / approx_stretch.powf(tex.stretch_power)).exp();
-                    (base_op * weave_mask).clamp(0.12, 0.98)
-                }
+                WeaveType::OpaqueVelvet => 1.0 - (-extinction * denier).exp(),
+                _ => (1.0 - (-extinction * denier * mass).exp()) * weave_mask,
             };
 
             // Feathered anatomical shadow-reinforcement zones (toe, teardrop heel, control-top waistband).
-            let mut ao = 1.0f32;
+            let mut ao = 1.0 - 0.14 * smoothstep(1.4, 3.2, mass);
             let u_wrap = u.rem_euclid(1.0);
             if tex.reinforced_toe {
                 let toe_s = 1.0 - smoothstep(0.020, 0.056, v);
@@ -374,22 +404,12 @@ pub fn bake_textile_maps(recipe: &Recipe) -> BakedTextureSet {
             }
 
             // Procedural decorative pattern overlay (stripes, dots, argyle, hearts).
-            let mut yarn_rgb = base_yarn;
-            let mut roughness_mod = 0.0f32;
+            let mut yarn_rgb = base_yarn.map(|c| (c * (1.0 - 0.12 * grain)).clamp(0.0, 1.0));
+            let mut roughness_mod = 0.06 * grain;
             let (pat_mask, pat_relief) =
                 eval_pattern(tex.pattern, u, v, s_end, tex.pattern_scale);
             let pat_eff = pat_mask * tex.pattern_opacity;
             if pat_eff > 0.001 {
-                let luma = 0.2126 * base_yarn[0] + 0.7152 * base_yarn[1] + 0.0722 * base_yarn[2];
-                let contrast_tint = if luma > 0.35 {
-                    [base_yarn[0] * 0.42, base_yarn[1] * 0.40, base_yarn[2] * 0.44]
-                } else {
-                    [
-                        (base_yarn[0] * 0.3 + 0.72).min(1.0),
-                        (base_yarn[1] * 0.3 + 0.68).min(1.0),
-                        (base_yarn[2] * 0.3 + 0.70).min(1.0),
-                    ]
-                };
                 yarn_rgb = [
                     yarn_rgb[0] * (1.0 - pat_eff) + contrast_tint[0] * pat_eff,
                     yarn_rgb[1] * (1.0 - pat_eff) + contrast_tint[1] * pat_eff,
@@ -441,8 +461,8 @@ pub fn bake_textile_maps(recipe: &Recipe) -> BakedTextureSet {
             let nny = (if flip_y { -ny } else { ny }) * inv_len;
             let nnz = nz * inv_len;
 
-            let roughness = (0.72 - 0.54 * tex.oiliness
-                + 0.08 * (1.0 - weave_mask)
+            let roughness = (pbr.specular_roughness * (1.06 - 0.30 * tension)
+                + 0.03 * (1.0 - weave_mask)
                 + roughness_mod)
                 .clamp(0.12, 0.92);
             let yarn_r = linear_to_srgb(yarn_rgb[0]);
@@ -461,12 +481,12 @@ pub fn bake_textile_maps(recipe: &Recipe) -> BakedTextureSet {
 
             orm[idx] = to_u8(ao);
             orm[idx + 1] = to_u8(roughness);
-            orm[idx + 2] = to_u8(tex.oiliness * 0.35);
+            orm[idx + 2] = to_u8(pbr.base_metalness);
             orm[idx + 3] = 255;
 
             dsa[idx] = to_u8(denier / 180.0);
-            dsa[idx + 1] = to_u8((approx_stretch - 0.95) / 1.45);
-            dsa[idx + 2] = to_u8(tex.sheen);
+            dsa[idx + 1] = to_u8((stretch - 0.95) / 1.45);
+            dsa[idx + 2] = to_u8(tex.sheen * (1.0 - 0.32 * tension));
             dsa[idx + 3] = to_u8(alpha);
 
             let occ_u8 = to_u8(occ_val);
@@ -484,15 +504,26 @@ pub fn bake_textile_maps(recipe: &Recipe) -> BakedTextureSet {
     let mut micro = vec![0u8; mlen];
     let tile_freq = match tex.weave_type {
         WeaveType::Fishnet => 4.0,
-        WeaveType::MicroRib => 12.0,
+        WeaveType::PlainSheerNylon | WeaveType::MicroRib => 1.0,
         _ => 16.0,
     };
     for y in 0..micro_size {
-        let v = (y as f32 + 0.5) / micro_size as f32;
+        let v = 1.0 - (y as f32 + 0.5) / micro_size as f32;
         for x in 0..micro_size {
             let u = (x as f32 + 0.5) / micro_size as f32;
             let idx = ((y * micro_size + x) * 4) as usize;
-            let (nx, ny, nz, _, _) = eval_micro_weave(tex.weave_type, u, v, tile_freq, 1.0);
+            let (nx, ny, _, _, _) = eval_micro_weave(
+                tex.weave_type,
+                u,
+                v,
+                tile_freq,
+                tex.stretch_ratio.clamp(0.75, 2.8),
+                micro_size,
+                0.0,
+            );
+            let nz = 1.0;
+            let nx = nx * tex.fiber_relief;
+            let ny = ny * tex.fiber_relief;
             let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
             let nnx = nx * inv_len;
             let nny = (if flip_y { -ny } else { ny }) * inv_len;
@@ -544,6 +575,118 @@ pub fn bake_textile_maps(recipe: &Recipe) -> BakedTextureSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stretch_opens_knits_and_narrows_the_gloss_lobe() {
+        let mut r = Recipe::default();
+        r.export.macro_resolution = 256;
+        r.export.micro_resolution = 64;
+        r.silhouette.back_seam = false;
+        r.textile.yarn_variation = 0.0;
+        for weave in [WeaveType::PlainSheerNylon, WeaveType::MicroRib] {
+            r.textile.weave_type = weave;
+            let mut last = [256.0; 3];
+            for ratio in [0.70, 1.0, 1.6] {
+                r.textile.stretch_ratio = ratio;
+                let baked = bake_textile_maps_with_stretch(&r, |_| 1.3);
+                let mean = |img: &BakedImage, channel: usize| {
+                    let row = &img.pixels.as_chunks::<4>().0[128 * 256..129 * 256];
+                    row.iter().map(|p| p[channel] as f32).sum::<f32>() / 256.0
+                };
+                let values = [
+                    mean(&baked.base_color, 3),
+                    mean(&baked.orm, 1),
+                    mean(&baked.denier_stretch_alpha, 2),
+                ];
+                assert_eq!(values[0], mean(&baked.denier_stretch_alpha, 3));
+                assert!(
+                    values.iter().zip(last).all(|(&v, prev)| v < prev),
+                    "{weave:?}, {ratio}: {values:?}"
+                );
+                last = values;
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_weave_scales_join_on_both_axes() {
+        for weave in WeaveType::ALL {
+            let sample = |x, y| {
+                let (a, b, c, d, e) = eval_micro_weave(weave, x, y, 37.45, 1.62, 1024, 0.0);
+                [a, b, c, d, e]
+            };
+            for i in 0..50 {
+                let t = i as f32 / 50.0;
+                for (a, b) in [
+                    (sample(0.0, t), sample(1.0, t)),
+                    (sample(t, 0.0), sample(t, 1.0)),
+                ] {
+                    for (x, y) in a.into_iter().zip(b) {
+                        assert!((x - y).abs() < 0.0001, "{weave:?}: {x} vs {y}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn custom_dye_relief_and_grain_have_independent_effects() {
+        let mut r = Recipe::default();
+        r.export.macro_resolution = 256;
+        r.export.micro_resolution = 64;
+        r.silhouette.s_start = 0.2;
+        r.silhouette.s_end = 0.7;
+        r.textile.base_color = [1.0, 0.0, 0.0];
+        r.textile.top_color = Some([0.0, 0.0, 1.0]);
+        r.textile.yarn_variation = 0.0;
+        r.textile.fiber_relief = 0.0;
+        let flat = bake_textile_maps(&r);
+        let pixel = |y: usize| &flat.base_color.pixels[y * 1024..y * 1024 + 3];
+        assert_eq!(pixel(204), [255, 0, 0]);
+        assert_eq!(pixel(77), [0, 0, 255]);
+        assert!(
+            flat.micro_detail_normal
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [128, 128, 255, 255])
+        );
+        r.textile.fiber_relief = 1.5;
+        let raised = bake_textile_maps(&r);
+        assert_eq!(flat.base_color.pixels, raised.base_color.pixels);
+        assert_ne!(flat.normal.pixels, raised.normal.pixels);
+        assert_ne!(flat.displacement_u16, raised.displacement_u16);
+        r.textile.yarn_variation = 1.0;
+        let varied = bake_textile_maps(&r);
+        assert_ne!(raised.orm.pixels, varied.orm.pixels);
+        assert_ne!(raised.base_color.pixels, varied.base_color.pixels);
+        assert!(
+            varied
+                .orm
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[2] == 0)
+        );
+        r.textile.pattern = PatternType::PolkaDot;
+        r.textile.pattern_color = Some([0.0, 1.0, 0.0]);
+        r.textile.pattern_opacity = 1.0;
+        let dots = bake_textile_maps(&r);
+        assert!(
+            dots.base_color
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[..3] == [0, 255, 0] && p[3] > 0)
+        );
+        assert_eq!(
+            dots.base_color.pixels,
+            bake_textile_maps(&r).base_color.pixels
+        );
+    }
 
     #[test]
     fn bake_produces_expected_sizes_and_normal_flip() {

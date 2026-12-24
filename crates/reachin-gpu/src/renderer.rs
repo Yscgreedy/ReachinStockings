@@ -66,6 +66,8 @@ struct Uniforms {
     params_a: [f32; 4],
     params_b: [f32; 4],
     params_c: [f32; 4],
+    top_dye: [f32; 4],
+    motif_dye: [f32; 4],
     pbr_spec: [f32; 4],
     pbr_coat: [f32; 4],
     pbr_fuzz: [f32; 4],
@@ -141,7 +143,59 @@ impl StockingRenderer {
         }
     }
 
-    pub fn prepare(&mut self, device: &wgpu::Device, _queue: &wgpu::Queue) {
+    fn upload_knit_atlas(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+        use reachin_core::knit::{LAYERS, MIPS, SIZE, atlas};
+
+        let atlas = atlas();
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("reachin_knit_atlas"),
+            size: wgpu::Extent3d {
+                width: SIZE,
+                height: SIZE,
+                depth_or_array_layers: LAYERS,
+            },
+            mip_level_count: MIPS,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for layer in 0..LAYERS {
+            for mip in 0..MIPS {
+                let size = SIZE >> mip;
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: mip,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: 0,
+                            z: layer,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    atlas.pixels(layer, mip),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(size * 4),
+                        rows_per_image: None,
+                    },
+                    wgpu::Extent3d {
+                        width: size,
+                        height: size,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
+        texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        })
+    }
+
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("reachin_stocking_wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/stocking.wgsl").into()),
@@ -170,6 +224,22 @@ impl StockingRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
 
@@ -181,10 +251,12 @@ impl StockingRenderer {
             params_a: [0.45, 0.25, 1.35, 0.78],
             params_b: [0.065, 3.0, 0.22, 0.35],
             params_c: [1.0, 0.85, 0.0, 0.0],
+            top_dye: [0.0; 4],
+            motif_dye: [0.0; 4],
             pbr_spec: [0.45, 0.35, 0.65, 1.54],
             pbr_coat: [0.21, 0.24, 0.46, 1.50],
             pbr_fuzz: [0.51, 0.48, 0.50, 0.25],
-            pbr_ext: [0.52, 0.030, 1.05, 0.0],
+            pbr_ext: [0.52, 0.030, 1.05, 1.0],
             flags: [0, 0, 0, 0],
             extra_flags: [0, 0, 42, 0],
         };
@@ -211,34 +283,42 @@ impl StockingRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
-        let body_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("reachin_body_bg"),
-            layout: &bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: body_uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: skin_uniform.as_entire_binding(),
-                },
-            ],
+        let knit_view = Self::upload_knit_atlas(device, queue);
+        let knit_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("reachin_knit_sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
         });
-        let stocking_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("reachin_stocking_bg"),
-            layout: &bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: stocking_uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: skin_uniform.as_entire_binding(),
-                },
-            ],
-        });
+        let make_group = |label, uniform: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: skin_uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&knit_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&knit_sampler),
+                    },
+                ],
+            })
+        };
+        let body_bg = make_group("reachin_body_bg", &body_uniform);
+        let stocking_bg = make_group("reachin_stocking_bg", &stocking_uniform);
 
         self.shader = Some(shader);
         self.bind_group_layout = Some(bgl);
@@ -704,6 +784,9 @@ impl StockingRenderer {
 
         let pbr = OpenPbrSurface::from_recipe(&recipe);
 
+        let tex = &recipe.textile;
+        let [tr, tg, tb] = tex.top_color.unwrap_or(pbr.base_color);
+        let [pr, pg, pb] = tex.motif_dye();
         let make_uniform = |is_stocking: bool| Uniforms {
             view_proj,
             camera_pos: [eye.x, eye.y, eye.z, 1.0],
@@ -735,8 +818,10 @@ impl StockingRenderer {
                 recipe.textile.pattern_scale,
                 recipe.textile.pattern_opacity,
                 recipe.textile.damage_runs,
-                0.0,
+                recipe.silhouette.s_start,
             ],
+            top_dye: [tr, tg, tb, tex.fiber_relief],
+            motif_dye: [pr, pg, pb, tex.yarn_variation],
             pbr_spec: [
                 pbr.base_diffuse_roughness,
                 pbr.specular_roughness,
@@ -759,7 +844,7 @@ impl StockingRenderer {
                 pbr.fuzz_roughness,
                 pbr.stocking_ext.absorption_k,
                 pbr.stocking_ext.fresnel_beta,
-                0.0,
+                tex.stretch_ratio,
             ],
             flags: [
                 recipe.textile.weave_type.as_u32(),
@@ -973,7 +1058,7 @@ mod tests {
     #[test]
     fn uniforms_struct_is_16_byte_aligned() {
         assert_eq!(std::mem::size_of::<Uniforms>() % 16, 0);
-        assert_eq!(std::mem::size_of::<Uniforms>(), 256);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 288);
         assert_eq!(std::mem::align_of::<Uniforms>(), 4);
         assert_eq!(std::mem::size_of::<SkinUniforms>() % 16, 0);
         assert_eq!(std::mem::size_of::<SkinUniforms>(), 1072);
@@ -1018,6 +1103,171 @@ mod tests {
             let p = render_offscreen(&device, &queue, &mut renderer, 128);
             assert!(p.iter().any(|&b| b > 20));
         }
+    }
+
+    #[test]
+    fn sheer_detail_is_reserved_for_macro_views() {
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("No GPU adapter available; skipping distance comparison");
+            return;
+        };
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+        let size = 512;
+        let row = size as usize * 4;
+        let mut strip = vec![0; row * size as usize * 3];
+        for (i, distance) in [1.52, 0.68, 0.18].into_iter().enumerate() {
+            {
+                let mut state = shared.lock().unwrap();
+                if i != 0 {
+                    state.camera.set_yarn_closeup(0.0, 0.78);
+                    state.camera.distance = distance;
+                }
+                recipe.textile.micro_scale = 52.0;
+                state.set_recipe(recipe.clone());
+            }
+            let pixels = render_offscreen(&device, &queue, &mut renderer, size);
+            for (src, dst) in pixels
+                .chunks_exact(row)
+                .zip(strip.chunks_exact_mut(3 * row))
+            {
+                dst[i * row..(i + 1) * row].copy_from_slice(src);
+            }
+
+            // A coarse gauge makes unresolved yarn aliasing especially visible.
+            recipe.textile.micro_scale = 17.0;
+            shared.lock().unwrap().set_recipe(recipe.clone());
+            let coarse = render_offscreen(&device, &queue, &mut renderer, size);
+            let delta = pixels
+                .iter()
+                .zip(coarse)
+                .filter(|(a, b)| a.abs_diff(*b) > 3)
+                .count();
+            if i < 2 {
+                assert_eq!(delta, 0, "individual loops visible at {distance} m");
+            } else {
+                assert!(delta > 10_000, "lost knit structure in macro view");
+            }
+            if i == 1 {
+                let mut matte = recipe.clone();
+                matte.textile.micro_scale = 52.0;
+                matte.textile.sheen = 0.0;
+                shared.lock().unwrap().set_recipe(matte);
+                let dull = render_offscreen(&device, &queue, &mut renderer, size);
+                let highlights = pixels
+                    .iter()
+                    .zip(dull)
+                    .filter(|(a, b)| **a > b.saturating_add(3))
+                    .count();
+                assert!(highlights > 1000, "fine nylon lost its soft reflection");
+            }
+        }
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../exports/sheer_distance.png");
+        save_rgba_png(&path, size * 3, size, &strip);
+    }
+
+    #[test]
+    fn knit_stretch_comparison() {
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("No GPU adapter available; skipping stretch comparison");
+            return;
+        };
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.textile.denier = 45.0;
+        recipe.textile.micro_scale = 52.0;
+        recipe.textile.oiliness = 0.52;
+        recipe.textile.base_color = [0.015, 0.012, 0.022];
+        let mut state = ViewportState::new(recipe.clone());
+        state
+            .camera
+            .set_yarn_closeup(recipe.silhouette.s_start, recipe.silhouette.s_end);
+        let shared = Arc::new(Mutex::new(state));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+        let size = 512;
+        let row = size as usize * 4;
+        let mut strip = vec![0; row * size as usize * 3];
+        let mut last = 0;
+        for (i, ratio) in [0.7, 1.0, 1.6].into_iter().enumerate() {
+            recipe.textile.stretch_ratio = ratio;
+            shared.lock().unwrap().set_recipe(recipe.clone());
+            let pixels = render_offscreen(&device, &queue, &mut renderer, size);
+            let brightness: u64 = pixels.as_chunks::<4>().0.iter().map(|p| p[0] as u64).sum();
+            assert!(
+                brightness > last,
+                "dark nylon should reveal more skin at {ratio}"
+            );
+            last = brightness;
+            for (src, dst) in pixels
+                .chunks_exact(row)
+                .zip(strip.chunks_exact_mut(3 * row))
+            {
+                dst[i * row..(i + 1) * row].copy_from_slice(src);
+            }
+        }
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../exports/knit_stretch.png");
+        save_rgba_png(&path, size * 3, size, &strip);
+
+        recipe.silhouette.cut_type = reachin_core::CutType::Ankle;
+        recipe.silhouette.s_end = recipe.silhouette.cut_type.default_s_end();
+        {
+            let mut state = shared.lock().unwrap();
+            state
+                .camera
+                .set_yarn_closeup(recipe.silhouette.s_start, recipe.silhouette.s_end);
+            state.set_recipe(recipe.clone());
+        }
+        let light = render_offscreen(&device, &queue, &mut renderer, 128);
+        recipe.textile.stretch_ratio = 0.7;
+        shared.lock().unwrap().set_recipe(recipe);
+        let dark = render_offscreen(&device, &queue, &mut renderer, 128);
+        assert!(light.iter().zip(dark).filter(|(a, b)| **a != *b).count() > 1000);
+    }
+
+    #[test]
+    fn material_edits_update_the_shaded_view() {
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("No GPU adapter available; skipping dye preview");
+            return;
+        };
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.textile.denier = 75.0;
+        recipe.textile.base_color = [0.012, 0.018, 0.060];
+        let mut state = ViewportState::new(recipe.clone());
+        state.camera.distance = 0.88;
+        state.camera.target = Vec3::new(0.0, 0.40, 0.02);
+        state.camera.yaw = 0.25;
+        let shared = Arc::new(Mutex::new(state));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+        let size = 512;
+        let mut previous = render_offscreen(&device, &queue, &mut renderer, size);
+        for step in 0..4 {
+            match step {
+                0 => recipe.textile.top_color = Some([0.36, 0.028, 0.11]),
+                1 => recipe.textile.fiber_relief = 1.65,
+                2 => recipe.textile.yarn_variation = 0.65,
+                _ => {
+                    recipe.textile.pattern = reachin_core::PatternType::PolkaDot;
+                    recipe.textile.pattern_scale = 1.35;
+                    recipe.textile.pattern_color = Some([0.95, 0.61, 0.27]);
+                }
+            }
+            shared.lock().unwrap().set_recipe(recipe.clone());
+            let pixels = render_offscreen(&device, &queue, &mut renderer, size);
+            let changes = pixels.iter().zip(&previous).filter(|(a, b)| a != b).count();
+            assert!(
+                changes > 500,
+                "material edit {step} did not affect the frame"
+            );
+            previous = pixels;
+        }
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../exports/material_preview.png");
+        save_rgba_png(&path, size, size, &previous);
     }
 
     #[test]

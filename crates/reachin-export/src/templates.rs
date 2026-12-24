@@ -11,7 +11,7 @@ pub const BLENDER_IMPORT_PY: &str = r#"# ReachinStockings — Blender 4.3+ Auto-
 # Textures wired / available in ./textures/:
 #   BaseColor.png            (sRGB, Alpha = baked opacity incl. patterns & damage runs)
 #   Normal.png               (Tangent Space; use OpenGL Y+ export for Blender)
-#   ORM.png                  (R = AO, G = Roughness, B = Oiliness/Metallic)
+#   ORM.png                  (R = AO, G = Roughness, B = Metallic)
 #   DenierStretchAlpha.png   (R = Denier/180, G = (Stretch-0.95)/1.45, B = Sheen, A = Alpha)
 #   MicroDetail_Normal.png   (Tileable 40x-120x micro-weave normal)
 #   BodyOcclusionMask.png    (8-bit skin-culling mask; 0 = visible skin / fishnet / ladder hole)
@@ -111,7 +111,7 @@ pub const UE5_STOCKING_HLSL: &str = r#"// ReachinStockings — UE5 Custom HLSL N
 // Textures:
 //   BaseColor.png            (sRGB, Alpha = baked opacity)
 //   Normal.png               (DirectX Y-, Tangent Space)
-//   ORM.png                  (R = AO, G = Roughness, B = Oiliness/Metallic)
+//   ORM.png                  (R = AO, G = Roughness, B = Metallic)
 //   DenierStretchAlpha.png   (R = Denier/180, G = (Stretch-0.95)/1.45, B = Sheen, A = Alpha)
 //   MicroDetail_Normal.png   (Tileable 40x-120x micro-weave normal)
 //   BodyOcclusionMask.png    (Skin-culling mask for body material OpacityMask; 0 = holes/ladders)
@@ -132,7 +132,7 @@ pub const UE5_STOCKING_HLSL: &str = r#"// ReachinStockings — UE5 Custom HLSL N
 //   float  Opacity      (use in Translucent/Masked or blend yarn over skin)
 
 float ndotv = max(NdotV, 0.04);
-float lam = max(Stretch, 0.95);
+float lam = clamp(Stretch, 0.75, 2.8);
 float effThickness = (K * Denier) / (pow(lam, StretchPower) * pow(ndotv, Beta));
 float transmittance = exp(-effThickness);
 return saturate(1.0 - transmittance);
@@ -155,7 +155,7 @@ pub const UNITY_STOCKING_HLSL: &str = r#"// ReachinStockings — Unity URP/HDRP 
 // Textures:
 //   _BaseMap             -> textures/BaseColor.png (sRGB)
 //   _BumpMap             -> textures/Normal.png (OpenGL Y+ recommended for Unity)
-//   _ORMMap              -> textures/ORM.png (R=AO, G=Roughness, B=Oiliness/Metal)
+//   _ORMMap              -> textures/ORM.png (R=AO, G=Roughness, B=Metallic)
 //   _DenierStretchMap    -> textures/DenierStretchAlpha.png
 //   _MicroDetailNormal   -> textures/MicroDetail_Normal.png (tiled 40x-120x)
 //   _BodyOcclusionMask   -> textures/BodyOcclusionMask.png (skin-culling mask; 0 = holes/ladders)
@@ -177,7 +177,7 @@ float ReachinEvalOpacity(
     float k)
 {
     float nv = max(ndotv, 0.04);
-    float lam = max(stretch, 0.95);
+    float lam = clamp(stretch, 0.75, 2.8);
     float effThickness = (k * denier) / (pow(lam, stretchPower) * pow(nv, beta));
     return saturate(1.0 - exp(-effThickness));
 }
@@ -226,17 +226,13 @@ uniform sampler2D micro_normal_tex : hint_normal, filter_linear_mipmap, repeat_e
 
 uniform float micro_tiling = 8.0;
 uniform float micro_strength : hint_range(0.0, 1.0) = 0.35;
-uniform float stretch_power : hint_range(0.2, 3.0) = 1.35;
 uniform float fresnel_beta : hint_range(0.2, 2.0) = 0.88;
-uniform float extinction_k : hint_range(0.001, 0.1) = 0.021;
 
 void fragment() {
     vec4 bc = texture(base_color_tex, UV);
     vec3 orm = texture(orm_tex, UV).rgb;
     vec4 dsa = texture(dsa_tex, UV);
 
-    float denier = dsa.r * 180.0;
-    float stretch = max(dsa.g * 1.45 + 0.95, 0.95);
     float sheen = dsa.b;
 
     vec3 n_macro = texture(normal_tex, UV).rgb * 2.0 - 1.0;
@@ -249,11 +245,11 @@ void fragment() {
     NORMAL_MAP_DEPTH = 1.0;
 
     float ndotv = max(dot(NORMAL, VIEW), 0.04);
-    float eff_thick = (extinction_k * denier) / (pow(stretch, stretch_power) * pow(ndotv, fresnel_beta));
-    float fresnel_opacity = clamp(1.0 - exp(-eff_thick), 0.0, 0.99);
+    // Baked alpha already includes stretch, thickness and the open pores.
+    float path = 1.0 / pow(ndotv, fresnel_beta);
 
     ALBEDO = bc.rgb;
-    ALPHA = clamp(fresnel_opacity * bc.a, 0.0, 0.99);
+    ALPHA = 1.0 - pow(max(1.0 - bc.a, 0.0), path);
     AO = orm.r;
     ROUGHNESS = orm.g;
     METALLIC = orm.b;

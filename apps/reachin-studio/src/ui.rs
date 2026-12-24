@@ -238,12 +238,12 @@ const CAMERA_VIEWPOINTS: [CameraViewpoint; 5] = [
     },
 ];
 
-const YARN_COLORS: [(&str, u32, [f32; 3]); 5] = [
-    ("黑", 0x161418, [0.055, 0.05, 0.062]),
-    ("咖", 0x3a2a24, [0.16, 0.10, 0.08]),
-    ("肤", 0xcba896, [0.68, 0.48, 0.38]),
-    ("白", 0xebe8ee, [0.85, 0.83, 0.87]),
-    ("酒红", 0x4a1d28, [0.22, 0.055, 0.085]),
+const YARN_COLORS: [(&str, [f32; 3]); 5] = [
+    ("黑", [0.055, 0.05, 0.062]),
+    ("咖", [0.16, 0.10, 0.08]),
+    ("肤", [0.68, 0.48, 0.38]),
+    ("白", [0.85, 0.83, 0.87]),
+    ("酒红", [0.22, 0.055, 0.085]),
 ];
 
 const SKIN_TONES: [(&str, u32, [f32; 3]); 4] = [
@@ -253,7 +253,7 @@ const SKIN_TONES: [(&str, u32, [f32; 3]); 4] = [
     ("深肤", 0x6b402a, [0.16, 0.065, 0.032]),
 ];
 
-const EXPORT_RESOLUTIONS: [u32; 3] = [512, 1024, 2048];
+const EXPORT_RESOLUTIONS: [u32; 4] = [512, 1024, 2048, 4096];
 
 fn color_close(a: [f32; 3], b: [f32; 3]) -> bool {
     (a[0] - b[0]).abs() < 0.02 && (a[1] - b[1]).abs() < 0.02 && (a[2] - b[2]).abs() < 0.02
@@ -801,8 +801,10 @@ fn openpbr_row(label: &'static str, value: impl Fn() -> String + 'static) -> imp
         )
 }
 
-fn yarn_swatch(label: &'static str, hex: u32, linear: [f32; 3], ctx: StudioCtx) -> impl IntoElement {
+fn yarn_swatch(label: &'static str, linear: [f32; 3], ctx: StudioCtx) -> impl IntoElement {
     let r = ctx.recipe;
+    let [red, green, blue] = linear.map(srgb_byte);
+    let hex = u32::from_be_bytes([0, red, green, blue]);
     view()
         .flex_col()
         .items_center()
@@ -1011,6 +1013,102 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
     panel
 }
 
+// Edit in display sRGB while keeping the recipe and shading inputs linear.
+fn srgb_byte(linear: f32) -> u8 {
+    let v = if linear <= 0.003_130_8 {
+        12.92 * linear
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    };
+    (255.0 * v).round() as u8
+}
+
+fn linear_channel(byte: f32) -> f32 {
+    let v = byte.round() / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn rgb_editor(
+    ctx: StudioCtx,
+    get: impl Fn(&Recipe) -> [f32; 3] + Copy + 'static,
+    set: impl Fn(&mut Recipe, [f32; 3]) + Copy + 'static,
+) -> impl IntoElement {
+    let recipe = ctx.recipe;
+    let mut row = view().flex_row().items_center().gap(px(8.0)).child(
+        view()
+            .w(px(22.0))
+            .h(px(30.0))
+            .rounded(px(5.0))
+            .border(px(1.0))
+            .border_color(rgba(0xffffff38))
+            .bg(move || {
+                let [r, g, b] = get(&recipe.get()).map(srgb_byte);
+                rgb(u32::from_be_bytes([0, r, g, b]))
+            }),
+    );
+    for (i, label) in ["R", "G", "B"].into_iter().enumerate() {
+        let edit = ctx.clone();
+        row = row.child(view().flex_1().child(studio_slider(
+            label,
+            0.0,
+            255.0,
+            move || srgb_byte(get(&recipe.get())[i]) as f32,
+            |v| format!("{v:.0}"),
+            move |v| {
+                edit.mutate(|rc| {
+                    let mut color = get(rc);
+                    color[i] = linear_channel(v);
+                    set(rc, color);
+                })
+            },
+        )));
+    }
+    row
+}
+
+fn optional_color(
+    ctx: StudioCtx,
+    label: &'static str,
+    get: fn(&Recipe) -> Option<[f32; 3]>,
+    set: fn(&mut Recipe, Option<[f32; 3]>),
+    initial: [f32; 3],
+) -> impl IntoElement {
+    let recipe = ctx.recipe;
+    let toggle = ctx.clone();
+    let last_color = signal(initial);
+    view()
+        .flex_col()
+        .gap(px(5.0))
+        .child(switch_row(
+            label,
+            move || get(&recipe.get()).is_some(),
+            move || {
+                toggle.mutate(|rc| {
+                    if let Some(color) = get(rc) {
+                        last_color.set(color);
+                        set(rc, None);
+                    } else {
+                        set(rc, Some(last_color.get()));
+                    }
+                })
+            },
+        ))
+        .child(when(
+            move || get(&recipe.get()).is_some(),
+            move || {
+                rgb_editor(
+                    ctx.clone(),
+                    move |rc| get(rc).unwrap_or(initial),
+                    move |rc, color| set(rc, Some(color)),
+                )
+            },
+        ))
+}
+
 fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoElement {
     let mut panel = view().flex_col().gap(px(10.0));
 
@@ -1026,8 +1124,8 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
         ));
     }
     let mut yarn_row = view().flex_row().items_center().justify_between();
-    for (label, hex, linear) in YARN_COLORS {
-        yarn_row = yarn_row.child(yarn_swatch(label, hex, linear, ctx.clone()));
+    for (label, linear) in YARN_COLORS {
+        yarn_row = yarn_row.child(yarn_swatch(label, linear, ctx.clone()));
     }
     let mut skin_row = view().flex_row().items_center().justify_between();
     for (label, hex, linear) in SKIN_TONES {
@@ -1039,6 +1137,18 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
             .child(weave_seg)
             .child(subtle_label("纱线颜色"))
             .child(yarn_row)
+            .child(rgb_editor(
+                ctx.clone(),
+                |rc| rc.textile.base_color,
+                |rc, color| rc.textile.base_color = color,
+            ))
+            .child(optional_color(
+                ctx.clone(),
+                "渐变至袜口颜色",
+                |rc| rc.textile.top_color,
+                |rc, color| rc.textile.top_color = color,
+                [0.22, 0.055, 0.085],
+            ))
             .child(subtle_label("人台肤色"))
             .child(skin_row),
     );
@@ -1046,12 +1156,16 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
     // 2. Optical Parameters
     let c_d = ctx.clone();
     let r_d = ctx.recipe;
+    let fit = ctx.clone();
+    let transmission = ctx.clone();
     let c_o = ctx.clone();
     let r_o = ctx.recipe;
     let c_sh = ctx.clone();
     let r_sh = ctx.recipe;
     let c_ms = ctx.clone();
     let r_ms = ctx.recipe;
+    let relief = ctx.clone();
+    let variation = ctx.clone();
     panel = panel.child(
         card()
             .child(card_title("光学质感"))
@@ -1062,6 +1176,22 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
                 move || r_d.get().textile.denier,
                 format_denier,
                 move |v| c_d.mutate(|rc| rc.textile.denier = v),
+            ))
+            .child(studio_slider(
+                "穿着拉伸倍率",
+                0.65,
+                1.75,
+                move || r_d.get().textile.stretch_ratio,
+                |v| format!("{v:.2}×"),
+                move |v| fit.mutate(|rc| rc.textile.stretch_ratio = v),
+            ))
+            .child(studio_slider(
+                "透肤对拉伸的敏感度",
+                0.2,
+                3.0,
+                move || r_d.get().textile.stretch_power,
+                |v| format!("{v:.2}"),
+                move |v| transmission.mutate(|rc| rc.textile.stretch_power = v),
             ))
             .child(studio_slider(
                 "油光亮泽",
@@ -1086,6 +1216,22 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
                 move || r_ms.get().textile.micro_scale,
                 |v| format!("{v:.0}x"),
                 move |v| c_ms.mutate(|rc| rc.textile.micro_scale = v),
+            ))
+            .child(studio_slider(
+                "纤维起伏",
+                0.0,
+                2.0,
+                move || r_ms.get().textile.fiber_relief,
+                |v| format!("{v:.2}×"),
+                move |v| relief.mutate(|rc| rc.textile.fiber_relief = v),
+            ))
+            .child(studio_slider(
+                "纱线不均度",
+                0.0,
+                1.0,
+                move || r_ms.get().textile.yarn_variation,
+                |v| format!("{:.0}%", v * 100.0),
+                move |v| variation.mutate(|rc| rc.textile.yarn_variation = v),
             )),
     );
 
@@ -1100,6 +1246,7 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
             move || c2.mutate(|rc| rc.textile.pattern = pat),
         ));
     }
+    let pattern_edit = ctx.clone();
     let r_pat_check = ctx.recipe;
     let c_ps = ctx.clone();
     let r_ps = ctx.recipe;
@@ -1140,6 +1287,13 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
                             move || rpo.get().textile.pattern_opacity,
                             |v| format!("{:.0}%", v * 100.0),
                             move |v| cpo.mutate(|rc| rc.textile.pattern_opacity = v),
+                        ))
+                        .child(optional_color(
+                            pattern_edit.clone(),
+                            "自定义花纹颜色",
+                            |rc| rc.textile.pattern_color,
+                            |rc, color| rc.textile.pattern_color = color,
+                            [0.85, 0.83, 0.87],
                         ))
                 },
             ))
@@ -1747,6 +1901,23 @@ pub fn StudioApp() -> impl IntoElement {
         ));
     }
 
+    let detail_shared = shared.clone();
+    let detail_waker = waker.clone();
+    cam_seg = cam_seg.child(compact_seg_item(
+        "纱线",
+        move || active_camera.get() == Some(CAMERA_VIEWPOINTS.len()),
+        move || {
+            active_camera.set(Some(CAMERA_VIEWPOINTS.len()));
+            let mut guard = detail_shared.lock().unwrap_or_else(|e| e.into_inner());
+            let start = guard.recipe.silhouette.s_start;
+            let end = guard.recipe.silhouette.s_end;
+            guard.camera.set_yarn_closeup(start, end);
+            guard.camera_revision = guard.camera_revision.wrapping_add(1);
+            drop(guard);
+            detail_waker.wake();
+        },
+    ));
+
     // Build bottom dock pose & lighting segmented bars.
     let mut pose_seg = segmented_well();
     for preset in PosePreset::ALL {
@@ -2170,4 +2341,16 @@ pub fn StudioApp() -> impl IntoElement {
                     ),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editor_preserves_all_srgb_channel_values() {
+        for byte in 0..=255u8 {
+            assert_eq!(srgb_byte(linear_channel(byte as f32)), byte);
+        }
+    }
 }

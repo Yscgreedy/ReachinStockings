@@ -55,7 +55,12 @@ pub fn build_glb(
     let positions: Vec<[f32; 3]> = mesh.vertices.iter().map(|v| v.position).collect();
     let normals: Vec<[f32; 3]> = mesh.vertices.iter().map(|v| v.normal).collect();
     let tangents: Vec<[f32; 4]> = mesh.vertices.iter().map(|v| v.tangent).collect();
-    let uvs: Vec<[f32; 2]> = mesh.vertices.iter().map(|v| v.uv).collect();
+    // Baked row zero is the welt end. glTF samples from the top left.
+    let uvs: Vec<[f32; 2]> = mesh
+        .vertices
+        .iter()
+        .map(|v| [v.uv[0], 1.0 - v.uv[1]])
+        .collect();
     let joints: Vec<[u16; 4]> = mesh.vertices.iter().map(|v| v.joints).collect();
     let weights: Vec<[f32; 4]> = mesh.vertices.iter().map(|v| v.weights).collect();
     let ibms: Vec<[[f32; 4]; 4]> = skeleton
@@ -205,7 +210,7 @@ pub fn build_glb(
                 "baseColorTexture": { "index": 0 },
                 "metallicRoughnessTexture": { "index": 2 },
                 "metallicFactor": pbr.base_metalness.clamp(0.0, 1.0),
-                "roughnessFactor": pbr.specular_roughness.clamp(0.0, 1.0)
+                "roughnessFactor": 1.0
             },
             "normalTexture": { "index": 1, "scale": 1.0 },
             "occlusionTexture": { "index": 2, "strength": 1.0 },
