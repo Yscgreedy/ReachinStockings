@@ -1,0 +1,461 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use glam::Vec3;
+use reachin_core::{CutType, StockingSilhouette};
+
+use crate::GeneratedMesh;
+
+/// Weld UV seam copies for the diagnostic only; never modify exported geometry.
+/// Coordinates are in the mesh's position units.
+pub const STYLE_WELD_TOLERANCE: f32 = 1e-6;
+const BOUND_TOLERANCE: f32 = 1e-5;
+
+#[derive(Debug, Clone, Default)]
+pub struct PieceTopology {
+    pub triangles: usize,
+    pub upper_loops: usize,
+    pub lower_loops: usize,
+    pub other_loops: usize,
+    pub malformed_boundaries: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct StyleTopology {
+    pub expected_pieces: usize,
+    pub expected_lower_loops_per_piece: usize,
+    pub pieces: Vec<PieceTopology>,
+    pub invalid_faces: usize,
+    pub collapsed_faces: usize,
+    pub duplicate_faces: usize,
+    pub ambiguous_weld_vertices: usize,
+    pub nonmanifold_edges: usize,
+}
+
+impl StyleTopology {
+    pub fn matches_style(&self) -> bool {
+        self.pieces.len() == self.expected_pieces
+            && self.invalid_faces == 0
+            && self.collapsed_faces == 0
+            && self.duplicate_faces == 0
+            && self.ambiguous_weld_vertices == 0
+            && self.nonmanifold_edges == 0
+            && self.pieces.iter().all(|piece| {
+                piece.upper_loops == 1
+                    && piece.lower_loops == self.expected_lower_loops_per_piece
+                    && piece.other_loops == 0
+                    && piece.malformed_boundaries == 0
+            })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct WeldPoint {
+    position: Vec3,
+    min_s: f32,
+    max_s: f32,
+}
+
+type Cell = (i64, i64, i64);
+
+#[derive(Default)]
+struct Weld {
+    points: Vec<WeldPoint>,
+    cells: HashMap<Cell, Vec<usize>>,
+    ambiguous_vertices: usize,
+}
+
+impl Weld {
+    fn vertex(&mut self, position: Vec3, s: f32) -> usize {
+        fn coord(x: f32) -> i64 {
+            (f64::from(x) / f64::from(STYLE_WELD_TOLERANCE)).floor() as i64
+        }
+
+        let (x, y, z) = (coord(position.x), coord(position.y), coord(position.z));
+        let eps2 = STYLE_WELD_TOLERANCE.powi(2);
+        // Neighbor cells, not rounded-coordinate equality: seam copies can straddle a cell.
+        let mut found: Option<usize> = None;
+        let mut matches = 0;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let (Some(ix), Some(iy), Some(iz)) =
+                        (x.checked_add(dx), y.checked_add(dy), z.checked_add(dz))
+                    else {
+                        continue;
+                    };
+                    if let Some(candidates) = self.cells.get(&(ix, iy, iz)) {
+                        for &i in candidates {
+                            if self.points[i].position.distance_squared(position) <= eps2 {
+                                matches += 1;
+                                found = Some(found.map_or(i, |old| old.min(i)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if matches > 1 {
+            // Representative-based welding is not a unique classification here.
+            // Keep the counts for inspection, but never certify them in strict mode.
+            self.ambiguous_vertices += 1;
+        }
+        if let Some(i) = found {
+            self.points[i].min_s = self.points[i].min_s.min(s);
+            self.points[i].max_s = self.points[i].max_s.max(s);
+            i
+        } else {
+            let i = self.points.len();
+            self.points.push(WeldPoint {
+                position,
+                min_s: s,
+                max_s: s,
+            });
+            self.cells.entry((x, y, z)).or_default().push(i);
+            i
+        }
+    }
+}
+
+#[derive(Default)]
+struct FaceSets(Vec<usize>);
+
+impl FaceSets {
+    fn insert(&mut self) -> usize {
+        let i = self.0.len();
+        self.0.push(i);
+        i
+    }
+
+    fn root(&mut self, mut i: usize) -> usize {
+        while self.0[i] != i {
+            self.0[i] = self.0[self.0[i]];
+            i = self.0[i];
+        }
+        i
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.root(a), self.root(b));
+        self.0[a.max(b)] = a.min(b);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Edge {
+    first_face: usize,
+    incidence: usize,
+}
+
+#[derive(Default)]
+struct Piece {
+    topology: PieceTopology,
+    boundary: HashMap<usize, Vec<usize>>,
+}
+
+impl Piece {
+    fn classify_boundaries(&mut self, points: &[WeldPoint], bounds: [f32; 2]) {
+        let mut visited = HashSet::new();
+        let mut stack = Vec::new();
+        for &start in self.boundary.keys() {
+            if !visited.insert(start) {
+                continue;
+            }
+            stack.push(start);
+            let mut closed = true;
+            let mut lower = true;
+            let mut upper = true;
+            while let Some(v) = stack.pop() {
+                let point = points[v];
+                let neighbors = &self.boundary[&v];
+                closed &= neighbors.len() == 2;
+                lower &= (point.min_s - bounds[0]).abs() <= BOUND_TOLERANCE
+                    && (point.max_s - bounds[0]).abs() <= BOUND_TOLERANCE;
+                upper &= (point.min_s - bounds[1]).abs() <= BOUND_TOLERANCE
+                    && (point.max_s - bounds[1]).abs() <= BOUND_TOLERANCE;
+                for &next in neighbors {
+                    if visited.insert(next) {
+                        stack.push(next);
+                    }
+                }
+            }
+            if !closed {
+                self.topology.malformed_boundaries += 1;
+            } else if upper && !lower {
+                self.topology.upper_loops += 1;
+            } else if lower && !upper {
+                self.topology.lower_loops += 1;
+            } else {
+                self.topology.other_loops += 1;
+            }
+        }
+    }
+}
+
+/// Diagnose edge-connected surface pieces and cut-boundary loops without repairing them.
+/// This checks the requested opening topology, not anatomical fit or collision clearance.
+pub fn inspect_style_topology(
+    mesh: &GeneratedMesh,
+    silhouette: &StockingSilhouette,
+) -> StyleTopology {
+    let bounds = silhouette.coverage_bounds();
+    let pantyhose = silhouette.cut_type == CutType::Pantyhose;
+    let expected_pieces = if pantyhose { 1 } else { 2 };
+    let expected_lower_loops_per_piece = if bounds[0] > 0.0 {
+        if pantyhose { 2 } else { 1 }
+    } else {
+        0
+    };
+    let mut invalid_faces = usize::from(!mesh.indices.len().is_multiple_of(3));
+    let mut collapsed_faces = 0;
+    let mut duplicate_faces = 0;
+    let mut welded = Weld::default();
+    let mut remap = vec![None; mesh.vertices.len()];
+    let mut faces = FaceSets::default();
+    let mut seen_faces = HashSet::new();
+    let mut edges: HashMap<(usize, usize), Edge> = HashMap::new();
+
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let resolved = tri.map(|index| {
+            let i = index as usize;
+            let v = mesh.vertices.get(i)?;
+            let position = Vec3::from_array(v.position);
+            if !position.is_finite() || !v.s_param.is_finite() {
+                return None;
+            }
+            Some(*remap[i].get_or_insert_with(|| welded.vertex(position, v.s_param)))
+        });
+        let [Some(a), Some(b), Some(c)] = resolved else {
+            invalid_faces += 1;
+            continue;
+        };
+        let [pa, pb, pc] = [a, b, c].map(|i| welded.points[i].position);
+        let area = (pb - pa).cross(pc - pa);
+        if !area.is_finite() {
+            invalid_faces += 1;
+            continue;
+        }
+        if a == b || b == c || c == a || area.length_squared() == 0.0 {
+            collapsed_faces += 1;
+            continue;
+        }
+
+        let mut key = [a, b, c];
+        key.sort_unstable();
+        if !seen_faces.insert(key) {
+            duplicate_faces += 1;
+        }
+        let face = faces.insert();
+        for (i, j) in [(a, b), (b, c), (c, a)] {
+            let edge = edges.entry((i.min(j), i.max(j))).or_insert(Edge {
+                first_face: face,
+                incidence: 0,
+            });
+            faces.join(edge.first_face, face);
+            edge.incidence += 1;
+        }
+    }
+
+    let mut pieces: BTreeMap<usize, Piece> = BTreeMap::new();
+    for i in 0..faces.0.len() {
+        pieces.entry(faces.root(i)).or_default().topology.triangles += 1;
+    }
+
+    let mut nonmanifold_edges = 0;
+    for ((a, b), edge) in edges {
+        if edge.incidence > 2 {
+            nonmanifold_edges += 1;
+        } else if edge.incidence == 1 {
+            let piece = pieces.get_mut(&faces.root(edge.first_face)).unwrap();
+            piece.boundary.entry(a).or_default().push(b);
+            piece.boundary.entry(b).or_default().push(a);
+        }
+    }
+
+    let pieces = pieces
+        .into_values()
+        .map(|mut piece| {
+            piece.classify_boundaries(&welded.points, bounds);
+            piece.topology
+        })
+        .collect();
+    StyleTopology {
+        expected_pieces,
+        expected_lower_loops_per_piece,
+        pieces,
+        invalid_faces,
+        collapsed_faces,
+        duplicate_faces,
+        ambiguous_weld_vertices: welded.ambiguous_vertices,
+        nonmanifold_edges,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::GarmentVertex;
+    use reachin_body::BodySource;
+    use reachin_core::Recipe;
+
+    fn twin_tubes(open_bottom: bool) -> (GeneratedMesh, StockingSilhouette) {
+        let silhouette = StockingSilhouette {
+            s_start: if open_bottom { 0.1 } else { 0.0 },
+            s_end: 0.9,
+            ..StockingSilhouette::default()
+        };
+        let [lo, hi] = silhouette.coverage_bounds();
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        let point = |position: [f32; 3], s: f32, u: f32| GarmentVertex {
+            position,
+            normal: [0.0, 0.0, 1.0],
+            tangent: [1.0, 0.0, 0.0, 1.0],
+            uv: [u, s],
+            s_param: s,
+            stretch: 1.0,
+            joints: [0; 4],
+            weights: [1.0, 0.0, 0.0, 0.0],
+        };
+        for center in [-0.15, 0.15] {
+            let base = vertices.len() as u32;
+            for s in [lo, hi] {
+                for i in 0..=8 {
+                    let a = i as f32 / 8.0 * std::f32::consts::TAU;
+                    vertices.push(point(
+                        [center + 0.05 * a.cos(), s, 0.05 * a.sin()],
+                        s,
+                        i as f32 / 8.0,
+                    ));
+                }
+            }
+            for i in 0..8 {
+                let a = base + i;
+                let b = a + 1;
+                indices.extend_from_slice(&[a, a + 9, b + 9, a, b + 9, b]);
+            }
+            if !open_bottom {
+                let cap = vertices.len() as u32;
+                vertices.push(point([center, lo, 0.0], lo, 0.5));
+                for i in 0..8 {
+                    indices.extend_from_slice(&[cap, base + i, base + i + 1]);
+                }
+            }
+        }
+        (
+            GeneratedMesh {
+                name: "Two independent tubes".into(),
+                squish_morph_deltas: vec![[0.0; 3]; vertices.len()],
+                vertices,
+                indices,
+                quads: Vec::new(),
+            },
+            silhouette,
+        )
+    }
+
+    #[test]
+    fn twin_tubes_weld_uv_seams_without_merging_pieces() {
+        for open_bottom in [false, true] {
+            let (mesh, silhouette) = twin_tubes(open_bottom);
+            let diagnostic = inspect_style_topology(&mesh, &silhouette);
+            assert!(diagnostic.matches_style(), "{diagnostic:?}");
+            assert_eq!(diagnostic.pieces.len(), 2);
+            assert_eq!(diagnostic.pieces[0].upper_loops, 1);
+            assert_eq!(diagnostic.pieces[1].upper_loops, 1);
+            assert_eq!(diagnostic.pieces[0].lower_loops, usize::from(open_bottom));
+        }
+    }
+
+    #[test]
+    fn ambiguous_weld_is_inconclusive_in_strict_mode() {
+        let (mut mesh, silhouette) = twin_tubes(false);
+        // Three very close points: the last matches both distinct welded representatives.
+        let start = mesh.vertices.len() as u32;
+        let mut base = mesh.vertices[0];
+        for x in [0.0, 1.5, 0.75] {
+            base.position = [x * STYLE_WELD_TOLERANCE, 0.4, 0.5];
+            base.s_param = 0.4;
+            mesh.vertices.push(base);
+        }
+        mesh.indices
+            .extend_from_slice(&[start, start + 1, start + 2]);
+        let status = inspect_style_topology(&mesh, &silhouette);
+        assert_eq!(status.ambiguous_weld_vertices, 1);
+        assert!(!status.matches_style());
+
+        let (mesh, silhouette) = twin_tubes(false);
+        let mut otherwise_valid = inspect_style_topology(&mesh, &silhouette);
+        assert!(otherwise_valid.matches_style());
+        otherwise_valid.ambiguous_weld_vertices = 1;
+        assert!(!otherwise_valid.matches_style());
+    }
+
+    #[test]
+    fn detects_duplicate_nonmanifold_and_invalid_faces() {
+        let (mut mesh, silhouette) = twin_tubes(false);
+        let repeated: [u32; 3] = mesh.indices[..3].try_into().unwrap();
+        mesh.indices.extend_from_slice(&repeated);
+        mesh.indices.extend_from_slice(&[0, 0, 1]);
+        mesh.indices.extend_from_slice(&[u32::MAX, 0, 1]);
+        let diagnostic = inspect_style_topology(&mesh, &silhouette);
+        assert!(!diagnostic.matches_style());
+        assert_eq!(diagnostic.invalid_faces, 1);
+        assert_eq!(diagnostic.collapsed_faces, 1);
+        assert_eq!(diagnostic.duplicate_faces, 1);
+        assert!(diagnostic.nonmanifold_edges > 0);
+    }
+
+    #[test]
+    fn detects_unexpected_interior_boundary() {
+        let (mut mesh, silhouette) = twin_tubes(false);
+        mesh.indices.drain(0..3);
+        let diagnostic = inspect_style_topology(&mesh, &silhouette);
+        assert!(!diagnostic.matches_style());
+        assert!(
+            diagnostic
+                .pieces
+                .iter()
+                .any(|p| p.other_loops > 0 || p.malformed_boundaries > 0)
+        );
+    }
+
+    #[test]
+    fn actual_bundled_body_discriminates_styles_and_waist_opening() {
+        let body = BodySource::BundledCc0.load().unwrap();
+        let mut recipe = Recipe::default();
+        for (cut, hi, expected_match, expected_pieces, expected_upper) in [
+            (CutType::ThighHigh, 0.62, true, 2, 2),
+            (CutType::ThighHigh, 0.78, false, 1, 1),
+            (CutType::Pantyhose, 0.9, true, 1, 1),
+            (CutType::Pantyhose, 1.0, false, 1, 0),
+        ] {
+            recipe.silhouette.cut_type = cut;
+            recipe.silhouette.s_end = hi;
+            let mesh = crate::generate_stocking_assets_for_body(&recipe, body.as_ref()).lod0;
+            let status = inspect_style_topology(&mesh, &recipe.silhouette);
+            assert_eq!(
+                status.matches_style(),
+                expected_match,
+                "{cut:?} {hi}: {status:?}"
+            );
+            assert_eq!(status.pieces.len(), expected_pieces);
+            assert_eq!(
+                status.pieces.iter().map(|p| p.upper_loops).sum::<usize>(),
+                expected_upper
+            );
+        }
+    }
+
+    #[test]
+    fn procedural_uv_seams_are_not_reported_as_holes() {
+        let mut recipe = Recipe::default();
+        recipe.pose.use_cc0_mannequin = false;
+        for (open_toe, hi) in [(false, 0.78), (true, 0.08)] {
+            recipe.silhouette.open_toe = open_toe;
+            recipe.silhouette.s_end = hi;
+            let mesh = crate::generate_stocking_assets(&recipe).lod0;
+            let status = inspect_style_topology(&mesh, &recipe.silhouette);
+            assert!(status.matches_style(), "{status:?}");
+        }
+    }
+}

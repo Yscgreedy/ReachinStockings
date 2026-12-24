@@ -541,6 +541,8 @@ pub struct ExportProfile {
     /// Optional downstream optical footprint; omitted from legacy recipe snapshots.
     #[serde(default, skip_serializing_if = "is_false")]
     pub optics_v1: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub require_style_topology: bool,
 }
 
 impl Default for ExportProfile {
@@ -552,6 +554,7 @@ impl Default for ExportProfile {
             export_lods: true,
             export_body_squish_morph: true,
             optics_v1: false,
+            require_style_topology: false,
         }
     }
 }

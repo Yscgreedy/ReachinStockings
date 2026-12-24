@@ -8,10 +8,10 @@ fn print_usage() {
     eprintln!("Usage:");
     eprintln!("  reachin-cli list-presets");
     eprintln!(
-        "  reachin-cli export [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--runs <0.0..1.0>] [--optics-v1]"
+        "  reachin-cli export [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--runs <0.0..1.0>] [--optics-v1] [--strict-topology]"
     );
     eprintln!(
-        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--runs <0.0..1.0>] [--optics-v1]"
+        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--runs <0.0..1.0>] [--optics-v1] [--strict-topology]"
     );
 }
 
@@ -23,6 +23,7 @@ struct ExportOverrides {
     body: Option<String>,
     runs: Option<f32>,
     optics_v1: bool,
+    strict_topology: bool,
 }
 
 impl ExportOverrides {
@@ -44,6 +45,9 @@ impl ExportOverrides {
         }
         if self.optics_v1 {
             recipe.export.optics_v1 = true;
+        }
+        if self.strict_topology {
+            recipe.export.require_style_topology = true;
         }
         recipe.sanitize();
     }
@@ -114,6 +118,11 @@ fn parse_common_flag(
                 .ok_or_else(|| "Missing value for --body".to_string())?;
             overrides.body = Some(val.clone());
             *i += 2;
+            Ok(true)
+        }
+        "--strict-topology" => {
+            overrides.strict_topology = true;
+            *i += 1;
             Ok(true)
         }
         "--runs" => {
@@ -232,6 +241,9 @@ fn main() -> ExitCode {
                         "LOD0: {} tris ({} quads) | LOD1: {} tris | LOD2: {} tris",
                         report.lod0_tris, report.lod0_quads, report.lod1_tris, report.lod2_tris
                     );
+                    for warning in &report.topology_warnings {
+                        eprintln!("Topology warning: {warning}");
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
@@ -293,6 +305,9 @@ fn main() -> ExitCode {
                             report.files.len(),
                             report.out_dir.display()
                         );
+                        for warning in &report.topology_warnings {
+                            eprintln!("Topology warning for '{}': {warning}", preset.id);
+                        }
                     }
                     Err(e) => {
                         eprintln!("Export failed for preset '{}': {e}", preset.id);
@@ -341,6 +356,7 @@ mod tests {
             "--runs",
             "0.65",
             "--optics-v1",
+            "--strict-topology",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -363,6 +379,7 @@ mod tests {
             Some("assets/metahuman.obj")
         );
         assert!((recipe.textile.damage_runs - 0.65).abs() < 1e-5);
+        assert!(recipe.export.require_style_topology);
 
         let bad_runs: Vec<String> = ["--runs", "1.5"].iter().map(|s| s.to_string()).collect();
         let mut bad_ov = ExportOverrides::default();

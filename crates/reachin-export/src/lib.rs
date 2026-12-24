@@ -17,7 +17,10 @@ use std::{
 
 use reachin_body::{BodyAlignment, BodyPositionSpace, BodyScenePlacement, BodySource};
 use reachin_core::{GarmentClass, OpenPbrSurface, Recipe, SCHEMA_VERSION};
-use reachin_geometry::{GarmentVertex, generate_stocking_assets_for_body};
+use reachin_geometry::{
+    GarmentVertex, generate_stocking_assets_for_body,
+    style_topology::{STYLE_WELD_TOLERANCE, StyleTopology, inspect_style_topology},
+};
 use reachin_textile::{
     BakedImage, MAX_OPTICS_V1_RESOLUTION, bake_textile_maps_with_optics_v1,
     bake_textile_maps_with_stretch,
@@ -32,6 +35,53 @@ pub struct ExportReport {
     pub lod0_quads: usize,
     pub lod1_tris: usize,
     pub lod2_tris: usize,
+    pub topology_warnings: Vec<String>,
+}
+
+fn style_topology_warning(name: &str, report: &StyleTopology) -> String {
+    let upper: usize = report.pieces.iter().map(|p| p.upper_loops).sum();
+    let lower: usize = report.pieces.iter().map(|p| p.lower_loops).sum();
+    let other: usize = report.pieces.iter().map(|p| p.other_loops).sum();
+    let malformed: usize = report.pieces.iter().map(|p| p.malformed_boundaries).sum();
+    format!(
+        "{name}: expected {} pieces, one upper opening and {} lower openings per piece; found {} pieces, {} upper, {} lower, {} other loops, {} malformed boundaries, {} nonmanifold edges, {} invalid, {} collapsed, {} duplicate faces, {} ambiguous weld vertices. Adjust the cut range or body; the chosen geometry is not automatically changed.",
+        report.expected_pieces,
+        report.expected_lower_loops_per_piece,
+        report.pieces.len(),
+        upper,
+        lower,
+        other,
+        malformed,
+        report.nonmanifold_edges,
+        report.invalid_faces,
+        report.collapsed_faces,
+        report.duplicate_faces,
+        report.ambiguous_weld_vertices,
+    )
+}
+
+fn style_topology_json(name: &str, report: &StyleTopology) -> serde_json::Value {
+    let pieces: Vec<_> = report.pieces.iter().map(|p| serde_json::json!({
+        "triangles": p.triangles,
+        "upper_loops": p.upper_loops,
+        "lower_loops": p.lower_loops,
+        "other_loops": p.other_loops,
+        "malformed_boundaries": p.malformed_boundaries,
+    })).collect();
+    serde_json::json!({
+        "file": name,
+        "matches_style": report.matches_style(),
+        "expected_pieces": report.expected_pieces,
+        "actual_pieces": report.pieces.len(),
+        "expected_upper_loops_per_piece": 1,
+        "expected_lower_loops_per_piece": report.expected_lower_loops_per_piece,
+        "pieces": pieces,
+        "nonmanifold_edges": report.nonmanifold_edges,
+        "invalid_faces": report.invalid_faces,
+        "collapsed_faces": report.collapsed_faces,
+        "duplicate_faces": report.duplicate_faces,
+        "ambiguous_weld_vertices": report.ambiguous_weld_vertices,
+    })
 }
 
 fn encode_png(img: &BakedImage) -> Result<Vec<u8>, String> {
@@ -210,6 +260,24 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     ];
     let lod_count = if recipe.export.export_lods { lods.len() } else { 1 };
     let lods = &lods[..lod_count];
+    let topology: Vec<_> = lods
+        .iter()
+        .map(|&(name, mesh)| (name, inspect_style_topology(mesh, &recipe.silhouette)))
+        .collect();
+    let topology_warnings: Vec<_> = topology
+        .iter()
+        .filter(|(_, status)| !status.matches_style())
+        .map(|(name, status)| style_topology_warning(name, status))
+        .collect();
+    if recipe.export.require_style_topology && !topology_warnings.is_empty() {
+        return Err(format!(
+            "Style topology mismatch: {}",
+            topology_warnings.join("; ")
+        ));
+    }
+    let topology_reports: Vec<_> = topology.iter()
+        .map(|(name, status)| style_topology_json(name, status))
+        .collect();
     let release_morphs = if recipe.export.export_body_squish_morph
         && body_source == BodySource::Procedural
         && lods.iter().any(|(_, mesh)| {
@@ -396,6 +464,14 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         "material_standard": "OpenPBR 1.0 (MaterialX 1.39)",
         "garment_class": recipe.garment_class,
         "cut_type": recipe.silhouette.cut_type,
+        "style_topology": {
+            "require_style_topology": recipe.export.require_style_topology,
+            "weld_tolerance_position_units": STYLE_WELD_TOLERANCE,
+            "coverage_bounds": recipe.silhouette.coverage_bounds(),
+            "matches_style": topology_warnings.is_empty(),
+            "lods": topology_reports,
+            "warnings": topology_warnings,
+        },
         "weave_type": recipe.textile.weave_type,
         "pattern": recipe.textile.pattern,
         "damage_runs": recipe.textile.damage_runs,
@@ -454,6 +530,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         lod0_quads: assets.lod0.quad_count(),
         lod1_tris: assets.lod1.tri_count(),
         lod2_tris: assets.lod2.tri_count(),
+        topology_warnings,
     })
 }
 
@@ -1053,6 +1130,57 @@ mod tests {
         assert_no_thigh_release(&glb);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strict_style_topology_rejects_before_writes_and_preserves_warn_mode_payloads() {
+        let root = std::env::temp_dir()
+            .join(format!("reachin_style_topology_{}", std::process::id()));
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        let warn = root.join("warn");
+        let report = export_package(&recipe, &warn).unwrap();
+        assert_eq!(report.topology_warnings.len(), 3);
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(warn.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["style_topology"]["matches_style"], false);
+        let hi = manifest["style_topology"]["coverage_bounds"][1].as_f64().unwrap();
+        assert!((hi - 0.78).abs() < 1e-6);
+        assert_eq!(manifest["style_topology"]["lods"][0]["actual_pieces"], 1);
+        let recipe_json = serde_json::to_value(&recipe).unwrap();
+        assert!(recipe_json["export"].get("require_style_topology").is_none());
+
+        recipe.export.require_style_topology = true;
+        let rejected = root.join("rejected");
+        let err = export_package(&recipe, &rejected).unwrap_err();
+        assert!(err.contains("Style topology mismatch"));
+        assert!(!rejected.exists());
+        // Rejection must also leave a preexisting output directory untouched.
+        let sentinel = root.join("existing");
+        fs::create_dir(&sentinel).unwrap();
+        fs::write(sentinel.join("keep"), b"unchanged").unwrap();
+        assert!(export_package(&recipe, &sentinel).is_err());
+        assert_eq!(fs::read(sentinel.join("keep")).unwrap(), b"unchanged");
+        assert_eq!(fs::read_dir(&sentinel).unwrap().count(), 1);
+
+        recipe.silhouette.s_end = 0.62;
+        let compatible = root.join("compatible");
+        let report = export_package(&recipe, &compatible).unwrap();
+        assert!(report.topology_warnings.is_empty());
+        let mut permissive = recipe.clone();
+        permissive.export.require_style_topology = false;
+        let permissive_out = root.join("permissive");
+        let report = export_package(&permissive, &permissive_out).unwrap();
+        assert!(report.topology_warnings.is_empty());
+        for file in fs::read_dir(&compatible).unwrap().filter_map(Result::ok) {
+            let path = file.path();
+            let name = file.file_name();
+            if path.is_file() && name != "recipe.rsk.json" && name != "manifest.json" {
+                assert_eq!(fs::read(&path).unwrap(), fs::read(permissive_out.join(name)).unwrap());
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

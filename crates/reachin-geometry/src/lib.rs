@@ -3,6 +3,7 @@
 
 mod conformal_cut;
 pub mod mesher;
+pub mod style_topology;
 
 pub use mesher::{
     GarmentVertex, GeneratedMesh, StockingAssetSet, generate_stocking_assets,

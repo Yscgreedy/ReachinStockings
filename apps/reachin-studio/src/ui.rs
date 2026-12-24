@@ -1738,6 +1738,10 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
         ));
     }
 
+    let c_topology_warn1 = ctx.clone();
+    let c_topology_warn2 = ctx.clone();
+    let c_topology_strict1 = ctx.clone();
+    let c_topology_strict2 = ctx.clone();
     let c_exp = ctx.clone();
     let exporting = ctx.exporting;
     let status = ctx.export_status;
@@ -1779,6 +1783,21 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
             )
             .child(subtle_label("贴图分辨率"))
             .child(res_seg)
+            .child(subtle_label("版型拓扑校验"))
+            .child(
+                segmented_well()
+                    .w_full()
+                    .child(seg_item(
+                        "保留选定几何 / 提示",
+                        move || !c_topology_warn1.recipe.get().export.require_style_topology,
+                        move || c_topology_warn2.mutate(|rc| rc.export.require_style_topology = false),
+                    ))
+                    .child(seg_item(
+                        "严格（不符拒绝）",
+                        move || c_topology_strict1.recipe.get().export.require_style_topology,
+                        move || c_topology_strict2.mutate(|rc| rc.export.require_style_topology = true),
+                    )),
+            )
             .child(
                 view()
                     .h(px(36.0))
@@ -1814,11 +1833,21 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
                                     let res = blocking(move || export_package(&recipe, &folder)).await;
                                     flag.set(false);
                                     match res {
-                                        Ok(Ok(report)) => st.set(format!(
-                                            "导出成功：{} 个文件（LOD0 {} tris）",
-                                            report.files.len(),
-                                            report.lod0_tris
-                                        )),
+                                        Ok(Ok(report)) => {
+                                            let mut message = format!(
+                                                "导出成功：{} 个文件（LOD0 {} tris）",
+                                                report.files.len(),
+                                                report.lod0_tris
+                                            );
+                                            if let Some(warning) = report.topology_warnings.first() {
+                                                message.push_str(&format!(
+                                                    "\n版型拓扑提示：{}（{} 项，完整记录见 manifest.json）",
+                                                    warning,
+                                                    report.topology_warnings.len()
+                                                ));
+                                            }
+                                            st.set(message);
+                                        }
                                         Ok(Err(err)) => st.set(format!("导出失败：{err}")),
                                         Err(err) => st.set(format!("任务失败：{err:?}")),
                                     }

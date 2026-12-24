@@ -32,6 +32,12 @@ GLB 的默认几何保留配方设置的勒紧形状。启用 `export.export_bod
 
 需要在 Blender 或 UE 中试验随视角变化的织物遮挡时，可在 CLI 导出时加 `--optics-v1`（贴图边长不超过 1024）。它只新增一张数据贴图和清单说明，常规 GLB 和贴图不变；默认仍用原来的静态透明度。详见[Optics V1 材质接线](docs/OPTICS_V1.md)。
 
+### 版型拓扑校验
+
+导出会检查 UV 接缝位置合并后的实际面连通片与裁切边界环：独立袜类应为两件、每件一个上口，露趾或非零起点时每件还需一个下口；连裤袜应为一件、一个腰口，露趾或非零起点时需两个下口。普通模式保留所选几何并给出提示；CLI 使用 `--strict-topology`（或配方 `export.require_style_topology = true`，Studio 工程导出面板也可选择严格）时，不符合或焊接存在歧义的资产包在写出前被拒绝；`export-all` 按资产包分别校验，不是整批事务。每份已导出 LOD 的实际连通片、边界环与退化 / 非流形等异常见 `manifest.json` 的 `style_topology`。
+
+例如内置 CC0 人台的高筒袜上界 `0.62` 可得到两件，`0.78` 会进入人台已有的连胯区域；连裤袜上界 `1.0` 会闭合腰部，可尝试 `0.90` 并重新校验。这些是该人台的例子，不是其他网格的通用最大边界。校验不自动缩短、拆分、缝合或补洞，不保证任意姿态下的身体贴合或碰撞。
+
 ## 验证
 
 运行 `cargo test --workspace` 和 `cargo clippy --workspace --all-targets -- -D warnings`。有可用 Metal 设备时，运行 `cargo test -p reachin-gpu sheer_detail_is_reserved_for_macro_views` 可生成三档视距的对照图 `exports/sheer_distance.png`。无可用设备时会跳过离屏渲染验证。
