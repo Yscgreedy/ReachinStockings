@@ -45,7 +45,18 @@ impl GpuRenderer for NshStockingAdapter {
         self.inner.prepare(cx.device(), cx.queue());
     }
 
+    fn animating(&self) -> bool {
+        self.state
+            .lock()
+            .map(|g| g.recipe.pose.animate_walk)
+            .unwrap_or(false)
+    }
+
     fn render(&mut self, frame: &mut GpuFrame<'_>) {
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.anim_time_sec = frame.time().as_secs_f32();
+        }
         let device = frame.device().clone();
         let queue = frame.queue().clone();
         let target = frame.target().clone();

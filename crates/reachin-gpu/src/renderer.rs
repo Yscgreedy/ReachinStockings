@@ -2,7 +2,7 @@ use std::path::Path;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
-use reachin_body::ImportedBodyMesh;
+use reachin_body::{ImportedBodyMesh, Skeleton, pose::evaluate_pose};
 use reachin_core::OpenPbrSurface;
 use reachin_geometry::{
     GarmentVertex, generate_stocking_assets, generate_stocking_assets_for_body,
@@ -20,6 +20,8 @@ struct GpuVertex {
     uv: [f32; 2],
     stretch: f32,
     s_param: f32,
+    joints: [u32; 4],
+    weights: [f32; 4],
 }
 
 impl From<&GarmentVertex> for GpuVertex {
@@ -31,8 +33,23 @@ impl From<&GarmentVertex> for GpuVertex {
             uv: v.uv,
             stretch: v.stretch,
             s_param: v.s_param,
+            joints: [
+                v.joints[0] as u32,
+                v.joints[1] as u32,
+                v.joints[2] as u32,
+                v.joints[3] as u32,
+            ],
+            weights: v.weights,
         }
     }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct SkinUniforms {
+    joints: [[[f32; 4]; 4]; 16],
+    feet_xz: [f32; 4],
+    mannequin_flags: [u32; 4],
 }
 
 #[repr(C)]
@@ -71,10 +88,12 @@ struct Pipelines {
 /// Decoupled from NSH so it can run inside `nsh-gpu`, Tauri, egui, or headless tests.
 pub struct StockingRenderer {
     state: SharedViewportState,
+    skeleton: Skeleton,
     shader: Option<wgpu::ShaderModule>,
     bind_group_layout: Option<wgpu::BindGroupLayout>,
     body_uniform: Option<wgpu::Buffer>,
     stocking_uniform: Option<wgpu::Buffer>,
+    skin_uniform: Option<wgpu::Buffer>,
     body_bg: Option<wgpu::BindGroup>,
     stocking_bg: Option<wgpu::BindGroup>,
     pipelines: Option<Pipelines>,
@@ -91,10 +110,12 @@ impl StockingRenderer {
     pub fn new(state: SharedViewportState) -> Self {
         Self {
             state,
+            skeleton: Skeleton::ue5_lower_body_reference(),
             shader: None,
             bind_group_layout: None,
             body_uniform: None,
             stocking_uniform: None,
+            skin_uniform: None,
             body_bg: None,
             stocking_bg: None,
             pipelines: None,
@@ -116,16 +137,28 @@ impl StockingRenderer {
 
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("reachin_bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
         });
 
         let init_u = Uniforms {
@@ -143,6 +176,11 @@ impl StockingRenderer {
             flags: [0, 0, 0, 0],
             extra_flags: [0, 0, 42, 0],
         };
+        let init_skin = SkinUniforms {
+            joints: [Mat4::IDENTITY.to_cols_array_2d(); 16],
+            feet_xz: [0.098, 0.065, -0.098, 0.065],
+            mannequin_flags: [0, 0, 0, 0],
+        };
 
         let body_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("reachin_body_uniform"),
@@ -154,28 +192,46 @@ impl StockingRenderer {
             contents: bytemuck::bytes_of(&init_u),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        let skin_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("reachin_skin_uniform"),
+            contents: bytemuck::bytes_of(&init_skin),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
 
         let body_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("reachin_body_bg"),
             layout: &bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: body_uniform.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: body_uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: skin_uniform.as_entire_binding(),
+                },
+            ],
         });
         let stocking_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("reachin_stocking_bg"),
             layout: &bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: stocking_uniform.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: stocking_uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: skin_uniform.as_entire_binding(),
+                },
+            ],
         });
 
         self.shader = Some(shader);
         self.bind_group_layout = Some(bgl);
         self.body_uniform = Some(body_uniform);
         self.stocking_uniform = Some(stocking_uniform);
+        self.skin_uniform = Some(skin_uniform);
         self.body_bg = Some(body_bg);
         self.stocking_bg = Some(stocking_bg);
         self.pipelines = None;
@@ -234,6 +290,16 @@ impl StockingRenderer {
                     offset: 52,
                     shader_location: 5,
                     format: wgpu::VertexFormat::Float32,
+                },
+                wgpu::VertexAttribute {
+                    offset: 56,
+                    shader_location: 6,
+                    format: wgpu::VertexFormat::Uint32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: 72,
+                    shader_location: 7,
+                    format: wgpu::VertexFormat::Float32x4,
                 },
             ],
         })];
@@ -452,6 +518,26 @@ impl StockingRenderer {
         height: u32,
         encoder: &mut wgpu::CommandEncoder,
     ) {
+        let time_sec = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .anim_time_sec;
+        self.render_with_time(device, queue, target, format, width, height, encoder, time_sec);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_time(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        encoder: &mut wgpu::CommandEncoder,
+        time_sec: f32,
+    ) {
         if self.shader.is_none() {
             self.prepare(device, queue);
         }
@@ -484,6 +570,21 @@ impl StockingRenderer {
             self.uploaded_recipe_rev = rev;
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.stats = stats;
+        }
+
+        let palette = evaluate_pose(&self.skeleton, &recipe.pose, time_sec);
+        let skin_u = SkinUniforms {
+            joints: palette.matrices,
+            feet_xz: [
+                palette.foot_l_xz[0],
+                palette.foot_l_xz[1],
+                palette.foot_r_xz[0],
+                palette.foot_r_xz[1],
+            ],
+            mannequin_flags: [recipe.pose.mannequin_finish.as_u32(), 0, 0, 0],
+        };
+        if let Some(buf) = &self.skin_uniform {
+            queue.write_buffer(buf, 0, bytemuck::bytes_of(&skin_u));
         }
 
         let aspect = width.max(1) as f32 / height.max(1) as f32;
@@ -670,7 +771,7 @@ mod tests {
     };
 
     use glam::Vec3;
-    use reachin_core::{LightingPreset, find_preset};
+    use reachin_core::{LightingPreset, MannequinFinish, PosePreset, find_preset};
 
     use super::*;
     use crate::ViewportState;
@@ -787,6 +888,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<Uniforms>() % 16, 0);
         assert_eq!(std::mem::size_of::<Uniforms>(), 256);
         assert_eq!(std::mem::align_of::<Uniforms>(), 4);
+        assert_eq!(std::mem::size_of::<SkinUniforms>() % 16, 0);
+        assert_eq!(std::mem::size_of::<SkinUniforms>(), 1056);
     }
 
     #[test]
@@ -933,5 +1036,119 @@ mod tests {
             .join("../../exports/showcase_grid.png");
         save_rgba_png(&out_path, grid_size, grid_size, &grid);
         assert!(out_path.exists(), "showcase_grid.png must be written");
+    }
+
+    #[test]
+    fn renders_pose_showcase_2x2() {
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("No GPU adapter available; skipping pose showcase test");
+            return;
+        };
+
+        let tile = 512u32;
+        let grid_size = tile * 2;
+        let mut grid = vec![0u8; (grid_size * grid_size * 4) as usize];
+
+        let initial = find_preset("sheer_20d_black").expect("preset exists");
+        let shared = Arc::new(Mutex::new(ViewportState::new(initial)));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+
+        struct PoseShot {
+            tx: usize,
+            ty: usize,
+            preset_id: &'static str,
+            pose: PosePreset,
+            lighting: LightingPreset,
+            finish: MannequinFinish,
+            yaw: f32,
+            pitch: f32,
+            dist: f32,
+            target_y: f32,
+        }
+
+        let shots = [
+            PoseShot {
+                tx: 0,
+                ty: 0,
+                preset_id: "sheer_20d_black",
+                pose: PosePreset::Contrapposto,
+                lighting: LightingPreset::FashionSoftbox,
+                finish: MannequinFinish::NaturalSkin,
+                yaw: 0.36,
+                pitch: 0.14,
+                dist: 1.55,
+                target_y: 0.50,
+            },
+            PoseShot {
+                tx: 1,
+                ty: 0,
+                preset_id: "glossy_oil_15d",
+                pose: PosePreset::HighHeel,
+                lighting: LightingPreset::WarmRim,
+                finish: MannequinFinish::StudioClay,
+                yaw: -0.38,
+                pitch: 0.12,
+                dist: 1.48,
+                target_y: 0.50,
+            },
+            PoseShot {
+                tx: 0,
+                ty: 1,
+                preset_id: "ripped_fishnet_punk",
+                pose: PosePreset::WalkStride,
+                lighting: LightingPreset::DramaticDark,
+                finish: MannequinFinish::NaturalSkin,
+                yaw: 0.56,
+                pitch: 0.14,
+                dist: 1.78,
+                target_y: 0.46,
+            },
+            PoseShot {
+                tx: 1,
+                ty: 1,
+                preset_id: "jk_striped_overknee",
+                pose: PosePreset::Seated,
+                lighting: LightingPreset::AnimeKey,
+                finish: MannequinFinish::NaturalSkin,
+                yaw: 0.62,
+                pitch: 0.16,
+                dist: 1.85,
+                target_y: 0.40,
+            },
+        ];
+
+        for shot in shots {
+            let mut r = find_preset(shot.preset_id).expect("preset must exist");
+            r.pose.preset = shot.pose;
+            r.pose.mannequin_finish = shot.finish;
+            r.pose.animate_walk = false;
+            r.style.lighting = shot.lighting;
+            {
+                let mut guard = shared.lock().unwrap();
+                guard.set_recipe(r);
+                guard.anim_time_sec = 0.0;
+                guard.camera.yaw = shot.yaw;
+                guard.camera.pitch = shot.pitch;
+                guard.camera.distance = shot.dist;
+                guard.camera.target = Vec3::new(0.0, shot.target_y, 0.06);
+                guard.camera_revision = guard.camera_revision.wrapping_add(1);
+            }
+            let pixels = render_offscreen(&device, &queue, &mut renderer, tile);
+            assert_eq!(pixels.len(), (tile * tile * 4) as usize);
+
+            for row in 0..tile {
+                let src_start = (row * tile * 4) as usize;
+                let dst_row = shot.ty as u32 * tile + row;
+                let dst_start = ((dst_row * grid_size + shot.tx as u32 * tile) * 4) as usize;
+                grid[dst_start..dst_start + (tile * 4) as usize]
+                    .copy_from_slice(&pixels[src_start..src_start + (tile * 4) as usize]);
+            }
+        }
+
+        let out_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../exports/showcase_poses.png");
+        save_rgba_png(&out_path, grid_size, grid_size, &grid);
+        assert!(out_path.exists(), "showcase_poses.png must be written");
     }
 }

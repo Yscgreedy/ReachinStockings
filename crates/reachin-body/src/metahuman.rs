@@ -455,6 +455,88 @@ impl BodyProfile for ImportedBodyMesh {
             weights,
         }
     }
+
+    fn preview_mesh_override(
+        &self,
+    ) -> Option<(Vec<Vec3>, Vec<Vec3>, Vec<u32>, Vec<[u16; 4]>, Vec<[f32; 4]>)> {
+        let vcount = self.positions.len();
+        let mut normals = vec![Vec3::ZERO; vcount];
+
+        // Accumulate area-weighted vertex normals (unnormalized cross product is proportional to area).
+        for tri in self.indices.as_chunks::<3>().0 {
+            let i0 = tri[0] as usize;
+            let i1 = tri[1] as usize;
+            let i2 = tri[2] as usize;
+            let p0 = self.positions[i0];
+            let p1 = self.positions[i1];
+            let p2 = self.positions[i2];
+            let area_n = (p1 - p0).cross(p2 - p0);
+            normals[i0] += area_n;
+            normals[i1] += area_n;
+            normals[i2] += area_n;
+        }
+        for n in &mut normals {
+            *n = n.normalize_or(Vec3::Y);
+        }
+
+        let lm = &self.landmarks;
+        let height = (lm.waist_y - lm.sole_y).max(0.2);
+        let mut joints = Vec::with_capacity(vcount);
+        let mut weights = Vec::with_capacity(vcount);
+
+        for &p in &self.positions {
+            let rel_y = ((p.y - lm.sole_y) / height).clamp(0.0, 1.0);
+            // Smoothly blend pelvis weights across midline near and above crotch.
+            if p.y >= lm.crotch_y - 0.04 {
+                let side = if p.x >= 0.0 {
+                    LegSide::Left
+                } else {
+                    LegSide::Right
+                };
+                let t_pelvis = smoothstep(lm.crotch_y - 0.04, lm.crotch_y + 0.08, p.y);
+                let thigh = match side {
+                    LegSide::Left => bones::THIGH_L as u16,
+                    LegSide::Right => bones::THIGH_R as u16,
+                };
+                let pelvis = bones::PELVIS as u16;
+                // Softly feather left/right thigh weights right across x = 0 so posing doesn't crease.
+                let side_w = smoothstep(-0.04, 0.04, p.x);
+                let w_pelvis = t_pelvis;
+                let w_rem = 1.0 - w_pelvis;
+                let w_l = w_rem * side_w;
+                let w_r = w_rem * (1.0 - side_w);
+                if p.x.abs() < 0.04 && w_rem > 1e-4 {
+                    joints.push([
+                        pelvis,
+                        bones::THIGH_L as u16,
+                        bones::THIGH_R as u16,
+                        thigh,
+                    ]);
+                    weights.push([w_pelvis, w_l, w_r, 0.0]);
+                } else {
+                    joints.push([thigh, pelvis, pelvis, pelvis]);
+                    weights.push([w_rem, w_pelvis, 0.0, 0.0]);
+                }
+            } else {
+                let side = if p.x >= 0.0 {
+                    LegSide::Left
+                } else {
+                    LegSide::Right
+                };
+                let (j, w) = Self::skin_weights(side, rel_y);
+                joints.push(j);
+                weights.push(w);
+            }
+        }
+
+        Some((
+            self.positions.clone(),
+            normals,
+            self.indices.clone(),
+            joints,
+            weights,
+        ))
+    }
 }
 
 /// Automatic lower-body landmark calibration from vertex distribution.

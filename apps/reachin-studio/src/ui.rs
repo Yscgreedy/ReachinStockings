@@ -8,8 +8,8 @@ use std::{
 use nsh_core::prelude::*;
 use nsh_gpu::GpuViewExt;
 use reachin_core::{
-    CutType, DebugViewMode, LightingPreset, NormalConvention, OpenPbrSurface, PRESETS, PatternType,
-    Recipe, StyleProfile, WeaveType, find_preset,
+    CutType, DebugViewMode, LightingPreset, MannequinFinish, NormalConvention, OpenPbrSurface,
+    PRESETS, PatternType, PosePreset, Recipe, StyleProfile, WeaveType, find_preset,
 };
 use reachin_export::export_package;
 use reachin_gpu::{SharedViewportState, ViewportState};
@@ -465,6 +465,13 @@ pub fn StudioApp() -> impl IntoElement {
                         DebugViewMode::QuadWireframe
                     };
                 }),
+                "p" | "P" => kb_ctx.mutate(|rc| {
+                    let idx = PosePreset::ALL
+                        .iter()
+                        .position(|p| *p == rc.pose.preset)
+                        .unwrap_or(0);
+                    rc.pose.preset = PosePreset::ALL[(idx + 1) % PosePreset::ALL.len()];
+                }),
                 _ => {}
             }
         })
@@ -821,7 +828,7 @@ pub fn StudioApp() -> impl IntoElement {
                         .border_color(border_subtle())
                         .child(
                             text(
-                                "Drag orbit  ·  Shift+Drag pan  ·  Scroll zoom  ·  R reset  ·  1/2/3 style  ·  W wire  ·  OpenPBR 1.39",
+                                "Drag orbit  ·  Shift+Drag pan  ·  Scroll zoom  ·  R reset  ·  P pose  ·  1/2/3 style  ·  W wire  ·  OpenPBR 1.39",
                             )
                             .text_size(px(10.5))
                             .text_color(text_muted()),
@@ -1018,6 +1025,96 @@ pub fn StudioApp() -> impl IntoElement {
                                         ));
                                     }
                                     row
+                                }),
+                        )
+                        // Pose & Mannequin
+                        .child(
+                            view()
+                                .flex_col()
+                                .gap(px(8.0))
+                                .p(px(10.0))
+                                .rounded(px(8.0))
+                                .bg(bg_app())
+                                .border(px(1.0))
+                                .border_color(border_subtle())
+                                .child(section_title("POSE & MANNEQUIN"))
+                                .child({
+                                    let mut row = view().flex_row().flex_wrap().gap(px(5.0));
+                                    for preset in PosePreset::ALL {
+                                        let c1 = ctx.clone();
+                                        let c2 = ctx.clone();
+                                        row = row.child(pill_button(
+                                            preset.label(),
+                                            move || c1.recipe.get().pose.preset == preset,
+                                            move || c2.mutate(|r| r.pose.preset = preset),
+                                        ));
+                                    }
+                                    row
+                                })
+                                .child({
+                                    let c1 = ctx.clone();
+                                    let c2 = ctx.clone();
+                                    toggle_row(
+                                        "Walk Cycle Animation",
+                                        move || c1.recipe.get().pose.animate_walk,
+                                        move || {
+                                            c2.mutate(|rc| {
+                                                rc.pose.animate_walk = !rc.pose.animate_walk;
+                                            });
+                                        },
+                                    )
+                                })
+                                .child(section_title("MANNEQUIN FINISH"))
+                                .child({
+                                    let mut row = view().flex_row().flex_wrap().gap(px(5.0));
+                                    for finish in MannequinFinish::ALL {
+                                        let c1 = ctx.clone();
+                                        let c2 = ctx.clone();
+                                        row = row.child(pill_button(
+                                            finish.label(),
+                                            move || c1.recipe.get().pose.mannequin_finish == finish,
+                                            move || {
+                                                c2.mutate(|r| r.pose.mannequin_finish = finish)
+                                            },
+                                        ));
+                                    }
+                                    row
+                                })
+                                .child({
+                                    let c = ctx.clone();
+                                    let r = ctx.recipe;
+                                    studio_slider(
+                                        "Knee Bend",
+                                        0.0,
+                                        1.0,
+                                        move || r.get().pose.knee_bend,
+                                        |v| format!("{:.0}%", v * 100.0),
+                                        move |v| c.mutate(|rc| rc.pose.knee_bend = v),
+                                    )
+                                })
+                                .child({
+                                    let c = ctx.clone();
+                                    let r = ctx.recipe;
+                                    studio_slider(
+                                        "Hip Shift",
+                                        -1.0,
+                                        1.0,
+                                        move || r.get().pose.hip_shift,
+                                        |v| format!("{:+.0}%", v * 100.0),
+                                        move |v| c.mutate(|rc| rc.pose.hip_shift = v),
+                                    )
+                                })
+                                .child({
+                                    let c = ctx.clone();
+                                    let r = ctx.recipe;
+                                    studio_slider(
+                                        "Heel Arch",
+                                        0.0,
+                                        1.0,
+                                        move || r.get().pose.heel_arch,
+                                        |v| format!("{:.0}%", v * 100.0),
+                                        move |v| c.mutate(|rc| rc.pose.heel_arch = v),
+                                    )
                                 }),
                         )
                         // Silhouette & Cut

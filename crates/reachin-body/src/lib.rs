@@ -65,4 +65,14 @@ pub trait BodyProfile: BodySurfaceDomain {
         squish_s_end: Option<f32>,
         squish_strength: f32,
     ) -> SurfaceSample;
+
+    /// Optional high-resolution body preview mesh override `(positions, normals, indices, joints, weights)`.
+    /// Used by imported external body meshes (e.g. MetaHuman / Blender `.obj` or `.glb`) so the
+    /// viewport renders the original mesh instead of resampling it into a procedural tube.
+    #[allow(clippy::type_complexity)]
+    fn preview_mesh_override(
+        &self,
+    ) -> Option<(Vec<Vec3>, Vec<Vec3>, Vec<u32>, Vec<[u16; 4]>, Vec<[f32; 4]>)> {
+        None
+    }
 }

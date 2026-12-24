@@ -34,69 +34,68 @@ impl ReferenceMannequin {
         let s = s.clamp(0.0, 1.0);
         let sx = side.sign();
 
-        // Smooth C² stance: ankles slightly closer than thighs/hips.
-        let stance_x = sx * lerp(0.088, 0.095, smootherstep(0.18, 0.80, s));
+        // Smooth C² stance: ankles gracefully narrow, thighs sweep softly outward into hips.
+        let stance_x = sx * lerp(0.082, 0.094, smootherstep(0.18, 0.80, s));
 
         // Frame pitch angle rotates smoothly across the entire ankle/heel sweep (C² quintic).
-        // Wide transition prevents cross-section folding on the inside of the instep bend.
         let alpha = smootherstep(0.095, 0.245, s) * (PI * 0.5);
 
         // Single continuous C² centerline from rounded toe box (s=0) -> arch -> heel -> leg (s=1).
-        // Toe cap occupies s ∈ [0.0, 0.06] using a smooth quarter-ellipse arc in Z.
         let toe_t = (s / 0.06).clamp(0.0, 1.0);
         let toe_phi = toe_t * (PI * 0.5);
         let toe_z_drop = 0.036 * (1.0 - toe_phi.cos());
 
-        // Continuous foot-to-ankle Z sweep with no clamped corner at s = 0.16.
         let arch_to_ankle_t = smootherstep(0.04, 0.23, s);
-        let heel_sweep = -0.024 * gaussian(s, 0.155, 0.042);
-        let foot_z = 0.210 - toe_z_drop - 0.186 * arch_to_ankle_t + heel_sweep;
+        let heel_sweep = -0.025 * gaussian(s, 0.155, 0.042);
+        let foot_z = 0.214 - toe_z_drop - 0.190 * arch_to_ankle_t + heel_sweep;
 
         // Smooth leg height curve starting gently from ball/sole height into hip/waist.
         let upright_t = smootherstep(0.08, 0.24, s);
-        let foot_y = 0.021 + 0.014 * smootherstep(0.02, 0.12, s) + 0.008 * gaussian(s, 0.115, 0.042);
-        let leg_y = 0.095 + 0.945 * ((s - 0.16).max(0.0) / 0.84).powf(0.985);
-        let leg_y_smooth = lerp(0.021, leg_y, smootherstep(0.10, 0.26, s));
+        let foot_y = 0.019 + 0.013 * smootherstep(0.02, 0.12, s) + 0.009 * gaussian(s, 0.115, 0.040);
+        let leg_y = 0.094 + 0.956 * ((s - 0.16).max(0.0) / 0.84).powf(0.985);
+        let leg_y_smooth = lerp(0.019, leg_y, smootherstep(0.10, 0.26, s));
 
         // Natural anatomical S-curve in Z:
-        // gentle Achilles hollow -> sculpted posterior calf -> neutral knee -> soft quad -> pelvis.
-        let achilles_hollow = gaussian(s, 0.215, 0.036);
-        let calf_bump = gaussian(s, 0.355, 0.080);
+        // slender Achilles hollow -> sculpted posterior calf -> delicate knee -> soft quad -> glutes/waist.
+        let achilles_hollow = gaussian(s, 0.212, 0.035);
+        let calf_bump = gaussian(s, 0.352, 0.078);
         let knee_bump = gaussian(s, 0.505, 0.046);
         let thigh_curve = gaussian(s, 0.715, 0.125);
         let hip_flare = smootherstep(0.79, 1.0, s);
 
-        let leg_z = 0.006 * achilles_hollow
-            - 0.015 * calf_bump
-            + 0.008 * knee_bump
-            + 0.007 * thigh_curve
-            - 0.007 * hip_flare;
+        let leg_z = 0.007 * achilles_hollow
+            - 0.016 * calf_bump
+            + 0.009 * knee_bump
+            + 0.008 * thigh_curve
+            - 0.008 * hip_flare;
 
         let y = lerp(foot_y, leg_y_smooth, upright_t);
         let z = lerp(foot_z, leg_z, smootherstep(0.14, 0.28, s));
 
-        // Rounded elliptical toe box (s ∈ [0.0, 0.06]) -> wide metatarsal forefoot -> slim arch.
-        let toe_ell = toe_phi.sin().powf(0.84);
-        let ball_flare = gaussian(s, 0.068, 0.034);
-        let midfoot_arch = gaussian(s, 0.112, 0.026);
-        let ankle_pinch = gaussian(s, 0.208, 0.040);
+        // Sculpted anatomical foot cross-section:
+        // rounded toe box -> wider metatarsal ball -> sculpted slim arch -> ankle pinch.
+        let toe_ell = toe_phi.sin().powf(0.78);
+        let ball_flare = gaussian(s, 0.068, 0.036);
+        let midfoot_arch = gaussian(s, 0.118, 0.028);
+        let instep_rise = gaussian(s, 0.128, 0.042);
+        let ankle_pinch = gaussian(s, 0.212, 0.040);
 
-        let foot_rx = (0.033 + 0.012 * ball_flare - 0.005 * midfoot_arch) * toe_ell;
-        let foot_rz = (0.021 + 0.010 * smootherstep(0.03, 0.16, s) + 0.005 * ball_flare) * toe_ell;
+        let foot_rx = (0.032 + 0.0155 * ball_flare - 0.0065 * midfoot_arch) * toe_ell;
+        let foot_rz = (0.016 + 0.012 * smootherstep(0.03, 0.17, s) + 0.008 * instep_rise) * toe_ell;
 
         // Graceful 3A mannequin leg radii:
         // slim ankle -> sculpted gastrocnemius calf -> delicate knee -> plush tapered thigh -> hip.
-        let base_r = lerp(0.0335, 0.086, smootherstep(0.18, 0.86, s));
-        let leg_rx = base_r - 0.0038 * ankle_pinch
-            + 0.0185 * calf_bump
-            + 0.0035 * knee_bump
-            + 0.0145 * thigh_curve
+        let base_r = lerp(0.0315, 0.085, smootherstep(0.18, 0.86, s));
+        let leg_rx = base_r - 0.0032 * ankle_pinch
+            + 0.0200 * calf_bump
+            + 0.0028 * knee_bump
+            + 0.0150 * thigh_curve
             + 0.015 * hip_flare;
-        let leg_rz = base_r * 1.03 - 0.0020 * ankle_pinch
-            + 0.0245 * calf_bump
-            + 0.0075 * knee_bump
-            + 0.0175 * thigh_curve
-            + 0.017 * hip_flare;
+        let leg_rz = base_r * 1.04 - 0.0018 * ankle_pinch
+            + 0.0255 * calf_bump
+            + 0.0070 * knee_bump
+            + 0.0185 * thigh_curve
+            + 0.018 * hip_flare;
 
         let blend_r = smootherstep(0.115, 0.245, s);
         let rx = lerp(foot_rx, leg_rx, blend_r);
@@ -112,6 +111,7 @@ impl ReferenceMannequin {
         let sx = side.sign();
 
         // theta = 0 -> front/dorsum, theta = ±π -> rear seam/sole.
+        // sin_t > 0 is lateral (outer side), sin_t < 0 is medial (inner side toward x=0).
         let sin_t = theta.sin();
         let cos_t = theta.cos();
         let front = cos_t.max(0.0);
@@ -120,26 +120,43 @@ impl ReferenceMannequin {
         let lateral = sin_t.max(0.0);
 
         let foot_zone = 1.0 - smootherstep(0.115, 0.235, s);
-        let toe_box_fade = smootherstep(0.0, 0.055, s);
+        let toe_box_fade = smootherstep(0.0, 0.050, s);
 
-        // Anatomical cross-section sculpting:
-        // - Subtle medial fullness in the forefoot (big-toe side) & slight arch contour
-        // - Soft rounded heel pad (calcaneus) behind the ankle
-        // - Sculpted gastrocnemius calf: medial head slightly lower & fuller than lateral head
-        // - Delicate patella anteriorly + soft popliteal hollow behind knee
-        // - Plush upper thigh & gentle organic gluteal curve
-        let heel_pad = gaussian(s, 0.155, 0.036) * back.powf(1.3);
-        let achilles_taper = gaussian(s, 0.215, 0.040) * back.powf(1.5);
-        let calf_medial = gaussian(s, 0.340, 0.072) * back * medial;
-        let calf_lateral = gaussian(s, 0.368, 0.075) * back * lateral;
-        let calf_back = gaussian(s, 0.355, 0.082) * back;
-        let patella = gaussian(s, 0.505, 0.034) * front.powf(2.4);
-        let popliteal = gaussian(s, 0.505, 0.038) * back.powf(1.9);
-        let thigh_front = gaussian(s, 0.700, 0.120) * front;
-        let glute = smootherstep(0.75, 0.95, s) * (1.0 - 0.38 * smootherstep(0.95, 1.0, s)) * back;
+        // --- Asymmetric Anatomical Foot Sculpting ---
+        // Big-toe medial fullness vs gently tapered outer toes (NOT a symmetric pointed cone!)
+        let forefoot_zone = foot_zone * toe_box_fade * (1.0 - smootherstep(0.09, 0.16, s));
+        let big_toe_fullness = forefoot_zone * gaussian(s, 0.042, 0.032) * medial.powf(1.2) * front.powf(0.5);
+        let outer_toe_taper = forefoot_zone * gaussian(s, 0.032, 0.028) * lateral.powf(1.1);
+        let dorsal_instep = foot_zone * toe_box_fade * gaussian(s, 0.132, 0.040) * front.powf(1.5);
+        let toe_top_flatten = foot_zone * toe_box_fade * gaussian(s, 0.045, 0.030) * front.powf(1.8);
+        let arch_lift = gaussian(s, 0.106, 0.028) * back.powf(1.1) * medial.powf(1.1) * foot_zone * toe_box_fade;
 
-        // Gentle medial arch lift under the midfoot sole.
-        let arch_lift = gaussian(s, 0.105, 0.025) * back * medial * foot_zone;
+        // --- Heel Pad, Achilles Tendon & Ankle Malleoli ---
+        let heel_pad = toe_box_fade * gaussian(s, 0.155, 0.034) * back.powf(1.35);
+        let achilles_tendon = gaussian(s, 0.214, 0.038) * back.powf(2.2);
+        let achilles_hollow_med = gaussian(s, 0.210, 0.030) * back.powf(1.1) * medial.powf(1.4);
+        let achilles_hollow_lat = gaussian(s, 0.210, 0.030) * back.powf(1.1) * lateral.powf(1.4);
+        // Medial ankle bone (inner malleolus) sits slightly higher than lateral malleolus.
+        let malleolus_medial = gaussian(s, 0.224, 0.019) * medial.powf(2.2) * (1.0 - 0.5 * back);
+        let malleolus_lateral = gaussian(s, 0.208, 0.019) * lateral.powf(2.2) * (1.0 - 0.5 * back);
+
+        // --- Asymmetric Sculpted Calf & Sleek Shin ---
+        // Inner gastrocnemius head is slightly lower & fuller; outer head slightly higher & rounded.
+        let calf_medial = gaussian(s, 0.335, 0.070) * back.powf(0.85) * medial;
+        let calf_lateral = gaussian(s, 0.372, 0.074) * back.powf(0.85) * lateral;
+        let calf_back = gaussian(s, 0.355, 0.082) * back.powf(1.2);
+        // Subtle anterior tibial ridge slightly medial of center.
+        let shin_ridge = gaussian(s, 0.350, 0.095) * (cos_t * 0.96 - sin_t * 0.28).max(0.0).powf(3.0);
+
+        // --- Sculpted Knee ---
+        let patella = gaussian(s, 0.505, 0.030) * front.powf(2.8);
+        let vastus_medialis = gaussian(s, 0.560, 0.048) * medial.powf(1.4) * front.powf(0.9);
+        let popliteal = gaussian(s, 0.505, 0.036) * back.powf(2.0);
+
+        // --- Thigh & Hip ---
+        let thigh_front = gaussian(s, 0.700, 0.125) * front.powf(1.1);
+        let trochanter_hip = gaussian(s, 0.840, 0.080) * lateral.powf(1.2);
+        let glute = smootherstep(0.75, 0.94, s) * (1.0 - 0.42 * smootherstep(0.94, 1.0, s)) * back;
 
         // Smooth inner-thigh medial clearance below crotch.
         let crotch_clearance =
@@ -150,22 +167,34 @@ impl ReferenceMannequin {
         let local_rz = (rz + squish_offset * squish_mask).max(0.0);
 
         let local_x = local_rx * sin_t
-            - 0.006 * crotch_clearance
-            - 0.004 * calf_medial
-            + 0.003 * calf_lateral
-            + 0.003 * foot_zone * toe_box_fade * (sin_t - 0.25 * medial);
+            - 0.005 * crotch_clearance
+            - 0.0055 * calf_medial
+            + 0.0045 * calf_lateral
+            - 0.0042 * malleolus_medial
+            + 0.0042 * malleolus_lateral
+            - 0.0048 * vastus_medialis
+            + 0.0075 * trochanter_hip
+            - 0.0065 * big_toe_fullness
+            - 0.0085 * outer_toe_taper
+            + 0.0038 * achilles_hollow_med
+            - 0.0038 * achilles_hollow_lat
+            + 0.003 * foot_zone * toe_box_fade * (sin_t - 0.35 * medial);
 
         let local_f = local_rz * cos_t
-            - 0.015 * heel_pad
-            + 0.004 * achilles_taper
-            - 0.012 * calf_back
-            - 0.003 * calf_medial
-            - 0.002 * calf_lateral
-            + 0.007 * patella
-            - 0.006 * popliteal
-            + 0.007 * thigh_front
-            - 0.026 * glute
-            + 0.004 * arch_lift;
+            - 0.016 * heel_pad
+            + 0.0055 * achilles_tendon
+            - 0.0035 * (achilles_hollow_med + achilles_hollow_lat)
+            - 0.013 * calf_back
+            - 0.0045 * calf_medial
+            - 0.0035 * calf_lateral
+            + 0.0038 * shin_ridge
+            + 0.008 * patella
+            - 0.0075 * popliteal
+            + 0.0075 * thigh_front
+            - 0.028 * glute
+            + 0.0075 * dorsal_instep
+            - 0.0045 * toe_top_flatten
+            + 0.0055 * arch_lift;
 
         // Twist-free pitch frame rotating smoothly around X:
         // alpha=0 (foot): fwd=(0,1,0), side=(sx,0,0)
@@ -177,46 +206,53 @@ impl ReferenceMannequin {
         // Natural flat sole resting cleanly on the studio floor (y >= 0.002) with C² soft floor clamp.
         if s < 0.22 {
             let sole_blend = 1.0 - smootherstep(0.135, 0.22, s);
-            let y_floor = 0.002;
-            let k = 0.008;
-            let soft_y = y_floor + 0.5 * ((p.y - y_floor) + ((p.y - y_floor).powi(2) + k * k).sqrt());
-            p.y = lerp(p.y, soft_y, sole_blend * 0.92);
+            let y_floor = 0.0025;
+            let k = 0.0055;
+            let soft_y =
+                y_floor + 0.5 * ((p.y - y_floor) + ((p.y - y_floor).powi(2) + k * k).sqrt());
+            p.y = lerp(p.y, soft_y, sole_blend * 0.96);
         }
 
-        // Smooth, organic pelvis / hip / waist contour (s > 0.77).
-        // Avoids any sharp inverted-V pinch by smoothly arching the medial groin into a flush
-        // midline x = 0 above s = 0.89 while keeping continuous C∞ elliptical depth in Z.
+        // Smooth, organic pelvis / hip / waist contour (s > 0.77) for pantyhose & leg queries.
+        // Avoids sharp inverted-V pinch with a continuous rounded hip-to-waist ellipse and
+        // smooth twin gluteal cheek fullness.
         if s > 0.77 {
             let pelvis_blend = smootherstep(0.77, 0.91, s);
             let waist_t = smootherstep(0.88, 1.0, s);
 
-            // Unified lower-torso half-width (X) and front/back depths (Z).
-            let hip_rx = lerp(0.168, 0.132, waist_t);
-            let hip_front_z = lerp(0.098, 0.088, waist_t);
-            let hip_back_z = lerp(0.134, 0.102, waist_t);
-            let hip_center_z = lerp(-0.003, -0.007, waist_t);
+            // Hourglass lower-torso half-width (X) and front/back depths (Z).
+            let hip_flare_bell = gaussian(s, 0.885, 0.068);
+            let hip_rx = lerp(0.162, 0.128, waist_t) + 0.014 * hip_flare_bell;
+            let hip_front_z = lerp(0.095, 0.084, waist_t) + 0.006 * gaussian(s, 0.915, 0.060);
+            let hip_back_z = lerp(0.128, 0.096, waist_t) + 0.022 * gaussian(s, 0.885, 0.062);
+            let hip_center_z = lerp(-0.004, -0.008, waist_t);
 
             // Smooth front-to-back radius transition with zero slope jump at cos_t = 0.
             let z_radius = lerp(hip_back_z, hip_front_z, smootherstep(-0.55, 0.55, cos_t));
 
             // Lateral half maps cleanly to outer hip ellipse; medial half converges smoothly
-            // onto the midline x = 0 with a soft rounded crotch transition.
+            // onto midline x = 0 with a soft rounded crotch transition.
             let pelvis_x = if sin_t >= 0.0 {
-                sx * hip_rx * sin_t.powf(0.94)
+                sx * hip_rx * sin_t.powf(0.92)
             } else {
                 0.0
             };
 
-            let subtle_cleft = (1.0 - waist_t) * back.powf(1.6) * 0.009;
-            let pelvis_z = hip_center_z + z_radius * cos_t + subtle_cleft;
+            // Gentle twin gluteal cheek fullness & subtle cleft.
+            let cheek_bump = (1.0 - waist_t)
+                * gaussian(s, 0.885, 0.058)
+                * back.powf(1.2)
+                * (sin_t.max(0.0) * 1.4).sin().max(0.0)
+                * 0.016;
+            let subtle_cleft = (1.0 - waist_t) * back.powf(2.0) * 0.008;
+            let pelvis_z = hip_center_z + z_radius * cos_t - cheek_bump + subtle_cleft;
 
-            // Gentle upward arch at the very center of the crotch so s=0.77..0.88 looks rounded
-            // instead of forming a sharp inverted-V corner.
+            // Rounded upward crotch arch so s=0.77..0.89 looks organic instead of sharp V.
             let midline_arch = smootherstep(0.77, 0.89, s)
                 * (1.0 - smootherstep(0.89, 0.97, s))
                 * medial
                 * (1.0 - cos_t.abs() * 0.55)
-                * 0.012;
+                * 0.015;
 
             let target = Vec3::new(pelvis_x, center.y + midline_arch, pelvis_z);
             p = p.lerp(target, pelvis_blend);

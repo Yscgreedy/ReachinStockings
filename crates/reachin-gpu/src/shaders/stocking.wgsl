@@ -18,6 +18,15 @@ struct Uniforms {
 @group(0) @binding(0)
 var<uniform> u: Uniforms;
 
+struct SkinUniforms {
+    joints: array<mat4x4<f32>, 16>,
+    feet_xz: vec4<f32>,          // xy = left foot XZ, zw = right foot XZ
+    mannequin_flags: vec4<u32>,  // x = mannequin_finish (0 = NaturalSkin, 1 = StudioClay)
+};
+
+@group(0) @binding(1)
+var<uniform> skin: SkinUniforms;
+
 struct VertexIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -25,6 +34,8 @@ struct VertexIn {
     @location(3) uv: vec2<f32>,
     @location(4) stretch: f32,
     @location(5) s_param: f32,
+    @location(6) joints: vec4<u32>,
+    @location(7) weights: vec4<f32>,
 };
 
 struct VertexOut {
@@ -384,14 +395,38 @@ fn eval_studio_skin(
     let sb_r = eval_strip_softbox(r_dir, n_geo, v_dir, rig.sb_right_dir, 0.18, 0.60);
     let skin_sb = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r) * 0.055;
 
+    // Soft studio ambient occlusion near the floor contact.
+    let floor_ao = smoothstep(0.0, 0.14, world_pos.y) * 0.22 + 0.78;
+
+    // Gallery-grade warm matte porcelain / sculpt clay finish for mannequin clarity.
+    if (skin.mannequin_flags.x == 1u) {
+        let clay_albedo = vec3<f32>(0.68, 0.65, 0.62);
+        let on_k = eval_oren_nayar_fujii(n_geo, v_dir, rig.l_key, 0.52);
+        let on_f = eval_oren_nayar_fujii(n_geo, v_dir, rig.l_fill, 0.58);
+        let clay_spec = safe_pow(max(dot(n_geo, h_k), 0.0), 18.0) * 0.065;
+        let clay_rim = safe_pow(1.0 - ndotv, 2.4) * (0.45 + 0.55 * max(dot(n_geo, rig.l_rim), 0.0)) * rig.rim_boost;
+        let clay_sb = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r) * 0.032;
+        var clay_col = clay_albedo * (ambient * 0.92 + rig.c_key * on_k * 0.78 + rig.c_fill * on_f * 0.40)
+            + rig.c_key * clay_spec
+            + rig.c_rim * clay_rim * 0.24
+            + clay_sb;
+        clay_col *= floor_ao * welt_shadow;
+        if (style == 2u) {
+            let cel = smoothstep(0.24, 0.31, diff_k);
+            let lit = clay_albedo * (rig.c_key * 0.58 + vec3<f32>(0.42)) * 1.02;
+            let shd = clay_albedo * vec3<f32>(0.76, 0.74, 0.80) * (0.68 + rig.ambient_sky * 0.35);
+            clay_col = mix(shd, lit, cel) + rig.c_rim * clay_rim * 0.16;
+            clay_col *= floor_ao * welt_shadow;
+        }
+        return clay_col * rig.exposure;
+    }
+
     var col = skin_lin * (ambient + rig.c_key * diff_k * 0.72 + rig.c_fill * diff_f * 0.34)
         + skin_lin * vec3<f32>(1.05, 0.44, 0.28) * rig.c_key * sss_band * 0.26
         + rig.c_key * spec_k
         + rig.c_rim * rim * 0.18
         + skin_sb;
 
-    // Soft studio ambient occlusion near the floor contact.
-    let floor_ao = smoothstep(0.0, 0.14, world_pos.y) * 0.22 + 0.78;
     col *= floor_ao * welt_shadow;
 
     if (style == 2u) {
@@ -491,17 +526,20 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
     let grid_fade = (1.0 - smoothstep(0.6, 2.6, r)) * 0.14;
     col += rig.floor_grid * max(g_line * 0.7, ring_line * 0.55) * grid_fade;
 
-    // Dual-foot soft contact shadow.
-    let foot_l = (p - vec2<f32>(-0.092, 0.088)) / vec2<f32>(0.056, 0.138);
-    let foot_r = (p - vec2<f32>(0.092, 0.088)) / vec2<f32>(0.056, 0.138);
+    // Dynamic dual-foot soft contact shadow anchored to posed foot XZ positions.
+    let fl = skin.feet_xz.xy;
+    let fr = skin.feet_xz.zw;
+    let foot_l = (p - fl) / vec2<f32>(0.056, 0.138);
+    let foot_r = (p - fr) / vec2<f32>(0.056, 0.138);
     let contact_l = exp(-dot(foot_l, foot_l) * 1.85);
     let contact_r = exp(-dot(foot_r, foot_r) * 1.85);
 
-    let sole_l = (p - vec2<f32>(-0.092, 0.092)) / vec2<f32>(0.040, 0.106);
-    let sole_r = (p - vec2<f32>(0.092, 0.092)) / vec2<f32>(0.040, 0.106);
+    let sole_l = (p - fl) / vec2<f32>(0.040, 0.106);
+    let sole_r = (p - fr) / vec2<f32>(0.040, 0.106);
     let ao_core = max(exp(-dot(sole_l, sole_l) * 2.5), exp(-dot(sole_r, sole_r) * 2.5));
 
-    let cast_p = (p - vec2<f32>(-0.11, -0.09)) / vec2<f32>(0.26, 0.24);
+    let mid_feet = 0.5 * (fl + fr);
+    let cast_p = (p - (mid_feet + vec2<f32>(-0.11, -0.17))) / vec2<f32>(0.26, 0.24);
     let cast_shd = exp(-dot(cast_p, cast_p) * 1.45);
 
     let shadow_factor = clamp(
@@ -520,11 +558,27 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
 
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
+    let j = min(in.joints, vec4<u32>(15u));
+    let w_sum = in.weights.x + in.weights.y + in.weights.z + in.weights.w;
+    let w = select(vec4<f32>(1.0, 0.0, 0.0, 0.0), in.weights / w_sum, w_sum > 0.0001);
+
+    let m_skin = w.x * skin.joints[j.x]
+        + w.y * skin.joints[j.y]
+        + w.z * skin.joints[j.z]
+        + w.w * skin.joints[j.w];
+
+    let posed_pos = (m_skin * vec4<f32>(in.position, 1.0)).xyz;
+    let posed_n_raw = (m_skin * vec4<f32>(in.normal, 0.0)).xyz;
+    let posed_t_raw = (m_skin * vec4<f32>(in.tangent.xyz, 0.0)).xyz;
+
+    let posed_n = select(normalize(in.normal), normalize(posed_n_raw), dot(posed_n_raw, posed_n_raw) > 1e-8);
+    let posed_t = select(normalize(in.tangent.xyz), normalize(posed_t_raw), dot(posed_t_raw, posed_t_raw) > 1e-8);
+
     var out: VertexOut;
-    out.clip_pos = u.view_proj * vec4<f32>(in.position, 1.0);
-    out.world_pos = in.position;
-    out.normal = normalize(in.normal);
-    out.tangent = in.tangent;
+    out.clip_pos = u.view_proj * vec4<f32>(posed_pos, 1.0);
+    out.world_pos = posed_pos;
+    out.normal = posed_n;
+    out.tangent = vec4<f32>(posed_t, in.tangent.w);
     out.uv = in.uv;
     out.stretch = in.stretch;
     out.s_param = in.s_param;
