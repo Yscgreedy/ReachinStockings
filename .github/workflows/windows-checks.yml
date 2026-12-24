@@ -1,0 +1,38 @@
+name: Windows checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-studio-and-exports:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-cli -p reachin-studio
+      - run: cargo +stable-x86_64-pc-windows-msvc build --locked -p reachin-studio -p reachin-cli
+      - run: .\Launch-Studio.cmd --help
+      - name: Export and replay from a Windows path with Unicode and spaces
+        shell: pwsh
+        run: |
+          $cli = (Resolve-Path -LiteralPath 'target\debug\reachin-cli.exe').Path
+          $root = Join-Path $env:RUNNER_TEMP 'Reachin 路径 smoke'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          Push-Location -LiteralPath $root
+          try {
+            & $cli export --preset sheer_20d_black --resolution 256 --normal dx --out '导出 初始'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $cli export --recipe '导出 初始\recipe.rsk.json' --out '导出 重放'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $original = (Get-FileHash -LiteralPath '导出 初始\stocking_lod0.glb').Hash
+            $replay = (Get-FileHash -LiteralPath '导出 重放\stocking_lod0.glb').Hash
+            if ($original -ne $replay) { throw 'Replayed GLB differs from the original' }
+          } finally {
+            Pop-Location
+          }
