@@ -78,10 +78,12 @@ fn build_adaptive_s_rings(
 ) -> Vec<f32> {
     let n = count.max(4);
     let mut raw = Vec::with_capacity(n + 1);
-    for i in 0..=n {
+    raw.push(s_start);
+    for i in 1..n {
         let t = i as f32 / n as f32;
         raw.push(s_start + (s_end - s_start) * t);
     }
+    raw.push(s_end);
 
     let mut landmarks = vec![
         (0.025f32, 0.028, 0.24),
@@ -116,7 +118,17 @@ fn build_adaptive_s_rings(
                     pull += d * w * strength;
                 }
             }
-            raw[i] = (s + pull).clamp(raw[i - 1] + 0.0018, raw[i + 1] - 0.0018);
+            let (previous, next) = (raw[i - 1], raw[i + 1]);
+            let (mut lower, mut upper) = (previous + 0.0018, next - 0.0018);
+            if lower > upper {
+                // A narrow cut cannot fit the standard gap on both sides.
+                let gap = (next - previous) * 0.25;
+                lower = previous + gap;
+                upper = next - gap;
+            }
+            if previous < lower && lower <= upper && upper < next {
+                raw[i] = (s + pull).clamp(lower, upper);
+            }
         }
     }
     raw
@@ -1204,6 +1216,53 @@ mod tests {
                     let wsum: f32 = v.weights.iter().sum();
                     assert!((wsum - 1.0).abs() < 1e-4);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn adaptive_rings_stay_ordered_within_narrow_intervals() {
+        for (start, end) in [(0.065, 0.08), (0.009, 0.091), (0.85, 0.93), (0.0, 1.0)] {
+            for count in [6, 10, 12, 48, 64, 96] {
+                for squish in [None, Some(end)] {
+                    let rings = build_adaptive_s_rings(start, end, count, squish);
+                    assert_eq!(rings.len(), count + 1);
+                    assert_eq!(rings[0], start);
+                    assert_eq!(rings[count], end);
+                    assert!(rings.windows(2).all(|pair| pair[0] < pair[1]));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn open_toe_at_minimum_coverage_can_generate_all_lods() {
+        let mut recipe = Recipe::default();
+        recipe.silhouette.s_end = 0.08;
+        recipe.silhouette.open_toe = true;
+        recipe.silhouette.lod0_rings = 96;
+        recipe.sanitize();
+
+        let meshes = generate_stocking_assets(&recipe);
+        for (mesh, rings, segments) in [
+            (meshes.lod0, 96, 20),
+            (meshes.lod1, 64, 13),
+            (meshes.lod2, 48, 10),
+        ] {
+            let cols = segments + 1;
+            let leg_vertices = (rings + 1) * cols;
+            assert_eq!(mesh.vertex_count(), 2 * leg_vertices);
+            assert_eq!(mesh.quad_count(), 2 * rings * segments);
+            assert_eq!(mesh.tri_count(), 2 * mesh.quad_count());
+            for leg in mesh.vertices.chunks_exact(leg_vertices) {
+                let mut ring_heights = leg.chunks_exact(cols).map(|ring| ring[0].s_param);
+                let mut previous = ring_heights.next().unwrap();
+                assert_eq!(previous, 0.065);
+                for height in ring_heights {
+                    assert!(previous < height && height <= 0.08);
+                    previous = height;
+                }
+                assert_eq!(previous, 0.08);
             }
         }
     }

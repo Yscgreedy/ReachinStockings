@@ -1,5 +1,5 @@
 //! Engineering asset exporter: glTF 2.0/GLB (with UE5/MetaHuman skeleton, skin weights,
-//! squish morph target, embedded PBR PNGs & OpenPBR KHR extensions), all-quad SubD OBJ,
+//! squish morph target, embedded PBR PNGs & OpenPBR KHR extensions), OBJ with native quads and remaining triangles,
 //! standalone PNG textures (including 8-bit BodyOcclusionMask and true 16-bit Displacement16),
 //! `openpbr_material.json`, MaterialX 1.39 `.mtlx` (`open_pbr_surface`), Blender import script,
 //! and UE5/Unity/Godot 4 shader templates.
@@ -16,7 +16,7 @@ use std::{
 };
 
 use reachin_body::{BodyProfile, ImportedBodyMesh, ReferenceMannequin};
-use reachin_core::{OpenPbrSurface, Recipe};
+use reachin_core::{GarmentClass, OpenPbrSurface, Recipe, SCHEMA_VERSION};
 use reachin_geometry::{
     GarmentVertex, generate_stocking_assets, generate_stocking_assets_for_body,
 };
@@ -106,6 +106,19 @@ fn garment_stretch(vertices: &[GarmentVertex]) -> impl Fn(f32) -> f32 {
 
 /// Export a complete game + offline CG asset package for `recipe` into `out_dir`.
 pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, String> {
+    if recipe.schema_version != SCHEMA_VERSION {
+        return Err(format!(
+            "Unsupported schema_version {:?}; this exporter expects {:?}",
+            recipe.schema_version, SCHEMA_VERSION
+        ));
+    }
+    if recipe.garment_class != GarmentClass::Stocking {
+        return Err(format!(
+            "Unsupported garment_class {:?}; only 'stocking' can be exported",
+            recipe.garment_class
+        ));
+    }
+
     let tex_dir = out_dir.join("textures");
     fs::create_dir_all(&tex_dir).map_err(|e| format!("create dir failed: {e}"))?;
 
@@ -186,10 +199,10 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         files.push(write_glb("stocking_lod2.glb", &assets.lod2)?);
     }
 
-    // 3. Offline CG all-quad SubD-ready OBJ.
+    // 3. Offline OBJ with native quads and any remaining triangles.
     let obj_path = out_dir.join("stocking_subd.obj");
-    fs::write(&obj_path, obj::build_quad_obj(&assets.lod0))
-        .map_err(|e| format!("write obj failed: {e}"))?;
+    let obj_export = obj::build_obj(&assets.lod0);
+    fs::write(&obj_path, &obj_export.text).map_err(|e| format!("write obj failed: {e}"))?;
     files.push(obj_path);
 
     // 4. Deterministic Recipe IR snapshot & canonical OpenPBR 1.0 material JSON.
@@ -269,6 +282,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
             "lod1_tris": assets.lod1.tri_count(),
             "lod2_tris": assets.lod2.tri_count(),
         },
+        "obj_topology": {"quads": obj_export.quads, "triangles": obj_export.triangles},
         "files": exported_rel,
     });
     let manifest_json = serde_json::to_string_pretty(&manifest)
@@ -325,6 +339,43 @@ mod tests {
             other => panic!("unexpected accessor type: {other}"),
         };
         comp_bytes * components
+    }
+
+    fn assert_obj_faces(out_dir: &Path, mesh: &reachin_geometry::GeneratedMesh) -> (usize, usize) {
+        let obj = fs::read_to_string(out_dir.join("stocking_subd.obj")).unwrap();
+        let mut quads = 0;
+        let mut triangles = 0;
+        let mut triangulated = Vec::new();
+        for line in obj.lines().filter_map(|line| line.strip_prefix("f ")) {
+            let face: Vec<_> = line
+                .split_whitespace()
+                .map(|corner| {
+                    let mut indexes = corner.split('/').map(|part| part.parse::<u32>().unwrap());
+                    let position = indexes.next().unwrap();
+                    assert_eq!(indexes.next(), Some(position));
+                    assert_eq!(indexes.next(), Some(position));
+                    assert_eq!(indexes.next(), None);
+                    assert!(position > 0 && position as usize <= mesh.vertex_count());
+                    position - 1
+                })
+                .collect();
+            match *face.as_slice() {
+                [a, b, c] => {
+                    triangulated.push([a, b, c]);
+                    triangles += 1;
+                }
+                [a, b, c, d] => {
+                    triangulated.extend([[a, b, c], [a, c, d]]);
+                    quads += 1;
+                }
+                _ => panic!("unexpected OBJ face: {line}"),
+            }
+        }
+        let mut expected = mesh.indices.as_chunks::<3>().0.to_vec();
+        triangulated.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(triangulated, expected, "OBJ must preserve the rendered topology");
+        (quads, triangles)
     }
 
     #[test]
@@ -561,8 +612,9 @@ mod tests {
         assert!(fs::read_to_string(dir.join("Godot4_Stocking.gdshader")).unwrap().contains("shader_type spatial"));
         assert!(fs::read_to_string(dir.join("import_blender.py")).unwrap().contains("openpbr_material.json"));
 
-        let obj_text = fs::read_to_string(dir.join("stocking_subd.obj")).unwrap();
-        assert!(obj_text.lines().any(|l| l.starts_with("f ") && l.split_whitespace().count() == 5));
+        let (obj_quads, obj_triangles) = assert_obj_faces(&dir, &mesh);
+        assert_eq!(obj_quads, mesh.quad_count());
+        assert!(obj_triangles > 0, "closed toe triangles must be exported");
 
         // --- Engineering manifest.json ---
         let manifest_text = fs::read_to_string(dir.join("manifest.json")).unwrap();
@@ -572,6 +624,10 @@ mod tests {
         assert_eq!(
             manifest["material_standard"].as_str().unwrap(),
             "OpenPBR 1.0 (MaterialX 1.39)"
+        );
+        assert_eq!(
+            manifest["obj_topology"],
+            serde_json::json!({"quads": obj_quads, "triangles": obj_triangles})
         );
         assert_eq!(manifest["macro_resolution"].as_u64().unwrap(), 256);
         assert_eq!(manifest["micro_resolution"].as_u64().unwrap(), 64);
@@ -646,6 +702,9 @@ mod tests {
         let out_dir = dir.join("out");
         let report = export_package(&recipe, &out_dir).expect("external body export must succeed");
         assert!(report.lod0_tris > 0);
+        let imported = ImportedBodyMesh::from_file(&body_obj).unwrap();
+        let mesh = generate_stocking_assets_for_body(&recipe, &imported).lod0;
+        assert_eq!(assert_obj_faces(&out_dir, &mesh), (0, report.lod0_tris));
 
         let manifest: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(out_dir.join("manifest.json")).unwrap())
@@ -655,6 +714,10 @@ mod tests {
             body_obj.to_string_lossy().as_ref()
         );
         assert!(manifest["skeleton_joint_count"].as_u64().unwrap() >= 6);
+        assert_eq!(
+            manifest["obj_topology"],
+            serde_json::json!({"quads": 0, "triangles": report.lod0_tris})
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

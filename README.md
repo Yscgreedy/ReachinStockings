@@ -18,6 +18,8 @@ cargo run --release -p reachin-cli -- export --recipe exports/sheer/recipe.rsk.j
 
 导出使用服装网格各高度的平均拉伸。Studio 根据姿态和观察距离动态着色，静态贴图只记录烘焙时的材质。第三方渲染器需自行处理动态拉伸与纹理过滤。
 
+导出的 `stocking_subd.obj` 保留生成网格的四边面和其余三角面（例如闭合袜尖）。从导入人台生成的贴合网格沿用原三角拓扑，不转成四边面；实际面数见 `manifest.json` 的 `obj_topology`。
+
 ## 验证
 
 运行 `cargo test --workspace` 和 `cargo clippy --workspace --all-targets -- -D warnings`。有可用 Metal 设备时，运行 `cargo test -p reachin-gpu sheer_detail_is_reserved_for_macro_views` 可生成三档视距的对照图 `exports/sheer_distance.png`。无可用设备时会跳过离屏渲染验证。
