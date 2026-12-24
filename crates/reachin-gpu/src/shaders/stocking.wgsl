@@ -1123,10 +1123,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // 1. Exact same studio-lit skin color inside stocking pass (no grey muddy blending!).
     let skin_lit = eval_studio_skin(n_geo, v_dir, in.world_pos, skin_lin, style, rig, under_welt_shadow);
 
-    // 2. Physical Beer-Lambert Denier × Stretch × Fresnel optical attenuation (OpenPBR StockingOpticalExt).
+    // 2. Beer-Lambert attenuation uses the garment angle, not the shading normal.
     let k = max(u.pbr_ext.y, 0.015);
     let beta = max(u.pbr_ext.z, 0.5);
-    let eff_thick = (k * denier) / (safe_pow(stretch, stretch_power) * safe_pow(max(ndotv, 0.09), beta));
+    let eff_thick = (k * denier) / (safe_pow(stretch, stretch_power) * safe_pow(max(ndotv_geo, 0.09), beta));
     // Dense overlays bridge holes and do not inherit the empty yarn path.
     let overlay = select(max(pat, reinf_mask_max), 1.0, in_solid_region || in_lace_region);
     let path = mix(strand_mass, 1.0, overlay);
