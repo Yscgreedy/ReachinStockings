@@ -14,7 +14,9 @@ use reachin_core::BodySurfaceDomain;
 use serde_json::Value;
 
 use crate::{
-    BodyProfile, LegSide, SurfaceSample,
+    BodyAlignment, BodyNormalization, BodyPositionSpace, BodyProfile, BodyScenePlacement, LegSide,
+    SurfaceSample,
+    alignment::glb_scene_placement,
     skeleton::{Joint, Skeleton, bones},
 };
 
@@ -39,6 +41,7 @@ const Y_BUCKETS: usize = 64;
 /// Imported external body mesh (Wavefront OBJ or GLB) conforming to [`BodyProfile`].
 #[derive(Debug, Clone)]
 pub struct ImportedBodyMesh {
+    alignment: BodyAlignment,
     positions: Vec<Vec3>,
     indices: Vec<u32>,
     triangle_normals: Vec<Vec3>,
@@ -77,7 +80,7 @@ impl ImportedBodyMesh {
             ));
         }
 
-        normalize_positions(&mut positions);
+        let normalization = normalize_positions(&mut positions);
 
         let mut triangle_normals = Vec::with_capacity(indices.len() / 3);
         for tri in indices.as_chunks::<3>().0 {
@@ -102,6 +105,11 @@ impl ImportedBodyMesh {
         );
 
         Ok(Self {
+            alignment: BodyAlignment {
+                normalization,
+                position_space: BodyPositionSpace::RawPositions,
+                scene_placement: BodyScenePlacement::NotApplicable,
+            },
             positions,
             indices,
             triangle_normals,
@@ -181,7 +189,9 @@ impl ImportedBodyMesh {
             }
         }
 
-        Self::from_positions_and_indices(positions, indices)
+        let mut body = Self::from_positions_and_indices(positions, indices)?;
+        body.alignment.position_space = BodyPositionSpace::ObjFile;
+        Ok(body)
     }
 
     /// Load a Wavefront OBJ mesh from disk.
@@ -192,7 +202,7 @@ impl ImportedBodyMesh {
     }
 
     /// Parse a minimal glTF 2.0 binary (`.glb`) extracting `POSITION` and optional `indices`
-    /// from the first mesh primitive.
+    /// from mesh primitives. A supported scene placement is recorded separately.
     pub fn from_glb(bytes: &[u8]) -> Result<Self, String> {
         const GLB_MAGIC: u32 = 0x4654_6C67; // "glTF"
         const CHUNK_JSON: u32 = 0x4E4F_534A; // "JSON"
@@ -291,7 +301,10 @@ impl ImportedBodyMesh {
             return Err("GLB contains no mesh primitives with POSITION data".to_string());
         }
 
-        Self::from_positions_and_indices(all_positions, all_indices)
+        let mut body = Self::from_positions_and_indices(all_positions, all_indices)?;
+        body.alignment.position_space = BodyPositionSpace::GlbAccessor;
+        body.alignment.scene_placement = glb_scene_placement(&json, bin.len());
+        Ok(body)
     }
 
     /// Load a glTF 2.0 binary (`.glb`) mesh from disk.
@@ -514,6 +527,10 @@ impl BodyProfile for ImportedBodyMesh {
         &self.skeleton
     }
 
+    fn source_alignment(&self) -> Option<&BodyAlignment> {
+        Some(&self.alignment)
+    }
+
     fn sample_leg(
         &self,
         side: LegSide,
@@ -650,7 +667,7 @@ impl BodyProfile for ImportedBodyMesh {
 /// - Rotate Z-up -> Y-up (`-90°` around X) when `z_span > 1.3 * y_span`.
 /// - Convert cm -> m (`height > 10.0`) or dm -> m (`3.0..=10.0`).
 /// - Shift `y_min = 0.0` and center X around `0.0`.
-fn normalize_positions(positions: &mut [Vec3]) {
+fn normalize_positions(positions: &mut [Vec3]) -> BodyNormalization {
     let bbox = |pts: &[Vec3]| -> (Vec3, Vec3) {
         let mut mn = Vec3::splat(f32::MAX);
         let mut mx = Vec3::splat(f32::MIN);
@@ -664,7 +681,8 @@ fn normalize_positions(positions: &mut [Vec3]) {
     let (mn, mx) = bbox(positions);
     let y_span = (mx.y - mn.y).max(1e-5);
     let z_span = mx.z - mn.z;
-    if z_span > 1.3 * y_span {
+    let rotated_z_up = z_span > 1.3 * y_span;
+    if rotated_z_up {
         for p in positions.iter_mut() {
             // Rotate -90 degrees around X: (x, y, z) -> (x, z, -y).
             *p = Vec3::new(p.x, p.z, -p.y);
@@ -690,6 +708,11 @@ fn normalize_positions(positions: &mut [Vec3]) {
     let shift = Vec3::new(0.5 * (mn.x + mx.x), mn.y, 0.0);
     for p in positions.iter_mut() {
         *p -= shift;
+    }
+    BodyNormalization {
+        rotated_z_up,
+        meters_per_position_unit: scale,
+        shift_meters: shift,
     }
 }
 
@@ -1364,6 +1387,19 @@ mod tests {
             }
         }
         let body = ImportedBodyMesh::from_obj(&obj).expect("parse cm Z-up OBJ");
+        let alignment = body.source_alignment().unwrap();
+        assert!(matches!(alignment.position_space, BodyPositionSpace::ObjFile));
+        assert!(alignment.normalization.rotated_z_up);
+        let canonical = alignment.normalization.canonical_from_positions();
+        let expected_source_position = glam::DVec3::new(20.0, 6.0, 10.0);
+        let actual_canonical = body.positions[0].as_dvec3();
+        assert!(
+            canonical.transform_point3(expected_source_position).abs_diff_eq(actual_canonical, 1e-6)
+        );
+        assert!(
+            canonical.inverse().transform_point3(actual_canonical).abs_diff_eq(expected_source_position, 1e-4)
+        );
+
         let lm = body.landmarks();
         assert!(lm.sole_y.abs() < 1e-4, "sole_y should be 0.0, got {}", lm.sole_y);
         assert!(

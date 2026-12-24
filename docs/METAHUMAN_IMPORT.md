@@ -43,6 +43,15 @@
 
 ---
 
+### 外部人台的可逆放置（manifest v1）
+
+外部人台导出在 `manifest.json` 中附带 `body_alignment`。它不写入源文件名、路径或网格，不改变 GLB/OBJ 的默认 Y-up、米制顶点或 14 骨参考骨架。矩阵为 **16 个数、列主序、左乘列向量**，作用于齐次点 `[x,y,z,1]`。
+
+- `canonical_from_source_positions` / `source_positions_from_canonical` 记录并反向映射实际用于贴合的坐标。OBJ 的源空间是文件中的 `v` 数值，不包括 Blender/UE 场景中未写入 OBJ 的对象变换；GLB 的源位置是 mesh primitive 的局部 POSITION。轴与单位由原高度规则推断，不是检测到的 DCC 设置；`normalization` 记下所用规则结果。
+- `scene_placement.status=available` 才可使用 `scene_from_canonical` / `canonical_from_scene` 返回 glTF 场景（Y-up 米）。它记录单个静态网格实例实际的父子 TRS/矩阵链和源 glTF 的零基 `scene_index`、`mesh_node_index`。某些导入器会同时显示其他场景的实例；请选与记录一致的实例，不要按重名物件猜。多实例/多网格定义、未选定场景、已有蒙皮/形态目标、动画、镜像或非均匀变换、压缩或未确认的嵌入缓冲等保持原几何导入行为，但不提供场景放置。此时导出作者参考位姿的静态、单实例网格并烘入场景变换后再试；不要把局部逆矩阵当作场景矩阵。
+- 设 `M` 是对应的 `scene_from_canonical`（GLB）或 `source_positions_from_canonical`（OBJ 文件），`C_source` 与 `C_garment` 是两次实际导入到宿主的轴、手性与单位转换。宿主放置矩阵是 `C_source · M · inverse(C_garment)`；对于两个 GLB 使用相同设置，化为 `C · M · inverse(C)`。将它左乘到**新导入服饰的所有顶层根**（包含骨架；已经是根的子物件不要再次乘），或在 UE 应用到独立 Skeletal Mesh 的 actor/component。不要把源文件坐标直接粘到宿主，也不要只移动网格而留下骨架。默认米制 Blender 5.3 GLB 实测 C 为 (x, y, z) → (x, −z, y)；不同设置或 UE 需用已知位置/尺度的标志点校验 C。若原角色在宿主里后来另行移动，还需应用其额外变换。
+- 这只恢复坐标和尺度，不复用源骨架/权重；历史骨架名 UE5_MetaHuman_LowerBody 不代表来源。它也不消除服饰与源身体之间的干涉。建模时对未压缩目标先选零勒紧并验收贴合。
+
 ## 四、将 GLB / 贴图导入 UE5 并适配目标角色
 
 1. 从 Studio 的 **ENGINEERING EXPORT** 导出，或直接用 CLI。独立 Normal.png 可选 DirectX（Y-）或 OpenGL（Y+）；GLB 内嵌法线遵循 glTF 切线约定（Y+），不随独立贴图选项翻转。
