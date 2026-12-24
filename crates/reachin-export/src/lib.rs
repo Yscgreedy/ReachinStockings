@@ -16,7 +16,7 @@ use std::{
 };
 
 use reachin_body::{BodyProfile, ImportedBodyMesh, ReferenceMannequin};
-use reachin_core::{OpenPbrSurface, Recipe};
+use reachin_core::{GarmentClass, OpenPbrSurface, Recipe, SCHEMA_VERSION};
 use reachin_geometry::{
     GarmentVertex, generate_stocking_assets, generate_stocking_assets_for_body,
 };
@@ -106,6 +106,19 @@ fn garment_stretch(vertices: &[GarmentVertex]) -> impl Fn(f32) -> f32 {
 
 /// Export a complete game + offline CG asset package for `recipe` into `out_dir`.
 pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, String> {
+    if recipe.schema_version != SCHEMA_VERSION {
+        return Err(format!(
+            "Unsupported schema_version {:?}; this exporter expects {:?}",
+            recipe.schema_version, SCHEMA_VERSION
+        ));
+    }
+    if recipe.garment_class != GarmentClass::Stocking {
+        return Err(format!(
+            "Unsupported garment_class {:?}; only 'stocking' can be exported",
+            recipe.garment_class
+        ));
+    }
+
     let tex_dir = out_dir.join("textures");
     fs::create_dir_all(&tex_dir).map_err(|e| format!("create dir failed: {e}"))?;
 

@@ -1,0 +1,135 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{self, Command, Output},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use reachin_core::{GarmentClass, Recipe, SCHEMA_VERSION};
+
+fn cli() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_reachin-cli"))
+}
+
+fn export_recipe(recipe: &Path, out: &Path) -> Output {
+    cli()
+        .args(["export", "--recipe"])
+        .arg(recipe)
+        .arg("--out")
+        .arg(out)
+        .output()
+        .unwrap()
+}
+
+fn relative_files(dir: &Path, root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(relative_files(&path, root));
+        } else {
+            files.push(path.strip_prefix(root).unwrap().to_path_buf());
+        }
+    }
+    files.sort_unstable();
+    files
+}
+
+#[test]
+fn recipe_replay_exports_only_supported_contracts() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    let root = temp.join(format!("reachin-cli-replay-{}-{nonce}", process::id()));
+    fs::create_dir(&root).unwrap();
+    let preset_dir = root.join("preset");
+    let valid = cli()
+        .args([
+            "export",
+            "--preset",
+            "sheer_20d_black",
+            "--resolution",
+            "256",
+            "--out",
+        ])
+        .arg(&preset_dir)
+        .output()
+        .unwrap();
+    assert!(
+        valid.status.success(),
+        "{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+    let replay_dir = root.join("replay");
+    let recipe_path = preset_dir.join("recipe.rsk.json");
+    let replay = export_recipe(&recipe_path, &replay_dir);
+    assert!(
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    let files = relative_files(&preset_dir, &preset_dir);
+    assert!(files.contains(&PathBuf::from("stocking_lod0.glb")));
+    assert_eq!(files, relative_files(&replay_dir, &replay_dir));
+    for file in files {
+        assert_eq!(
+            fs::read(preset_dir.join(&file)).unwrap(),
+            fs::read(replay_dir.join(&file)).unwrap(),
+            "{file:?} changed on replay",
+        );
+    }
+
+    let recipe = Recipe::from_json(&fs::read_to_string(recipe_path).unwrap()).unwrap();
+    let invalid_path = root.join("invalid.rsk.json");
+    let missing_out = root.join("missing");
+    let existing_out = root.join("existing");
+    fs::create_dir_all(existing_out.join("textures")).unwrap();
+    let sentinels: [(&str, &[u8]); 3] = [
+        ("keep.txt", b"keep me"),
+        ("manifest.json", b"previous manifest"),
+        ("textures/BaseColor.png", b"previous texture"),
+    ];
+    for (path, bytes) in sentinels {
+        fs::write(existing_out.join(path), bytes).unwrap();
+    }
+    let existing_files = relative_files(&existing_out, &existing_out);
+    let assert_rejected = |invalid: &Recipe, expected: &[&str]| {
+        fs::write(&invalid_path, invalid.to_json_pretty().unwrap()).unwrap();
+        for out in [&missing_out, &existing_out] {
+            let rejected = export_recipe(&invalid_path, out);
+            let error = String::from_utf8_lossy(&rejected.stderr);
+            assert!(!rejected.status.success(), "{error}");
+            for &phrase in expected {
+                assert!(error.contains(phrase), "missing {phrase:?} in {error}");
+            }
+        }
+        assert!(!missing_out.exists());
+        assert_eq!(existing_files, relative_files(&existing_out, &existing_out));
+        for (path, bytes) in sentinels {
+            assert_eq!(fs::read(existing_out.join(path)).unwrap(), bytes);
+        }
+    };
+
+    let mut wrong_schema = recipe.clone();
+    wrong_schema.schema_version = "99.0.0".into();
+    assert_rejected(&wrong_schema, &["schema_version", "99.0.0", SCHEMA_VERSION]);
+
+    for garment in [
+        GarmentClass::Sleeve,
+        GarmentClass::Glove,
+        GarmentClass::Bodysuit,
+        GarmentClass::Strap,
+    ] {
+        let mut unsupported = recipe.clone();
+        unsupported.garment_class = garment;
+        assert_rejected(
+            &unsupported,
+            &["garment_class", &format!("{garment:?}"), "stocking"],
+        );
+    }
+    let resolved = root.canonicalize().unwrap();
+    assert_eq!(resolved.parent(), Some(temp.as_path()));
+    fs::remove_dir_all(resolved).unwrap();
+}
