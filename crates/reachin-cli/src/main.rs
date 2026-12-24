@@ -11,10 +11,10 @@ fn print_usage() {
     eprintln!("Usage:");
     eprintln!("  reachin-cli list-presets");
     eprintln!(
-        "  reachin-cli export [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--strict-topology]"
+        "  reachin-cli export [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--strict-topology]"
     );
     eprintln!(
-        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--strict-topology]"
+        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--strict-topology]"
     );
     eprintln!("  --body-axes: y_up_positive_z | y_up_negative_z | z_up_positive_y | z_up_negative_y (pair with --body-units), or auto alone");
 }
@@ -36,6 +36,7 @@ struct ExportOverrides {
     body_units: Option<BodyInputUnits>,
     runs: Option<f32>,
     optics_v1: bool,
+    gltf_weighted_sheen: Option<bool>,
     strict_topology: bool,
 }
 
@@ -85,6 +86,9 @@ impl ExportOverrides {
         }
         if self.optics_v1 {
             recipe.export.optics_v1 = true;
+        }
+        if let Some(weighted) = self.gltf_weighted_sheen {
+            recipe.export.gltf_weighted_sheen = weighted;
         }
         if self.strict_topology {
             recipe.export.require_style_topology = true;
@@ -240,6 +244,21 @@ fn parse_common_flag(
         "--optics-v1" => {
             overrides.optics_v1 = true;
             *i += 1;
+            Ok(true)
+        }
+        "--gltf-sheen" => {
+            let value = args
+                .get(*i + 1)
+                .ok_or_else(|| "Missing value for --gltf-sheen".to_string())?;
+            let weighted = match value.as_str() {
+                "legacy" => false,
+                "weighted" => true,
+                _ => return Err(format!(
+                    "Invalid --gltf-sheen value '{value}' (expected 'legacy' or 'weighted')"
+                )),
+            };
+            overrides.gltf_weighted_sheen = Some(weighted);
+            *i += 2;
             Ok(true)
         }
         _ => Ok(false),

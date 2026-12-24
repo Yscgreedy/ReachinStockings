@@ -558,6 +558,9 @@ pub struct ExportProfile {
     /// Optional downstream optical footprint; omitted from legacy recipe snapshots.
     #[serde(default, skip_serializing_if = "is_false")]
     pub optics_v1: bool,
+    /// Map canonical fuzz weight into the GLB sheen color factor.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gltf_weighted_sheen: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub require_style_topology: bool,
     #[serde(default, skip_serializing_if = "ExportFitBasis::is_preview_shape")]
@@ -573,6 +576,7 @@ impl Default for ExportProfile {
             export_lods: true,
             export_body_squish_morph: true,
             optics_v1: false,
+            gltf_weighted_sheen: false,
             require_style_topology: false,
             fit_basis: ExportFitBasis::PreviewShape,
         }

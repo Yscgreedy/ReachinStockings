@@ -144,6 +144,7 @@ pub fn build_glb(
             pbr,
             release.as_ref(),
             false,
+            SheenMapping::LegacyTint,
             [base_color_png, normal_png, orm_png],
         )
     })
@@ -170,8 +171,25 @@ pub fn try_build_glb(
         pbr,
         release.as_ref(),
         true,
+        SheenMapping::LegacyTint,
         [base_color_png, normal_png, orm_png],
     ))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SheenMapping {
+    LegacyTint,
+    WeightedFuzz,
+}
+
+impl SheenMapping {
+    fn color_factor(self, pbr: &OpenPbrSurface) -> [f32; 3] {
+        let color = pbr.fuzz_color.map(|c| c.clamp(0.0, 1.0));
+        match self {
+            Self::LegacyTint => color,
+            Self::WeightedFuzz => color.map(|c| c * pbr.fuzz_weight.clamp(0.0, 1.0)),
+        }
+    }
 }
 
 pub(crate) struct PreparedGlb {
@@ -231,6 +249,7 @@ impl PreparedGlb {
         &self,
         skeleton: &Skeleton,
         pbr: &OpenPbrSurface,
+        sheen_mapping: SheenMapping,
         base_color_png: &[u8],
         normal_png: &[u8],
         orm_png: &[u8],
@@ -241,6 +260,7 @@ impl PreparedGlb {
             pbr,
             self.release.as_ref(),
             self.tangent_omission.is_none(),
+            sheen_mapping,
             [base_color_png, normal_png, orm_png],
         )
     }
@@ -252,6 +272,7 @@ fn serialize_glb(
     pbr: &OpenPbrSurface,
     release: Option<&ThighReleaseMorph>,
     with_tangents: bool,
+    sheen_mapping: SheenMapping,
     [base_color_png, normal_png, orm_png]: [&[u8]; 3],
 ) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
@@ -448,11 +469,7 @@ fn serialize_glb(
             "occlusionTexture": { "index": 2, "strength": 1.0 },
             "extensions": {
                 "KHR_materials_sheen": {
-                    "sheenColorFactor": [
-                        pbr.fuzz_color[0].clamp(0.0, 1.0),
-                        pbr.fuzz_color[1].clamp(0.0, 1.0),
-                        pbr.fuzz_color[2].clamp(0.0, 1.0)
-                    ],
+                    "sheenColorFactor": sheen_mapping.color_factor(pbr),
                     "sheenRoughnessFactor": pbr.fuzz_roughness.clamp(0.0, 1.0)
                 },
                 "KHR_materials_clearcoat": {

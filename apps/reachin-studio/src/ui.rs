@@ -1862,6 +1862,8 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
     let c_optics_dynamic_change = ctx.clone();
     let optics_hint_recipe = ctx.recipe;
     let optics_hint_color = ctx.recipe;
+    let c_sheen_label = ctx.clone();
+    let c_sheen_toggle = ctx.clone();
 
     let c_topology_warn1 = ctx.clone();
     let c_topology_warn2 = ctx.clone();
@@ -1959,6 +1961,18 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
                             text_muted()
                         }
                     }),
+            )
+            .child(switch_row(
+                "GLB 绒光按权重",
+                move || c_sheen_label.recipe.get().export.gltf_weighted_sheen,
+                move || c_sheen_toggle.mutate(|rc| {
+                    rc.export.gltf_weighted_sheen = !rc.export.gltf_weighted_sheen;
+                }),
+            ))
+            .child(
+                text("关闭沿用旧版 GLB；开启时将纱线丝光权重计入 glTF 绒光颜色。贴图、MaterialX 和 Blender 配套导入脚本不变。")
+                    .text_size(px(10.5))
+                    .text_color(text_muted()),
             )
             .child(subtle_label("版型拓扑校验"))
             .child(

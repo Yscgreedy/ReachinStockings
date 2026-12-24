@@ -39,6 +39,8 @@ GLB 的默认几何保留配方设置的勒紧形状。启用 `export.export_bod
 
 GLB 导出在最终三角面上使用 MikkTSpace（纯 Rust 的 `bevy_mikktspace`，MIT/Apache-2.0 及 Zlib 许可）。不同角切线域共享一个源顶点时，按域复制 GLB 顶点及其蒙皮权重、UV 和变形目标数据，而不改变三角面顺序、预览网格或 OBJ 拓扑。GLB 的法线贴图采用 +Y 约定。无法生成有效角切线时，完整资产包通常在写入前报错。仅对不含真实变形目标的外部贴合网格，若缺失的 MikkTSpace 切线仅发生在 UV 面积恰为 0、几何面积非 0 的三角面上，且其他非退化 UV 面的切线均有效，则该 LOD 省略 GLB TANGENT，保留原有顶点、UV、面和蒙皮属性，允许导入器自行重建切线。CLI/Studio 提示与 `manifest.json` 的 `glb_tangent_space` 记录各 LOD 状态、受影响三角面和角数；坍缩的 UV 本身仍无法提供可靠方向性法线贴图，不保证这部分材质的渲染效果，可调整源网格或裁切（例如合理的开趾范围）。其他几何、非退化 UV 切线和变形端点错误仍会拒绝。Rust 低层 `try_build_glb` 同样返回错误；保留的 `build_glb` 兼容接口不得不回退时省略 TANGENT，交由导入器重建。
 
+需要让直接导入 GLB 的支持 `KHR_materials_sheen` 的工具响应配方丝光权重时，可在 Studio「工程资产导出」启用「GLB 绒光按权重」，或传入 CLI `--gltf-sheen weighted`（配方 `export.gltf_weighted_sheen = true`）。它近似以线性绒光颜色乘独立绒光权重来表示 glTF 的单一颜色强度；此扩展仍是可选的。只改变 GLB 绒光颜色因子和配方/清单的显式映射记录；几何、贴图、Optics V1、MaterialX、OpenPBR JSON 和 Blender 配套导入脚本的独立权重/颜色设置不变。未开启时沿用旧版 GLB；`--gltf-sheen legacy` 可明确恢复旧映射。不保证 UE 或其他导入器支持该扩展，也不声称两种材质模型的渲染完全等价。
+
 当前 GLB 输出为 14 骨下半身参考骨架、每顶点最多 4 个权重，可独立导入 Blender/UE5；不会继承外部角色的原骨架或权重。各 LOD 是独立文件，需在下游配置；贴合人台的 LOD 目前不减面。Unity/Godot/UE 的 HLSL 或模板是材质构建参考，尚未验收直接 Wardrobe、Chaos Cloth 或 UE 实时透肤效果。详见[下游导入与重绑定](docs/METAHUMAN_IMPORT.md)。
 
 需要在 Blender 或 UE 中试验随视角变化的织物遮挡时，可在 CLI 导出时加 `--optics-v1`（贴图边长不超过 1024）。常规 GLB 和贴图不变；导出包自带的 Blender 导入脚本会在清单和贴图有效时自动接入该遮挡计算，否则保留原来的静态透明度。详见[Optics V1 材质接线](docs/OPTICS_V1.md)。

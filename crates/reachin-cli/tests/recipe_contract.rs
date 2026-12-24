@@ -36,6 +36,104 @@ fn relative_files(dir: &Path, root: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
+fn weighted_gltf_sheen_opt_in_replays_and_legacy_resets_without_writes_on_invalid_input() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    let root = temp.join(format!("reachin-cli-sheen-{}-{nonce}", process::id()));
+    fs::create_dir(&root).unwrap();
+
+    let mut recipe = find_preset("sheer_20d_black").unwrap();
+    recipe.export.optics_v1 = true;
+    recipe.export.macro_resolution = 256;
+    recipe.export.micro_resolution = 64;
+    let legacy_json = recipe.to_json_pretty().unwrap();
+    assert!(!legacy_json.contains("gltf_weighted_sheen"));
+    let input = root.join("input.rsk.json");
+    fs::write(&input, &legacy_json).unwrap();
+    let legacy = root.join("legacy");
+    assert!(export_recipe(&input, &legacy).status.success());
+    let explicit_false = legacy_json.replace(
+        "\"export\": {",
+        "\"export\": {\n    \"gltf_weighted_sheen\": false,",
+    );
+    assert_ne!(explicit_false, legacy_json);
+    fs::write(&input, explicit_false).unwrap();
+    let legacy_again = root.join("legacy-explicit");
+    assert!(export_recipe(&input, &legacy_again).status.success());
+
+    let weighted = root.join("weighted");
+    let result = cli()
+        .args(["export", "--recipe"])
+        .arg(&input)
+        .args(["--gltf-sheen", "weighted", "--out"])
+        .arg(&weighted)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let saved = weighted.join("recipe.rsk.json");
+    let decoded = Recipe::from_json(&fs::read_to_string(&saved).unwrap()).unwrap();
+    assert!(decoded.export.gltf_weighted_sheen && decoded.export.optics_v1);
+    let replay = root.join("weighted-replay");
+    assert!(export_recipe(&saved, &replay).status.success());
+
+    let reset = root.join("reset");
+    let result = cli()
+        .args(["export", "--recipe"])
+        .arg(&saved)
+        .args(["--gltf-sheen", "legacy", "--out"])
+        .arg(&reset)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+
+    for (a, b) in [
+        (&legacy, &legacy_again),
+        (&weighted, &replay),
+        (&legacy, &reset),
+    ] {
+        let files = relative_files(a, a);
+        assert_eq!(files, relative_files(b, b));
+        for file in files {
+            assert_eq!(fs::read(a.join(&file)).unwrap(), fs::read(b.join(&file)).unwrap());
+        }
+    }
+
+    let missing = root.join("missing");
+    let existing = root.join("existing");
+    fs::create_dir(&existing).unwrap();
+    fs::write(existing.join("keep"), b"unchanged").unwrap();
+    for bad in ["1", "null", "\"weighted\""] {
+        let invalid = legacy_json.replace(
+            "\"export\": {",
+            &format!("\"export\": {{\n    \"gltf_weighted_sheen\": {bad},"),
+        );
+        fs::write(&input, invalid).unwrap();
+        for out in [&missing, &existing] {
+            let result = export_recipe(&input, out);
+            assert!(!result.status.success(), "invalid weighted sheen accepted");
+            assert!(String::from_utf8_lossy(&result.stderr).contains("invalid type"));
+        }
+        assert!(!missing.exists());
+        assert_eq!(fs::read(existing.join("keep")).unwrap(), b"unchanged");
+        assert_eq!(fs::read_dir(&existing).unwrap().count(), 1);
+    }
+    let result = cli()
+        .args(["export", "--gltf-sheen", "invalid", "--out"])
+        .arg(&missing)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(!missing.exists());
+
+    let resolved = root.canonicalize().unwrap();
+    assert_eq!(resolved.parent(), Some(temp.as_path()));
+    fs::remove_dir_all(resolved).unwrap();
+}
+
+#[test]
 fn fresh_bundled_presets_and_default_export_with_strict_topology() {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
