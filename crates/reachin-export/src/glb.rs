@@ -177,20 +177,50 @@ pub fn try_build_glb(
 pub(crate) struct PreparedGlb {
     mesh: GeneratedMesh,
     release: Option<ThighReleaseMorph>,
+    tangent_omission: Option<tangent_domains::DegenerateUvBasis>,
 }
 
 impl PreparedGlb {
     pub(crate) fn new(
         basis: &GeneratedMesh,
         released: Option<&GeneratedMesh>,
+        allow_external_uv_omission: bool,
     ) -> Result<Self, String> {
-        let (mesh, released) = tangent_domains::split(basis, released)?;
+        let (mesh, released) = match tangent_domains::split_with_report(basis, released) {
+            Ok(meshes) => meshes,
+            Err(tangent_domains::SplitError::Invalid(reason)) => return Err(reason),
+            Err(tangent_domains::SplitError::IncompleteDegenerateUv(report)) => {
+                if !allow_external_uv_omission
+                    || released.is_some()
+                    || basis
+                        .squish_morph_deltas
+                        .iter()
+                        .flatten()
+                        .any(|&d| d != 0.0)
+                {
+                    return Err(report.error(&basis.name));
+                }
+                return Ok(Self {
+                    mesh: basis.clone(),
+                    release: None,
+                    tangent_omission: Some(report),
+                });
+            }
+        };
         let release = released
             .as_ref()
             .map(|released| ThighReleaseMorph::from_endpoints(&mesh, released))
             .transpose()?
             .flatten();
-        Ok(Self { mesh, release })
+        Ok(Self {
+            mesh,
+            release,
+            tangent_omission: None,
+        })
+    }
+
+    pub(crate) fn tangent_omission(&self) -> Option<tangent_domains::DegenerateUvBasis> {
+        self.tangent_omission
     }
 
     pub(crate) fn has_release(&self) -> bool {
@@ -210,7 +240,7 @@ impl PreparedGlb {
             skeleton,
             pbr,
             self.release.as_ref(),
-            true,
+            self.tangent_omission.is_none(),
             [base_color_png, normal_png, orm_png],
         )
     }

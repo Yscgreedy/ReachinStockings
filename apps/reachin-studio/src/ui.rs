@@ -1775,6 +1775,13 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
                                                     report.topology_warnings.len()
                                                 ));
                                             }
+                                            if let Some(warning) = report.tangent_warnings.first() {
+                                                message.push_str(&format!(
+                                                    "\nGLB 切线提示：{}（{} 项，完整记录见 manifest.json）",
+                                                    warning,
+                                                    report.tangent_warnings.len()
+                                                ));
+                                            }
                                             st.set(message);
                                         }
                                         Ok(Err(err)) => st.set(format!("导出失败：{err}")),
