@@ -33,6 +33,68 @@ if os.path.exists(openpbr_path):
     with open(openpbr_path, "r", encoding="utf-8") as f:
         openpbr = json.load(f)
 
+def layer_normals(tree, normal_input, micro):
+    if not normal_input.is_linked:
+        tree.links.new(micro, normal_input)
+        return
+
+    baked = normal_input.links[0].from_socket
+    group = bpy.data.node_groups.new("Reachin Layered Normals", "ShaderNodeTree")
+    for name in ("Surface", "Baked", "Micro"):
+        group.interface.new_socket(name=name, in_out="INPUT", socket_type="NodeSocketVector")
+    group.interface.new_socket(name="Normal", in_out="OUTPUT", socket_type="NodeSocketVector")
+
+    def node(kind, column, row):
+        result = group.nodes.new(kind)
+        result.location = (column * 180, row * -160)
+        return result
+
+    def operation(kind, op, inputs, output, column, row):
+        result = node(kind, column, row)
+        result.operation = op
+        for index, value in inputs:
+            socket = result.inputs[index]
+            if isinstance(value, bpy.types.NodeSocket):
+                group.links.new(value, socket)
+            else:
+                socket.default_value = value
+        return result.outputs[output]
+
+    def vector(op, *args, at, output="Vector"):
+        return operation("ShaderNodeVectorMath", op, args, output, *at)
+
+    def scalar(op, a, b, *, at):
+        return operation("ShaderNodeMath", op, ((0, a), (1, b)), "Value", *at)
+
+    source = node("NodeGroupInput", 0, 0).outputs
+    surface, base, detail = (vector("NORMALIZE", (0, source[name]), at=(1, i))
+                             for i, name in enumerate(("Surface", "Baked", "Micro")))
+    axis = vector("CROSS_PRODUCT", (0, surface), (1, base), at=(2, 0))
+    cosine = vector("DOT_PRODUCT", (0, surface), (1, base), at=(2, 1), output="Value")
+
+    # Shortest-arc rotation from the unperturbed surface to the baked normal.
+    first = vector("CROSS_PRODUCT", (0, axis), (1, detail), at=(3, 0))
+    second = vector("CROSS_PRODUCT", (0, axis), (1, first), at=(4, 0))
+    denominator = scalar("MAXIMUM", scalar("ADD", 1.0, cosine, at=(3, 1)), 1e-5, at=(4, 1))
+    correction = vector("SCALE", (0, second), (3, scalar("DIVIDE", 1.0, denominator, at=(5, 1))), at=(6, 0))
+    rotated = vector("ADD", (0, vector("ADD", (0, detail), (1, first), at=(6, 2))), (1, correction), at=(7, 0))
+
+    # Antiparallel normals have no unique shortest rotation; keep the baked one.
+    valid = scalar("GREATER_THAN", cosine, -0.99999, at=(7, 1))
+    delta = vector("SUBTRACT", (0, rotated), (1, base), at=(8, 0))
+    combined = vector("MULTIPLY_ADD", (0, delta), (1, valid), (2, base), at=(9, 0))
+    normal = vector("NORMALIZE", (0, combined), at=(10, 0))
+    group.links.new(normal, node("NodeGroupOutput", 11, 0).inputs["Normal"])
+
+    geometry = tree.nodes.new("ShaderNodeNewGeometry")
+    layered = tree.nodes.new("ShaderNodeGroup")
+    layered.node_tree = group
+    layered.label = "Baked + micro normal"
+    for name, socket in (("Surface", geometry.outputs["Normal"]), ("Baked", baked), ("Micro", micro)):
+        tree.links.new(socket, layered.inputs[name])
+    tree.links.new(layered.outputs["Normal"], normal_input)
+
+
 existing_objects = {obj.as_pointer() for obj in bpy.data.objects}
 existing_materials = {mat.as_pointer() for mat in bpy.data.materials}
 if "FINISHED" not in bpy.ops.import_scene.gltf(filepath=glb_path):
@@ -105,7 +167,7 @@ if bsdf is not None:
         links.new(uv_node.outputs["UV"], mapping.inputs["Vector"])
         links.new(mapping.outputs["Vector"], tex_img.inputs["Vector"])
         links.new(tex_img.outputs["Color"], nmap.inputs["Color"])
-        links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+        layer_normals(mat.node_tree, bsdf.inputs["Normal"], nmap.outputs["Normal"])
 
     # 16-bit SubD displacement map wiring.
     disp_path = os.path.join(tex_dir, "Displacement16.png")
