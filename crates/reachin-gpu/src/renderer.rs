@@ -4,7 +4,7 @@ use reachin_body::{
     BodySource, SharedBodyProfile, Skeleton,
     pose::{LocalPose, blend_local_poses, sample_local_pose, solve_local_pose},
 };
-use reachin_core::{OpenPbrSurface, StockingSilhouette};
+use reachin_core::{GarmentCutTemplate, OpenPbrSurface, StockingSilhouette};
 use reachin_geometry::{GarmentVertex, generate_stocking_assets_for_body};
 use wgpu::util::DeviceExt;
 
@@ -746,7 +746,7 @@ impl StockingRenderer {
         let encode_srgb = !format.is_srgb();
 
         let mut base_flags = 0u32;
-        if recipe.silhouette.cut_type.has_welt() && recipe.silhouette.s_end < 0.98 {
+        if recipe.silhouette.has_welt() {
             base_flags |= 2;
         }
         if recipe.silhouette.lace_welt {

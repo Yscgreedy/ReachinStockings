@@ -1,6 +1,8 @@
 use std::f32::consts::TAU;
 
-use reachin_core::{NormalConvention, OpenPbrSurface, PatternType, Recipe, WeaveType};
+use reachin_core::{
+    GarmentCutTemplate, NormalConvention, OpenPbrSurface, PatternType, Recipe, WeaveType,
+};
 
 /// Raw RGBA8 baked texture image.
 #[derive(Debug, Clone)]
@@ -304,6 +306,7 @@ pub fn bake_textile_maps_with_stretch(
     let top = tex.top_color.unwrap_or(pbr.base_color);
     let s_start = sil.s_start;
     let s_end = sil.s_end;
+    let has_welt = sil.has_welt();
 
     for y in 0..size {
         // v = 1 at top row (y=0), v = 0 at bottom (y=size-1) for standard UV orientation.
@@ -388,7 +391,7 @@ pub fn bake_textile_maps_with_stretch(
             }
 
             // Top welt / scalloped lace band.
-            if sil.cut_type.has_welt() && v > (s_end - sil.welt_height) && v <= s_end + 0.002 {
+            if has_welt && v > (s_end - sil.welt_height) && v <= s_end + 0.002 {
                 if sil.lace_welt {
                     let (lace_a, lace_relief) = eval_lace_mask(u, v, s_end, sil.welt_height);
                     alpha = lace_a.max(alpha * 0.25);
@@ -575,6 +578,46 @@ pub fn bake_textile_maps_with_stretch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn baked_welt_obeys_the_silhouette_cut_and_top_height() {
+        use reachin_core::CutType;
+
+        let mut recipe = Recipe::default();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        recipe.silhouette.back_seam = false;
+
+        for lace_welt in [false, true] {
+            recipe.silhouette.lace_welt = lace_welt;
+            for (s_end, expected_welt) in [(0.97, true), (0.98, false), (1.0, false)] {
+                recipe.silhouette.s_end = s_end;
+                recipe.silhouette.cut_type = CutType::ThighHigh;
+                assert_eq!(recipe.silhouette.has_welt(), expected_welt);
+                let thigh_high = bake_textile_maps(&recipe);
+
+                // Same trim and textile; pantyhose cuts never add a welt.
+                recipe.silhouette.cut_type = CutType::Pantyhose;
+                assert!(!recipe.silhouette.has_welt());
+                let no_welt = bake_textile_maps(&recipe);
+
+                let alpha_changed = thigh_high
+                    .base_color
+                    .pixels
+                    .iter()
+                    .skip(3)
+                    .step_by(4)
+                    .zip(no_welt.base_color.pixels.iter().skip(3).step_by(4))
+                    .any(|(a, b)| a != b);
+                assert_eq!(alpha_changed, expected_welt, "{s_end}, lace={lace_welt}");
+                assert_eq!(
+                    thigh_high.displacement_u16 != no_welt.displacement_u16,
+                    expected_welt,
+                    "{s_end}, lace={lace_welt}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn stretch_opens_knits_and_narrows_the_gloss_lobe() {
