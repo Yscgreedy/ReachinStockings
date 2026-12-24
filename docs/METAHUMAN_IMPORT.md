@@ -1,15 +1,15 @@
-# MetaHuman 素体导入与 UE5 Wardrobe 回导指南
+# 外部人台导入与 UE5 资产适配指南
 
-本指南说明如何在 **ReachinStockings Studio** 中使用本地导出的 Epic MetaHuman 素体进行丝袜设计与实时试穿，并将导出的 OpenPBR GLB 与 PBR 贴图重新导入 Unreal Engine 5 MetaHuman Wardrobe。
+本指南说明如何在 **ReachinStockings Studio** 中使用合法取得的本地人台网格进行丝袜设计、姿态预览，并将独立 GLB 与 PBR 贴图导入 Unreal Engine，随后适配目标角色。
 
-这里的外部人台导入仅取网格几何：GLB 节点变换、角色原骨架与原蒙皮权重不会继承。导出的 GLB 是可独立使用的 Reachin 参考骨架，不能按同名骨骼自动视为原角色的原生 Wardrobe 资产。对于未做配对压痕的原人台，先关闭 `silhouette.thigh_squish`，确认静态贴合，再在 Blender/UE 中对齐坐标、重绑/转移权重并验收姿态。勒紧与拉伸预览不是布料求解或防穿透保证。
+这里的外部人台导入仅取网格几何：GLB 节点变换、角色原骨架与原蒙皮权重不会继承。导出的 GLB 使用 14 骨下半身参考骨架，每顶点最多 4 个权重，不能按同名骨骼自动视为原角色的原生 Wardrobe 资产。对于未做配对压痕的原人台，先关闭 `silhouette.thigh_squish`，确认静态贴合，再在 Blender/UE 中对齐坐标、重绑/转移权重并验收姿态。勒紧与拉伸预览不是布料求解或防穿透保证。
 
 ---
 
 ## 一、版权说明：为什么不内置 MetaHuman？
 
 - **Epic MetaHuman EULA 限制**：根据 Epic Games 的 MetaHuman 许可协议（EULA），MetaHuman 网格与纹理仅允许在合规的 Unreal Engine 项目/流程中使用，**不得随第三方开源或独立工具仓库重新分发**。因此，若要针对某个 MetaHuman 角色制作丝袜，需要从你自己的 UE5 工程中在本地导出其 Body 网格。
-- **开箱即用的内置素体**：为了让用户无需配置 UE5 即可立即设计、预览与调优，ReachinStockings 默认内置了基于 **CC0 1.0（MakeHuman）** 的雕刻女性下半生素体（`crates/reachin-body/assets/mannequins/cc0_female_lower.obj`，3,900 顶点 / 7,796 个三角形），开箱即支持 14 骨骼姿态驱动、大腿勒肉（Thigh Squish）与动态膝部拉伸物理预览。
+- **开箱即用的内置素体**：为了让用户无需配置 UE5 即可立即设计、预览与调优，ReachinStockings 默认内置了基于 **CC0 1.0（MakeHuman）** 的雕刻女性下半生素体（`crates/reachin-body/assets/mannequins/cc0_female_lower.obj`，3,900 顶点 / 7,796 个三角形），开箱即支持 14 骨骼姿态驱动与动态膝部拉伸预览。
 - 你随时可以在右侧面板 **POSE & MANNEQUIN → MANNEQUIN MODEL** 中切换 `CC0 Sculpted` 与 `Procedural`，或在顶部工具栏通过 **Import Body OBJ/GLB…** 加载本地导出的 MetaHuman 素体。
 
 ---
@@ -39,19 +39,17 @@
   - 若模型高度 `> 10.0`（常见于 UE5 厘米单位），自动乘以 `0.01` 转为米。
   - 若模型高度位于 `3.0..10.0`（分米单位），自动乘以 `0.1` 转为米。
 - **落地与居中**：自动平移使脚底最低点对齐 `y = 0.0`，并在 X 轴居中。
-- **骨骼对齐与足部贴合**：自动计算脚踝、膝盖、髋部高度以对齐 14 骨骼 FK 求解器，并使用 Y-bucket 空间加速与足部/脚趾水平中轴射线采样，使丝袜贴合真实雕刻脚型与脚趾轮廓。
+- **骨骼对齐与足部贴合**：自动计算脚踝、膝盖、髋部高度以对齐 14 骨骼 FK 求解器，据此生成参考骨架和近似蒙皮；贴合网格从原三角表面裁切而来，不保证外部身体的准确解剖、零穿插或原角色动画一致。
 
 ---
 
-## 四、将导出的 OpenPBR GLB / 贴图导入 UE5 MetaHuman Wardrobe
+## 四、将 GLB / 贴图导入 UE5 并适配目标角色
 
-1. **在 ReachinStockings Studio 中导出**：
-   - 在右侧 **ENGINEERING EXPORT** 卡片中将法线约定设为 **DirectX (UE5)**（Y- 翻转绿通道）。
-   - 选择贴图分辨率（`512` / `1024` / `2048`）。
-   - 点击 **Export GLB + PBR Pack…**，选择输出目录。导出的资源包包含 OpenPBR 参数对应的 `.glb` 网格（含 LOD）以及配套的 PBR 贴图（BaseColor、Normal、Roughness/Metallic 等）。
-2. **导入 UE5 Content Browser**：
-   - 将导出的 `.glb` 与贴图文件拖入 UE5 项目目录。
-   - 确认法线贴图压缩格式设为 `Normalmap`（DirectX Y- 已预先匹配，无需勾选 *Flip Green Channel*）；遮罩/粗糙度贴图关闭 `sRGB`。
-3. **绑定到 MetaHuman Wardrobe / Outfit**：
-   - 将丝袜网格挂载为 MetaHuman 的服装部件，绑定至与 Body 一致的骨骼（确保蒙皮权重与比例对齐）。
-   - 在材质中连接 BaseColor、Normal、Roughness，并配合 Thin-Walled / 透射或 Masked 通道还原 Denier 透肉效果与拉丝/油亮高光，随后将其加入 MetaHuman Wardrobe 或 Outfit 资产即可在 UE5 中实时复用。
+1. 从 Studio 的 **ENGINEERING EXPORT** 导出，或直接用 CLI。独立 Normal.png 可选 DirectX（Y-）或 OpenGL（Y+）；GLB 内嵌法线遵循 glTF 切线约定（Y+），不随独立贴图选项翻转。
+2. 将 GLB 导入 UE Content Browser，检查 Skeletal Mesh、Skeleton、比例和参考姿态。各 LOD 为独立文件，在 UE 配置 LOD 前确认拓扑与权重；贴合 CC0/外部人台的各 LOD 目前不减少三角面数。
+3. 检查法线贴图类型及绿通道，避免对导入器已经转换的 GLB 嵌入法线重复翻转。BaseColor 使用 sRGB；法线、ORM 和数据遮罩使用线性采样。HLSL/材质模板是构建参考；按引擎实际渲染配置透射、透明度和织物微细节，而非把静态贴图视为 Studio 动态透肤的完整移植。
+4. 若要用于 MetaHuman/自定义角色，先对齐坐标和参考姿态，再做目标骨架与权重的重新绑定/转移，验收动画、穿插与材质后，按项目的 Wardrobe/Outfit 或其他服饰流程组装。尚未验证直接 Wardrobe、Resizable Outfit、Chaos Cloth 或实时透肤渲染，解析勒紧形态也不是布料模拟。
+
+### 实机验证范围（2026-12-24）
+
+在 UE 5.9.0 独立测试工程中，默认 CC0 基线样本（14 骨、4 权重槽）和程序化 thigh-release 候选样本实际导入、保存并在第二进程重开成功；移除 skin 的几何对照按静态网格导入。程序化样本的 `BS_Stocking_ThighRelease` 形态键仍存在。该测试为无渲染的独立资产导入诊断，不表示后续裁切等修改后的所有新拓扑均已在 UE 重验，也不证明动画、原角色权重或材质视觉效果。

@@ -28,6 +28,8 @@ Studio 和 CLI 使用相同的人台选择：显式指定的 OBJ/GLB 优先，�
 
 GLB 的默认几何保留配方设置的勒紧形状。启用 `export.export_body_squish_morph` 且程序化人台确有勒紧形变时，`BS_Stocking_ThighRelease` 从权重 `0` 的配方形状过渡到权重 `1` 的零力度形状（位置、法线、切线）；内置 CC0 和外部人台不导出无效的形态键。 静态贴图不会随形态键权重重新烘焙。`manifest.json` 的 `thigh_release` 记录实际导出的形态键和 LOD 文件。勒紧是解析形变，不是布料求解或防穿透保证；目标人台没有同步压痕时，先将配方中的 `silhouette.thigh_squish` 设为 `0`，再检查实际贴合。GLB 提供的是参考/估算骨架，本工具不会保留外部角色的原始蒙皮或替代 Blender/UE 的重新绑定。
 
+当前 GLB 输出为 14 骨下半身参考骨架、每顶点最多 4 个权重，可独立导入 Blender/UE5；不会继承外部角色的原骨架或权重。各 LOD 是独立文件，需在下游配置；贴合人台的 LOD 目前不减面。Unity/Godot/UE 的 HLSL 或模板是材质构建参考，尚未验收直接 Wardrobe、Chaos Cloth 或 UE 实时透肤效果。详见[下游导入与重绑定](docs/METAHUMAN_IMPORT.md)。
+
 ## 验证
 
 运行 `cargo test --workspace` 和 `cargo clippy --workspace --all-targets -- -D warnings`。有可用 Metal 设备时，运行 `cargo test -p reachin-gpu sheer_detail_is_reserved_for_macro_views` 可生成三档视距的对照图 `exports/sheer_distance.png`。无可用设备时会跳过离屏渲染验证。

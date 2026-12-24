@@ -6,6 +6,8 @@
 
 ---
 
+本文是架构设计与演进路线，并非当前功能清单。当前 GLB 输出为 14 骨参考骨架、最多 4 影响槽，不继承目标 MetaHuman 蒙皮；贴合 LOD 暂不减面。8 影响、MetaHuman 原生 Outfit/Wardrobe、Chaos Cloth、USD/EXR 等后文目标仍属规划或待验收，当前支持范围以 README 和下游导入指南为准。
+
 ## 1. 项目定位与演进愿景（Product Vision & Generalization Path）
 
 ### 1.1 为什么从“丝袜”切入
