@@ -74,6 +74,9 @@ pub enum Source {
 #[serde(deny_unknown_fields)]
 pub struct IndustrialSpec {
     pub version: u32,
+    /// Optional Studio scattering experiment. Portable maps retain their original semantics.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub filament_optics: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tension: Option<crate::tension::Profile>,
     /// Provenance of the relaxed fabric data, not of the machine settings.

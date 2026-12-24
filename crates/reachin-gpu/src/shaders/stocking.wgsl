@@ -13,7 +13,7 @@ struct Uniforms {
     pbr_fuzz: vec4<f32>,      // rgb = fuzz_color, w = fuzz_weight
     pbr_ext: vec4<f32>,       // x = fuzz_roughness, y = absorption_k, z = fresnel_beta, w = fit ratio
     flags: vec4<u32>,         // x = weave_type, y = style_profile, z = debug_view, w = pass_flags
-    extra_flags: vec4<u32>,   // x = pattern_type, y = lighting_preset, z = damage_seed, w = 0
+    extra_flags: vec4<u32>,   // x = pattern_type, y = lighting_preset, z = damage_seed, w = filament optics
     fabric: vec4<f32>, // metres per UV interval, stitch counts per UV interval
     winding: array<vec4<f32>, 9>, // phase-integrated SCY samples
     loads: array<vec4<f32>, 65>,
@@ -351,6 +351,45 @@ fn eval_ggx_aniso(
 
     let f = f0 + (1.0 - f0) * safe_pow(1.0 - vdoth, 5.0);
     return min(d * vis * f * ndotl, 6.0);
+}
+
+// One dielectric slab per covered ray, no repeated internal reflections.
+// Components: unobstructed, transmitted via yarn, reflected, residual loss.
+fn filament_budget(cover: f32, tau: f32, cosine: f32, ior: f32) -> vec4<f32> {
+    let c = saturate(cover);
+    let eta = max(1.0, ior);
+    let mu = saturate(cosine);
+    let mu_t = sqrt(max(1e-6, 1.0 - (1.0 - mu * mu) / (eta * eta)));
+    let rs = (mu - eta * mu_t) / max(1e-6, mu + eta * mu_t);
+    let rp = (eta * mu - mu_t) / max(1e-6, eta * mu + mu_t);
+    let f = select(0.5 * (rs * rs + rp * rp), 0.0, eta == 1.0);
+    let beer = exp(-max(tau, 0.0) / mu_t);
+    let through = c * sqr(1.0 - f) * beer;
+    let reflected = c * f * (1.0 + sqr(1.0 - f) * beer * beer);
+    return vec4<f32>(1.0 - c, through, reflected, max(0.0, c - through - reflected));
+}
+
+// Cylinder coordinates s = dot(axis, direction), phi around axis.
+// dOmega = ds dphi. Gaussian longitudinal density times a normalized
+// cos^8(phi/2) azimuthal lobe. Truncation at the horizon loses energy.
+fn filament_lobe(n: vec3<f32>, axis: vec3<f32>, v: vec3<f32>, l: vec3<f32>,
+                 rough: f32, spread: f32) -> f32 {
+    let nl = dot(n, l);
+    if (nl <= 0.0 || dot(n, v) <= 0.0) { return 0.0; }
+    let r = reflect(-l, n);
+    let sr = dot(axis, r);
+    let sv = dot(axis, v);
+    let az = (dot(v, r) - sv * sr) / sqrt(max(1e-7, (1.0 - sv * sv) * (1.0 - sr * sr)));
+    let azimuth = sqr(sqr(saturate(0.5 + 0.5 * az))) * (64.0 / (35.0 * 3.14159265));
+    let sigma = sqrt(sqr(0.025 + 0.45 * rough * rough) + spread * spread);
+    return nl * azimuth * 0.39894228 / sigma * exp(-0.5 * sqr((sv - sr) / sigma));
+}
+
+// Periodic stitch coordinates keep the orientation perturbation on the yarn.
+// Fade it before the shortest period falls below four pixels.
+fn filament_tilt(cell: vec2<f32>, footprint: f32) -> f32 {
+    let fade = 1.0 - smoothstep(0.035, 0.12, footprint);
+    return fade * 0.18 * sin(TAU * (cell.x + cell.y)) * sin(TAU * (cell.x - cell.y));
 }
 
 fn eval_charlie_fuzz(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32) -> f32 {
@@ -974,6 +1013,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var strand_axis = vec2<f32>(0.0, 1.0);
     var coherence = select(1.0, 0.6, weave_type <= 1u);
     var silk = 0.0;
+    let use_filaments = u.extra_flags.w != 0u && measured && style == 0u && weave_type <= 1u;
+    var tilt = 0.0;
     var winding_roughness = 0.0;
     if (weave_type <= 1u) {
         let ribbed = weave_type == 1u;
@@ -982,9 +1023,12 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let wale = floor(freq.x / 5.0 + 0.5);
         let pitch = uv_fw * freq;
         let footprint = max(pitch.x, pitch.y);
+        if (use_filaments) { tilt = filament_tilt(in.uv * freq, footprint); }
         let resolved = 1.0 - smoothstep(0.12, 0.46, footprint);
         let detail = select(macro_weight, 1.0, ribbed) * resolved;
-        silk = select(1.0 - detail, 0.0, ribbed);
+        // Keep the broad sheen and grazing silhouette tied to physical
+        // distance. Changing viewport resolution must not add a second lobe.
+        silk = select(1.0 - select(detail, macro_weight, use_filaments), 0.0, ribbed);
         var opening = stretch;
         if (measured) { opening = sqrt(strain.w) * strain.x / strain.y * (1.0 + 0.25 * bias); }
         let layer = clamp((opening - 0.75) * 4.0, 0.0, 8.0);
@@ -1237,6 +1281,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let overlay = select(max(pat, reinf_mask_max), 1.0, in_solid_region || in_lace_region);
     let path = mix(strand_mass, 1.0, overlay);
     var transmittance = 1.0 - (1.0 - exp(-eff_thick * path)) * weave_alpha;
+    let filament_weight = select(0.0, saturate(1.0 - overlay) * (1.0 - saturate(ladder_open)), use_filaments);
+    var budget = vec4<f32>(0.0);
+    let tau = k * denier * path / safe_pow(stretch, stretch_power);
+    if (filament_weight > 0.0) {
+        budget = filament_budget(weave_alpha, tau, ndotv_geo, u.pbr_spec.w);
+        transmittance = mix(transmittance, budget.x + budget.y, filament_weight);
+    }
 
     // The cutout already blends with the body in the framebuffer.
     if ((weave_type == 2u || in_lace_region) && !in_solid_region) {
@@ -1253,7 +1304,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let tint_fraction = through_fiber / max(transmittance, 0.001);
     let tint = mix(0.86, 0.86 * tint_fraction, select(0.0, 1.0, plain));
     let dye_tint = mix(vec3<f32>(1.0), yarn, tint);
-    let transmitted_skin = skin_lit * mix(dye_tint, vec3<f32>(1.0), transmittance) * transmittance;
+    let legacy_transmission = mix(dye_tint, vec3<f32>(1.0), transmittance) * transmittance;
+    let dyed = mix(vec3<f32>(1.0), yarn, 0.86 * (1.0 - transmittance));
+    let transmitted_skin = skin_lit * mix(legacy_transmission, vec3<f32>(budget.x) + budget.y * dyed, filament_weight);
 
     // 3. Unified OpenPBR Surface BRDF Evaluation.
     let base_diff_rough = u.pbr_spec.x;
@@ -1303,14 +1356,23 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // No fiber glints in a resolved pore. The fishnet and lace passes
     // already apply geometric coverage during framebuffer compositing.
     let surface_cover = select(weave_alpha, 1.0, weave_type == 2u || in_lace_region);
-    let yarn_cover = clamp(1.0 - transmittance, 0.0, 1.0);
+    let yarn_cover = clamp(1.0 - transmittance - budget.z * filament_weight, 0.0, 1.0);
     let yarn_luma = dot(yarn, vec3<f32>(0.2126, 0.7152, 0.0722));
     var lit_composite = vec3<f32>(0.0);
 
     if (style == 0u) {
         // Photoreal PBR (OpenPBR 1.0): Oren-Nayar diffuse + Aniso GGX + strip softbox + coat + Charlie fuzz.
-        let spec_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0);
-        let spec_f = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_fill, spec_rough, spec_aniso, spec_f0);
+        var spec_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0);
+        var spec_f = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_fill, spec_rough, spec_aniso, spec_f0);
+        if (filament_weight > 0.0) {
+            let axis = normalize(fiber_b + tilt * fiber_t);
+            let spread = 0.24 * (1.0 - coherence) + winding_roughness + 0.12 * (1.0 - spec_aniso);
+            let fk = filament_budget(1.0, tau, dot(n_geo, rig.l_key), spec_ior).z;
+            let ff = filament_budget(1.0, tau, dot(n_geo, rig.l_fill), spec_ior).z;
+            // surface_cover is applied once at composite time.
+            spec_k = mix(spec_k, fk * filament_lobe(n, axis, v_dir, rig.l_key, spec_rough, spread), filament_weight);
+            spec_f = mix(spec_f, ff * filament_lobe(n, axis, v_dir, rig.l_fill, spec_rough, spread), filament_weight);
+        }
         let coat_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, coat_rough, 0.25, coat_f0) * coat_weight;
 
         // Dual vertical strip softbox reflections driven by OpenPBR specular & coat roughness.

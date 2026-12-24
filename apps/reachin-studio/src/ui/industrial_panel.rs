@@ -195,6 +195,17 @@ pub(super) fn build(ctx: StudioCtx) -> impl IntoElement {
         ));
     }
     body = body
+        .child(card_title("单丝光学"))
+        .child(switch_row(
+            "方向散射与微闪光",
+            move || d.get().filament_optics,
+            move || {
+                let mut draft = d.get();
+                draft.filament_optics = !draft.filament_optics;
+                d.set(draft);
+            },
+        ))
+        .child(subtle_label("仅写实预览 · 平纹与罗纹 · 实验参数"))
         .child(card_title("受力与织纹"))
         .child(modes)
         .child(subtle_label("首次启用使用标称试样 · 峰值 1 表示直接拉伸"))
