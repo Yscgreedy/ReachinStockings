@@ -1,24 +1,56 @@
 #[cfg(target_os = "macos")]
+use nsh_platform_macos as studio_host;
+#[cfg(target_os = "windows")]
+use nsh_platform_windows as studio_host;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod ui;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod viewport;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const STUDIO_TITLE: &str = "ReachinStockings Studio";
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const STUDIO_SIZE: (i32, i32) = (1360, 860);
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod studio_window {
+    use nsh_core::{element::desktop, prelude::*};
+
+    use super::{STUDIO_SIZE, STUDIO_TITLE, ui};
+
+    #[component]
+    pub(super) fn StudioWindow() -> impl IntoElement {
+        desktop::window()
+            .id("main")
+            .title(STUDIO_TITLE)
+            .default_size(size(px(STUDIO_SIZE.0 as f32), px(STUDIO_SIZE.1 as f32)))
+            .content(ui::studio_app)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn main() -> std::process::ExitCode {
-    use nsh_platform_macos::{AppOptions, AppSource, Root, run_app};
-    use ui::StudioApp;
+    use studio_host::{AppOptions, AppSource, Root, run_app};
+
+    let root = Root::of::<studio_window::StudioWindow>();
 
     run_app(
-        AppSource::Rust(Root::of::<StudioApp>()),
+        AppSource::Rust(root),
         AppOptions {
-            title: "ReachinStockings Studio".into(),
-            size: (1360, 860),
+            title: STUDIO_TITLE.into(),
+            size: STUDIO_SIZE,
+            #[cfg(target_os = "windows")]
+            app_id: "com.reachinstockings.studio".into(),
             ..Default::default()
         },
     )
 }
 
-#[cfg(not(target_os = "macos"))]
-fn main() {
-    eprintln!("reachin-studio currently targets macOS; use reachin-cli on this platform.");
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn main() -> std::process::ExitCode {
+    eprintln!(
+        "ReachinStockings Studio is available on macOS and Windows; use reachin-cli on this platform."
+    );
+    std::process::ExitCode::FAILURE
 }
