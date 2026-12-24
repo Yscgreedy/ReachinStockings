@@ -5,7 +5,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use reachin_core::{GarmentClass, PRESETS, PatternType, Recipe, SCHEMA_VERSION, find_preset};
+use reachin_core::{
+    GarmentClass, PRESETS, PatternType, PresetCutDefaults, PresetGeneration, Recipe, SCHEMA_VERSION,
+    create_design, find_preset,
+};
 
 fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_reachin-cli"))
@@ -247,15 +250,23 @@ fn fresh_bundled_presets_and_default_export_with_strict_topology() {
     );
 
     for (package, expected) in PRESETS
-        .map(|preset| (all.join(preset.id), find_preset(preset.id).unwrap()))
+        .map(|preset| (
+            all.join(preset.id),
+            create_design(Some(preset.id), PresetCutDefaults::BundledCc0, PresetGeneration::Industrial).unwrap()
+        ))
         .into_iter()
-        .chain(std::iter::once((default, Recipe::default())))
+        .chain(std::iter::once((
+            default,
+            create_design(None, PresetCutDefaults::BundledCc0, PresetGeneration::Industrial).unwrap()
+        )))
     {
         let saved = Recipe::from_json(
             &fs::read_to_string(package.join("recipe.rsk.json")).unwrap(),
         )
         .unwrap();
         assert_eq!(saved.silhouette, expected.silhouette);
+        assert_eq!(saved.textile, expected.textile);
+        assert_eq!(saved.industrial, expected.industrial);
         assert!(saved.export.require_style_topology);
         for lod in 0..3 {
             assert!(package.join(format!("stocking_lod{lod}.glb")).is_file());
@@ -300,7 +311,11 @@ fn optics_v1_cli_snapshot_replays_without_a_flag() {
     assert!(recipe.export.optics_v1);
     // Exercise the exact recipe fields changed by the Studio controls, its
     // serialized recipe, and shared export entry point, without constructing a UI.
-    let mut studio_selection = reachin_core::find_preset("sheer_20d_black").unwrap();
+    let mut studio_selection = create_design(
+        Some("sheer_20d_black"),
+        PresetCutDefaults::BundledCc0,
+        PresetGeneration::Industrial,
+    ).unwrap();
     assert!(!studio_selection.export.optics_v1);
     studio_selection.export.macro_resolution = 256;
     studio_selection.export.optics_v1 = true;

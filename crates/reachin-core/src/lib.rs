@@ -20,7 +20,10 @@ pub use accessory::{
     sanitize_accessories,
 };
 pub use openpbr::{OpenPbrSurface, StockingOpticalExt};
-pub use presets::{PRESETS, find_preset, find_preset_with_nominal_cut, preset_names};
+pub use presets::{
+    PRESETS, PresetCutDefaults, PresetGeneration, create_design, create_design_for_body,
+    find_preset, find_preset_with_nominal_cut, preset_names,
+};
 pub use recipe::{
     BodyInputOrientation, BodyInputUnits, CutType, DebugViewMode, ExportFitBasis, ExportProfile,
     ExternalBodyInput, GarmentClass, LightingPreset, MannequinFinish,

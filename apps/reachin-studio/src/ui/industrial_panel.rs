@@ -362,13 +362,27 @@ pub(super) fn build(ctx: StudioCtx) -> impl IntoElement {
     }))
     .child(
         text(move || {
-            let saved = r.get().industrial;
+            let recipe = r.get();
+            let saved = recipe.industrial.as_ref();
             let draft = d.get();
-            if draft == Draft::new(saved.as_ref()) {
-                if saved.is_some() {
-                    "已应用".to_owned()
-                } else {
-                    "未启用".to_owned()
+            if draft == Draft::new(saved) {
+                match saved {
+                    Some(spec) => {
+                        let provenance = match spec.fabric_source {
+                            Source::Nominal => "标称规格 · 未标定",
+                            Source::Measured => "松弛态数据标为实测",
+                        };
+                        if reachin_core::strain::Reference::from_recipe(&recipe).is_some() {
+                            format!("已应用 · {provenance}")
+                        } else {
+                            format!("已保存 · {provenance} · 旧版织纹回退")
+                        }
+                    }
+                    None if matches!(
+                        recipe.textile.weave_type,
+                        reachin_core::WeaveType::PlainSheerNylon | reachin_core::WeaveType::MicroRib
+                    ) => "未启用 · 旧版兼容".to_owned(),
+                    None => "当前织法未工业化 · 旧版织纹".to_owned(),
                 }
             } else {
                 match draft.parse() {
