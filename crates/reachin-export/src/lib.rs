@@ -9,6 +9,8 @@ pub mod materialx;
 pub mod obj;
 pub mod templates;
 
+mod tangent_domains;
+
 use std::{
     fs,
     io::BufWriter,
@@ -264,7 +266,11 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         ("stocking_lod1.glb", &assets.lod1),
         ("stocking_lod2.glb", &assets.lod2),
     ];
-    let lod_count = if recipe.export.export_lods { lods.len() } else { 1 };
+    let lod_count = if recipe.export.export_lods {
+        lods.len()
+    } else {
+        1
+    };
     let lods = &lods[..lod_count];
     let topology: Vec<_> = lods
         .iter()
@@ -284,29 +290,29 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     let topology_reports: Vec<_> = topology.iter()
         .map(|(name, status)| style_topology_json(name, status))
         .collect();
-    let release_morphs = if recipe.export.export_body_squish_morph
+    let release_assets = if recipe.export.export_body_squish_morph
         && body_source == BodySource::Procedural
-        && lods.iter().any(|(_, mesh)| {
-            mesh.squish_morph_deltas
-                .iter()
-                .flatten()
-                .any(|&d| d != 0.0)
-        })
+        && lods
+            .iter()
+            .any(|(_, mesh)| mesh.squish_morph_deltas.iter().flatten().any(|&d| d != 0.0))
     {
         let mut release_recipe = fit_recipe.clone();
         release_recipe.silhouette.thigh_squish = 0.0;
-        let release_assets = generate_stocking_assets_for_body(&release_recipe, body.as_ref());
-        lods.iter()
-            .zip([
-                &release_assets.lod0,
-                &release_assets.lod1,
-                &release_assets.lod2,
-            ])
-            .map(|((_, basis), released)| glb::ThighReleaseMorph::from_endpoints(basis, released))
-            .collect::<Result<Vec<_>, _>>()?
+        Some(generate_stocking_assets_for_body(
+            &release_recipe,
+            body.as_ref(),
+        ))
     } else {
-        lods.iter().map(|_| None).collect()
+        None
     };
+    let release_lods = release_assets
+        .as_ref()
+        .map(|assets| [&assets.lod0, &assets.lod1, &assets.lod2]);
+    let prepared_glbs = lods
+        .iter()
+        .enumerate()
+        .map(|(i, (_, basis))| glb::PreparedGlb::new(basis, release_lods.map(|lods| lods[i])))
+        .collect::<Result<Vec<_>, _>>()?;
 
     let tex_dir = out_dir.join("textures");
     fs::create_dir_all(&tex_dir).map_err(|e| format!("create dir failed: {e}"))?;
@@ -362,7 +368,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     }
 
     // 2. Rigged GLB with embedded PBR textures and an optional thigh-release morph.
-    // The embedded normal follows the original mesh tangent frame (+Y),
+    // The GLB normal uses the +Y tangent-space convention,
     // independent of the selected standalone normal map convention.
     let glb_normal = if recipe.export.normal_convention == reachin_core::NormalConvention::DirectX {
         for pixel in textures.normal.pixels.as_chunks_mut::<4>().0 {
@@ -373,20 +379,12 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         n_png
     };
     let mut release_files = Vec::new();
-    for ((filename, mesh), release) in lods.iter().zip(&release_morphs) {
-        let bytes = glb::build_glb_with_release(
-            mesh,
-            skeleton,
-            &pbr,
-            release.as_ref(),
-            &bc_png,
-            &glb_normal,
-            &orm_png,
-        );
+    for ((filename, _), prepared) in lods.iter().zip(&prepared_glbs) {
+        let bytes = prepared.build(skeleton, &pbr, &bc_png, &glb_normal, &orm_png);
         let path = out_dir.join(filename);
         fs::write(&path, bytes).map_err(|e| format!("write {filename} failed: {e}"))?;
         files.push(path);
-        if release.is_some() {
+        if prepared.has_release() {
             release_files.push(*filename);
         }
     }
@@ -674,6 +672,18 @@ mod tests {
         )
     }
 
+    fn glb_accessor_bytes<'a>(
+        gltf: &serde_json::Value,
+        bin: &'a [u8],
+        index: &serde_json::Value,
+    ) -> &'a [u8] {
+        let accessor = &gltf["accessors"][index.as_u64().unwrap() as usize];
+        let view = &gltf["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
+        let offset = view["byteOffset"].as_u64().unwrap() as usize;
+        let length = view["byteLength"].as_u64().unwrap() as usize;
+        &bin[offset..offset + length]
+    }
+
     fn read_glb_attribute(
         gltf: &serde_json::Value,
         bin: &[u8],
@@ -681,15 +691,69 @@ mod tests {
     ) -> Vec<f32> {
         let accessor = &gltf["accessors"][index.as_u64().unwrap() as usize];
         assert_eq!(accessor["componentType"], 5126);
-        let view = &gltf["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
-        let offset = view["byteOffset"].as_u64().unwrap() as usize;
-        let length = view["byteLength"].as_u64().unwrap() as usize;
-        bin[offset..offset + length]
+        glb_accessor_bytes(gltf, bin, index)
             .as_chunks::<4>()
             .0
             .iter()
             .map(|&bytes| f32::from_le_bytes(bytes))
             .collect()
+    }
+
+    fn assert_oriented_glb_corners(
+        gltf: &serde_json::Value,
+        bin: &[u8],
+        mesh: &reachin_geometry::GeneratedMesh,
+    ) -> Vec<u32> {
+        let primitive = &gltf["meshes"][0]["primitives"][0];
+        let indices: Vec<_> = glb_accessor_bytes(gltf, bin, &primitive["indices"])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&bytes| u32::from_le_bytes(bytes))
+            .collect();
+        assert_eq!(indices.len(), mesh.indices.len());
+        let attrs = [
+            "POSITION",
+            "NORMAL",
+            "TEXCOORD_0",
+            "JOINTS_0",
+            "WEIGHTS_0",
+            "TANGENT",
+        ]
+        .map(|name| {
+            (
+                name,
+                glb_accessor_bytes(gltf, bin, &primitive["attributes"][name]),
+            )
+        });
+        let reference = tangent_domains::corner_tangents(mesh).unwrap();
+        for (corner, (&source, &destination)) in mesh.indices.iter().zip(&indices).enumerate() {
+            let src = &mesh.vertices[source as usize];
+            let uv = [src.uv[0], 1.0 - src.uv[1]];
+            for ((name, bytes), expected) in attrs.iter().zip([
+                bytemuck::bytes_of(&src.position),
+                bytemuck::bytes_of(&src.normal),
+                bytemuck::bytes_of(&uv),
+                bytemuck::bytes_of(&src.joints),
+                bytemuck::bytes_of(&src.weights),
+                bytemuck::bytes_of(&reference[corner]),
+            ]) {
+                let offset = destination as usize * expected.len();
+                assert_eq!(
+                    &bytes[offset..offset + expected.len()],
+                    expected,
+                    "{name} corner {corner}"
+                );
+            }
+        }
+        let tangents = read_glb_attribute(gltf, bin, &primitive["attributes"]["TANGENT"]);
+        for tri in indices.as_chunks::<3>().0 {
+            let [a, b, c] = tri.map(|i| tangents[i as usize * 4 + 3]);
+            assert!(matches!(a, -1.0 | 1.0));
+            assert_eq!(a, b);
+            assert_eq!(a, c);
+        }
+        indices
     }
 
     fn assert_no_thigh_release(glb: &[u8]) {
@@ -753,13 +817,72 @@ mod tests {
     }
 
     #[test]
+    fn public_checked_glb_refuses_undefined_tangent_and_legacy_omits_it() {
+        use bytemuck::Zeroable;
+        let mesh = reachin_geometry::GeneratedMesh {
+            name: "singular_tangent_frame".into(),
+            vertices: [
+                ([0., 0., 0.], [0., 0.]),
+                ([1., 0., 0.], [1., 0.]),
+                ([0., 1., 0.], [0., 1.]),
+            ]
+            .map(|(position, uv)| GarmentVertex {
+                position,
+                uv,
+                normal: [1., 0., 0.],
+                tangent: [0., 0., 1., 1.],
+                weights: [1., 0., 0., 0.],
+                ..GarmentVertex::zeroed()
+            })
+            .to_vec(),
+            indices: vec![0, 1, 2],
+            quads: vec![],
+            squish_morph_deltas: vec![[0., 0., 0.1]; 3],
+        };
+        let recipe = find_preset("sheer_20d_black").unwrap();
+        let body = BodySource::Procedural.load().unwrap();
+        let pbr = OpenPbrSurface::from_recipe(&recipe);
+        let png = encode_png(&BakedImage {
+            width: 1,
+            height: 1,
+            pixels: vec![128, 128, 255, 255],
+        })
+        .unwrap();
+        assert!(glb::try_build_glb(&mesh, body.skeleton(), &pbr, true, &png, &png, &png).is_err());
+        let bytes = glb::build_glb(&mesh, body.skeleton(), &pbr, true, &png, &png, &png);
+        let (gltf, bin) = read_glb_json(&bytes);
+        let primitive = &gltf["meshes"][0]["primitives"][0];
+        assert!(primitive["attributes"]["TANGENT"].is_null());
+        assert!(primitive["targets"][0]["TANGENT"].is_null());
+        assert_eq!(
+            read_glb_attribute(&gltf, bin, &primitive["attributes"]["POSITION"]),
+            mesh.vertices
+                .iter()
+                .flat_map(|v| v.position)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            read_glb_attribute(&gltf, bin, &primitive["attributes"]["NORMAL"]),
+            mesh.vertices
+                .iter()
+                .flat_map(|v| v.normal)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            read_glb_attribute(&gltf, bin, &primitive["targets"][0]["POSITION"]),
+            [0., 0., -0.1].repeat(3)
+        );
+    }
+
+    #[test]
     fn procedural_thigh_release_reaches_zero_strength_on_each_exported_lod() {
         let mut recipe = find_preset("sheer_20d_black").unwrap();
         recipe.pose.use_cc0_mannequin = false;
         recipe.silhouette.thigh_squish = 1.0;
         recipe.export.macro_resolution = 256;
         recipe.export.micro_resolution = 64;
-        let dir = std::env::temp_dir().join(format!("reachin_thigh_release_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("reachin_thigh_release_{}", std::process::id()));
         export_package(&recipe, &dir).unwrap();
 
         let basis = generate_stocking_assets(&recipe);
@@ -781,40 +904,61 @@ mod tests {
                 serde_json::json!([glb::THIGH_RELEASE_TARGET])
             );
 
+            let indices = assert_oriented_glb_corners(&gltf, bin, basis);
+            let released_tangents = tangent_domains::corner_tangents(released).unwrap();
+            let count = gltf["accessors"]
+                [primitive["attributes"]["POSITION"].as_u64().unwrap() as usize]["count"]
+                .as_u64()
+                .unwrap() as usize;
             for (name, stride) in [("POSITION", 3), ("NORMAL", 3), ("TANGENT", 4)] {
                 let start = read_glb_attribute(&gltf, bin, &primitive["attributes"][name]);
                 let delta = read_glb_attribute(&gltf, bin, &primitive["targets"][0][name]);
-                assert_eq!(start.len(), stride * basis.vertex_count());
-                assert_eq!(delta.len(), 3 * basis.vertex_count());
-                assert!(delta.iter().any(|d| d.abs() > 1e-5), "{name} must respond to release");
-                for (i, (start_vertex, end_vertex)) in
-                    basis.vertices.iter().zip(&released.vertices).enumerate()
-                {
-                    let components = |v: &GarmentVertex| match name {
-                        "POSITION" => [v.position[0], v.position[1], v.position[2], 0.0],
-                        "NORMAL" => [v.normal[0], v.normal[1], v.normal[2], 0.0],
-                        _ => v.tangent,
+                assert_eq!(start.len(), stride * count);
+                assert_eq!(delta.len(), 3 * count);
+                assert!(
+                    delta.iter().any(|d| d.abs() > 1e-5),
+                    "{name} must respond to release"
+                );
+                for (corner, (&src, &dst)) in released.indices.iter().zip(&indices).enumerate() {
+                    let end_vertex = &released.vertices[src as usize];
+                    let end = match name {
+                        "POSITION" => [
+                            end_vertex.position[0],
+                            end_vertex.position[1],
+                            end_vertex.position[2],
+                            0.0,
+                        ],
+                        "NORMAL" => [
+                            end_vertex.normal[0],
+                            end_vertex.normal[1],
+                            end_vertex.normal[2],
+                            0.0,
+                        ],
+                        _ => released_tangents[corner],
                     };
-                    let a = components(start_vertex);
-                    let b = components(end_vertex);
-                    for j in 0..stride {
-                        assert_eq!(start[i * stride + j].to_bits(), a[j].to_bits());
-                        if j < 3 {
-                            assert!((start[i * stride + j] + delta[i * 3 + j] - b[j]).abs() <= 5e-7);
-                        } else {
-                            assert_eq!(a[j], b[j]);
-                        }
+                    let dst = dst as usize;
+                    for j in 0..3 {
+                        assert!(
+                            (start[dst * stride + j] + delta[dst * 3 + j] - end[j]).abs() <= 5e-7
+                        );
+                    }
+                    if stride == 4 {
+                        assert_eq!(start[dst * stride + 3], end[3]);
                     }
                 }
             }
         }
 
-        let manifest: serde_json::Value = serde_json::from_slice(
-            &fs::read(dir.join("manifest.json")).unwrap(),
-        ).unwrap();
-        assert_eq!(manifest["thigh_release"]["files"], serde_json::json!([
-            "stocking_lod0.glb", "stocking_lod1.glb", "stocking_lod2.glb"
-        ]));
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(
+            manifest["thigh_release"]["files"],
+            serde_json::json!([
+                "stocking_lod0.glb",
+                "stocking_lod1.glb",
+                "stocking_lod2.glb"
+            ])
+        );
 
         for (name, mut control) in [("zero", zero_strength), ("disabled", recipe)] {
             control.export.export_lods = false;
@@ -824,9 +968,8 @@ mod tests {
             let out = dir.join(name);
             export_package(&control, &out).unwrap();
             assert_no_thigh_release(&fs::read(out.join("stocking_lod0.glb")).unwrap());
-            let manifest: serde_json::Value = serde_json::from_slice(
-                &fs::read(out.join("manifest.json")).unwrap(),
-            ).unwrap();
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(out.join("manifest.json")).unwrap()).unwrap();
             assert!(manifest["thigh_release"].is_null());
         }
         let _ = fs::remove_dir_all(&dir);
@@ -959,15 +1102,8 @@ mod tests {
             gltf["materials"][0]["pbrMetallicRoughness"]["roughnessFactor"],
             1.0
         );
-        let uv_acc = &accessors[prim["attributes"]["TEXCOORD_0"].as_u64().unwrap() as usize];
-        let view = &buffer_views[uv_acc["bufferView"].as_u64().unwrap() as usize];
-        let offset = json_end + 8 + view["byteOffset"].as_u64().unwrap() as usize;
         let mesh = generate_stocking_assets(&recipe).lod0;
-        for (i, vertex) in mesh.vertices.iter().enumerate() {
-            let start = offset + i * 8 + 4;
-            let v = f32::from_le_bytes(glb_bytes[start..start + 4].try_into().unwrap());
-            assert_eq!(v, 1.0 - vertex.uv[1]);
-        }
+        assert_oriented_glb_corners(&gltf, &glb_bytes[json_end + 8..], &mesh);
 
         // Skin joint count matches inverseBindMatrices accessor count.
         let skin = &gltf["skins"][0];
@@ -1162,29 +1298,27 @@ mod tests {
         assert!(report.lod0_tris > 0);
 
         let glb = fs::read(dir.join("stocking_lod0.glb")).unwrap();
-        let json_end = 20 + u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-        let gltf: serde_json::Value = serde_json::from_slice(&glb[20..json_end]).unwrap();
+        let (gltf, bin) = read_glb_json(&glb);
         let primitive = &gltf["meshes"][0]["primitives"][0];
-        let glb_accessor = |a: &serde_json::Value| {
-            let accessor = &gltf["accessors"][a.as_u64().unwrap() as usize];
-            let view = &gltf["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
-            let start = json_end + 8 + view["byteOffset"].as_u64().unwrap() as usize;
-            &glb[start..start + view["byteLength"].as_u64().unwrap() as usize]
-        };
-        let positions = mesh.vertices.iter().map(|v| v.position).collect::<Vec<_>>();
-        let joints = mesh.vertices.iter().map(|v| v.joints).collect::<Vec<_>>();
-        let weights = mesh.vertices.iter().map(|v| v.weights).collect::<Vec<_>>();
+        let exported_count = gltf["accessors"]
+            [primitive["attributes"]["POSITION"].as_u64().unwrap() as usize]["count"]
+            .as_u64()
+            .unwrap() as usize;
+        assert!(
+            exported_count > mesh.vertex_count(),
+            "CC0 has shared vertices across tangent domains"
+        );
+        assert_oriented_glb_corners(&gltf, bin, &mesh);
         let inverse_bind = profile
             .skeleton()
             .joints
             .iter()
             .map(|j| j.inverse_bind_matrix.to_cols_array_2d())
             .collect::<Vec<_>>();
-        assert_eq!(glb_accessor(&primitive["attributes"]["POSITION"]), bytemuck::cast_slice::<_, u8>(&positions));
-        assert_eq!(glb_accessor(&primitive["indices"]), bytemuck::cast_slice::<_, u8>(&mesh.indices));
-        assert_eq!(glb_accessor(&primitive["attributes"]["JOINTS_0"]), bytemuck::cast_slice::<_, u8>(&joints));
-        assert_eq!(glb_accessor(&primitive["attributes"]["WEIGHTS_0"]), bytemuck::cast_slice::<_, u8>(&weights));
-        assert_eq!(glb_accessor(&gltf["skins"][0]["inverseBindMatrices"]), bytemuck::cast_slice::<_, u8>(&inverse_bind));
+        assert_eq!(
+            glb_accessor_bytes(&gltf, bin, &gltf["skins"][0]["inverseBindMatrices"]),
+            bytemuck::cast_slice::<_, u8>(&inverse_bind)
+        );
 
         let manifest: serde_json::Value = serde_json::from_slice(
             &fs::read(dir.join("manifest.json")).unwrap()
