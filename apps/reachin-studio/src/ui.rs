@@ -864,6 +864,18 @@ fn skin_swatch(label: &'static str, hex: u32, linear: [f32; 3], ctx: StudioCtx) 
 
 // ── Inspector Tab Panels ──────────────────────────────────────────────────────
 
+fn range_value([min, max]: [f32; 2], fraction: f32) -> f32 {
+    min + (max - min) * fraction.clamp(0.0, 1.0)
+}
+
+fn range_fraction([min, max]: [f32; 2], value: f32) -> f32 {
+    if min == max {
+        0.0
+    } else {
+        ((value - min) / (max - min)).clamp(0.0, 1.0)
+    }
+}
+
 fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement {
     let mut panel = view().flex_col().gap(px(10.0));
 
@@ -903,8 +915,12 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
             },
         ));
     }
+    let c_s_start = ctx.clone();
+    let r_s_start = ctx.recipe;
     let c_s_end = ctx.clone();
     let r_s_end = ctx.recipe;
+    let c_welt_height = ctx.clone();
+    let r_welt_height = ctx.recipe;
     let r_welt_check = ctx.recipe;
     let c_squish = ctx.clone();
     let r_squish = ctx.recipe;
@@ -915,13 +931,64 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
         card()
             .child(card_title("长度与版型"))
             .child(cut_seg)
+            .child(when(
+                move || {
+                    let [min, max] = r_s_start.get().silhouette.coverage_start_edit_bounds();
+                    min < max
+                },
+                move || {
+                    let c = c_s_start.clone();
+                    studio_slider(
+                        "下缘高度",
+                        0.0,
+                        1.0,
+                        move || {
+                            let sil = r_s_start.get().silhouette;
+                            range_fraction(sil.coverage_start_edit_bounds(), sil.coverage_bounds()[0])
+                        },
+                        move |_| {
+                            format!("{:.1}%", r_s_start.get().silhouette.coverage_bounds()[0] * 100.0)
+                        },
+                        move |t| {
+                            c.mutate(|rc| {
+                                let sil = &mut rc.silhouette;
+                                sil.set_coverage_start(range_value(sil.coverage_start_edit_bounds(), t));
+                            });
+                        },
+                    )
+                },
+            ))
+            .child(when(
+                move || {
+                    let [min, max] = r_s_start.get().silhouette.coverage_start_edit_bounds();
+                    min == max
+                },
+                move || {
+                    text(move || {
+                        format!(
+                            "下缘高度 {:.1}%（当前长度限制）",
+                            r_s_start.get().silhouette.coverage_bounds()[0] * 100.0
+                        )
+                    })
+                    .text_size(px(10.5))
+                    .text_color(text_secondary())
+                },
+            ))
             .child(studio_slider(
                 "袜口高度",
-                0.16,
+                0.0,
                 1.0,
-                move || r_s_end.get().silhouette.s_end,
-                |v| format!("{:.0}%", v * 100.0),
-                move |v| c_s_end.mutate(|rc| rc.silhouette.s_end = v),
+                move || {
+                    let sil = r_s_end.get().silhouette;
+                    range_fraction(sil.coverage_end_edit_bounds(), sil.coverage_bounds()[1])
+                },
+                move |_| format!("{:.1}%", r_s_end.get().silhouette.coverage_bounds()[1] * 100.0),
+                move |t| {
+                    c_s_end.mutate(|rc| {
+                        let sil = &mut rc.silhouette;
+                        sil.set_coverage_end(range_value(sil.coverage_end_edit_bounds(), t));
+                    });
+                },
             ))
             .child(when(
                 move || r_welt_check.get().silhouette.has_welt(),
@@ -930,6 +997,8 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
                     let rs = r_squish;
                     let cl1 = c_lace1.clone();
                     let cl2 = c_lace2.clone();
+                    let cw = c_welt_height.clone();
+                    let rw = r_welt_height;
                     view()
                         .flex_col()
                         .gap(px(7.0))
@@ -941,6 +1010,14 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
                             move || rs.get().silhouette.thigh_squish,
                             |v| format!("{:.0}%", v * 100.0),
                             move |v| cs.mutate(|rc| rc.silhouette.thigh_squish = v),
+                        ))
+                        .child(studio_slider(
+                            "袜口宽度",
+                            0.015,
+                            0.14,
+                            move || rw.get().silhouette.welt_height,
+                            |v| format!("{:.1}% 全长", v * 100.0),
+                            move |v| cw.mutate(|rc| rc.silhouette.welt_height = v),
                         ))
                         .child(switch_row(
                             "蕾丝花边袜口",

@@ -237,6 +237,57 @@ impl StockingSilhouette {
         };
         [start, self.s_end()]
     }
+
+    /// Editable effective lower edge, constrained by the current upper edge.
+    pub fn coverage_start_edit_bounds(&self) -> [f32; 2] {
+        let min = if self.open_toe { 0.065 } else { 0.0 };
+        let end = self.s_end();
+        let mut max = (end - 0.08).min(0.85);
+        if max + 0.08 > end {
+            max = max.next_down();
+        }
+        [min, max.max(min)]
+    }
+
+    /// Editable upper edge, retaining the serialized minimum interval.
+    pub fn coverage_end_edit_bounds(&self) -> [f32; 2] {
+        let start = if self.open_toe && self.s_start <= 0.065 {
+            0.0
+        } else {
+            self.s_start
+        };
+        [(start + 0.08).min(1.0), 1.0]
+    }
+
+    pub fn set_coverage_start(&mut self, value: f32) {
+        let [min, max] = self.coverage_start_edit_bounds();
+        if min == max {
+            return;
+        }
+        let value = value.clamp(min, max);
+        // At the open-toe floor preserve the latent lower edge if already
+        // there, otherwise restore the original zero-based open-toe trim.
+        if self.open_toe && value == min {
+            if self.s_start > min {
+                self.s_start = 0.0;
+            }
+        } else {
+            self.s_start = value;
+        }
+    }
+
+    pub fn set_coverage_end(&mut self, value: f32) {
+        let [min, max] = self.coverage_end_edit_bounds();
+        let end = value.clamp(min, max);
+        if self.open_toe && self.s_start <= 0.065 && self.s_start + 0.08 > end {
+            let mut start = (end - 0.08).max(0.0);
+            if start + 0.08 > end {
+                start = start.next_down().max(0.0);
+            }
+            self.s_start = start;
+        }
+        self.s_end = end;
+    }
 }
 
 impl GarmentCutTemplate for StockingSilhouette {
@@ -718,6 +769,63 @@ impl Recipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coverage_editing_keeps_edges_independent_and_open_toe_floor() {
+        let mut s = StockingSilhouette::default();
+        assert_eq!(s.coverage_bounds(), [0.0, 0.78]);
+        s.set_coverage_start(1.0);
+        assert!((s.s_start - 0.70).abs() < 1e-6);
+        assert_eq!(s.s_end, 0.78);
+        s.set_coverage_end(0.0);
+        assert!((s.s_end - 0.78).abs() < 1e-6);
+        assert!((s.s_start - 0.70).abs() < 1e-6);
+
+        s.open_toe = true;
+        s.set_coverage_start(0.0);
+        assert_eq!(s.s_start, 0.0);
+        assert_eq!(s.coverage_bounds()[0], 0.065);
+        s.set_coverage_end(0.0);
+        assert_eq!(s.coverage_bounds(), [0.065, 0.08]);
+        assert_eq!(s.coverage_start_edit_bounds(), [0.065, 0.065]);
+        s.set_coverage_start(0.85);
+        assert_eq!(s.s_start, 0.0);
+        assert_eq!(s.coverage_bounds(), [0.065, 0.08]);
+
+        s.set_coverage_end(0.6);
+        s.set_coverage_start(0.25);
+        assert_eq!(s.coverage_bounds(), [0.25, 0.6]);
+        assert_eq!(s.coverage_end_edit_bounds(), [0.25_f32 + 0.08, 1.0]);
+        s.set_coverage_end(0.1);
+        assert_eq!(s.coverage_bounds(), [0.25, 0.25_f32 + 0.08]);
+    }
+
+    #[test]
+    fn open_toe_floor_allows_shorter_upper_edge_without_moving_visible_lower() {
+        for latent in [0.05_f32, 0.065] {
+            let mut recipe = Recipe::default();
+            recipe.silhouette.open_toe = true;
+            recipe.silhouette.s_start = latent;
+            recipe.silhouette.s_end = 0.4;
+            recipe.sanitize();
+            let sil = &mut recipe.silhouette;
+            assert_eq!(sil.coverage_end_edit_bounds(), [0.08, 1.0]);
+            sil.set_coverage_end(0.3);
+            assert_eq!(sil.s_start, latent);
+            sil.set_coverage_end(0.11);
+            assert!(sil.s_start < latent);
+            assert!(sil.s_start + 0.08 <= 0.11);
+            recipe.sanitize();
+            assert_eq!(recipe.silhouette.coverage_bounds(), [0.065, 0.11]);
+            recipe.silhouette.set_coverage_end(0.08);
+            recipe.sanitize();
+            assert_eq!(recipe.silhouette.s_start, 0.0);
+            assert_eq!(recipe.silhouette.coverage_bounds(), [0.065, 0.08]);
+            recipe.silhouette.open_toe = false;
+            recipe.sanitize();
+            assert_eq!(recipe.silhouette.coverage_bounds(), [0.0, 0.08]);
+        }
+    }
 
     #[test]
     fn legacy_textile_defaults_and_custom_dyes() {
