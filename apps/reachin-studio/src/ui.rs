@@ -96,6 +96,8 @@ fn debug_label(d: DebugViewMode) -> &'static str {
         DebugViewMode::AxialStretch => "轴向",
         DebugViewMode::Shear => "剪切",
         DebugViewMode::AreaRatio => "面积",
+        DebugViewMode::Gap => "间隙",
+        DebugViewMode::Contact => "接触",
     }
 }
 

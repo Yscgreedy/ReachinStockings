@@ -52,6 +52,9 @@ pub struct Draft {
     pub scy_enabled: bool,
     pub winding: [String; 5],
     pub hand: Hand,
+    pub tension_enabled: bool,
+    pub profile: Option<reachin_core::tension::Profile>,
+    pub response: [String; 8],
 }
 
 pub const WINDING: [&str; 5] = [
@@ -92,7 +95,23 @@ impl Draft {
             scy_enabled: false,
             winding: ["3", "1800", "5", "1200", "1140"].map(String::from),
             hand: Hand::Z,
+            tension_enabled: spec.is_some_and(|s| s.tension.is_some()),
+            profile: spec.and_then(|s| s.tension.clone()),
+            response: Default::default(),
         };
+        if let Some(t) = &draft.profile {
+            draft.response = [
+                t.stiffness_scale[0],
+                t.stiffness_scale[1],
+                t.previous_peak[0],
+                t.previous_peak[1],
+                t.coupling_n_m,
+                t.half_response_n_m,
+                t.shear_n_m,
+                t.poisson,
+            ]
+            .map(|x| x.to_string());
+        }
         if let Some(s) = spec {
             draft.covering = s.covering;
             if let Some(p) = s.scy {
@@ -155,7 +174,22 @@ impl Draft {
         } else {
             None
         };
+        let mut tension = if self.tension_enabled {
+            self.profile.clone()
+        } else {
+            None
+        };
+        if let Some(t) = &mut tension {
+            let f = &self.response;
+            t.stiffness_scale = [number(&f[0], "环向刚度")?, number(&f[1], "轴向刚度")?];
+            t.previous_peak = [number(&f[2], "环向峰值")?, number(&f[3], "轴向峰值")?];
+            t.coupling_n_m = number(&f[4], "耦合")?;
+            t.half_response_n_m = number(&f[5], "半响应张力")?;
+            t.shear_n_m = number(&f[6], "剪切刚度")?;
+            t.poisson = number(&f[7], "泊松比")?;
+        }
         let spec = IndustrialSpec {
+            tension,
             scy,
             version: 1,
             covering: self.covering,
@@ -181,6 +215,22 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tension_draft_roundtrip() {
+        let s = IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
+        let mut draft = Draft::new(Some(&s));
+        assert_eq!(draft.parse().unwrap(), s);
+        draft.response[2] = "2.1".into();
+        draft.tension_enabled = false;
+        assert!(draft.parse().unwrap().tension.is_none());
+        draft.tension_enabled = true;
+        let t = draft.parse().unwrap().tension.unwrap();
+        assert_eq!(t.previous_peak, [2.1, 1.]);
+        assert_eq!(t.hoop, s.tension.unwrap().hoop);
+        draft.response[2] = "NaN".into();
+        assert!(draft.parse().is_err());
+    }
+
     #[test]
     fn industrial_draft_roundtrip() {
         let s = IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();

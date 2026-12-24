@@ -9,6 +9,7 @@ pub mod openpbr;
 pub mod presets;
 pub mod recipe;
 pub mod strain;
+pub mod tension;
 
 pub use openpbr::{OpenPbrSurface, StockingOpticalExt};
 pub use presets::{PRESETS, find_preset, find_preset_with_nominal_cut, preset_names};

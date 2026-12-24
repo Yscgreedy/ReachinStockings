@@ -150,10 +150,12 @@ pub enum DebugViewMode {
     AxialStretch,
     Shear,
     AreaRatio,
+    Gap,
+    Contact,
 }
 
 impl DebugViewMode {
-    pub const ALL: [DebugViewMode; 8] = [
+    pub const ALL: [DebugViewMode; 10] = [
         DebugViewMode::Shaded,
         DebugViewMode::StretchHeatmap,
         DebugViewMode::UvGrid,
@@ -162,6 +164,8 @@ impl DebugViewMode {
         DebugViewMode::AxialStretch,
         DebugViewMode::Shear,
         DebugViewMode::AreaRatio,
+        DebugViewMode::Gap,
+        DebugViewMode::Contact,
     ];
 
     pub fn label(self) -> &'static str {
@@ -174,6 +178,8 @@ impl DebugViewMode {
             DebugViewMode::AxialStretch => "AxialStretch",
             DebugViewMode::Shear => "Shear",
             DebugViewMode::AreaRatio => "AreaRatio",
+            Self::Gap => "Gap",
+            Self::Contact => "Contact",
         }
     }
 
@@ -187,6 +193,8 @@ impl DebugViewMode {
             DebugViewMode::AxialStretch => 5,
             DebugViewMode::Shear => 6,
             DebugViewMode::AreaRatio => 7,
+            Self::Gap => 8,
+            Self::Contact => 9,
         }
     }
 }
