@@ -9,6 +9,34 @@ const STEPS: u32 = 9;
 pub const LAYERS: u32 = STEPS * 2;
 const SEGMENTS: u32 = 128;
 
+struct BilinearFootprint {
+    offsets: [usize; 4],
+    fx: f32,
+    fy: f32,
+}
+
+impl BilinearFootprint {
+    fn new(mip: u32, uv: [f32; 2]) -> Self {
+        let size = (SIZE >> mip) as usize;
+        let [x, y] = uv.map(|p| p.rem_euclid(1.0) * size as f32 + size as f32 - 0.5);
+        let at = |i: usize, j: usize| 4 * ((j % size) * size + i % size);
+        let (i, j) = (x as usize, y as usize);
+        Self {
+            offsets: [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)],
+            fx: x.fract(),
+            fy: y.fract(),
+        }
+    }
+
+    fn sample(&self, pixels: &[u8]) -> [f32; 4] {
+        let Self { offsets, fx, fy } = *self;
+        std::array::from_fn(|c| {
+            let [a, b, d, e] = offsets.map(|p| pixels[p + c] as f32);
+            ((a + fx * (b - a)) * (1.0 - fy) + (d + fx * (e - d)) * fy) / 255.0
+        })
+    }
+}
+
 pub struct KnitAtlas {
     levels: Vec<Vec<u8>>,
 }
@@ -153,20 +181,6 @@ impl KnitAtlas {
         &self.levels[(layer * MIPS + mip) as usize]
     }
 
-    fn bilinear(&self, layer: u32, mip: u32, uv: [f32; 2]) -> [f32; 4] {
-        let size = (SIZE >> mip) as usize;
-        let [x, y] = uv.map(|p| p.rem_euclid(1.0) * size as f32 + size as f32 - 0.5);
-        let pixels = self.pixels(layer, mip);
-        let at = |i: usize, j: usize| 4 * ((j % size) * size + i % size);
-        let (i, j) = (x as usize, y as usize);
-        let (fx, fy) = (x.fract(), y.fract());
-        let offsets = [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)];
-        std::array::from_fn(|c| {
-            let [a, b, d, e] = offsets.map(|p| pixels[p + c] as f32);
-            ((a + fx * (b - a)) * (1.0 - fy) + (d + fx * (e - d)) * fy) / 255.0
-        })
-    }
-
     pub fn sample(&self, uv: [f32; 2], stretch: f32, footprint: f32) -> Stitch {
         let layer = ((stretch - 0.75) * 4.0).clamp(0.0, (STEPS - 1) as f32);
         let lo = layer as u32;
@@ -176,9 +190,10 @@ impl KnitAtlas {
             .log2()
             .round()
             .min((MIPS - 1) as f32) as u32;
+        let bilinear = BilinearFootprint::new(mip, uv);
         let read = |bank| -> [f32; 4] {
-            let a = self.bilinear(lo + bank, mip, uv);
-            let b = self.bilinear(hi + bank, mip, uv);
+            let a = bilinear.sample(self.pixels(lo + bank, mip));
+            let b = bilinear.sample(self.pixels(hi + bank, mip));
             std::array::from_fn(|i| a[i] + (b[i] - a[i]) * layer.fract())
         };
         let [x, y, z, coverage] = read(0);
@@ -202,6 +217,20 @@ pub struct Stitch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bilinear_footprint_wraps_both_uv_axes() {
+        let pixels = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30];
+        let mip = MIPS - 2;
+        let sample = |uv| BilinearFootprint::new(mip, uv).sample(&pixels);
+        let rgba = |values: [u8; 4]| values.map(|v| v as f32 / 255.0);
+
+        assert_eq!(sample([0.25, 0.25]), rgba([0, 2, 4, 6]));
+        assert_eq!(sample([-0.25, 1.25]), rgba([8, 10, 12, 14]));
+        assert_eq!(sample([0.0, 0.25]), rgba([4, 6, 8, 10]));
+        assert_eq!(sample([1.0, -0.75]), sample([0.0, 0.25]));
+        assert_eq!(sample([0.75, 0.0]), rgba([16, 18, 20, 22]));
+    }
 
     #[test]
     fn tension_opens_pores_and_mipmaps_preserve_optical_mass() {
