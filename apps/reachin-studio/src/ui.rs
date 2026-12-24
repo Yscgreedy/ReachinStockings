@@ -16,26 +16,179 @@ use reachin_gpu::{SharedViewportState, ViewportState};
 
 use crate::viewport::{NshStockingAdapter, WakerHandle};
 
-fn bg_app() -> Rgba {
-    rgb(0x16181d)
+// ── Refined Studio Dark Palette ───────────────────────────────────────────────
+
+fn bg_canvas() -> Rgba {
+    rgb(0x12141a)
 }
 fn bg_panel() -> Rgba {
-    rgb(0x1e2128)
+    rgb(0x191c24)
 }
 fn bg_card() -> Rgba {
-    rgb(0x262a33)
+    rgb(0x20242f)
+}
+fn bg_well() -> Rgba {
+    rgb(0x13161d)
+}
+fn bg_hover() -> Rgba {
+    rgb(0x2a2f3d)
 }
 fn bg_accent() -> Rgba {
     rgb(0x7c6cf0)
 }
+fn bg_accent_soft() -> Rgba {
+    rgb(0x292544)
+}
 fn text_primary() -> Rgba {
-    rgb(0xeef0f6)
+    rgb(0xf0f2f8)
+}
+fn text_secondary() -> Rgba {
+    rgb(0xb6bdcc)
 }
 fn text_muted() -> Rgba {
-    rgb(0x9aa2b2)
+    rgb(0x7d8596)
 }
 fn border_subtle() -> Rgba {
-    rgb(0x323743)
+    rgb(0x2b3040)
+}
+
+// ── Localization Helpers ──────────────────────────────────────────────────────
+
+fn cut_label(c: CutType) -> &'static str {
+    match c {
+        CutType::Ankle => "船袜",
+        CutType::KneeHigh => "中筒",
+        CutType::OverKnee => "过膝",
+        CutType::ThighHigh => "大腿袜",
+        CutType::Pantyhose => "连裤袜",
+    }
+}
+
+fn weave_label(w: WeaveType) -> &'static str {
+    match w {
+        WeaveType::PlainSheerNylon => "平纹",
+        WeaveType::MicroRib => "罗纹",
+        WeaveType::Fishnet => "渔网",
+        WeaveType::OpaqueVelvet => "天鹅绒",
+    }
+}
+
+fn pattern_label(p: PatternType) -> &'static str {
+    match p {
+        PatternType::None => "无",
+        PatternType::TopStripes => "条纹",
+        PatternType::PolkaDot => "波点",
+        PatternType::Argyle => "菱格",
+        PatternType::HeartMotif => "爱心",
+    }
+}
+
+fn style_label(s: StyleProfile) -> &'static str {
+    match s {
+        StyleProfile::PhotorealPbr => "写实 PBR",
+        StyleProfile::StylizedPbr => "风格化",
+        StyleProfile::AnimeNpr => "二次元",
+    }
+}
+
+fn debug_label(d: DebugViewMode) -> &'static str {
+    match d {
+        DebugViewMode::Shaded => "正常",
+        DebugViewMode::StretchHeatmap => "拉伸",
+        DebugViewMode::UvGrid => "UV",
+        DebugViewMode::QuadWireframe => "线框",
+    }
+}
+
+fn lighting_label(l: LightingPreset) -> &'static str {
+    match l {
+        LightingPreset::FashionSoftbox => "柔光",
+        LightingPreset::WarmRim => "暖逆光",
+        LightingPreset::HighKey => "高亮",
+        LightingPreset::DramaticDark => "暗调",
+        LightingPreset::AnimeKey => "二次元",
+    }
+}
+
+fn pose_label(p: PosePreset) -> &'static str {
+    match p {
+        PosePreset::Relaxed => "自然",
+        PosePreset::Contrapposto => "微倾",
+        PosePreset::HighHeel => "高跟",
+        PosePreset::WalkStride => "步态",
+        PosePreset::Seated => "坐姿",
+        PosePreset::Squat => "蹲姿",
+        PosePreset::APose => "A-Pose",
+    }
+}
+
+fn finish_label(f: MannequinFinish) -> &'static str {
+    match f {
+        MannequinFinish::NaturalSkin => "自然肤质",
+        MannequinFinish::StudioClay => "素模灰泥",
+    }
+}
+
+fn preset_meta(id: &str) -> (&'static str, u32) {
+    match id {
+        "sheer_20d_black" => ("20D 黑丝", 0x1d1b20),
+        "glossy_oil_15d" => ("15D 油光", 0x3b2c26),
+        "fishnet_thigh_high" => ("渔网大腿", 0x26262e),
+        "anime_jk_overknee" => ("二次元过膝", 0x1f222d),
+        "velvet_120d_matte" => ("120D 天鹅绒", 0x141418),
+        "sheer_nude_10d" => ("10D 裸感", 0xd6b49e),
+        "white_lace_bridal" => ("白色蕾丝", 0xedeaf0),
+        "jk_striped_overknee" => ("JK 条纹", 0x2c3040),
+        "ripped_fishnet_punk" => ("破洞渔网", 0x3a2028),
+        _ => ("预设", 0x7c6cf0),
+    }
+}
+
+fn format_denier(v: f32) -> String {
+    let tier = if v < 25.0 {
+        "薄透"
+    } else if v < 60.0 {
+        "半透"
+    } else {
+        "厚密"
+    };
+    format!("{v:.0}D · {tier}")
+}
+
+fn format_compact_tris(tris: usize) -> String {
+    if tris >= 1000 {
+        format!("{:.1}k", tris as f32 / 1000.0)
+    } else {
+        tris.to_string()
+    }
+}
+
+// ── Inspector Tabs & Camera Presets ───────────────────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InspectorTab {
+    Style,
+    Material,
+    Body,
+    Export,
+}
+
+impl InspectorTab {
+    const ALL: [InspectorTab; 4] = [
+        InspectorTab::Style,
+        InspectorTab::Material,
+        InspectorTab::Body,
+        InspectorTab::Export,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            InspectorTab::Style => "款式",
+            InspectorTab::Material => "材质",
+            InspectorTab::Body => "人台",
+            InspectorTab::Export => "导出",
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -49,7 +202,7 @@ struct CameraViewpoint {
 
 const CAMERA_VIEWPOINTS: [CameraViewpoint; 5] = [
     CameraViewpoint {
-        label: "Front",
+        label: "正面",
         yaw: 0.0,
         pitch: 0.10,
         distance: 1.52,
@@ -63,21 +216,21 @@ const CAMERA_VIEWPOINTS: [CameraViewpoint; 5] = [
         target: [0.0, 0.50, 0.02],
     },
     CameraViewpoint {
-        label: "Side",
+        label: "侧面",
         yaw: std::f32::consts::FRAC_PI_2,
         pitch: 0.10,
         distance: 1.52,
         target: [0.0, 0.50, 0.02],
     },
     CameraViewpoint {
-        label: "Back",
+        label: "背面",
         yaw: std::f32::consts::PI,
         pitch: 0.10,
         distance: 1.52,
         target: [0.0, 0.50, 0.02],
     },
     CameraViewpoint {
-        label: "Close-Up",
+        label: "特写",
         yaw: 0.28,
         pitch: 0.06,
         distance: 0.78,
@@ -85,14 +238,26 @@ const CAMERA_VIEWPOINTS: [CameraViewpoint; 5] = [
     },
 ];
 
+const YARN_COLORS: [(&str, u32, [f32; 3]); 5] = [
+    ("黑", 0x161418, [0.055, 0.05, 0.062]),
+    ("咖", 0x3a2a24, [0.16, 0.10, 0.08]),
+    ("肤", 0xcba896, [0.68, 0.48, 0.38]),
+    ("白", 0xebe8ee, [0.85, 0.83, 0.87]),
+    ("酒红", 0x4a1d28, [0.22, 0.055, 0.085]),
+];
+
 const SKIN_TONES: [(&str, u32, [f32; 3]); 4] = [
-    ("Fair", 0xf5d7c6, [0.92, 0.72, 0.58]),
-    ("Natural", 0xe8c0a8, [0.89, 0.72, 0.62]),
-    ("Warm", 0xc98e68, [0.58, 0.30, 0.16]),
-    ("Deep", 0x6b402a, [0.16, 0.065, 0.032]),
+    ("冷白", 0xf5d7c6, [0.92, 0.72, 0.58]),
+    ("自然", 0xe8c0a8, [0.89, 0.72, 0.62]),
+    ("暖麦", 0xc98e68, [0.58, 0.30, 0.16]),
+    ("深肤", 0x6b402a, [0.16, 0.065, 0.032]),
 ];
 
 const EXPORT_RESOLUTIONS: [u32; 3] = [512, 1024, 2048];
+
+fn color_close(a: [f32; 3], b: [f32; 3]) -> bool {
+    (a[0] - b[0]).abs() < 0.02 && (a[1] - b[1]).abs() < 0.02 && (a[2] - b[2]).abs() < 0.02
+}
 
 fn apply_viewpoint(shared: &SharedViewportState, waker: &WakerHandle, vp: CameraViewpoint) {
     {
@@ -108,13 +273,17 @@ fn apply_viewpoint(shared: &SharedViewportState, waker: &WakerHandle, vp: Camera
     waker.wake();
 }
 
+// ── Shared Studio Context ─────────────────────────────────────────────────────
+
 #[derive(Clone)]
 struct StudioCtx {
     shared: SharedViewportState,
     waker: WakerHandle,
     recipe: Signal<Recipe>,
     active_preset: Signal<Option<&'static str>>,
-    stats_text: Signal<String>,
+    active_tab: Signal<InspectorTab>,
+    stats_compact: Signal<String>,
+    stats_detail: Signal<String>,
     export_status: Signal<String>,
     exporting: Signal<bool>,
 }
@@ -123,8 +292,10 @@ impl StudioCtx {
     fn sync_stats(&self) {
         let s = self.shared.lock().unwrap_or_else(|e| e.into_inner()).stats;
         if s.lod0_tris > 0 {
-            self.stats_text.set(format!(
-                "LOD0: {} tris ({} quads)  |  LOD1: {}  |  LOD2: {}",
+            self.stats_compact
+                .set(format!("LOD0 {}", format_compact_tris(s.lod0_tris)));
+            self.stats_detail.set(format!(
+                "LOD0: {} tris ({} quads)  ·  LOD1: {}  ·  LOD2: {}",
                 s.lod0_tris, s.lod0_quads, s.lod1_tris, s.lod2_tris
             ));
         }
@@ -175,31 +346,201 @@ impl StudioCtx {
             self.schedule_stats_refresh();
         }
     }
+
+    fn open_body_import_dialog(&self) {
+        let c = self.clone();
+        spawn(async move {
+            match file_dialog()
+                .title("导入外部人台模型")
+                .button_label("导入")
+                .filter(FileFilter::new("3D Mesh", ["obj", "glb"]))
+                .open_file()
+                .await
+            {
+                Ok(Some(path)) => {
+                    let path_str = path.to_string_lossy().to_string();
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("body")
+                        .to_string();
+                    c.mutate(|rc| rc.body_mesh_path = Some(path_str.clone()));
+                    c.export_status.set(format!("已加载外部人台：{name}"));
+                }
+                Ok(None) => {}
+                Err(err) => c.export_status.set(format!("选择文件失败：{err}")),
+            }
+        });
+    }
+
+    fn open_recipe_dialog(&self) {
+        let c = self.clone();
+        spawn(async move {
+            match file_dialog()
+                .title("打开配方文件")
+                .button_label("打开")
+                .filter(FileFilter::new("Reachin Recipe", ["json"]))
+                .open_file()
+                .await
+            {
+                Ok(Some(path)) => {
+                    let read_res = blocking(move || {
+                        std::fs::read_to_string(&path).map(|text| (path, text))
+                    })
+                    .await;
+                    match read_res {
+                        Ok(Ok((path, content))) => match Recipe::from_json(&content) {
+                            Ok(r) => {
+                                c.set_loaded_recipe(r);
+                                let name = path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("recipe");
+                                c.export_status.set(format!("已加载配方：{name}"));
+                            }
+                            Err(err) => c.export_status.set(format!("配方格式错误：{err}")),
+                        },
+                        Ok(Err(err)) => c.export_status.set(format!("读取失败：{err}")),
+                        Err(err) => c.export_status.set(format!("任务失败：{err:?}")),
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => c.export_status.set(format!("打开对话框失败：{err}")),
+            }
+        });
+    }
+
+    fn save_recipe_dialog(&self) {
+        let c = self.clone();
+        let recipe = c.recipe.get();
+        spawn(async move {
+            match file_dialog()
+                .title("保存配方文件")
+                .button_label("保存")
+                .file_name("design.rsk.json")
+                .filter(FileFilter::new("Reachin Recipe", ["json"]))
+                .save_file()
+                .await
+            {
+                Ok(Some(path)) => {
+                    let write_res = blocking(move || {
+                        let json = recipe.to_json_pretty().map_err(|e| e.to_string())?;
+                        std::fs::write(&path, json).map_err(|e| e.to_string())?;
+                        Ok::<_, String>(path)
+                    })
+                    .await;
+                    match write_res {
+                        Ok(Ok(path)) => {
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("recipe");
+                            c.export_status.set(format!("已保存配方：{name}"));
+                        }
+                        Ok(Err(err)) => c.export_status.set(format!("保存失败：{err}")),
+                        Err(err) => c.export_status.set(format!("任务失败：{err:?}")),
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => c.export_status.set(format!("保存对话框失败：{err}")),
+            }
+        });
+    }
 }
 
-fn section_title(label: &'static str) -> impl IntoElement {
+// ── Reusable Studio UI Primitives ─────────────────────────────────────────────
+
+fn card() -> View {
+    view()
+        .flex_col()
+        .gap(px(9.0))
+        .p(px(11.0))
+        .rounded(px(9.0))
+        .bg(bg_card())
+        .border(px(1.0))
+        .border_color(border_subtle())
+}
+
+fn card_title(label: &'static str) -> impl IntoElement {
     text(label)
-        .text_size(px(11.0))
+        .text_size(px(11.5))
         .font_weight(FontWeight::SEMIBOLD)
+        .text_color(text_secondary())
+}
+
+fn subtle_label(label: &'static str) -> impl IntoElement {
+    text(label)
+        .text_size(px(10.5))
+        .font_weight(FontWeight::MEDIUM)
         .text_color(text_muted())
 }
 
-fn openpbr_row(label: &'static str, value: impl Fn() -> String + 'static) -> impl IntoElement {
+fn segmented_well() -> View {
     view()
         .flex_row()
         .items_center()
-        .justify_between()
-        .py(px(1.5))
-        .child(text(label).text_size(px(11.0)).text_color(text_muted()))
+        .gap(px(2.0))
+        .p(px(2.5))
+        .rounded(px(7.0))
+        .bg(bg_well())
+        .border(px(1.0))
+        .border_color(border_subtle())
+}
+
+fn seg_item(
+    label: impl Into<SharedString>,
+    active: impl Fn() -> bool + 'static,
+    on_click: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label = label.into();
+    let active = Rc::new(active);
+    let a1 = active.clone();
+    let a2 = active;
+    view()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .px(px(6.0))
+        .py(px(4.5))
+        .rounded(px(5.0))
+        .bg(move || if a1() { bg_accent() } else { rgba(0x00000000) })
+        .cursor_pointer()
+        .on_press(move |_: &PressEvent| on_click())
         .child(
-            text(value)
+            text(label)
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(text_primary()),
+                .text_color(move || if a2() { rgb(0xffffff) } else { text_secondary() }),
         )
 }
 
-fn pill_button(
+fn compact_seg_item(
+    label: impl Into<SharedString>,
+    active: impl Fn() -> bool + 'static,
+    on_click: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label = label.into();
+    let active = Rc::new(active);
+    let a1 = active.clone();
+    let a2 = active;
+    view()
+        .items_center()
+        .justify_center()
+        .px(px(8.0))
+        .py(px(3.5))
+        .rounded(px(5.0))
+        .bg(move || if a1() { bg_accent() } else { rgba(0x00000000) })
+        .cursor_pointer()
+        .on_press(move |_: &PressEvent| on_click())
+        .child(
+            text(label)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || if a2() { rgb(0xffffff) } else { text_secondary() }),
+        )
+}
+
+fn action_button(
     label: impl Into<SharedString>,
     active: impl Fn() -> bool + 'static,
     on_click: impl Fn() + 'static,
@@ -211,21 +552,61 @@ fn pill_button(
     let a3 = active;
     view()
         .px(px(9.0))
-        .py(px(5.0))
+        .py(px(4.5))
         .rounded(px(6.0))
         .border(px(1.0))
         .border_color(move || if a1() { bg_accent() } else { border_subtle() })
-        .bg(move || if a2() { bg_accent() } else { bg_card() })
+        .bg(move || if a2() { bg_accent_soft() } else { bg_hover() })
         .cursor_pointer()
         .on_press(move |_: &PressEvent| on_click())
         .child(
             text(label)
-                .text_size(px(11.5))
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(move || if a3() { rgb(0xffffff) } else { text_primary() }),
         )
 }
 
-fn toggle_row(
+fn preset_chip(
+    label: &'static str,
+    dot_hex: u32,
+    active: impl Fn() -> bool + 'static,
+    on_click: impl Fn() + 'static,
+) -> impl IntoElement {
+    let active = Rc::new(active);
+    let a1 = active.clone();
+    let a2 = active.clone();
+    let a3 = active;
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(5.0))
+        .px(px(8.0))
+        .py(px(5.0))
+        .rounded(px(6.0))
+        .border(px(1.0))
+        .border_color(move || if a1() { bg_accent() } else { border_subtle() })
+        .bg(move || if a2() { bg_accent_soft() } else { bg_well() })
+        .cursor_pointer()
+        .on_press(move |_: &PressEvent| on_click())
+        .child(
+            view()
+                .w(px(9.0))
+                .h(px(9.0))
+                .rounded(px(4.5))
+                .bg(rgb(dot_hex))
+                .border(px(1.0))
+                .border_color(rgba(0xffffff38)),
+        )
+        .child(
+            text(label)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || if a3() { rgb(0xffffff) } else { text_primary() }),
+        )
+}
+
+fn switch_row(
     label: &'static str,
     checked: impl Fn() -> bool + 'static,
     on_toggle: impl Fn() + 'static,
@@ -233,29 +614,33 @@ fn toggle_row(
     let checked = Rc::new(checked);
     let c1 = checked.clone();
     let c2 = checked.clone();
-    let c3 = checked.clone();
-    let c4 = checked;
+    let c3 = checked;
     view()
         .flex_row()
         .items_center()
         .justify_between()
-        .py(px(3.0))
-        .child(text(label).text_size(px(12.0)).text_color(text_primary()))
+        .py(px(2.0))
+        .cursor_pointer()
+        .on_press(move |_: &PressEvent| on_toggle())
+        .child(text(label).text_size(px(11.5)).text_color(text_primary()))
         .child(
             view()
-                .px(px(10.0))
-                .py(px(3.0))
-                .rounded(px(5.0))
+                .w(px(34.0))
+                .h(px(18.0))
+                .px(px(2.0))
+                .rounded(px(9.0))
+                .flex_row()
+                .items_center()
                 .border(px(1.0))
                 .border_color(move || if c1() { bg_accent() } else { border_subtle() })
-                .bg(move || if c2() { bg_accent() } else { bg_card() })
-                .cursor_pointer()
-                .on_press(move |_: &PressEvent| on_toggle())
+                .bg(move || if c2() { bg_accent() } else { bg_well() })
+                .child(view().w(move || if c3() { px(14.0) } else { px(0.0) }))
                 .child(
-                    text(move || if c3() { "ON" } else { "OFF" })
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || if c4() { rgb(0xffffff) } else { text_muted() }),
+                    view()
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .rounded(px(7.0))
+                        .bg(rgb(0xf6f7fb)),
                 ),
         )
 }
@@ -279,7 +664,7 @@ fn studio_slider(
 
     view()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(3.5))
         .child(
             view()
                 .flex_row()
@@ -288,8 +673,9 @@ fn studio_slider(
                 .child(text(label).text_size(px(11.5)).text_color(text_primary()))
                 .child(
                     text(move || format_val(g1()))
-                        .text_size(px(11.0))
-                        .text_color(text_muted()),
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(text_secondary()),
                 ),
         )
         .child(
@@ -322,8 +708,8 @@ fn studio_slider(
                 .on_mouse_leave(move |_: &MouseEvent| dragging.set(false))
                 .child(
                     view()
-                        .h(px(6.0))
-                        .rounded(px(3.0))
+                        .h(px(4.0))
+                        .rounded(px(2.0))
                         .bg(bg_accent())
                         .w(move || {
                             let t = ((g2() - min) / (max - min)).clamp(0.0, 1.0);
@@ -336,68 +722,980 @@ fn studio_slider(
                         .w(px(12.0))
                         .h(px(12.0))
                         .rounded(px(6.0))
-                        .bg(rgb(0xf4f5fa))
+                        .bg(rgb(0xf6f7fb))
                         .border(px(2.0))
                         .border_color(bg_accent()),
                 )
-                .child(view().flex_1().h(px(6.0)).rounded(px(3.0)).bg(bg_card())),
+                .child(view().flex_1().h(px(4.0)).rounded(px(2.0)).bg(bg_well())),
         )
 }
 
-fn color_swatch(hex: u32, linear: [f32; 3], ctx: StudioCtx) -> impl IntoElement {
+fn collapsible_card<E: IntoElement + 'static>(
+    title: &'static str,
+    badge: &'static str,
+    open: Signal<bool>,
+    body: impl Fn() -> E + 'static,
+) -> impl IntoElement {
     view()
-        .w(px(24.0))
-        .h(px(24.0))
-        .rounded(px(12.0))
-        .border(px(1.5))
+        .flex_col()
+        .rounded(px(9.0))
+        .bg(bg_card())
+        .border(px(1.0))
         .border_color(border_subtle())
-        .bg(rgb(hex))
-        .cursor_pointer()
-        .on_press(move |_: &PressEvent| {
-            ctx.mutate(|r| r.textile.base_color = linear);
-        })
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px(px(11.0))
+                .py(px(9.0))
+                .cursor_pointer()
+                .on_press(move |_: &PressEvent| open.set(!open.get()))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            text(move || if open.get() { "▾" } else { "▸" })
+                                .text_size(px(11.0))
+                                .text_color(text_muted()),
+                        )
+                        .child(card_title(title)),
+                )
+                .child(
+                    text(badge)
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(text_muted()),
+                ),
+        )
+        .child(when(
+            move || open.get(),
+            move || {
+                view()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .px(px(11.0))
+                    .pb(px(11.0))
+                    .pt(px(8.0))
+                    .border_t(px(1.0))
+                    .border_color(border_subtle())
+                    .child(body())
+            },
+        ))
 }
 
-fn skin_swatch(label: &'static str, hex: u32, linear: [f32; 3], ctx: StudioCtx) -> impl IntoElement {
+fn openpbr_row(label: &'static str, value: impl Fn() -> String + 'static) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .py(px(1.5))
+        .child(text(label).text_size(px(10.5)).text_color(text_muted()))
+        .child(
+            text(value)
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(text_primary()),
+        )
+}
+
+fn yarn_swatch(label: &'static str, hex: u32, linear: [f32; 3], ctx: StudioCtx) -> impl IntoElement {
     let r = ctx.recipe;
-    let is_active = move || {
-        let sc = r.get().textile.skin_color;
-        (sc[0] - linear[0]).abs() < 0.02
-            && (sc[1] - linear[1]).abs() < 0.02
-            && (sc[2] - linear[2]).abs() < 0.02
-    };
     view()
         .flex_col()
         .items_center()
-        .gap(px(2.0))
+        .gap(px(2.5))
         .cursor_pointer()
-        .on_press(move |_: &PressEvent| {
-            ctx.mutate(|rc| rc.textile.skin_color = linear);
-        })
+        .on_press(move |_: &PressEvent| ctx.mutate(|rc| rc.textile.base_color = linear))
         .child(
             view()
-                .w(px(22.0))
-                .h(px(22.0))
-                .rounded(px(11.0))
+                .w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(12.0))
                 .border(px(2.0))
-                .border_color(move || if is_active() { bg_accent() } else { border_subtle() })
+                .border_color(move || {
+                    if color_close(r.get().textile.base_color, linear) {
+                        bg_accent()
+                    } else {
+                        border_subtle()
+                    }
+                })
                 .bg(rgb(hex)),
         )
         .child(text(label).text_size(px(9.5)).text_color(text_muted()))
 }
 
-/// Root NSH desktop studio component.
+fn skin_swatch(label: &'static str, hex: u32, linear: [f32; 3], ctx: StudioCtx) -> impl IntoElement {
+    let r = ctx.recipe;
+    view()
+        .flex_col()
+        .items_center()
+        .gap(px(2.5))
+        .cursor_pointer()
+        .on_press(move |_: &PressEvent| ctx.mutate(|rc| rc.textile.skin_color = linear))
+        .child(
+            view()
+                .w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(12.0))
+                .border(px(2.0))
+                .border_color(move || {
+                    if color_close(r.get().textile.skin_color, linear) {
+                        bg_accent()
+                    } else {
+                        border_subtle()
+                    }
+                })
+                .bg(rgb(hex)),
+        )
+        .child(text(label).text_size(px(9.5)).text_color(text_muted()))
+}
+
+// ── Inspector Tab Panels ──────────────────────────────────────────────────────
+
+fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement {
+    let mut panel = view().flex_col().gap(px(10.0));
+
+    // 1. Quick Presets
+    let mut preset_grid = view().flex_row().flex_wrap().gap(px(5.0));
+    for p in PRESETS {
+        let c = ctx.clone();
+        let active_sig = ctx.active_preset;
+        let id = p.id;
+        let (label, dot_hex) = preset_meta(id);
+        preset_grid = preset_grid.child(preset_chip(
+            label,
+            dot_hex,
+            move || active_sig.get() == Some(id),
+            move || c.apply_preset(id),
+        ));
+    }
+    panel = panel.child(
+        card()
+            .child(card_title("快速预设"))
+            .child(preset_grid),
+    );
+
+    // 2. Cut & Silhouette (progressive disclosure for welt controls)
+    let mut cut_seg = segmented_well().w_full();
+    for cut in CutType::ALL {
+        let c1 = ctx.clone();
+        let c2 = ctx.clone();
+        cut_seg = cut_seg.child(seg_item(
+            cut_label(cut),
+            move || c1.recipe.get().silhouette.cut_type == cut,
+            move || {
+                c2.mutate(|r| {
+                    r.silhouette.cut_type = cut;
+                    r.silhouette.s_end = cut.default_s_end();
+                });
+            },
+        ));
+    }
+    let c_s_end = ctx.clone();
+    let r_s_end = ctx.recipe;
+    let r_welt_check = ctx.recipe;
+    let c_squish = ctx.clone();
+    let r_squish = ctx.recipe;
+    let c_lace1 = ctx.clone();
+    let c_lace2 = ctx.clone();
+
+    panel = panel.child(
+        card()
+            .child(card_title("长度与版型"))
+            .child(cut_seg)
+            .child(studio_slider(
+                "袜口高度",
+                0.16,
+                1.0,
+                move || r_s_end.get().silhouette.s_end,
+                |v| format!("{:.0}%", v * 100.0),
+                move |v| c_s_end.mutate(|rc| rc.silhouette.s_end = v),
+            ))
+            .child(when(
+                move || {
+                    let rc = r_welt_check.get();
+                    rc.silhouette.cut_type.has_welt() && rc.silhouette.s_end < 0.98
+                },
+                move || {
+                    let cs = c_squish.clone();
+                    let rs = r_squish;
+                    let cl1 = c_lace1.clone();
+                    let cl2 = c_lace2.clone();
+                    view()
+                        .flex_col()
+                        .gap(px(7.0))
+                        .pt(px(2.0))
+                        .child(studio_slider(
+                            "大腿勒肉感",
+                            0.0,
+                            1.0,
+                            move || rs.get().silhouette.thigh_squish,
+                            |v| format!("{:.0}%", v * 100.0),
+                            move |v| cs.mutate(|rc| rc.silhouette.thigh_squish = v),
+                        ))
+                        .child(switch_row(
+                            "蕾丝花边袜口",
+                            move || cl1.recipe.get().silhouette.lace_welt,
+                            move || cl2.mutate(|rc| rc.silhouette.lace_welt = !rc.silhouette.lace_welt),
+                        ))
+                },
+            )),
+    );
+
+    // 3. Key Detail Switches
+    let c_seam1 = ctx.clone();
+    let c_seam2 = ctx.clone();
+    let c_toe1 = ctx.clone();
+    let c_toe2 = ctx.clone();
+    panel = panel.child(
+        card()
+            .child(card_title("细节开关"))
+            .child(switch_row(
+                "后缝线",
+                move || c_seam1.recipe.get().silhouette.back_seam,
+                move || c_seam2.mutate(|rc| rc.silhouette.back_seam = !rc.silhouette.back_seam),
+            ))
+            .child(switch_row(
+                "露趾设计",
+                move || c_toe1.recipe.get().silhouette.open_toe,
+                move || c_toe2.mutate(|rc| rc.silhouette.open_toe = !rc.silhouette.open_toe),
+            )),
+    );
+
+    // 4. Collapsible Reinforcement Controls
+    let c_rt1 = ctx.clone();
+    let c_rt2 = ctx.clone();
+    let c_rh1 = ctx.clone();
+    let c_rh2 = ctx.clone();
+    let c_rg1 = ctx.clone();
+    let c_rg2 = ctx.clone();
+    panel = panel.child(collapsible_card(
+        "加固区设置",
+        "脚尖 · 脚跟 · 腰头",
+        reinf_open,
+        move || {
+            let t1 = c_rt1.clone();
+            let t2 = c_rt2.clone();
+            let h1 = c_rh1.clone();
+            let h2 = c_rh2.clone();
+            let g1 = c_rg1.clone();
+            let g2 = c_rg2.clone();
+            view()
+                .flex_col()
+                .gap(px(5.0))
+                .child(switch_row(
+                    "脚尖阴影加固",
+                    move || t1.recipe.get().textile.reinforced_toe,
+                    move || t2.mutate(|rc| rc.textile.reinforced_toe = !rc.textile.reinforced_toe),
+                ))
+                .child(switch_row(
+                    "脚跟水滴加固",
+                    move || h1.recipe.get().textile.reinforced_heel,
+                    move || {
+                        h2.mutate(|rc| rc.textile.reinforced_heel = !rc.textile.reinforced_heel)
+                    },
+                ))
+                .child(switch_row(
+                    "腰头加固",
+                    move || g1.recipe.get().textile.reinforced_gusset,
+                    move || {
+                        g2.mutate(|rc| rc.textile.reinforced_gusset = !rc.textile.reinforced_gusset)
+                    },
+                ))
+        },
+    ));
+
+    panel
+}
+
+fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoElement {
+    let mut panel = view().flex_col().gap(px(10.0));
+
+    // 1. Weave & Color Swatches
+    let mut weave_seg = segmented_well().w_full();
+    for w in WeaveType::ALL {
+        let c1 = ctx.clone();
+        let c2 = ctx.clone();
+        weave_seg = weave_seg.child(seg_item(
+            weave_label(w),
+            move || c1.recipe.get().textile.weave_type == w,
+            move || c2.mutate(|rc| rc.textile.weave_type = w),
+        ));
+    }
+    let mut yarn_row = view().flex_row().items_center().justify_between();
+    for (label, hex, linear) in YARN_COLORS {
+        yarn_row = yarn_row.child(yarn_swatch(label, hex, linear, ctx.clone()));
+    }
+    let mut skin_row = view().flex_row().items_center().justify_between();
+    for (label, hex, linear) in SKIN_TONES {
+        skin_row = skin_row.child(skin_swatch(label, hex, linear, ctx.clone()));
+    }
+    panel = panel.child(
+        card()
+            .child(card_title("织法与色彩"))
+            .child(weave_seg)
+            .child(subtle_label("纱线颜色"))
+            .child(yarn_row)
+            .child(subtle_label("人台肤色"))
+            .child(skin_row),
+    );
+
+    // 2. Optical Parameters
+    let c_d = ctx.clone();
+    let r_d = ctx.recipe;
+    let c_o = ctx.clone();
+    let r_o = ctx.recipe;
+    let c_sh = ctx.clone();
+    let r_sh = ctx.recipe;
+    let c_ms = ctx.clone();
+    let r_ms = ctx.recipe;
+    panel = panel.child(
+        card()
+            .child(card_title("光学质感"))
+            .child(studio_slider(
+                "丹尼尔厚度",
+                5.0,
+                180.0,
+                move || r_d.get().textile.denier,
+                format_denier,
+                move |v| c_d.mutate(|rc| rc.textile.denier = v),
+            ))
+            .child(studio_slider(
+                "油光亮泽",
+                0.0,
+                1.0,
+                move || r_o.get().textile.oiliness,
+                |v| format!("{:.0}%", v * 100.0),
+                move |v| c_o.mutate(|rc| rc.textile.oiliness = v),
+            ))
+            .child(studio_slider(
+                "微纤维丝光",
+                0.0,
+                1.0,
+                move || r_sh.get().textile.sheen,
+                |v| format!("{:.0}%", v * 100.0),
+                move |v| c_sh.mutate(|rc| rc.textile.sheen = v),
+            ))
+            .child(studio_slider(
+                "织纹密度",
+                12.0,
+                120.0,
+                move || r_ms.get().textile.micro_scale,
+                |v| format!("{v:.0}x"),
+                move |v| c_ms.mutate(|rc| rc.textile.micro_scale = v),
+            )),
+    );
+
+    // 3. Pattern & Runs (progressive disclosure)
+    let mut pat_seg = segmented_well().w_full();
+    for pat in PatternType::ALL {
+        let c1 = ctx.clone();
+        let c2 = ctx.clone();
+        pat_seg = pat_seg.child(seg_item(
+            pattern_label(pat),
+            move || c1.recipe.get().textile.pattern == pat,
+            move || c2.mutate(|rc| rc.textile.pattern = pat),
+        ));
+    }
+    let r_pat_check = ctx.recipe;
+    let c_ps = ctx.clone();
+    let r_ps = ctx.recipe;
+    let c_po = ctx.clone();
+    let r_po = ctx.recipe;
+    let c_runs = ctx.clone();
+    let r_runs = ctx.recipe;
+    let r_runs_check = ctx.recipe;
+    let c_seed = ctx.clone();
+    let r_seed = ctx.recipe;
+
+    panel = panel.child(
+        card()
+            .child(card_title("花纹与做旧"))
+            .child(pat_seg)
+            .child(when(
+                move || r_pat_check.get().textile.pattern != PatternType::None,
+                move || {
+                    let cps = c_ps.clone();
+                    let rps = r_ps;
+                    let cpo = c_po.clone();
+                    let rpo = r_po;
+                    view()
+                        .flex_col()
+                        .gap(px(7.0))
+                        .child(studio_slider(
+                            "花纹缩放",
+                            0.25,
+                            4.0,
+                            move || rps.get().textile.pattern_scale,
+                            |v| format!("{v:.2}x"),
+                            move |v| cps.mutate(|rc| rc.textile.pattern_scale = v),
+                        ))
+                        .child(studio_slider(
+                            "花纹浓度",
+                            0.0,
+                            1.0,
+                            move || rpo.get().textile.pattern_opacity,
+                            |v| format!("{:.0}%", v * 100.0),
+                            move |v| cpo.mutate(|rc| rc.textile.pattern_opacity = v),
+                        ))
+                },
+            ))
+            .child(studio_slider(
+                "勾丝 / 抽丝",
+                0.0,
+                1.0,
+                move || r_runs.get().textile.damage_runs,
+                |v| format!("{:.0}%", v * 100.0),
+                move |v| c_runs.mutate(|rc| rc.textile.damage_runs = v),
+            ))
+            .child(when(
+                move || r_runs_check.get().textile.damage_runs > 0.01,
+                move || {
+                    let cs = c_seed.clone();
+                    let rs = r_seed;
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            text(move || format!("随机种子：{}", rs.get().textile.damage_seed))
+                                .text_size(px(10.5))
+                                .text_color(text_muted()),
+                        )
+                        .child(action_button("换一组", || false, move || {
+                            cs.mutate(|rc| {
+                                rc.textile.damage_seed = rc.textile.damage_seed.wrapping_add(1);
+                            });
+                        }))
+                },
+            )),
+    );
+
+    // 4. Style Compiler & Debug View
+    let mut style_seg = segmented_well().w_full();
+    for st in StyleProfile::ALL {
+        let c1 = ctx.clone();
+        let c2 = ctx.clone();
+        style_seg = style_seg.child(seg_item(
+            style_label(st),
+            move || c1.recipe.get().style.profile == st,
+            move || c2.mutate(|rc| rc.style.profile = st),
+        ));
+    }
+    let mut debug_seg = segmented_well().w_full();
+    for dv in DebugViewMode::ALL {
+        let c1 = ctx.clone();
+        let c2 = ctx.clone();
+        debug_seg = debug_seg.child(seg_item(
+            debug_label(dv),
+            move || c1.recipe.get().style.debug_view == dv,
+            move || c2.mutate(|rc| rc.style.debug_view = dv),
+        ));
+    }
+    let r_npr_check = ctx.recipe;
+    let c_npr = ctx.clone();
+    let r_npr = ctx.recipe;
+    let c_rim = ctx.clone();
+    let r_rim = ctx.recipe;
+    panel = panel.child(
+        card()
+            .child(card_title("渲染风格与调试"))
+            .child(style_seg)
+            .child(when(
+                move || r_npr_check.get().style.profile == StyleProfile::AnimeNpr,
+                move || {
+                    let cn = c_npr.clone();
+                    let rn = r_npr;
+                    studio_slider(
+                        "色阶数 (NPR)",
+                        2.0,
+                        8.0,
+                        move || rn.get().style.npr_steps,
+                        |v| format!("{:.0}", v.round()),
+                        move |v| cn.mutate(|rc| rc.style.npr_steps = v.round()),
+                    )
+                },
+            ))
+            .child(studio_slider(
+                "轮廓光强度",
+                0.0,
+                1.0,
+                move || r_rim.get().style.rim_strength,
+                |v| format!("{:.0}%", v * 100.0),
+                move |v| c_rim.mutate(|rc| rc.style.rim_strength = v),
+            ))
+            .child(subtle_label("调试视图"))
+            .child(debug_seg),
+    );
+
+    // 5. Collapsible OpenPBR 1.39 Read-Only Parameters
+    let r1 = ctx.recipe;
+    let r2 = ctx.recipe;
+    let r3 = ctx.recipe;
+    let r4 = ctx.recipe;
+    let r5 = ctx.recipe;
+    let r6 = ctx.recipe;
+    let r7 = ctx.recipe;
+    panel = panel.child(collapsible_card(
+        "OpenPBR 1.39 参数",
+        "只读实时 IR",
+        openpbr_open,
+        move || {
+            let r1 = r1;
+            let r2 = r2;
+            let r3 = r3;
+            let r4 = r4;
+            let r5 = r5;
+            let r6 = r6;
+            let r7 = r7;
+            view()
+                .flex_col()
+                .gap(px(3.0))
+                .child(openpbr_row("Base Roughness", move || {
+                    format!("{:.2}", OpenPbrSurface::from_recipe(&r1.get()).base_diffuse_roughness)
+                }))
+                .child(openpbr_row("Spec Rough / Aniso", move || {
+                    let m = OpenPbrSurface::from_recipe(&r2.get());
+                    format!("{:.2} / {:.2}", m.specular_roughness, m.specular_roughness_anisotropy)
+                }))
+                .child(openpbr_row("Coat / Darkening", move || {
+                    let m = OpenPbrSurface::from_recipe(&r3.get());
+                    format!("{:.2} / {:.2}", m.coat_weight, m.coat_darkening)
+                }))
+                .child(openpbr_row("Fuzz / Roughness", move || {
+                    let m = OpenPbrSurface::from_recipe(&r4.get());
+                    format!("{:.2} / {:.2}", m.fuzz_weight, m.fuzz_roughness)
+                }))
+                .child(openpbr_row("Nylon IOR / Thin-Walled", move || {
+                    let m = OpenPbrSurface::from_recipe(&r5.get());
+                    format!(
+                        "{:.2} / {}",
+                        m.specular_ior,
+                        if m.geometry_thin_walled { "ON" } else { "OFF" }
+                    )
+                }))
+                .child(openpbr_row("Opacity", move || {
+                    format!("{:.0}%", OpenPbrSurface::from_recipe(&r6.get()).geometry_opacity * 100.0)
+                }))
+                .child(openpbr_row("Beer-Lambert k / β", move || {
+                    let m = OpenPbrSurface::from_recipe(&r7.get());
+                    format!("{:.3} / {:.2}", m.stocking_ext.absorption_k, m.stocking_ext.fresnel_beta)
+                }))
+        },
+    ));
+
+    panel
+}
+
+fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
+    let mut panel = view().flex_col().gap(px(10.0));
+
+    // 1. Mannequin Model & Finish
+    let c_m1 = ctx.clone();
+    let c_m2 = ctx.clone();
+    let c_m3 = ctx.clone();
+    let c_m4 = ctx.clone();
+    let mut finish_seg = segmented_well().w_full();
+    for finish in MannequinFinish::ALL {
+        let c1 = ctx.clone();
+        let c2 = ctx.clone();
+        finish_seg = finish_seg.child(seg_item(
+            finish_label(finish),
+            move || c1.recipe.get().pose.mannequin_finish == finish,
+            move || c2.mutate(|r| r.pose.mannequin_finish = finish),
+        ));
+    }
+    let c_import = ctx.clone();
+    let r_custom_check = ctx.recipe;
+    let c_reset_body = ctx.clone();
+    let r_body_name = ctx.recipe;
+
+    panel = panel.child(
+        card()
+            .child(card_title("人台模型"))
+            .child(
+                segmented_well()
+                    .w_full()
+                    .child(seg_item(
+                        "CC0 精雕",
+                        move || c_m1.recipe.get().pose.use_cc0_mannequin,
+                        move || c_m2.mutate(|r| r.pose.use_cc0_mannequin = true),
+                    ))
+                    .child(seg_item(
+                        "程序化",
+                        move || !c_m3.recipe.get().pose.use_cc0_mannequin,
+                        move || c_m4.mutate(|r| r.pose.use_cc0_mannequin = false),
+                    )),
+            )
+            .child(subtle_label("表面材质"))
+            .child(finish_seg)
+            .child(
+                view()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .pt(px(2.0))
+                    .child(
+                        view()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .bg(bg_hover())
+                            .border(px(1.0))
+                            .border_color(border_subtle())
+                            .cursor_pointer()
+                            .on_press(move |_: &PressEvent| c_import.open_body_import_dialog())
+                            .child(
+                                text("导入外部人台 (OBJ / GLB)…")
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(text_primary()),
+                            ),
+                    )
+                    .child(when(
+                        move || r_custom_check.get().body_mesh_path.is_some(),
+                        move || {
+                            let cr = c_reset_body.clone();
+                            action_button("恢复默认", || false, move || {
+                                cr.mutate(|rc| rc.body_mesh_path = None);
+                                cr.export_status.set("已恢复默认内置人台".to_string());
+                            })
+                        },
+                    )),
+            )
+            .child(
+                text(move || {
+                    let rc = r_body_name.get();
+                    match rc.body_mesh_path.as_deref() {
+                        Some(p) => {
+                            let name = Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p);
+                            format!("当前人台：{name}")
+                        }
+                        None if rc.pose.use_cc0_mannequin => {
+                            "当前人台：MakeHuman CC0 精雕女性下肢".to_string()
+                        }
+                        None => "当前人台：参数化程序人台".to_string(),
+                    }
+                })
+                .text_size(px(10.0))
+                .text_color(text_muted()),
+            ),
+    );
+
+    // 2. Animation & Transition
+    let c_w1 = ctx.clone();
+    let c_w2 = ctx.clone();
+    let c_tr = ctx.clone();
+    let r_tr = ctx.recipe;
+    panel = panel.child(
+        card()
+            .child(card_title("过渡与动画"))
+            .child(switch_row(
+                "行走循环动画",
+                move || c_w1.recipe.get().pose.animate_walk,
+                move || c_w2.mutate(|rc| rc.pose.animate_walk = !rc.pose.animate_walk),
+            ))
+            .child(studio_slider(
+                "动作过渡时长",
+                0.0,
+                1.2,
+                move || r_tr.get().pose.transition_duration,
+                |v| format!("{v:.2}s"),
+                move |v| c_tr.mutate(|rc| rc.pose.transition_duration = v),
+            )),
+    );
+
+    // 3. Joint Fine-Tuning with one-click reset
+    let r_nonzero = ctx.recipe;
+    let c_zero = ctx.clone();
+    let c_kb = ctx.clone();
+    let r_kb = ctx.recipe;
+    let c_hs = ctx.clone();
+    let r_hs = ctx.recipe;
+    let c_ha = ctx.clone();
+    let r_ha = ctx.recipe;
+    panel = panel.child(
+        card()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(card_title("关节微调"))
+                    .child(when(
+                        move || {
+                            let p = r_nonzero.get().pose;
+                            p.knee_bend.abs() > 0.005
+                                || p.hip_shift.abs() > 0.005
+                                || p.heel_arch.abs() > 0.005
+                        },
+                        move || {
+                            let cz = c_zero.clone();
+                            action_button("归零", || false, move || {
+                                cz.mutate(|rc| {
+                                    rc.pose.knee_bend = 0.0;
+                                    rc.pose.hip_shift = 0.0;
+                                    rc.pose.heel_arch = 0.0;
+                                });
+                            })
+                        },
+                    )),
+            )
+            .child(studio_slider(
+                "屈膝幅度",
+                0.0,
+                1.0,
+                move || r_kb.get().pose.knee_bend,
+                |v| format!("{:.0}%", v * 100.0),
+                move |v| c_kb.mutate(|rc| rc.pose.knee_bend = v),
+            ))
+            .child(studio_slider(
+                "重心偏移",
+                -1.0,
+                1.0,
+                move || r_hs.get().pose.hip_shift,
+                |v| format!("{:+.0}%", v * 100.0),
+                move |v| c_hs.mutate(|rc| rc.pose.hip_shift = v),
+            ))
+            .child(studio_slider(
+                "高跟足弓",
+                0.0,
+                1.0,
+                move || r_ha.get().pose.heel_arch,
+                |v| format!("{:.0}%", v * 100.0),
+                move |v| c_ha.mutate(|rc| rc.pose.heel_arch = v),
+            )),
+    );
+
+    panel
+}
+
+fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
+    let mut panel = view().flex_col().gap(px(10.0));
+
+    let c_n1 = ctx.clone();
+    let c_n2 = ctx.clone();
+    let c_n3 = ctx.clone();
+    let c_n4 = ctx.clone();
+    let mut res_seg = segmented_well().w_full();
+    for res in EXPORT_RESOLUTIONS {
+        let c1 = ctx.clone();
+        let c2 = ctx.clone();
+        res_seg = res_seg.child(seg_item(
+            format!("{res}"),
+            move || c1.recipe.get().export.macro_resolution == res,
+            move || c2.mutate(|rc| rc.export.macro_resolution = res),
+        ));
+    }
+
+    let c_exp = ctx.clone();
+    let exporting = ctx.exporting;
+    let status = ctx.export_status;
+
+    panel = panel.child(
+        card()
+            .child(card_title("工程资产导出"))
+            .child(
+                text("包含蒙皮 GLB、SubD OBJ、OpenPBR 1.39 (.mtlx)、全套 PBR 贴图及 UE5 / Blender / Unity / Godot 模板。")
+                    .text_size(px(10.5))
+                    .text_color(text_muted()),
+            )
+            .child(subtle_label("法线规范"))
+            .child(
+                segmented_well()
+                    .w_full()
+                    .child(seg_item(
+                        "DirectX (UE5)",
+                        move || {
+                            c_n1.recipe.get().export.normal_convention == NormalConvention::DirectX
+                        },
+                        move || {
+                            c_n2.mutate(|rc| {
+                                rc.export.normal_convention = NormalConvention::DirectX
+                            })
+                        },
+                    ))
+                    .child(seg_item(
+                        "OpenGL (Blender)",
+                        move || {
+                            c_n3.recipe.get().export.normal_convention == NormalConvention::OpenGL
+                        },
+                        move || {
+                            c_n4.mutate(|rc| {
+                                rc.export.normal_convention = NormalConvention::OpenGL
+                            })
+                        },
+                    )),
+            )
+            .child(subtle_label("贴图分辨率"))
+            .child(res_seg)
+            .child(
+                view()
+                    .h(px(36.0))
+                    .w_full()
+                    .rounded(px(7.0))
+                    .bg(move || {
+                        if exporting.get() {
+                            rgb(0x4d457c)
+                        } else {
+                            bg_accent()
+                        }
+                    })
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_press(move |_: &PressEvent| {
+                        if c_exp.exporting.get() {
+                            return;
+                        }
+                        let recipe = c_exp.recipe.get();
+                        let st = c_exp.export_status;
+                        let flag = c_exp.exporting;
+                        spawn(async move {
+                            match file_dialog()
+                                .title("选择导出文件夹")
+                                .button_label("导出")
+                                .open_folder()
+                                .await
+                            {
+                                Ok(Some(folder)) => {
+                                    flag.set(true);
+                                    st.set("正在导出 GLB + PBR 资产包…".to_string());
+                                    let res = blocking(move || export_package(&recipe, &folder)).await;
+                                    flag.set(false);
+                                    match res {
+                                        Ok(Ok(report)) => st.set(format!(
+                                            "导出成功：{} 个文件（LOD0 {} tris）",
+                                            report.files.len(),
+                                            report.lod0_tris
+                                        )),
+                                        Ok(Err(err)) => st.set(format!("导出失败：{err}")),
+                                        Err(err) => st.set(format!("任务失败：{err:?}")),
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(err) => st.set(format!("对话框错误：{err}")),
+                            }
+                        });
+                    })
+                    .child(
+                        text(move || {
+                            if exporting.get() {
+                                "正在导出…"
+                            } else {
+                                "导出 GLB + PBR 资产包…"
+                            }
+                        })
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(white()),
+                    ),
+            )
+            .child(
+                text(move || status.get())
+                    .text_size(px(10.5))
+                    .text_color(text_secondary()),
+            ),
+    );
+
+    // 2. Recipe Load / Save
+    let c_open = ctx.clone();
+    let c_save = ctx.clone();
+    panel = panel.child(
+        card()
+            .child(card_title("配方文件 (.rsk.json)"))
+            .child(
+                view()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .child(
+                        view()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .bg(bg_hover())
+                            .border(px(1.0))
+                            .border_color(border_subtle())
+                            .cursor_pointer()
+                            .on_press(move |_: &PressEvent| c_open.open_recipe_dialog())
+                            .child(
+                                text("打开配方…")
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(text_primary()),
+                            ),
+                    )
+                    .child(
+                        view()
+                            .flex_1()
+                            .items_center()
+                            .justify_center()
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .bg(bg_hover())
+                            .border(px(1.0))
+                            .border_color(border_subtle())
+                            .cursor_pointer()
+                            .on_press(move |_: &PressEvent| c_save.save_recipe_dialog())
+                            .child(
+                                text("保存配方…")
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(text_primary()),
+                            ),
+                    ),
+            ),
+    );
+
+    // 3. Mesh Budget Summary
+    let detail = ctx.stats_detail;
+    panel = panel.child(
+        card()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(card_title("模型面数预算"))
+                    .child(
+                        text("OpenPBR 1.39")
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(bg_accent()),
+                    ),
+            )
+            .child(
+                text(move || detail.get())
+                    .text_size(px(10.5))
+                    .text_color(text_secondary()),
+            ),
+    );
+
+    panel
+}
+
+// ── Root Studio Component ─────────────────────────────────────────────────────
+
 #[component]
 pub fn StudioApp() -> impl IntoElement {
     let initial = find_preset("sheer_20d_black").unwrap_or_default();
     let shared: SharedViewportState = Arc::new(Mutex::new(ViewportState::new(initial.clone())));
     let waker = WakerHandle::default();
 
-    let initial_stats = {
+    let (init_compact, init_detail) = {
         let s = shared.lock().unwrap_or_else(|e| e.into_inner()).stats;
-        format!(
-            "LOD0: {} tris ({} quads)  |  LOD1: {}  |  LOD2: {}",
-            s.lod0_tris, s.lod0_quads, s.lod1_tris, s.lod2_tris
+        (
+            format!("LOD0 {}", format_compact_tris(s.lod0_tris)),
+            format!(
+                "LOD0: {} tris ({} quads)  ·  LOD1: {}  ·  LOD2: {}",
+                s.lod0_tris, s.lod0_quads, s.lod1_tris, s.lod2_tris
+            ),
         )
     };
 
@@ -406,31 +1704,21 @@ pub fn StudioApp() -> impl IntoElement {
         waker: waker.clone(),
         recipe: signal(initial),
         active_preset: signal(Some("sheer_20d_black")),
-        stats_text: signal(initial_stats),
-        export_status: signal("Ready to export GLB + PBR maps.".to_string()),
+        active_tab: signal(InspectorTab::Style),
+        stats_compact: signal(init_compact),
+        stats_detail: signal(init_detail),
+        export_status: signal("就绪：选择文件夹后一键导出工程资产。".to_string()),
         exporting: signal(false),
     };
 
-    // Camera pointer drag state.
+    let active_camera: Signal<Option<usize>> = signal(Some(1));
+    let reinf_open = signal(false);
+    let openpbr_open = signal(false);
+
     let dragging = signal(false);
     let last_pos = signal((0.0f32, 0.0f32));
-
-    // Turntable spin state (async loop runs only while enabled; 0 CPU/GPU cost when off).
     let turntable_on = signal(false);
     let turntable_gen = signal(0u64);
-
-    let vp_shared_down = shared.clone();
-    let vp_shared_move = shared.clone();
-    let vp_shared_wheel = shared.clone();
-    let vp_waker_move = waker.clone();
-    let vp_waker_wheel = waker.clone();
-
-    let gpu_shared = shared.clone();
-    let gpu_waker = waker.clone();
-
-    let kb_ctx = ctx.clone();
-    let kb_shared = shared.clone();
-    let kb_waker = waker.clone();
 
     // Refresh HUD stats once first frame draws.
     let ctx_stats_tick = ctx.clone();
@@ -439,10 +1727,95 @@ pub fn StudioApp() -> impl IntoElement {
         ctx_stats_tick.sync_stats();
     });
 
+    // Build keyboard handler clones.
+    let kb_ctx = ctx.clone();
+    let kb_shared = shared.clone();
+    let kb_waker = waker.clone();
+
+    // Build header camera controls.
+    let mut cam_seg = segmented_well();
+    for (idx, vp) in CAMERA_VIEWPOINTS.iter().copied().enumerate() {
+        let s = shared.clone();
+        let w = waker.clone();
+        cam_seg = cam_seg.child(compact_seg_item(
+            vp.label,
+            move || active_camera.get() == Some(idx),
+            move || {
+                active_camera.set(Some(idx));
+                apply_viewpoint(&s, &w, vp);
+            },
+        ));
+    }
+
+    // Build bottom dock pose & lighting segmented bars.
+    let mut pose_seg = segmented_well();
+    for preset in PosePreset::ALL {
+        let c1 = ctx.clone();
+        let c2 = ctx.clone();
+        pose_seg = pose_seg.child(compact_seg_item(
+            pose_label(preset),
+            move || !c1.recipe.get().pose.animate_walk && c1.recipe.get().pose.preset == preset,
+            move || {
+                c2.mutate(|r| {
+                    r.pose.animate_walk = false;
+                    r.pose.preset = preset;
+                });
+            },
+        ));
+    }
+    let mut light_seg = segmented_well();
+    for preset in LightingPreset::ALL {
+        let c1 = ctx.clone();
+        let c2 = ctx.clone();
+        light_seg = light_seg.child(compact_seg_item(
+            lighting_label(preset),
+            move || c1.recipe.get().style.lighting == preset,
+            move || c2.mutate(|rc| rc.style.lighting = preset),
+        ));
+    }
+
+    // Build pinned right inspector tab bar.
+    let mut tab_bar = segmented_well().w_full();
+    for tab in InspectorTab::ALL {
+        let tab_sig = ctx.active_tab;
+        tab_bar = tab_bar.child(seg_item(
+            tab.label(),
+            move || tab_sig.get() == tab,
+            move || tab_sig.set(tab),
+        ));
+    }
+
+    // Viewport interaction clones.
+    let vp_shared_move = shared.clone();
+    let vp_shared_wheel = shared.clone();
+    let vp_waker_move = waker.clone();
+    let vp_waker_wheel = waker.clone();
+    let gpu_shared = shared.clone();
+    let gpu_waker = waker.clone();
+
+    let ctx_hdr_import = ctx.clone();
+    let r_hdr_body = ctx.recipe;
+    let ctx_hdr_export = ctx.clone();
+    let stats_hdr = ctx.stats_compact;
+
+    let s_reset = shared.clone();
+    let w_reset = waker.clone();
+    let s_spin = shared.clone();
+    let w_spin = waker.clone();
+
+    let c_walk1 = ctx.clone();
+    let c_walk2 = ctx.clone();
+
+    let ctx_tab_style = ctx.clone();
+    let ctx_tab_mat = ctx.clone();
+    let ctx_tab_body = ctx.clone();
+    let ctx_tab_exp = ctx.clone();
+    let active_tab_sig = ctx.active_tab;
+
     view()
         .flex_1()
         .flex_row()
-        .bg(bg_app())
+        .bg(bg_canvas())
         .on_key_down(move |e: &KeyEvent| {
             if e.repeat || e.modifiers.holds_shortcut() {
                 return;
@@ -453,6 +1826,7 @@ pub fn StudioApp() -> impl IntoElement {
                         .lock()
                         .unwrap_or_else(|err| err.into_inner())
                         .reset_camera();
+                    active_camera.set(Some(1));
                     kb_waker.wake();
                 }
                 "1" => kb_ctx.mutate(|rc| rc.style.profile = StyleProfile::PhotorealPbr),
@@ -470,278 +1844,156 @@ pub fn StudioApp() -> impl IntoElement {
                         .iter()
                         .position(|p| *p == rc.pose.preset)
                         .unwrap_or(0);
+                    rc.pose.animate_walk = false;
                     rc.pose.preset = PosePreset::ALL[(idx + 1) % PosePreset::ALL.len()];
+                }),
+                " " => kb_ctx.mutate(|rc| {
+                    rc.pose.animate_walk = !rc.pose.animate_walk;
                 }),
                 _ => {}
             }
         })
+        // ── Left: Maximized 3D Stage ──────────────────────────────────────────
         .child(
-            // Left: 3D wgpu Viewport
             view()
                 .flex_1()
                 .flex_col()
+                // Single Clean Top Header
                 .child(
-                    // Floating Top Toolbar
                     view()
-                        .h(px(44.0))
-                        .px(px(14.0))
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .bg(bg_panel())
-                        .border_b(px(1.0))
-                        .border_color(border_subtle())
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    text("ReachinStockings Studio")
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(text_primary()),
-                                )
-                                .child({
-                                    let r = ctx.recipe;
-                                    text(move || {
-                                        let binding = r.get();
-                                        match binding.body_mesh_path.as_deref() {
-                                            Some(p) => {
-                                                let name = Path::new(p)
-                                                    .file_name()
-                                                    .and_then(|n| n.to_str())
-                                                    .unwrap_or(p);
-                                                format!("Body: {name}")
-                                            }
-                                            None => "UE5 / MetaHuman Profile".to_string(),
-                                        }
-                                    })
-                                    .text_size(px(11.0))
-                                    .text_color(text_muted())
-                                })
-                                .child({
-                                    let c_import = ctx.clone();
-                                    let c_reset_check = ctx.clone();
-                                    let c_reset = ctx.clone();
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(5.0))
-                                        .child(pill_button(
-                                            "Import Body OBJ/GLB…",
-                                            || false,
-                                            move || {
-                                                let c = c_import.clone();
-                                                spawn(async move {
-                                                    match file_dialog()
-                                                        .title("Import Body Mesh")
-                                                        .button_label("Import")
-                                                        .filter(FileFilter::new(
-                                                            "3D Mesh",
-                                                            ["obj", "glb"],
-                                                        ))
-                                                        .open_file()
-                                                        .await
-                                                    {
-                                                        Ok(Some(path)) => {
-                                                            let path_str =
-                                                                path.to_string_lossy().to_string();
-                                                            let name = path
-                                                                .file_name()
-                                                                .and_then(|n| n.to_str())
-                                                                .unwrap_or("body")
-                                                                .to_string();
-                                                            c.mutate(|rc| {
-                                                                rc.body_mesh_path =
-                                                                    Some(path_str.clone());
-                                                            });
-                                                            c.export_status.set(format!(
-                                                                "Loaded body mesh: {name}"
-                                                            ));
-                                                        }
-                                                        Ok(None) => {}
-                                                        Err(err) => {
-                                                            c.export_status.set(format!(
-                                                                "Dialog error: {err}"
-                                                            ));
-                                                        }
-                                                    }
-                                                });
-                                            },
-                                        ))
-                                        .child(pill_button(
-                                            "Reset Body",
-                                            move || {
-                                                c_reset_check
-                                                    .recipe
-                                                    .get()
-                                                    .body_mesh_path
-                                                    .is_some()
-                                            },
-                                            move || {
-                                                if c_reset.recipe.get().body_mesh_path.is_some() {
-                                                    c_reset.mutate(|rc| {
-                                                        rc.body_mesh_path = None;
-                                                    });
-                                                    c_reset.export_status.set(
-                                                        "Reset to reference mannequin".to_string(),
-                                                    );
-                                                }
-                                            },
-                                        ))
-                                }),
-                        )
-                        .child({
-                            let st = ctx.stats_text;
-                            text(move || st.get())
-                                .text_size(px(11.0))
-                                .text_color(text_muted())
-                        }),
-                )
-                .child(
-                    // Camera Viewpoint Bar
-                    view()
-                        .h(px(36.0))
-                        .px(px(14.0))
+                        .h(px(46.0))
+                        .px(px(12.0))
                         .flex_row()
                         .items_center()
                         .justify_between()
                         .gap(px(8.0))
-                        .bg(bg_app())
+                        .bg(bg_panel())
                         .border_b(px(1.0))
                         .border_color(border_subtle())
+                        // Left: Brand & Active Body Badge
                         .child(
                             view()
                                 .flex_row()
                                 .items_center()
-                                .gap(px(6.0))
-                                .child(section_title("CAMERA"))
-                                .child({
-                                    let mut row = view().flex_row().items_center().gap(px(5.0));
-                                    for vp in CAMERA_VIEWPOINTS {
-                                        let s = shared.clone();
-                                        let w = waker.clone();
-                                        row = row.child(pill_button(
-                                            vp.label,
-                                            || false,
-                                            move || apply_viewpoint(&s, &w, vp),
-                                        ));
-                                    }
-                                    let s_reset = shared.clone();
-                                    let w_reset = waker.clone();
-                                    row = row.child(pill_button("Reset", || false, move || {
-                                        s_reset
-                                            .lock()
-                                            .unwrap_or_else(|e| e.into_inner())
-                                            .reset_camera();
-                                        w_reset.wake();
-                                    }));
-                                    let s_spin = shared.clone();
-                                    let w_spin = waker.clone();
-                                    row = row.child(
-                                        view()
-                                            .px(px(9.0))
-                                            .py(px(5.0))
-                                            .rounded(px(6.0))
-                                            .border(px(1.0))
-                                            .border_color(move || {
-                                                if turntable_on.get() {
-                                                    bg_accent()
-                                                } else {
-                                                    border_subtle()
-                                                }
-                                            })
-                                            .bg(move || {
-                                                if turntable_on.get() {
-                                                    bg_accent()
-                                                } else {
-                                                    bg_card()
-                                                }
-                                            })
-                                            .cursor_pointer()
-                                            .on_press(move |_: &PressEvent| {
-                                                let next = !turntable_on.get();
-                                                let next_gen = turntable_gen.get().wrapping_add(1);
-                                                turntable_gen.set(next_gen);
-                                                turntable_on.set(next);
-                                                if next {
-                                                    let s = s_spin.clone();
-                                                    let w = w_spin.clone();
-                                                    spawn(async move {
-                                                        loop {
-                                                            timer(Duration::from_millis(33)).await;
-                                                            if !turntable_on.get()
-                                                                || turntable_gen.get() != next_gen
-                                                            {
-                                                                break;
-                                                            }
-                                                            {
-                                                                let mut guard = s
-                                                                    .lock()
-                                                                    .unwrap_or_else(|e| {
-                                                                        e.into_inner()
-                                                                    });
-                                                                guard.camera.yaw += 0.014;
-                                                                guard.camera_revision = guard
-                                                                    .camera_revision
-                                                                    .wrapping_add(1);
-                                                            }
-                                                            w.wake();
-                                                        }
-                                                    });
-                                                }
-                                            })
-                                            .child(
-                                                text(move || {
-                                                    if turntable_on.get() {
-                                                        "Spin ON"
-                                                    } else {
-                                                        "Spin OFF"
+                                .gap(px(8.0))
+                                .child(
+                                    text("ReachinStockings")
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(text_primary()),
+                                )
+                                .child(
+                                    view()
+                                        .px(px(7.0))
+                                        .py(px(2.5))
+                                        .rounded(px(5.0))
+                                        .bg(bg_well())
+                                        .border(px(1.0))
+                                        .border_color(border_subtle())
+                                        .child(
+                                            text(move || {
+                                                let rc = r_hdr_body.get();
+                                                match rc.body_mesh_path.as_deref() {
+                                                    Some(p) => Path::new(p)
+                                                        .file_name()
+                                                        .and_then(|n| n.to_str())
+                                                        .unwrap_or("自定义人台")
+                                                        .to_string(),
+                                                    None if rc.pose.use_cc0_mannequin => {
+                                                        "CC0 人台".to_string()
                                                     }
-                                                })
-                                                .text_size(px(11.5))
-                                                .text_color(move || {
-                                                    if turntable_on.get() {
-                                                        rgb(0xffffff)
-                                                    } else {
-                                                        text_primary()
+                                                    None => "程序人台".to_string(),
+                                                }
+                                            })
+                                            .text_size(px(10.5))
+                                            .text_color(text_secondary()),
+                                        ),
+                                )
+                                .child(action_button("导入人台…", || false, move || {
+                                    ctx_hdr_import.open_body_import_dialog();
+                                })),
+                        )
+                        // Center: Camera Viewpoints + Reset + Turntable
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(cam_seg)
+                                .child(action_button("重置", || false, move || {
+                                    s_reset
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .reset_camera();
+                                    active_camera.set(Some(1));
+                                    w_reset.wake();
+                                }))
+                                .child(action_button(
+                                    "旋转",
+                                    move || turntable_on.get(),
+                                    move || {
+                                        let next = !turntable_on.get();
+                                        let next_gen = turntable_gen.get().wrapping_add(1);
+                                        turntable_gen.set(next_gen);
+                                        turntable_on.set(next);
+                                        if next {
+                                            let s = s_spin.clone();
+                                            let w = w_spin.clone();
+                                            spawn(async move {
+                                                loop {
+                                                    timer(Duration::from_millis(33)).await;
+                                                    if !turntable_on.get()
+                                                        || turntable_gen.get() != next_gen
+                                                    {
+                                                        break;
                                                     }
-                                                }),
-                                            ),
-                                    );
-                                    row
-                                }),
+                                                    {
+                                                        let mut guard = s
+                                                            .lock()
+                                                            .unwrap_or_else(|e| e.into_inner());
+                                                        guard.camera.yaw += 0.014;
+                                                        guard.camera_revision =
+                                                            guard.camera_revision.wrapping_add(1);
+                                                    }
+                                                    w.wake();
+                                                }
+                                            });
+                                        }
+                                    },
+                                )),
+                        )
+                        // Right: Compact Mesh Stats + Quick Export Jump
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    text(move || stats_hdr.get())
+                                        .text_size(px(10.5))
+                                        .text_color(text_muted()),
+                                )
+                                .child(
+                                    view()
+                                        .px(px(10.0))
+                                        .py(px(4.5))
+                                        .rounded(px(6.0))
+                                        .bg(bg_accent())
+                                        .cursor_pointer()
+                                        .on_press(move |_: &PressEvent| {
+                                            ctx_hdr_export.active_tab.set(InspectorTab::Export);
+                                        })
+                                        .child(
+                                            text("导出…")
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(white()),
+                                        ),
+                                ),
                         ),
                 )
+                // Main Interactive GPU Viewport
                 .child(
-                    // Lighting Preset Bar
-                    view()
-                        .h(px(34.0))
-                        .px(px(14.0))
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .bg(bg_panel())
-                        .border_b(px(1.0))
-                        .border_color(border_subtle())
-                        .child(section_title("LIGHTING"))
-                        .child({
-                            let mut row = view().flex_row().items_center().gap(px(5.0));
-                            for preset in LightingPreset::ALL {
-                                let c1 = ctx.clone();
-                                let c2 = ctx.clone();
-                                row = row.child(pill_button(
-                                    preset.label(),
-                                    move || c1.recipe.get().style.lighting == preset,
-                                    move || c2.mutate(|rc| rc.style.lighting = preset),
-                                ));
-                            }
-                            row
-                        }),
-                )
-                .child(
-                    // Interactive GPU Viewport surface
                     view()
                         .flex_1()
                         .flex_col()
@@ -751,7 +2003,6 @@ pub fn StudioApp() -> impl IntoElement {
                         .on_press_down(move |e: &PressEvent| {
                             dragging.set(true);
                             last_pos.set((e.position.x.0, e.position.y.0));
-                            let _ = &vp_shared_down;
                         })
                         .on_mouse_move(move |e: &MouseEvent| {
                             if dragging.get() || e.pressed_button.is_some() {
@@ -774,6 +2025,7 @@ pub fn StudioApp() -> impl IntoElement {
                                         guard.orbit(dx, dy);
                                     }
                                     drop(guard);
+                                    active_camera.set(None);
                                     vp_waker_move.wake();
                                 }
                             }
@@ -792,7 +2044,8 @@ pub fn StudioApp() -> impl IntoElement {
                             vp_waker_wheel.wake();
                         })
                         .child({
-                            let stats_sig = ctx.stats_text;
+                            let stats_c = ctx.stats_compact;
+                            let stats_d = ctx.stats_detail;
                             gpu_view()
                                 .flex_1()
                                 .w_full()
@@ -806,8 +2059,12 @@ pub fn StudioApp() -> impl IntoElement {
                                             ev.data.get("lod2_tris").and_then(|v| v.as_u64()),
                                         )
                                     {
-                                        stats_sig.set(format!(
-                                            "LOD0: {l0} tris ({q0} quads)  |  LOD1: {l1}  |  LOD2: {l2}"
+                                        stats_c.set(format!(
+                                            "LOD0 {}",
+                                            format_compact_tris(l0 as usize)
+                                        ));
+                                        stats_d.set(format!(
+                                            "LOD0: {l0} tris ({q0} quads)  ·  LOD1: {l1}  ·  LOD2: {l2}"
                                         ));
                                     }
                                 })
@@ -816,1045 +2073,101 @@ pub fn StudioApp() -> impl IntoElement {
                                 })
                         }),
                 )
+                // Bottom Stage Dock: Pose & Lighting right under the 3D viewport
                 .child(
                     view()
-                        .h(px(26.0))
-                        .px(px(14.0))
+                        .h(px(44.0))
+                        .px(px(12.0))
                         .flex_row()
                         .items_center()
                         .justify_between()
+                        .gap(px(10.0))
                         .bg(bg_panel())
                         .border_t(px(1.0))
                         .border_color(border_subtle())
                         .child(
-                            text(
-                                "Drag orbit  ·  Shift+Drag pan  ·  Scroll zoom  ·  R reset  ·  P pose  ·  1/2/3 style  ·  W wire  ·  OpenPBR 1.39",
-                            )
-                            .text_size(px(10.5))
-                            .text_color(text_muted()),
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(subtle_label("姿势"))
+                                .child(pose_seg)
+                                .child(action_button(
+                                    "行走",
+                                    move || c_walk1.recipe.get().pose.animate_walk,
+                                    move || {
+                                        c_walk2.mutate(|rc| {
+                                            rc.pose.animate_walk = !rc.pose.animate_walk
+                                        })
+                                    },
+                                )),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(subtle_label("灯光"))
+                                .child(light_seg),
+                        ),
+                )
+                // Minimal Shortcut Hint Footer
+                .child(
+                    view()
+                        .h(px(22.0))
+                        .px(px(12.0))
+                        .flex_row()
+                        .items_center()
+                        .bg(bg_canvas())
+                        .border_t(px(1.0))
+                        .border_color(border_subtle())
+                        .child(
+                            text("拖动旋转 · Shift+拖动平移 · 滚轮缩放 · R 重置视角 · P 切换姿势 · Space 行走 · 1/2/3 风格 · W 线框")
+                                .text_size(px(10.0))
+                                .text_color(text_muted()),
                         ),
                 ),
         )
+        // ── Right: Pinned 4-Tab Inspector ─────────────────────────────────────
         .child(
-            // Right: Inspector Sidebar
-            scroll()
-                .w(px(330.0))
+            view()
+                .w(px(324.0))
+                .flex_col()
                 .bg(bg_panel())
                 .border_l(px(1.0))
                 .border_color(border_subtle())
+                // Pinned Tab Bar
                 .child(
                     view()
-                        .flex_col()
-                        .p(px(14.0))
-                        .gap(px(14.0))
-                        // Presets + Recipe Load/Save
-                        .child(
-                            view()
-                                .flex_col()
-                                .gap(px(6.0))
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(section_title("PRESETS"))
-                                        .child({
-                                            let c_load = ctx.clone();
-                                            let c_save = ctx.clone();
-                                            view()
-                                                .flex_row()
-                                                .gap(px(5.0))
-                                                .child(pill_button(
-                                                    "Load…",
-                                                    || false,
-                                                    move || {
-                                                        let c = c_load.clone();
-                                                        spawn(async move {
-                                                            match file_dialog()
-                                                                .title("Load Recipe")
-                                                                .button_label("Open")
-                                                                .filter(FileFilter::new(
-                                                                    "Reachin Recipe",
-                                                                    ["json"],
-                                                                ))
-                                                                .open_file()
-                                                                .await
-                                                            {
-                                                                Ok(Some(path)) => {
-                                                                    let read_res =
-                                                                        blocking(move || {
-                                                                            std::fs::read_to_string(
-                                                                                &path,
-                                                                            )
-                                                                            .map(|text| (path, text))
-                                                                        })
-                                                                        .await;
-                                                                    match read_res {
-                                                                        Ok(Ok((path, content))) => {
-                                                                            match Recipe::from_json(
-                                                                                &content,
-                                                                            ) {
-                                                                                Ok(r) => {
-                                                                                    c.set_loaded_recipe(r);
-                                                                                    let name = path
-                                                                                        .file_name()
-                                                                                        .and_then(|n| n.to_str())
-                                                                                        .unwrap_or("recipe");
-                                                                                    c.export_status.set(format!(
-                                                                                        "Loaded {name}"
-                                                                                    ));
-                                                                                }
-                                                                                Err(err) => {
-                                                                                    c.export_status.set(format!(
-                                                                                        "Invalid recipe JSON: {err}"
-                                                                                    ));
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                        Ok(Err(err)) => {
-                                                                            c.export_status.set(
-                                                                                format!(
-                                                                                    "Read error: {err}"
-                                                                                ),
-                                                                            );
-                                                                        }
-                                                                        Err(err) => {
-                                                                            c.export_status.set(
-                                                                                format!(
-                                                                                    "Task error: {err:?}"
-                                                                                ),
-                                                                            );
-                                                                        }
-                                                                    }
-                                                                }
-                                                                Ok(None) => {}
-                                                                Err(err) => {
-                                                                    c.export_status.set(format!(
-                                                                        "Dialog error: {err}"
-                                                                    ));
-                                                                }
-                                                            }
-                                                        });
-                                                    },
-                                                ))
-                                                .child(pill_button(
-                                                    "Save…",
-                                                    || false,
-                                                    move || {
-                                                        let c = c_save.clone();
-                                                        let recipe = c.recipe.get();
-                                                        spawn(async move {
-                                                            match file_dialog()
-                                                                .title("Save Recipe")
-                                                                .button_label("Save")
-                                                                .file_name("design.rsk.json")
-                                                                .filter(FileFilter::new(
-                                                                    "Reachin Recipe",
-                                                                    ["json"],
-                                                                ))
-                                                                .save_file()
-                                                                .await
-                                                            {
-                                                                Ok(Some(path)) => {
-                                                                    let write_res =
-                                                                        blocking(move || {
-                                                                            let json = recipe
-                                                                                .to_json_pretty()
-                                                                                .map_err(|e| {
-                                                                                    e.to_string()
-                                                                                })?;
-                                                                            std::fs::write(
-                                                                                &path, json,
-                                                                            )
-                                                                            .map_err(|e| {
-                                                                                e.to_string()
-                                                                            })?;
-                                                                            Ok::<_, String>(path)
-                                                                        })
-                                                                        .await;
-                                                                    match write_res {
-                                                                        Ok(Ok(path)) => {
-                                                                            let name = path
-                                                                                .file_name()
-                                                                                .and_then(|n| n.to_str())
-                                                                                .unwrap_or("recipe");
-                                                                            c.export_status.set(
-                                                                                format!(
-                                                                                    "Saved {name}"
-                                                                                ),
-                                                                            );
-                                                                        }
-                                                                        Ok(Err(err)) => {
-                                                                            c.export_status.set(
-                                                                                format!(
-                                                                                    "Save error: {err}"
-                                                                                ),
-                                                                            );
-                                                                        }
-                                                                        Err(err) => {
-                                                                            c.export_status.set(
-                                                                                format!(
-                                                                                    "Task error: {err:?}"
-                                                                                ),
-                                                                            );
-                                                                        }
-                                                                    }
-                                                                }
-                                                                Ok(None) => {}
-                                                                Err(err) => {
-                                                                    c.export_status.set(format!(
-                                                                        "Dialog error: {err}"
-                                                                    ));
-                                                                }
-                                                            }
-                                                        });
-                                                    },
-                                                ))
-                                        }),
-                                )
-                                .child({
-                                    let mut row = view().flex_row().flex_wrap().gap(px(6.0));
-                                    for p in PRESETS {
-                                        let c = ctx.clone();
-                                        let active_sig = ctx.active_preset;
-                                        let id = p.id;
-                                        row = row.child(pill_button(
-                                            p.label,
-                                            move || active_sig.get() == Some(id),
-                                            move || c.apply_preset(id),
-                                        ));
-                                    }
-                                    row
-                                }),
-                        )
-                        // Pose & Mannequin
-                        .child(
-                            view()
-                                .flex_col()
-                                .gap(px(8.0))
-                                .p(px(10.0))
-                                .rounded(px(8.0))
-                                .bg(bg_app())
-                                .border(px(1.0))
-                                .border_color(border_subtle())
-                                .child(section_title("POSE & MANNEQUIN"))
-                                .child({
-                                    let mut row = view().flex_row().flex_wrap().gap(px(5.0));
-                                    for preset in PosePreset::ALL {
-                                        let c1 = ctx.clone();
-                                        let c2 = ctx.clone();
-                                        row = row.child(pill_button(
-                                            preset.label(),
-                                            move || c1.recipe.get().pose.preset == preset,
-                                            move || c2.mutate(|r| r.pose.preset = preset),
-                                        ));
-                                    }
-                                    row
-                                })
-                                .child({
-                                    let c1 = ctx.clone();
-                                    let c2 = ctx.clone();
-                                    toggle_row(
-                                        "Walk Cycle Animation",
-                                        move || c1.recipe.get().pose.animate_walk,
-                                        move || {
-                                            c2.mutate(|rc| {
-                                                rc.pose.animate_walk = !rc.pose.animate_walk;
-                                            });
-                                        },
-                                    )
-                                })
-                                .child({
-                                    let c = ctx.clone();
-                                    let r = ctx.recipe;
-                                    studio_slider(
-                                        "Pose Transition",
-                                        0.0,
-                                        1.2,
-                                        move || r.get().pose.transition_duration,
-                                        |v| format!("{v:.2}s"),
-                                        move |v| c.mutate(|rc| rc.pose.transition_duration = v),
-                                    )
-                                })
-                                .child(section_title("MANNEQUIN MODEL"))
-                                .child({
-                                    let c1 = ctx.clone();
-                                    let c2 = ctx.clone();
-                                    let c3 = ctx.clone();
-                                    let c4 = ctx.clone();
-                                    view()
-                                        .flex_row()
-                                        .flex_wrap()
-                                        .gap(px(5.0))
-                                        .child(pill_button(
-                                            "CC0 Sculpted",
-                                            move || c1.recipe.get().pose.use_cc0_mannequin,
-                                            move || c2.mutate(|r| r.pose.use_cc0_mannequin = true),
-                                        ))
-                                        .child(pill_button(
-                                            "Procedural",
-                                            move || !c3.recipe.get().pose.use_cc0_mannequin,
-                                            move || c4.mutate(|r| r.pose.use_cc0_mannequin = false),
-                                        ))
-                                })
-                                .child(section_title("MANNEQUIN FINISH"))
-                                .child({
-                                    let mut row = view().flex_row().flex_wrap().gap(px(5.0));
-                                    for finish in MannequinFinish::ALL {
-                                        let c1 = ctx.clone();
-                                        let c2 = ctx.clone();
-                                        row = row.child(pill_button(
-                                            finish.label(),
-                                            move || c1.recipe.get().pose.mannequin_finish == finish,
-                                            move || {
-                                                c2.mutate(|r| r.pose.mannequin_finish = finish)
-                                            },
-                                        ));
-                                    }
-                                    row
-                                })
-                                .child({
-                                    let c = ctx.clone();
-                                    let r = ctx.recipe;
-                                    studio_slider(
-                                        "Knee Bend",
-                                        0.0,
-                                        1.0,
-                                        move || r.get().pose.knee_bend,
-                                        |v| format!("{:.0}%", v * 100.0),
-                                        move |v| c.mutate(|rc| rc.pose.knee_bend = v),
-                                    )
-                                })
-                                .child({
-                                    let c = ctx.clone();
-                                    let r = ctx.recipe;
-                                    studio_slider(
-                                        "Hip Shift",
-                                        -1.0,
-                                        1.0,
-                                        move || r.get().pose.hip_shift,
-                                        |v| format!("{:+.0}%", v * 100.0),
-                                        move |v| c.mutate(|rc| rc.pose.hip_shift = v),
-                                    )
-                                })
-                                .child({
-                                    let c = ctx.clone();
-                                    let r = ctx.recipe;
-                                    studio_slider(
-                                        "Heel Arch",
-                                        0.0,
-                                        1.0,
-                                        move || r.get().pose.heel_arch,
-                                        |v| format!("{:.0}%", v * 100.0),
-                                        move |v| c.mutate(|rc| rc.pose.heel_arch = v),
-                                    )
-                                }),
-                        )
-                        // Silhouette & Cut
-                        .child(
-                            view()
-                                .flex_col()
-                                .gap(px(8.0))
-                                .p(px(10.0))
-                                .rounded(px(8.0))
-                                .bg(bg_app())
-                                .border(px(1.0))
-                                .border_color(border_subtle())
-                                .child(section_title("SILHOUETTE & CUT"))
-                                .child({
-                                    let mut row = view().flex_row().flex_wrap().gap(px(5.0));
-                                    for cut in CutType::ALL {
-                                        let c1 = ctx.clone();
-                                        let c2 = ctx.clone();
-                                        row = row.child(pill_button(
-                                            cut.label(),
-                                            move || c1.recipe.get().silhouette.cut_type == cut,
-                                            move || {
-                                                c2.mutate(|r| {
-                                                    r.silhouette.cut_type = cut;
-                                                    r.silhouette.s_end = cut.default_s_end();
-                                                });
-                                            },
-                                        ));
-                                    }
-                                    row
-                                })
-                                .child({
-                                    let c = ctx.clone();
-                                    let r = ctx.recipe;
-                                    studio_slider(
-                                        "Top Height (s)",
-                                        0.16,
-                                        1.0,
-                                        move || r.get().silhouette.s_end,
-                                        |v| format!("{v:.2}"),
-                                        move |v| c.mutate(|rc| rc.silhouette.s_end = v),
-                                    )
-                                })
-                                .child({
-                                    let c = ctx.clone();
-                                    let r = ctx.recipe;
-                                    studio_slider(
-                                        "Thigh Squish",
-                                        0.0,
-                                        1.0,
-                                        move || r.get().silhouette.thigh_squish,
-                                        |v| format!("{:.0}%", v * 100.0),
-                                        move |v| c.mutate(|rc| rc.silhouette.thigh_squish = v),
-                                    )
-                                })
-                                .child({
-                                    let c1 = ctx.clone();
-                                    let c2 = ctx.clone();
-                                    toggle_row(
-                                        "Back Seam",
-                                        move || c1.recipe.get().silhouette.back_seam,
-                                        move || {
-                                            c2.mutate(|rc| {
-                                                rc.silhouette.back_seam = !rc.silhouette.back_seam
-                                            })
-                                        },
-                                    )
-                                })
-                                .child({
-                                    let c1 = ctx.clone();
-                                    let c2 = ctx.clone();
-                                    toggle_row(
-                                        "Scalloped Lace Welt",
-                                        move || c1.recipe.get().silhouette.lace_welt,
-                                        move || {
-                                            c2.mutate(|rc| {
-                                                rc.silhouette.lace_welt = !rc.silhouette.lace_welt
-                                            })
-                                        },
-                                    )
-                                })
-                                .child({
-                                    let c1 = ctx.clone();
-                                    let c2 = ctx.clone();
-                                    toggle_row(
-                                        "Open Toe",
-                                        move || c1.recipe.get().silhouette.open_toe,
-                                        move || {
-                                            c2.mutate(|rc| {
-                                                rc.silhouette.open_toe = !rc.silhouette.open_toe
-                                            })
-                                        },
-                                    )
-                                })
-                                .child({
-                                    let c1 = ctx.clone();
-                                    let c2 = ctx.clone();
-                                    toggle_row(
-                                        "Reinforced Toe",
-                                        move || c1.recipe.get().textile.reinforced_toe,
-                                        move || {
-                                            c2.mutate(|rc| {
-                                                rc.textile.reinforced_toe =
-                                                    !rc.textile.reinforced_toe
-                                            })
-                                        },
-                                    )
-                                })
-                                .child({
-                                    let c1 = ctx.clone();
-                                    let c2 = ctx.clone();
-                                    toggle_row(
-                                        "Reinforced Heel",
-                                        move || c1.recipe.get().textile.reinforced_heel,
-                                        move || {
-                                            c2.mutate(|rc| {
-                                                rc.textile.reinforced_heel =
-                                                    !rc.textile.reinforced_heel
-                                            })
-                                        },
-                                    )
-                                })
-                                .child({
-                                    let c1 = ctx.clone();
-                                    let c2 = ctx.clone();
-                                    toggle_row(
-                                        "Reinforced Gusset",
-                                        move || c1.recipe.get().textile.reinforced_gusset,
-                                        move || {
-                                            c2.mutate(|rc| {
-                                                rc.textile.reinforced_gusset =
-                                                    !rc.textile.reinforced_gusset
-                                            })
-                                        },
-                                    )
-                                }),
-                        )
-                        // Textile & Optical
-                        .child(
-                            view()
-                                .flex_col()
-                                .gap(px(8.0))
-                                .p(px(10.0))
-                                .rounded(px(8.0))
-                                .bg(bg_app())
-                                .border(px(1.0))
-                                .border_color(border_subtle())
-                                .child(section_title("TEXTILE & OPTICAL"))
-                                .child({
-                                    let mut row = view().flex_row().flex_wrap().gap(px(5.0));
-                                    for w in WeaveType::ALL {
-                                        let c1 = ctx.clone();
-                                        let c2 = ctx.clone();
-                                        row = row.child(pill_button(
-                                            w.label(),
-                                            move || c1.recipe.get().textile.weave_type == w,
-                                            move || c2.mutate(|rc| rc.textile.weave_type = w),
-                                        ));
-                                    }
-                                    row
-                                })
-                                .child({
-                                    let c = ctx.clone();
-                                    let r = ctx.recipe;
-                                    studio_slider(
-                                        "Denier (D)",
-                                        5.0,
-                                        180.0,
-                                        move || r.get().textile.denier,
-                                        |v| format!("{v:.0}D"),
-                                        move |v| c.mutate(|rc| rc.textile.denier = v),
-                                    )
-                                })
-                                .child({
-                                    let c = ctx.clone();
-                                    let r = ctx.recipe;
-                                    studio_slider(
-                                        "Oil Shine / Gloss",
-                                        0.0,
-                                        1.0,
-                                        move || r.get().textile.oiliness,
-                                        |v| format!("{:.0}%", v * 100.0),
-                                        move |v| c.mutate(|rc| rc.textile.oiliness = v),
-                                    )
-                                })
-                                .child({
-                                    let c = ctx.clone();
-                                    let r = ctx.recipe;
-                                    studio_slider(
-                                        "Micro-Fiber Sheen",
-                                        0.0,
-                                        1.0,
-                                        move || r.get().textile.sheen,
-                                        |v| format!("{:.0}%", v * 100.0),
-                                        move |v| c.mutate(|rc| rc.textile.sheen = v),
-                                    )
-                                })
-                                .child({
-                                    let c = ctx.clone();
-                                    let r = ctx.recipe;
-                                    studio_slider(
-                                        "Micro Weave Scale",
-                                        12.0,
-                                        120.0,
-                                        move || r.get().textile.micro_scale,
-                                        |v| format!("{v:.0}x"),
-                                        move |v| c.mutate(|rc| rc.textile.micro_scale = v),
-                                    )
-                                })
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .pt(px(2.0))
-                                        .child(
-                                            text("Yarn")
-                                                .text_size(px(11.5))
-                                                .text_color(text_muted()),
-                                        )
-                                        .child(color_swatch(
-                                            0x161418,
-                                            [0.055, 0.05, 0.062],
-                                            ctx.clone(),
-                                        ))
-                                        .child(color_swatch(
-                                            0x3a2a24,
-                                            [0.16, 0.10, 0.08],
-                                            ctx.clone(),
-                                        ))
-                                        .child(color_swatch(
-                                            0xcba896,
-                                            [0.68, 0.48, 0.38],
-                                            ctx.clone(),
-                                        ))
-                                        .child(color_swatch(
-                                            0xebe8ee,
-                                            [0.85, 0.83, 0.87],
-                                            ctx.clone(),
-                                        ))
-                                        .child(color_swatch(
-                                            0x4a1d28,
-                                            [0.22, 0.055, 0.085],
-                                            ctx.clone(),
-                                        )),
-                                )
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(10.0))
-                                        .pt(px(2.0))
-                                        .child(
-                                            text("Skin")
-                                                .text_size(px(11.5))
-                                                .text_color(text_muted()),
-                                        )
-                                        .child({
-                                            let mut row = view().flex_row().items_center().gap(px(8.0));
-                                            for (label, hex, linear) in SKIN_TONES {
-                                                row = row.child(skin_swatch(
-                                                    label,
-                                                    hex,
-                                                    linear,
-                                                    ctx.clone(),
-                                                ));
-                                            }
-                                            row
-                                        }),
-                                ),
-                        )
-                        // Pattern & Damage
-                        .child(
-                            view()
-                                .flex_col()
-                                .gap(px(8.0))
-                                .p(px(10.0))
-                                .rounded(px(8.0))
-                                .bg(bg_app())
-                                .border(px(1.0))
-                                .border_color(border_subtle())
-                                .child(section_title("PATTERN & DAMAGE"))
-                                .child({
-                                    let mut row = view().flex_row().flex_wrap().gap(px(5.0));
-                                    for pat in PatternType::ALL {
-                                        let c1 = ctx.clone();
-                                        let c2 = ctx.clone();
-                                        row = row.child(pill_button(
-                                            pat.label(),
-                                            move || c1.recipe.get().textile.pattern == pat,
-                                            move || c2.mutate(|rc| rc.textile.pattern = pat),
-                                        ));
-                                    }
-                                    row
-                                })
-                                .child({
-                                    let c = ctx.clone();
-                                    let r = ctx.recipe;
-                                    studio_slider(
-                                        "Pattern Scale",
-                                        0.25,
-                                        4.0,
-                                        move || r.get().textile.pattern_scale,
-                                        |v| format!("{v:.2}x"),
-                                        move |v| c.mutate(|rc| rc.textile.pattern_scale = v),
-                                    )
-                                })
-                                .child({
-                                    let c = ctx.clone();
-                                    let r = ctx.recipe;
-                                    studio_slider(
-                                        "Pattern Opacity",
-                                        0.0,
-                                        1.0,
-                                        move || r.get().textile.pattern_opacity,
-                                        |v| format!("{:.0}%", v * 100.0),
-                                        move |v| c.mutate(|rc| rc.textile.pattern_opacity = v),
-                                    )
-                                })
-                                .child({
-                                    let c = ctx.clone();
-                                    let r = ctx.recipe;
-                                    studio_slider(
-                                        "Runs / Ladders",
-                                        0.0,
-                                        1.0,
-                                        move || r.get().textile.damage_runs,
-                                        |v| format!("{:.0}%", v * 100.0),
-                                        move |v| c.mutate(|rc| rc.textile.damage_runs = v),
-                                    )
-                                })
-                                .child({
-                                    let c = ctx.clone();
-                                    let r = ctx.recipe;
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_between()
-                                        .pt(px(2.0))
-                                        .child(
-                                            text(move || {
-                                                format!("Seed: {}", r.get().textile.damage_seed)
-                                            })
-                                            .text_size(px(11.0))
-                                            .text_color(text_muted()),
-                                        )
-                                        .child(pill_button(
-                                            "Reseed Runs",
-                                            || false,
-                                            move || {
-                                                c.mutate(|rc| {
-                                                    rc.textile.damage_seed =
-                                                        rc.textile.damage_seed.wrapping_add(1);
-                                                });
-                                            },
-                                        ))
-                                }),
-                        )
-                        // Style & Debug
-                        .child(
-                            view()
-                                .flex_col()
-                                .gap(px(8.0))
-                                .p(px(10.0))
-                                .rounded(px(8.0))
-                                .bg(bg_app())
-                                .border(px(1.0))
-                                .border_color(border_subtle())
-                                .child(section_title("STYLE COMPILER"))
-                                .child({
-                                    let mut row = view().flex_row().flex_wrap().gap(px(5.0));
-                                    for st in StyleProfile::ALL {
-                                        let c1 = ctx.clone();
-                                        let c2 = ctx.clone();
-                                        row = row.child(pill_button(
-                                            st.label(),
-                                            move || c1.recipe.get().style.profile == st,
-                                            move || c2.mutate(|rc| rc.style.profile = st),
-                                        ));
-                                    }
-                                    row
-                                })
-                                .child({
-                                    let c = ctx.clone();
-                                    let r = ctx.recipe;
-                                    studio_slider(
-                                        "NPR Steps",
-                                        2.0,
-                                        8.0,
-                                        move || r.get().style.npr_steps,
-                                        |v| format!("{:.0}", v.round()),
-                                        move |v| c.mutate(|rc| rc.style.npr_steps = v.round()),
-                                    )
-                                })
-                                .child({
-                                    let c = ctx.clone();
-                                    let r = ctx.recipe;
-                                    studio_slider(
-                                        "Rim Strength",
-                                        0.0,
-                                        1.0,
-                                        move || r.get().style.rim_strength,
-                                        |v| format!("{:.0}%", v * 100.0),
-                                        move |v| c.mutate(|rc| rc.style.rim_strength = v),
-                                    )
-                                })
-                                .child(section_title("DEBUG VIEW"))
-                                .child({
-                                    let mut row = view().flex_row().flex_wrap().gap(px(5.0));
-                                    for dv in DebugViewMode::ALL {
-                                        let c1 = ctx.clone();
-                                        let c2 = ctx.clone();
-                                        row = row.child(pill_button(
-                                            dv.label(),
-                                            move || c1.recipe.get().style.debug_view == dv,
-                                            move || c2.mutate(|rc| rc.style.debug_view = dv),
-                                        ));
-                                    }
-                                    row
-                                }),
-                        )
-                        // OpenPBR Surface (live read-only IR)
-                        .child({
-                            let r1 = ctx.recipe;
-                            let r2 = ctx.recipe;
-                            let r3 = ctx.recipe;
-                            let r4 = ctx.recipe;
-                            let r5 = ctx.recipe;
-                            let r6 = ctx.recipe;
-                            let r7 = ctx.recipe;
-                            let r8 = ctx.recipe;
-                            let r9 = ctx.recipe;
-                            let r10 = ctx.recipe;
-                            view()
-                                .flex_col()
-                                .gap(px(5.0))
-                                .p(px(10.0))
-                                .rounded(px(8.0))
-                                .bg(bg_app())
-                                .border(px(1.0))
-                                .border_color(border_subtle())
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_between()
-                                        .pb(px(2.0))
-                                        .child(section_title("OPENPBR SURFACE"))
-                                        .child(
-                                            text("1.39")
-                                                .text_size(px(10.0))
-                                                .text_color(bg_accent()),
-                                        ),
-                                )
-                                .child(openpbr_row("Base Roughness", move || {
-                                    let m = OpenPbrSurface::from_recipe(&r1.get());
-                                    format!("{:.2}", m.base_diffuse_roughness)
-                                }))
-                                .child(openpbr_row("Spec Rough / Aniso", move || {
-                                    let m = OpenPbrSurface::from_recipe(&r2.get());
-                                    format!(
-                                        "{:.2} / {:.2}",
-                                        m.specular_roughness, m.specular_roughness_anisotropy
-                                    )
-                                }))
-                                .child(openpbr_row("Coat / Darkening", move || {
-                                    let m = OpenPbrSurface::from_recipe(&r3.get());
-                                    format!("{:.2} / {:.2}", m.coat_weight, m.coat_darkening)
-                                }))
-                                .child(openpbr_row("Fuzz / Roughness", move || {
-                                    let m = OpenPbrSurface::from_recipe(&r4.get());
-                                    format!("{:.2} / {:.2}", m.fuzz_weight, m.fuzz_roughness)
-                                }))
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_between()
-                                        .pt(px(4.0))
-                                        .border_t(px(1.0))
-                                        .border_color(border_subtle())
-                                        .child(
-                                            text(move || {
-                                                let m = OpenPbrSurface::from_recipe(&r5.get());
-                                                format!("IOR (Nylon) {:.2}", m.specular_ior)
-                                            })
-                                            .text_size(px(10.5))
-                                            .text_color(text_muted()),
-                                        )
-                                        .child(
-                                            view()
-                                                .px(px(7.0))
-                                                .py(px(2.0))
-                                                .rounded(px(4.0))
-                                                .border(px(1.0))
-                                                .border_color(move || {
-                                                    if OpenPbrSurface::from_recipe(&r6.get())
-                                                        .geometry_thin_walled
-                                                    {
-                                                        bg_accent()
-                                                    } else {
-                                                        border_subtle()
-                                                    }
-                                                })
-                                                .bg(move || {
-                                                    if OpenPbrSurface::from_recipe(&r7.get())
-                                                        .geometry_thin_walled
-                                                    {
-                                                        rgb(0x2a2740)
-                                                    } else {
-                                                        bg_card()
-                                                    }
-                                                })
-                                                .child(
-                                                    text(move || {
-                                                        if OpenPbrSurface::from_recipe(&r8.get())
-                                                            .geometry_thin_walled
-                                                        {
-                                                            "Thin-Walled: ON"
-                                                        } else {
-                                                            "Thin-Walled: OFF"
-                                                        }
-                                                    })
-                                                    .text_size(px(10.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(move || {
-                                                        if OpenPbrSurface::from_recipe(&r9.get())
-                                                            .geometry_thin_walled
-                                                        {
-                                                            text_primary()
-                                                        } else {
-                                                            text_muted()
-                                                        }
-                                                    }),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    text(move || {
-                                        let m = OpenPbrSurface::from_recipe(&r10.get());
-                                        format!(
-                                            "Opacity {:.0}%  ·  k={:.3}  ·  β={:.2}",
-                                            m.geometry_opacity * 100.0,
-                                            m.stocking_ext.absorption_k,
-                                            m.stocking_ext.fresnel_beta
-                                        )
-                                    })
-                                    .text_size(px(10.0))
-                                    .text_color(text_muted()),
-                                )
-                        })
-                        // Export
-                        .child(
-                            view()
-                                .flex_col()
-                                .gap(px(8.0))
-                                .p(px(10.0))
-                                .rounded(px(8.0))
-                                .bg(bg_app())
-                                .border(px(1.0))
-                                .border_color(border_subtle())
-                                .child(section_title("ENGINEERING EXPORT"))
-                                .child({
-                                    let c1 = ctx.clone();
-                                    let c2 = ctx.clone();
-                                    let c3 = ctx.clone();
-                                    let c4 = ctx.clone();
-                                    view()
-                                        .flex_row()
-                                        .gap(px(5.0))
-                                        .child(pill_button(
-                                            "DirectX (UE5)",
-                                            move || {
-                                                c1.recipe.get().export.normal_convention
-                                                    == NormalConvention::DirectX
-                                            },
-                                            move || {
-                                                c2.mutate(|rc| {
-                                                    rc.export.normal_convention =
-                                                        NormalConvention::DirectX
-                                                })
-                                            },
-                                        ))
-                                        .child(pill_button(
-                                            "OpenGL (Blender)",
-                                            move || {
-                                                c3.recipe.get().export.normal_convention
-                                                    == NormalConvention::OpenGL
-                                            },
-                                            move || {
-                                                c4.mutate(|rc| {
-                                                    rc.export.normal_convention =
-                                                        NormalConvention::OpenGL
-                                                })
-                                            },
-                                        ))
-                                })
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(
-                                            text("Map Res")
-                                                .text_size(px(11.0))
-                                                .text_color(text_muted()),
-                                        )
-                                        .child({
-                                            let mut row = view().flex_row().gap(px(5.0));
-                                            for res in EXPORT_RESOLUTIONS {
-                                                let c1 = ctx.clone();
-                                                let c2 = ctx.clone();
-                                                row = row.child(pill_button(
-                                                    res.to_string(),
-                                                    move || {
-                                                        c1.recipe.get().export.macro_resolution
-                                                            == res
-                                                    },
-                                                    move || {
-                                                        c2.mutate(|rc| {
-                                                            rc.export.macro_resolution = res
-                                                        })
-                                                    },
-                                                ));
-                                            }
-                                            row
-                                        }),
-                                )
-                                .child({
-                                    let c = ctx.clone();
-                                    let exporting = ctx.exporting;
-                                    view()
-                                        .h(px(36.0))
-                                        .rounded(px(7.0))
-                                        .bg(move || {
-                                            if exporting.get() {
-                                                rgb(0x4c4578)
-                                            } else {
-                                                bg_accent()
-                                            }
-                                        })
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .on_press(move |_: &PressEvent| {
-                                            if c.exporting.get() {
-                                                return;
-                                            }
-                                            let recipe = c.recipe.get();
-                                            let status = c.export_status;
-                                            let flag = c.exporting;
-                                            spawn(async move {
-                                                match file_dialog()
-                                                    .title("Select Export Folder")
-                                                    .button_label("Export")
-                                                    .open_folder()
-                                                    .await
-                                                {
-                                                    Ok(Some(folder)) => {
-                                                        flag.set(true);
-                                                        status.set(
-                                                            "Exporting GLB + PBR maps…".to_string(),
-                                                        );
-                                                        let res = blocking(move || {
-                                                            export_package(&recipe, &folder)
-                                                        })
-                                                        .await;
-                                                        flag.set(false);
-                                                        match res {
-                                                            Ok(Ok(report)) => status.set(format!(
-                                                                "Exported {} files (LOD0 {} tris)",
-                                                                report.files.len(),
-                                                                report.lod0_tris
-                                                            )),
-                                                            Ok(Err(err)) => status
-                                                                .set(format!("Export error: {err}")),
-                                                            Err(err) => status
-                                                                .set(format!("Task error: {err:?}")),
-                                                        }
-                                                    }
-                                                    Ok(None) => {}
-                                                    Err(err) => {
-                                                        status.set(format!("Dialog error: {err}"));
-                                                    }
-                                                }
-                                            });
-                                        })
-                                        .child(
-                                            text(move || {
-                                                if exporting.get() {
-                                                    "Exporting…"
-                                                } else {
-                                                    "Export GLB + PBR Pack…"
-                                                }
-                                            })
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(white()),
-                                        )
-                                })
-                                .child({
-                                    let st = ctx.export_status;
-                                    text(move || st.get())
-                                        .text_size(px(10.5))
-                                        .text_color(text_muted())
-                                }),
-                        ),
+                        .px(px(11.0))
+                        .py(px(8.0))
+                        .border_b(px(1.0))
+                        .border_color(border_subtle())
+                        .child(tab_bar),
+                )
+                // Active Tab Scroll Area
+                .child(
+                    scroll().flex_1().child(
+                        view()
+                            .flex_col()
+                            .p(px(11.0))
+                            .child(when(
+                                move || active_tab_sig.get() == InspectorTab::Style,
+                                move || build_style_tab(ctx_tab_style.clone(), reinf_open),
+                            ))
+                            .child(when(
+                                move || active_tab_sig.get() == InspectorTab::Material,
+                                move || build_material_tab(ctx_tab_mat.clone(), openpbr_open),
+                            ))
+                            .child(when(
+                                move || active_tab_sig.get() == InspectorTab::Body,
+                                move || build_body_tab(ctx_tab_body.clone()),
+                            ))
+                            .child(when(
+                                move || active_tab_sig.get() == InspectorTab::Export,
+                                move || build_export_tab(ctx_tab_exp.clone()),
+                            )),
+                    ),
                 ),
         )
 }

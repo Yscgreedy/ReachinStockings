@@ -12,7 +12,7 @@ fn main() -> std::process::ExitCode {
         AppSource::Rust(Root::of::<StudioApp>()),
         AppOptions {
             title: "ReachinStockings Studio".into(),
-            size: (1280, 820),
+            size: (1360, 860),
             ..Default::default()
         },
     )
