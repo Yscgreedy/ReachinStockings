@@ -33,9 +33,37 @@ if os.path.exists(openpbr_path):
     with open(openpbr_path, "r", encoding="utf-8") as f:
         openpbr = json.load(f)
 
-bpy.ops.import_scene.gltf(filepath=glb_path)
+existing_objects = {obj.as_pointer() for obj in bpy.data.objects}
+existing_materials = {mat.as_pointer() for mat in bpy.data.materials}
+if "FINISHED" not in bpy.ops.import_scene.gltf(filepath=glb_path):
+    raise RuntimeError("Could not import the ReachinStockings GLB.")
 
-mat = bpy.data.materials.get("MI_Stocking_Procedural") or bpy.data.materials.new("MI_Stocking_Procedural")
+imported_objects = [obj for obj in bpy.data.objects if obj.as_pointer() not in existing_objects]
+bone_shapes = {
+    bone.custom_shape.as_pointer()
+    for obj in imported_objects
+    if obj.type == "ARMATURE"
+    for bone in obj.pose.bones
+    if bone.custom_shape is not None
+}
+imported_meshes = [
+    obj for obj in imported_objects if obj.type == "MESH" and obj.as_pointer() not in bone_shapes
+]
+if not imported_meshes or any(
+    not obj.material_slots or any(slot.material is None for slot in obj.material_slots)
+    for obj in imported_meshes
+):
+    raise RuntimeError("Imported stocking meshes must have assigned materials. Shader setup skipped.")
+
+imported_materials = {
+    slot.material.as_pointer(): slot.material
+    for obj in imported_meshes
+    for slot in obj.material_slots
+}
+if len(imported_materials) != 1 or existing_materials.intersection(imported_materials):
+    raise RuntimeError("Expected one new material assigned to the imported stockings. Shader setup skipped.")
+
+mat, = imported_materials.values()
 mat.use_nodes = True
 nodes = mat.node_tree.nodes
 links = mat.node_tree.links
@@ -92,11 +120,10 @@ if bsdf is not None:
         links.new(disp_node.outputs["Displacement"], output.inputs["Displacement"])
 
 # Add non-destructive Subdivision Surface modifier hint for offline renders.
-for obj in bpy.context.selected_objects:
-    if obj.type == "MESH":
-        sub = obj.modifiers.new(name="SubD_Stocking", type="SUBSURF")
-        sub.levels = 1
-        sub.render_levels = 2
+for obj in imported_meshes:
+    sub = obj.modifiers.new(name="SubD_Stocking", type="SUBSURF")
+    sub.levels = 1
+    sub.render_levels = 2
 
 print("ReachinStockings asset imported successfully:", glb_path)
 "#;
