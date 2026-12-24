@@ -10,13 +10,13 @@ use std::fs;
 use std::path::Path;
 
 use glam::Vec3;
-use reachin_core::BodySurfaceDomain;
+use reachin_core::{BodyInputOrientation, BodySurfaceDomain, ExternalBodyInput};
 use serde_json::Value;
 
 use crate::{
     BodyAlignment, BodyNormalization, BodyPositionSpace, BodyProfile, BodyScenePlacement, LegSide,
     SurfaceSample,
-    alignment::glb_scene_placement,
+    alignment::{explicit_to_canonical_axes, glb_scene_placement},
     skeleton::{Joint, Skeleton, bones},
 };
 
@@ -58,8 +58,16 @@ impl ImportedBodyMesh {
     /// Construct from raw positions and triangle indices, applying automatic
     /// orientation/scale normalization, landmark calibration, and spatial indexing.
     pub fn from_positions_and_indices(
+        positions: Vec<Vec3>,
+        indices: Vec<u32>,
+    ) -> Result<Self, String> {
+        Self::from_positions_with_input(positions, indices, None)
+    }
+
+    fn from_positions_with_input(
         mut positions: Vec<Vec3>,
         indices: Vec<u32>,
+        input: Option<ExternalBodyInput>,
     ) -> Result<Self, String> {
         if positions.is_empty() {
             return Err("imported body mesh has no vertices".to_string());
@@ -80,7 +88,10 @@ impl ImportedBodyMesh {
             ));
         }
 
-        let normalization = normalize_positions(&mut positions);
+        let normalization = match input {
+            Some(input) => normalize_explicit_positions(&mut positions, input)?,
+            None => normalize_positions(&mut positions),
+        };
 
         let mut triangle_normals = Vec::with_capacity(indices.len() / 3);
         for tri in indices.as_chunks::<3>().0 {
@@ -125,6 +136,13 @@ impl ImportedBodyMesh {
 
     /// Parse a Wavefront OBJ string containing vertex positions (`v`) and faces (`f`).
     pub fn from_obj(obj_text: &str) -> Result<Self, String> {
+        Self::from_obj_with_input(obj_text, None)
+    }
+
+    pub fn from_obj_with_input(
+        obj_text: &str,
+        input: Option<ExternalBodyInput>,
+    ) -> Result<Self, String> {
         let mut positions = Vec::new();
         let mut indices = Vec::new();
 
@@ -189,21 +207,29 @@ impl ImportedBodyMesh {
             }
         }
 
-        let mut body = Self::from_positions_and_indices(positions, indices)?;
+        let mut body = Self::from_positions_with_input(positions, indices, input)?;
         body.alignment.position_space = BodyPositionSpace::ObjFile;
         Ok(body)
     }
 
     /// Load a Wavefront OBJ mesh from disk.
     pub fn from_obj_file(path: &Path) -> Result<Self, String> {
+        Self::from_obj_file_with_input(path, None)
+    }
+
+    fn from_obj_file_with_input(path: &Path, input: Option<ExternalBodyInput>) -> Result<Self, String> {
         let text = fs::read_to_string(path)
             .map_err(|e| format!("failed to read OBJ file {}: {e}", path.display()))?;
-        Self::from_obj(&text)
+        Self::from_obj_with_input(&text, input)
     }
 
     /// Parse a minimal glTF 2.0 binary (`.glb`) extracting `POSITION` and optional `indices`
     /// from mesh primitives. A supported scene placement is recorded separately.
     pub fn from_glb(bytes: &[u8]) -> Result<Self, String> {
+        Self::from_glb_with_input(bytes, None)
+    }
+
+    pub fn from_glb_with_input(bytes: &[u8], input: Option<ExternalBodyInput>) -> Result<Self, String> {
         const GLB_MAGIC: u32 = 0x4654_6C67; // "glTF"
         const CHUNK_JSON: u32 = 0x4E4F_534A; // "JSON"
         const CHUNK_BIN: u32 = 0x004E_4942; // "BIN\0"
@@ -248,6 +274,21 @@ impl ImportedBodyMesh {
         let bin = bin_chunk.ok_or_else(|| "GLB missing BIN chunk".to_string())?;
         let json: Value =
             serde_json::from_slice(json_bytes).map_err(|e| format!("invalid GLB JSON: {e}"))?;
+
+        let explicit_placement = if input.is_some() {
+            let placement = glb_scene_placement(&json, bin.len());
+            match placement {
+                BodyScenePlacement::GlbScene { .. } => Some(placement),
+                BodyScenePlacement::Unavailable { reason } => {
+                    return Err(format!(
+                        "Explicit body axes and units require a verified single static GLB instance ({reason}); export a supported static triangle mesh or use OBJ"
+                    ));
+                }
+                BodyScenePlacement::NotApplicable => unreachable!("GLB placement is applicable"),
+            }
+        } else {
+            None
+        };
 
         let meshes = json
             .get("meshes")
@@ -301,29 +342,38 @@ impl ImportedBodyMesh {
             return Err("GLB contains no mesh primitives with POSITION data".to_string());
         }
 
-        let mut body = Self::from_positions_and_indices(all_positions, all_indices)?;
+        let mut body = Self::from_positions_with_input(all_positions, all_indices, input)?;
         body.alignment.position_space = BodyPositionSpace::GlbAccessor;
-        body.alignment.scene_placement = glb_scene_placement(&json, bin.len());
+        body.alignment.scene_placement = explicit_placement
+            .unwrap_or_else(|| glb_scene_placement(&json, bin.len()));
         Ok(body)
     }
 
     /// Load a glTF 2.0 binary (`.glb`) mesh from disk.
     pub fn from_glb_file(path: &Path) -> Result<Self, String> {
+        Self::from_glb_file_with_input(path, None)
+    }
+
+    fn from_glb_file_with_input(path: &Path, input: Option<ExternalBodyInput>) -> Result<Self, String> {
         let bytes = fs::read(path)
             .map_err(|e| format!("failed to read GLB file {}: {e}", path.display()))?;
-        Self::from_glb(&bytes)
+        Self::from_glb_with_input(&bytes, input)
     }
 
     /// Load an external body mesh from disk, dispatching by `.obj` or `.glb` extension.
     pub fn from_file(path: &Path) -> Result<Self, String> {
+        Self::from_file_with_input(path, None)
+    }
+
+    pub fn from_file_with_input(path: &Path, input: Option<ExternalBodyInput>) -> Result<Self, String> {
         let ext = path
             .extension()
             .and_then(|s| s.to_str())
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
         match ext.as_str() {
-            "obj" => Self::from_obj_file(path),
-            "glb" => Self::from_glb_file(path),
+            "obj" => Self::from_obj_file_with_input(path, input),
+            "glb" => Self::from_glb_file_with_input(path, input),
             _ => Err(format!(
                 "unsupported body mesh extension '.{ext}' (expected .obj or .glb)"
             )),
@@ -711,9 +761,43 @@ fn normalize_positions(positions: &mut [Vec3]) -> BodyNormalization {
     }
     BodyNormalization {
         rotated_z_up,
+        explicit_input: None,
         meters_per_position_unit: scale,
         shift_meters: shift,
     }
+}
+
+fn normalize_explicit_positions(
+    positions: &mut [Vec3],
+    input: ExternalBodyInput,
+) -> Result<BodyNormalization, String> {
+    let scale = input.units.meters_per_unit();
+    let mut mn = Vec3::splat(f32::MAX);
+    let mut mx = Vec3::splat(f32::MIN);
+    for p in positions.iter_mut() {
+        *p = explicit_to_canonical_axes(input.orientation, *p) * scale;
+        mn = mn.min(*p);
+        mx = mx.max(*p);
+    }
+
+    // Match Auto's centering/grounding; no forward translation or implicit reflection.
+    let shift = Vec3::new(0.5 * (mn.x + mx.x), mn.y, 0.0);
+    for p in positions.iter_mut() {
+        *p -= shift;
+    }
+    if !shift.is_finite() || positions.iter().any(|p| !p.is_finite()) {
+        return Err("Explicit body normalization produced non-finite positions".into());
+    }
+    let rotated_z_up = matches!(
+        input.orientation,
+        BodyInputOrientation::ZUpPositiveY | BodyInputOrientation::ZUpNegativeY
+    );
+    Ok(BodyNormalization {
+        rotated_z_up,
+        explicit_input: Some(input),
+        meters_per_position_unit: scale,
+        shift_meters: shift,
+    })
 }
 
 /// Compute area-weighted smooth vertex normals.
@@ -1326,6 +1410,263 @@ mod tests {
         glb.extend_from_slice(&0x004E_4942u32.to_le_bytes());
         glb.extend_from_slice(&bin);
         glb
+    }
+
+    fn asymmetric_closed_fixture() -> (Vec<Vec3>, Vec<u32>) {
+        let mut positions = Vec::new();
+        let mut indices = Vec::new();
+        let heights = [0.0, 0.05, 0.10, 0.26, 0.41, 0.57, 0.74, 0.89, 1.0];
+        for (side, foot_length) in [(1.0, 0.235), (-1.0, 0.187)] {
+            let base = positions.len() as u32;
+            for (r, y) in heights.into_iter().enumerate() {
+                let rx = if r <= 2 { 0.045 } else { 0.06 + y * 0.018 };
+                let (rz, cz) = if r <= 1 {
+                    (foot_length / 2.0, foot_length / 2.0 - 0.048)
+                } else if r == 2 {
+                    (0.045, 0.025)
+                } else {
+                    (rx, 0.0)
+                };
+                for c in 0..12 {
+                    let t = c as f32 * TAU / 12.0;
+                    positions.push(Vec3::new(
+                        0.13 + side * 0.135 + rx * t.sin(),
+                        0.20 + y,
+                        0.037 + cz + rz * t.cos(),
+                    ));
+                }
+            }
+            let bottom = positions.len() as u32;
+            positions.push(Vec3::new(
+                0.13 + side * 0.135, 0.20, 0.037 + foot_length / 2.0 - 0.048,
+            ));
+            let top = positions.len() as u32;
+            positions.push(Vec3::new(0.13 + side * 0.135, 1.20, 0.037));
+            for r in 0..8 {
+                for c in 0..12 {
+                    let a = base + r * 12 + c;
+                    let b = base + r * 12 + (c + 1) % 12;
+                    indices.extend([a, b, b + 12, a, b + 12, a + 12]);
+                }
+            }
+            for c in 0..12 {
+                let n = (c + 1) % 12;
+                indices.extend([bottom, base + n, base + c]);
+                indices.extend([top, base + 96 + c, base + 96 + n]);
+            }
+        }
+        assert_eq!((positions.len(), indices.len() / 3), (220, 432));
+        (positions, indices)
+    }
+
+    fn fixture_obj(positions: &[Vec3], indices: &[u32]) -> String {
+        use std::fmt::Write as _;
+        let mut text = String::new();
+        for p in positions {
+            writeln!(text, "v {} {} {}", p.x, p.y, p.z).unwrap();
+        }
+        for &[a, b, c] in indices.as_chunks::<3>().0 {
+            writeln!(text, "f {} {} {}", a + 1, b + 1, c + 1).unwrap();
+        }
+        text
+    }
+
+    fn static_fixture_glb(positions: &[Vec3], indices: &[u32]) -> Vec<u8> {
+        static_fixture_glb_with_scene(positions, indices, |_| {})
+    }
+
+    fn static_fixture_glb_with_scene(
+        positions: &[Vec3],
+        indices: &[u32],
+        configure: impl FnOnce(&mut Value),
+    ) -> Vec<u8> {
+        let mut bin = Vec::new();
+        for p in positions {
+            for v in p.to_array() {
+                bin.extend(v.to_le_bytes());
+            }
+        }
+        let pos_len = bin.len();
+        for i in indices {
+            bin.extend(i.to_le_bytes());
+        }
+        let mut json = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": pos_len},
+                {"buffer": 0, "byteOffset": pos_len, "byteLength": bin.len() - pos_len}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": positions.len(), "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5125, "count": indices.len(), "type": "SCALAR"}
+            ],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+            "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}]
+        });
+        configure(&mut json);
+        let mut json = json.to_string().into_bytes();
+        while !json.len().is_multiple_of(4) {
+            json.push(b' ');
+        }
+        let mut bytes = Vec::new();
+        bytes.extend(0x4654_6c67u32.to_le_bytes());
+        bytes.extend(2u32.to_le_bytes());
+        bytes.extend(((28 + json.len() + bin.len()) as u32).to_le_bytes());
+        bytes.extend((json.len() as u32).to_le_bytes());
+        bytes.extend(0x4e4f_534au32.to_le_bytes());
+        bytes.extend(json);
+        bytes.extend((bin.len() as u32).to_le_bytes());
+        bytes.extend(0x004e_4942u32.to_le_bytes());
+        bytes.extend(bin);
+        bytes
+    }
+
+    #[test]
+    fn explicit_input_normalizes_all_axes_and_units_without_reflection() {
+        use reachin_core::{BodyInputOrientation::*, BodyInputUnits::*};
+        let (canonical, indices) = asymmetric_closed_fixture();
+        let reference = ImportedBodyMesh::from_obj(&fixture_obj(&canonical, &indices)).unwrap();
+        for orientation in [YUpPositiveZ, YUpNegativeZ, ZUpPositiveY, ZUpNegativeY] {
+            for units in [M, Dm, Cm, Mm] {
+                let raw: Vec<_> = canonical.iter().map(|p| {
+                    let p = match orientation {
+                        YUpPositiveZ => *p,
+                        YUpNegativeZ => Vec3::new(-p.x, p.y, -p.z),
+                        ZUpPositiveY => Vec3::new(-p.x, p.z, p.y),
+                        ZUpNegativeY => Vec3::new(p.x, -p.z, p.y),
+                    };
+                    p * match units { M => 1.0, Dm => 10.0, Cm => 100.0, Mm => 1000.0 }
+                }).collect();
+                let selection = Some(ExternalBodyInput { orientation, units });
+                let obj = ImportedBodyMesh::from_obj_with_input(
+                    &fixture_obj(&raw, &indices), selection,
+                ).unwrap();
+                let glb = ImportedBodyMesh::from_glb_with_input(
+                    &static_fixture_glb(&raw, &indices), selection,
+                ).unwrap();
+                assert_eq!(obj.positions, glb.positions);
+                assert_eq!(obj.triangle_normals, glb.triangle_normals);
+                assert_eq!(obj.indices, indices);
+                assert_eq!(glb.indices, indices);
+                let lm = obj.landmarks();
+                assert!(lm.heel_z < 0.0 && lm.toe_z > 0.17);
+                assert!(lm.left_leg_x > 0.05 && lm.right_leg_x < -0.05);
+                for (side, expected) in [(0, 0.235), (1, 0.187)] {
+                    let toe_ring = &obj.positions[side * 110..side * 110 + 12];
+                    let min = toe_ring.iter().map(|p| p.z).fold(f32::INFINITY, f32::min);
+                    let max = toe_ring.iter().map(|p| p.z).fold(f32::NEG_INFINITY, f32::max);
+                    assert!((max - min - expected).abs() < 2e-6);
+                    assert!(toe_ring.iter().all(|p| p.x * if side == 0 { 1.0 } else { -1.0 } > 0.0));
+                }
+                for (pos, want) in obj.positions.iter().zip(&reference.positions) {
+                    assert!(pos.abs_diff_eq(*want, 2e-6), "{orientation:?}/{units:?}: {pos:?} != {want:?}");
+                }
+                for (n, want) in obj.triangle_normals.iter().zip(&reference.triangle_normals) {
+                    assert!(n.abs_diff_eq(*want, 2e-5));
+                }
+                let joints = &obj.skeleton().joints;
+                assert!(joints[bones::THIGH_L].world_position.x > 0.0);
+                assert!(joints[bones::THIGH_R].world_position.x < 0.0);
+                for (ball, foot) in [(bones::BALL_L, bones::FOOT_L), (bones::BALL_R, bones::FOOT_R)] {
+                    assert!(joints[ball].world_position.z > joints[foot].world_position.z);
+                }
+                for (j, baseline) in joints.iter().zip(&reference.skeleton().joints) {
+                    assert_eq!((j.name, j.parent), (baseline.name, baseline.parent));
+                    assert!(j.world_position.abs_diff_eq(baseline.world_position, 2e-6),
+                        "{orientation:?}/{units:?}: rig {} {:?} != {:?}", j.name, j.world_position, baseline.world_position);
+                }
+                for body in [&obj, &glb] {
+                    let normal = body.source_alignment().unwrap().normalization;
+                    assert_eq!(normal.explicit_input, selection);
+                    let matrix = normal.canonical_from_positions();
+                    let inv = matrix.inverse();
+                    let scale = f64::from(units.meters_per_unit());
+                    assert!((matrix.determinant() / scale.powi(3) - 1.0).abs() < 1e-12);
+                    for (&src, &dst) in raw.iter().zip(&body.positions) {
+                        assert!(matrix.transform_point3(src.as_dvec3()).abs_diff_eq(dst.as_dvec3(), 2e-6));
+                        assert!((scale * (inv.transform_point3(dst.as_dvec3()) - src.as_dvec3())).length() < 2e-6);
+                    }
+                }
+                assert!(matches!(
+                    glb.source_alignment().unwrap().scene_placement,
+                    BodyScenePlacement::GlbScene { .. }
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_glb_valid_scene_reuses_verified_placement_and_rejects_unsupported_instances() {
+        use serde_json::json;
+        let (positions, indices) = asymmetric_closed_fixture();
+        let selection = Some(ExternalBodyInput {
+            orientation: BodyInputOrientation::YUpPositiveZ,
+            units: reachin_core::BodyInputUnits::M,
+        });
+        let q = std::f64::consts::FRAC_1_SQRT_2;
+        let glb = static_fixture_glb_with_scene(&positions, &indices, |j| {
+            j["nodes"] = json!([
+                {"children": [1], "translation": [1.0, 2.0, 3.0],
+                 "rotation": [0.0, q, 0.0, q], "scale": [2.0, 2.0, 2.0]},
+                {"mesh": 0, "translation": [0.2, -0.1, 0.3]}
+            ]);
+        });
+        let body = ImportedBodyMesh::from_glb_with_input(&glb, selection).unwrap();
+        let alignment = body.source_alignment().unwrap();
+        let BodyScenePlacement::GlbScene { scene_from_positions, scene_index, mesh_node_index } =
+            alignment.scene_placement else { panic!("valid static scene") };
+        assert_eq!((scene_index, mesh_node_index), (0, 1));
+        let canonical_from_positions = alignment.normalization.canonical_from_positions();
+        let scene_from_canonical = scene_from_positions * canonical_from_positions.inverse();
+        for (&p, &canonical) in positions.iter().zip(&body.positions) {
+            let p = p.as_dvec3();
+            let scene = glam::DVec3::new(
+                1.0 + 2.0 * (p.z + 0.3),
+                2.0 + 2.0 * (p.y - 0.1),
+                3.0 - 2.0 * (p.x + 0.2),
+            );
+            assert!(scene_from_positions.transform_point3(p).abs_diff_eq(scene, 1e-12));
+            assert!(scene_from_canonical.transform_point3(canonical.as_dvec3()).abs_diff_eq(scene, 2e-6));
+            assert!(scene_from_canonical.inverse().transform_point3(scene).abs_diff_eq(canonical.as_dvec3(), 2e-6));
+        }
+
+        type Case = (&'static str, fn(&mut Value));
+        let negatives: [Case; 3] = [
+            ("unsupported_node_transform", |j| j["nodes"][0]["scale"] = json!([1.0, 2.0, 1.0])),
+            ("multiple_mesh_instances", |j| {
+                j["nodes"] = json!([{"mesh": 0}, {"mesh": 0}]);
+                j["scenes"][0]["nodes"] = json!([0, 1]);
+            }),
+            ("gpu_instances_not_evaluated", |j| {
+                j["nodes"][0]["extensions"]["EXT_mesh_gpu_instancing"] =
+                    json!({"attributes": {"TRANSLATION": 0}});
+            }),
+        ];
+        for (reason, mutate) in negatives {
+            let glb = static_fixture_glb_with_scene(&positions, &indices, mutate);
+            let legacy = ImportedBodyMesh::from_glb(&glb).unwrap();
+            assert_eq!(legacy.vertex_count(), 220);
+            assert!(matches!(legacy.source_alignment().unwrap().scene_placement,
+                BodyScenePlacement::Unavailable { reason: actual } if actual == reason));
+            let err = ImportedBodyMesh::from_glb_with_input(&glb, selection).unwrap_err();
+            assert!(err.contains(reason), "{err}");
+        }
+    }
+
+    #[test]
+    fn explicit_glb_rejects_unverified_placement_but_legacy_still_reads_it() {
+        let bytes = synthetic_glb();
+        assert!(ImportedBodyMesh::from_glb(&bytes).is_ok());
+        let error = ImportedBodyMesh::from_glb_with_input(
+            &bytes,
+            Some(ExternalBodyInput {
+                orientation: BodyInputOrientation::YUpPositiveZ,
+                units: reachin_core::BodyInputUnits::M,
+            }),
+        ).unwrap_err();
+        assert!(error.contains("verified single static GLB instance"));
+        assert!(error.contains("unverified_embedded_bin"));
     }
 
     #[test]

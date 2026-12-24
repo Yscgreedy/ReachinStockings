@@ -361,9 +361,11 @@ impl StudioCtx {
                         .unwrap_or("body")
                         .to_string();
                     let mut recipe = c.recipe.get();
+                    let explicit = recipe.body_input.is_some();
                     recipe.body_mesh_path = Some(path_str);
                     c.set_loaded_recipe(recipe);
-                    c.export_status.set(format!("已选外部人台：{name}"));
+                    let note = if explicit { "（保留配方指定的坐标与单位）" } else { "" };
+                    c.export_status.set(format!("已选外部人台：{name}{note}"));
                 }
                 Ok(None) => {}
                 Err(err) => c.export_status.set(format!("选择文件失败：{err}")),
@@ -1494,7 +1496,9 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
                     .child(when(
                         move || {
                             let recipe = r_custom_check.get();
-                            recipe.body_mesh_path.is_some() || recipe.body_mesh_required
+                            recipe.body_mesh_path.is_some()
+                                || recipe.body_mesh_required
+                                || recipe.body_input.is_some()
                         },
                         move || {
                             let cr = c_reset_body.clone();
@@ -1502,6 +1506,7 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
                                 cr.mutate(|rc| {
                                     rc.body_mesh_path = None;
                                     rc.body_mesh_required = false;
+                                    rc.body_input = None;
                                 });
                                 cr.export_status.set("已恢复默认内置人台".to_string());
                             })
@@ -1517,9 +1522,14 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
                     match rc.body_mesh_path.as_deref() {
                         Some(p) => {
                             let name = Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p);
-                            format!("所选人台：{name}")
+                            match rc.body_input {
+                                Some(input) => format!("所选人台：{name}（{:?}/{:?}）", input.orientation, input.units),
+                                None => format!("所选人台：{name}（自动坐标与单位）"),
+                            }
                         }
-                        None if rc.body_mesh_required => "请重新导入外部人台".to_string(),
+                        None if rc.body_mesh_required || rc.body_input.is_some() => {
+                            "请重新导入外部人台".to_string()
+                        }
                         None if rc.pose.use_cc0_mannequin => {
                             "所选人台：MakeHuman CC0 精雕女性下肢".to_string()
                         }
@@ -2175,7 +2185,7 @@ pub fn StudioApp() -> impl IntoElement {
                                             text(move || {
                                                 let rc = r_hdr_body.get();
                                                 if r_hdr_body_error.get().is_some()
-                                                    || (rc.body_mesh_required && rc.body_mesh_path.is_none())
+                                                    || ((rc.body_mesh_required || rc.body_input.is_some()) && rc.body_mesh_path.is_none())
                                                 {
                                                     return "人台未加载".to_string();
                                                 }

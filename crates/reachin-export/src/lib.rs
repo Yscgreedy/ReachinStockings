@@ -207,7 +207,16 @@ fn body_alignment_manifest(alignment: &BodyAlignment) -> serde_json::Value {
             }
         }
     };
-    serde_json::json!({
+    let explicit = normalization.explicit_input;
+    let axis_rotation = match explicit.map(|input| input.orientation) {
+        Some(reachin_core::BodyInputOrientation::YUpPositiveZ) => "none",
+        Some(reachin_core::BodyInputOrientation::YUpNegativeZ) => "y_up_negative_z_to_positive_z",
+        Some(reachin_core::BodyInputOrientation::ZUpPositiveY) => "z_up_positive_y_to_y_up",
+        Some(reachin_core::BodyInputOrientation::ZUpNegativeY) => "z_up_to_y_up",
+        None if normalization.rotated_z_up => "z_up_to_y_up",
+        None => "none",
+    };
+    let mut manifest = serde_json::json!({
         "version": 1,
         "status": "available",
         "matrix_layout": "column_major",
@@ -215,15 +224,20 @@ fn body_alignment_manifest(alignment: &BodyAlignment) -> serde_json::Value {
         "canonical_space": "reachin_y_up_meters",
         "source_position_space": position_space,
         "normalization": {
-            "axis_rotation": if normalization.rotated_z_up { "z_up_to_y_up" } else { "none" },
+            "axis_rotation": axis_rotation,
             "meters_per_position_unit": normalization.meters_per_position_unit,
-            "axis_and_unit_selection": "heuristic",
+            "axis_and_unit_selection": if explicit.is_some() { "explicit" } else { "heuristic" },
             "shift_subtracted_meters": normalization.shift_meters.to_array(),
         },
         "canonical_from_source_positions": canonical_from_positions.to_cols_array(),
         "source_positions_from_canonical": positions_from_canonical.to_cols_array(),
         "scene_placement": scene_placement,
-    })
+    });
+    if let Some(input) = explicit {
+        manifest["normalization"]["source_orientation"] = serde_json::json!(input.orientation);
+        manifest["normalization"]["source_units"] = serde_json::json!(input.units);
+    }
+    manifest
 }
 
 /// Check the Optics V1 texture limit before opening an export location.
@@ -325,7 +339,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
             glb::PreparedGlb::new(
                 basis,
                 release_lods.map(|lods| lods[i]),
-                matches!(body_source, BodySource::External(_)),
+                body_source.is_external(),
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -424,7 +438,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     // 4. Deterministic Recipe IR snapshot & canonical OpenPBR 1.0 material JSON.
     let recipe_path = out_dir.join("recipe.rsk.json");
     let mut package_recipe = recipe.clone();
-    if matches!(body_source, BodySource::External(_)) {
+    if body_source.is_external() {
         package_recipe.body_mesh_path = None;
         package_recipe.body_mesh_required = true;
     }
@@ -527,7 +541,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         "obj_topology": {"quads": obj_export.quads, "triangles": obj_export.triangles},
         "files": exported_rel,
     });
-    if matches!(body_source, BodySource::External(_))
+    if body_source.is_external()
         && let Some(alignment) = body.source_alignment()
     {
         manifest["body_alignment"] = body_alignment_manifest(alignment);

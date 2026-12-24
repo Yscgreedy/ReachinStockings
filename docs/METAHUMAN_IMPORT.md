@@ -32,7 +32,7 @@
 
 ## 三、ReachinStockings 自动坐标系与尺度校准
 
-导入外部 `.obj` / `.glb` 时，`ImportedBodyMesh` 会自动完成以下校准，通常无需手动缩放或旋转：
+导入外部 `.obj` / `.glb` 时，若配方未指定 `body_input`，`ImportedBodyMesh` 沿用以下 Auto 校准规则：
 
 - **轴向自动转换（Z-up → Y-up）**：若检测到 `Z` 跨度大于 `1.3 × Y` 跨度，会自动绕 X 轴旋转 `-90°`，转换为 ReachinStockings 内部使用的 **Y-up、+Z 朝前** 坐标系。
 - **单位自动缩放（cm → m / dm → m）**：
@@ -41,14 +41,29 @@
 - **落地与居中**：自动平移使脚底最低点对齐 `y = 0.0`，并在 X 轴居中。
 - **骨骼对齐与足部贴合**：自动计算脚踝、膝盖、髋部高度以对齐 14 骨骼 FK 求解器，据此生成参考骨架和近似蒙皮；贴合网格从原三角表面裁切而来，不保证外部身体的准确解剖、零穿插或原角色动画一致。
 
+自动推断不能判别真实前朝向，也不识别所有单位（例如毫米）。若已知坐标约定，以 CLI 同时传入 `--body-axes` 和 `--body-units`，或在 `.rsk.json` 中加入完整的显式选择：
+
+```json
+"body_input": {"orientation": "z_up_positive_y", "units": "mm"}
+```
+
+| orientation | 原坐标 (x,y,z) → 内部轴向（右手，+Y 向上、+Z 朝前） |
+|---|---|
+| `y_up_positive_z` | (x, y, z) |
+| `y_up_negative_z` | (−x, y, −z) |
+| `z_up_positive_y` | (−x, z, y) |
+| `z_up_negative_y` | (x, z, −y) |
+
+单位可选 `m`、`dm`、`cm`、`mm`（每个原始单位依次为 1、0.1、0.01、0.001 米）。四种轴变换均为正行列式的旋转，不是镜像；之后仍沿用 X 居中和 Y 落地，不更改 Z 位置。Auto 模式不写出新增配方字段。显式设置要求外部人台，且配方导出时保存这两个选项（不保存本机路径）；回烘时再次提供文件。CLI 可用 `--body-axes auto`（不同时传单位）明确重置为 Auto。Studio 目前通过加载配方使用这些显式设置；重新选择外部文件和 CLI 的 `--body` 都保留配方设置；确认新文件使用相同的轴向与单位，否则按新约定修改配方或重置为 Auto。Studio 恢复默认内置人台时清除外部设置。GLB 的选择针对原始局部 POSITION（不是场景变换后的坐标），仅允许有可靠放置的单个静态实例；不支持可靠放置的 GLB 应导出为静态三角网格或 OBJ 后重试，Auto 模式原有导入行为不变。
+
 ---
 
 ### 外部人台的可逆放置（manifest v1）
 
 外部人台导出在 `manifest.json` 中附带 `body_alignment`。它不写入源文件名、路径或网格，不改变 GLB/OBJ 的默认 Y-up、米制顶点或 14 骨参考骨架。矩阵为 **16 个数、列主序、左乘列向量**，作用于齐次点 `[x,y,z,1]`。
 
-- `canonical_from_source_positions` / `source_positions_from_canonical` 记录并反向映射实际用于贴合的坐标。OBJ 的源空间是文件中的 `v` 数值，不包括 Blender/UE 场景中未写入 OBJ 的对象变换；GLB 的源位置是 mesh primitive 的局部 POSITION。轴与单位由原高度规则推断，不是检测到的 DCC 设置；`normalization` 记下所用规则结果。
-- `scene_placement.status=available` 才可使用 `scene_from_canonical` / `canonical_from_scene` 返回 glTF 场景（Y-up 米）。它记录单个静态网格实例实际的父子 TRS/矩阵链和源 glTF 的零基 `scene_index`、`mesh_node_index`。某些导入器会同时显示其他场景的实例；请选与记录一致的实例，不要按重名物件猜。多实例/多网格定义、未选定场景、已有蒙皮/形态目标、动画、镜像或非均匀变换、压缩或未确认的嵌入缓冲等保持原几何导入行为，但不提供场景放置。此时导出作者参考位姿的静态、单实例网格并烘入场景变换后再试；不要把局部逆矩阵当作场景矩阵。
+- `canonical_from_source_positions` / `source_positions_from_canonical` 记录并反向映射实际用于贴合的坐标。OBJ 的源空间是文件中的 `v` 数值，不包括 Blender/UE 场景中未写入 OBJ 的对象变换；GLB 的源位置是 mesh primitive 的局部 POSITION。轴与单位由旧高度规则推断或由完整 `body_input` 显式指定，不是自动检测到的 DCC 设置；`normalization` 记录实际规则结果。显式选择时额外记录 `source_orientation` 和 `source_units`，并标记 `axis_and_unit_selection=explicit`。
+- `scene_placement.status=available` 才可使用 `scene_from_canonical` / `canonical_from_scene` 返回 glTF 场景（Y-up 米）。它记录单个静态网格实例实际的父子 TRS/矩阵链和源 glTF 的零基 `scene_index`、`mesh_node_index`。某些导入器会同时显示其他场景的实例；请选与记录一致的实例，不要按重名物件猜。多实例/多网格定义、未选定场景、已有蒙皮/形态目标、动画、镜像或非均匀变换、压缩或未确认的嵌入缓冲等在 Auto 模式保持原几何导入行为，但不提供场景放置；显式模式拒绝这些不支持的放置。此时导出作者参考位姿的静态、单实例网格并烘入场景变换后再试；不要把局部逆矩阵当作场景矩阵。
 - 设 `M` 是对应的 `scene_from_canonical`（GLB）或 `source_positions_from_canonical`（OBJ 文件），`C_source` 与 `C_garment` 是两次实际导入到宿主的轴、手性与单位转换。宿主放置矩阵是 `C_source · M · inverse(C_garment)`；对于两个 GLB 使用相同设置，化为 `C · M · inverse(C)`。将它左乘到**新导入服饰的所有顶层根**（包含骨架；已经是根的子物件不要再次乘），或在 UE 应用到独立 Skeletal Mesh 的 actor/component。不要把源文件坐标直接粘到宿主，也不要只移动网格而留下骨架。默认米制 Blender 5.3 GLB 实测 C 为 (x, y, z) → (x, −z, y)；不同设置或 UE 需用已知位置/尺度的标志点校验 C。若原角色在宿主里后来另行移动，还需应用其额外变换。
 - 这只恢复坐标和尺度，不复用源骨架/权重；历史骨架名 UE5_MetaHuman_LowerBody 不代表来源。它也不消除服饰与源身体之间的干涉。建模时对未压缩目标先选零勒紧并验收贴合。
 
