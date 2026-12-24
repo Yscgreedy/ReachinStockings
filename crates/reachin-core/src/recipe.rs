@@ -530,6 +530,23 @@ impl Default for StyleParams {
     }
 }
 
+/// Which static body shape the exported garment should fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportFitBasis {
+    /// Keep the design's compression preview in the exported garment (legacy default).
+    #[default]
+    PreviewShape,
+    /// Generate and bake against the selected mannequin before analytical compression.
+    TargetNeutral,
+}
+
+impl ExportFitBasis {
+    fn is_preview_shape(&self) -> bool {
+        *self == Self::PreviewShape
+    }
+}
+
 /// Export configuration targeting UE5/game engines and offline CG pipelines.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportProfile {
@@ -543,6 +560,8 @@ pub struct ExportProfile {
     pub optics_v1: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub require_style_topology: bool,
+    #[serde(default, skip_serializing_if = "ExportFitBasis::is_preview_shape")]
+    pub fit_basis: ExportFitBasis,
 }
 
 impl Default for ExportProfile {
@@ -555,6 +574,7 @@ impl Default for ExportProfile {
             export_body_squish_morph: true,
             optics_v1: false,
             require_style_topology: false,
+            fit_basis: ExportFitBasis::PreviewShape,
         }
     }
 }
@@ -874,6 +894,22 @@ mod tests {
             assert_eq!((r.textile.stretch_ratio, r.textile.stretch_power), expected);
             assert_eq!(Recipe::from_json(&r.to_json_pretty().unwrap()).unwrap(), r);
         }
+    }
+
+    #[test]
+    fn export_fit_basis_preserves_legacy_recipe_and_roundtrips_opt_in() {
+        let mut recipe = Recipe::default();
+        recipe.silhouette.thigh_squish = 0.38;
+        let json = recipe.to_json_pretty().unwrap();
+        assert!(!json.contains("fit_basis"));
+        let legacy = Recipe::from_json(&json).unwrap();
+        assert_eq!(legacy.export.fit_basis, ExportFitBasis::PreviewShape);
+        recipe.export.fit_basis = ExportFitBasis::TargetNeutral;
+        let json = recipe.to_json_pretty().unwrap();
+        assert!(json.contains("target_neutral"));
+        let decoded = Recipe::from_json(&json).unwrap();
+        assert_eq!(decoded.export.fit_basis, ExportFitBasis::TargetNeutral);
+        assert_eq!(decoded.silhouette.thigh_squish, 0.38);
     }
 
     #[test]

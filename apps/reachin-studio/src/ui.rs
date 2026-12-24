@@ -8,7 +8,8 @@ use std::{
 use nsh_core::prelude::*;
 use nsh_gpu::GpuViewExt;
 use reachin_core::{
-    CutType, DebugViewMode, GarmentCutTemplate, LightingPreset, MannequinFinish, NormalConvention,
+    CutType, DebugViewMode, ExportFitBasis, GarmentCutTemplate, LightingPreset, MannequinFinish,
+    NormalConvention,
     OpenPbrSurface, PRESETS, PatternType, PosePreset, Recipe, StyleProfile, WeaveType, find_preset,
 };
 use reachin_export::export_package;
@@ -1727,6 +1728,10 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
     let c_n2 = ctx.clone();
     let c_n3 = ctx.clone();
     let c_n4 = ctx.clone();
+    let c_fit_preview = ctx.clone();
+    let c_fit_preview_change = ctx.clone();
+    let c_fit_neutral = ctx.clone();
+    let c_fit_neutral_change = ctx.clone();
     let mut res_seg = segmented_well().w_full();
     for res in EXPORT_RESOLUTIONS {
         let c1 = ctx.clone();
@@ -1781,6 +1786,32 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
                         },
                     )),
             )
+            .child(subtle_label("导出贴合基准"))
+            .child(
+                segmented_well()
+                    .w_full()
+                    .child(seg_item(
+                        "按预览形状",
+                        move || {
+                            c_fit_preview.recipe.get().export.fit_basis
+                                == ExportFitBasis::PreviewShape
+                        },
+                        move || c_fit_preview_change.mutate(|rc| {
+                            rc.export.fit_basis = ExportFitBasis::PreviewShape
+                        }),
+                    ))
+                    .child(seg_item(
+                        "匹配原人台",
+                        move || {
+                            c_fit_neutral.recipe.get().export.fit_basis
+                                == ExportFitBasis::TargetNeutral
+                        },
+                        move || c_fit_neutral_change.mutate(|rc| {
+                            rc.export.fit_basis = ExportFitBasis::TargetNeutral
+                        }),
+                    )),
+            )
+            .child(text("匹配原人台：导出时关闭解析压痕，预览和设计配方不变。仍需在目标体与姿态中检查穿插。").text_size(px(10.5)).text_color(text_muted()))
             .child(subtle_label("贴图分辨率"))
             .child(res_seg)
             .child(subtle_label("版型拓扑校验"))

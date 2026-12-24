@@ -16,7 +16,7 @@ use std::{
 };
 
 use reachin_body::{BodyAlignment, BodyPositionSpace, BodyScenePlacement, BodySource};
-use reachin_core::{GarmentClass, OpenPbrSurface, Recipe, SCHEMA_VERSION};
+use reachin_core::{ExportFitBasis, GarmentClass, OpenPbrSurface, Recipe, SCHEMA_VERSION};
 use reachin_geometry::{
     GarmentVertex, generate_stocking_assets_for_body,
     style_topology::{STYLE_WELD_TOLERANCE, StyleTopology, inspect_style_topology},
@@ -243,9 +243,15 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         ));
     }
 
+    let neutral_recipe = (recipe.export.fit_basis == ExportFitBasis::TargetNeutral).then(|| {
+        let mut neutral = recipe.clone();
+        neutral.silhouette.thigh_squish = 0.0;
+        neutral
+    });
+    let fit_recipe = neutral_recipe.as_ref().unwrap_or(recipe);
     let body_source = BodySource::from_recipe(recipe)?;
     let body = body_source.load()?;
-    let assets = generate_stocking_assets_for_body(recipe, body.as_ref());
+    let assets = generate_stocking_assets_for_body(fit_recipe, body.as_ref());
     if assets.lod0.indices.is_empty()
         || (recipe.export.export_lods
             && (assets.lod1.indices.is_empty() || assets.lod2.indices.is_empty()))
@@ -262,7 +268,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     let lods = &lods[..lod_count];
     let topology: Vec<_> = lods
         .iter()
-        .map(|&(name, mesh)| (name, inspect_style_topology(mesh, &recipe.silhouette)))
+        .map(|&(name, mesh)| (name, inspect_style_topology(mesh, &fit_recipe.silhouette)))
         .collect();
     let topology_warnings: Vec<_> = topology
         .iter()
@@ -287,7 +293,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
                 .any(|&d| d != 0.0)
         })
     {
-        let mut release_recipe = recipe.clone();
+        let mut release_recipe = fit_recipe.clone();
         release_recipe.silhouette.thigh_squish = 0.0;
         let release_assets = generate_stocking_assets_for_body(&release_recipe, body.as_ref());
         lods.iter()
@@ -306,12 +312,12 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     fs::create_dir_all(&tex_dir).map_err(|e| format!("create dir failed: {e}"))?;
     let stretch_at = garment_stretch(&assets.lod0.vertices);
     let (mut textures, optical_footprint) = if optics_v1 {
-        let (textures, footprint) = bake_textile_maps_with_optics_v1(recipe, stretch_at)?;
+        let (textures, footprint) = bake_textile_maps_with_optics_v1(fit_recipe, stretch_at)?;
         (textures, Some(footprint))
     } else {
-        (bake_textile_maps_with_stretch(recipe, stretch_at), None)
+        (bake_textile_maps_with_stretch(fit_recipe, stretch_at), None)
     };
-    let pbr = OpenPbrSurface::from_recipe(recipe);
+    let pbr = OpenPbrSurface::from_recipe(fit_recipe);
 
     let bc_png = encode_png(&textures.base_color)?;
     let n_png = encode_png(&textures.normal)?;
@@ -414,7 +420,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
 
     // 5. MaterialX 1.39 OpenPBR + Engine bridge templates.
     let mtlx_path = out_dir.join("stocking.mtlx");
-    fs::write(&mtlx_path, materialx::build_materialx(recipe, &pbr))
+    fs::write(&mtlx_path, materialx::build_materialx(fit_recipe, &pbr))
         .map_err(|e| format!("write mtlx failed: {e}"))?;
     files.push(mtlx_path);
 
@@ -515,6 +521,13 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
             "fresnel_beta": pbr.stocking_ext.fresnel_beta,
             "min_abs_ndotv": 0.09,
             "stretch": "baked_rest_fit",
+        });
+    }
+    if neutral_recipe.is_some() {
+        manifest["garment_fit"] = serde_json::json!({
+            "basis": ExportFitBasis::TargetNeutral,
+            "design_thigh_squish": recipe.silhouette.thigh_squish,
+            "generation_thigh_squish": fit_recipe.silhouette.thigh_squish,
         });
     }
     let manifest_json = serde_json::to_string_pretty(&manifest)
@@ -685,6 +698,58 @@ mod tests {
         assert!(mesh["primitives"][0]["targets"].is_null());
         assert!(mesh["weights"].is_null());
         assert!(mesh["extras"]["targetNames"].is_null());
+    }
+
+    #[test]
+    fn fit_basis_exports_the_neutral_payload_without_changing_design_recipe() {
+        let root = std::env::temp_dir().join(format!("reachin_target_neutral_{}", std::process::id()));
+        for use_cc0 in [false, true] {
+            let dir = root.join(if use_cc0 { "cc0" } else { "procedural" });
+            let mut design = find_preset("sheer_20d_black").unwrap();
+            design.pose.use_cc0_mannequin = use_cc0;
+            design.silhouette.thigh_squish = 0.38;
+            design.export.macro_resolution = 256;
+            design.export.micro_resolution = 64;
+            let preview = dir.join("preview");
+            export_package(&design, &preview).unwrap();
+
+            let mut manual_zero = design.clone();
+            manual_zero.silhouette.thigh_squish = 0.0;
+            let zero = dir.join("zero");
+            export_package(&manual_zero, &zero).unwrap();
+
+            design.export.fit_basis = ExportFitBasis::TargetNeutral;
+            let out = dir.join("target");
+            let report = export_package(&design, &out).unwrap();
+            let saved = Recipe::from_json(&fs::read_to_string(out.join("recipe.rsk.json")).unwrap()).unwrap();
+            assert_eq!(saved, design);
+            let replay = dir.join("replay");
+            export_package(&saved, &replay).unwrap();
+            for p in &report.files {
+                let relative = p.strip_prefix(&out).unwrap();
+                let target_bytes = fs::read(p).unwrap();
+                assert_eq!(target_bytes, fs::read(replay.join(relative)).unwrap(), "{relative:?}");
+                if relative != Path::new("manifest.json") && relative != Path::new("recipe.rsk.json") {
+                    assert_eq!(target_bytes, fs::read(zero.join(relative)).unwrap(), "{relative:?}");
+                }
+            }
+            assert_ne!(
+                fs::read(out.join("stocking_lod0.glb")).unwrap(),
+                fs::read(preview.join("stocking_lod0.glb")).unwrap(),
+            );
+            assert_no_thigh_release(&fs::read(out.join("stocking_lod0.glb")).unwrap());
+            let manifest: serde_json::Value = serde_json::from_slice(
+                &fs::read(out.join("manifest.json")).unwrap(),
+            ).unwrap();
+            assert_eq!(manifest["garment_fit"]["basis"], "target_neutral");
+            assert_eq!(manifest["garment_fit"]["design_thigh_squish"], serde_json::json!(0.38f32));
+            assert_eq!(manifest["garment_fit"]["generation_thigh_squish"], 0.0);
+            let old_manifest: serde_json::Value = serde_json::from_slice(
+                &fs::read(preview.join("manifest.json")).unwrap(),
+            ).unwrap();
+            assert!(old_manifest.get("garment_fit").is_none());
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
