@@ -2,10 +2,13 @@
 //! Defines the declarative Recipe IR, built-in presets, and reusable
 //! garment/domain traits for generalizing beyond stockings.
 
+pub mod covered;
+pub mod industrial;
 pub mod knit;
 pub mod openpbr;
 pub mod presets;
 pub mod recipe;
+pub mod strain;
 
 pub use openpbr::{OpenPbrSurface, StockingOpticalExt};
 pub use presets::{PRESETS, find_preset, find_preset_with_nominal_cut, preset_names};

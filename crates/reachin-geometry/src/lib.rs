@@ -3,6 +3,8 @@
 
 mod conformal_cut;
 pub mod mesher;
+pub mod yarn;
+pub mod strain;
 pub mod style_topology;
 
 pub use mesher::{

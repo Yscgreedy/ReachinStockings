@@ -146,14 +146,22 @@ pub enum DebugViewMode {
     StretchHeatmap,
     UvGrid,
     QuadWireframe,
+    HoopStretch,
+    AxialStretch,
+    Shear,
+    AreaRatio,
 }
 
 impl DebugViewMode {
-    pub const ALL: [DebugViewMode; 4] = [
+    pub const ALL: [DebugViewMode; 8] = [
         DebugViewMode::Shaded,
         DebugViewMode::StretchHeatmap,
         DebugViewMode::UvGrid,
         DebugViewMode::QuadWireframe,
+        DebugViewMode::HoopStretch,
+        DebugViewMode::AxialStretch,
+        DebugViewMode::Shear,
+        DebugViewMode::AreaRatio,
     ];
 
     pub fn label(self) -> &'static str {
@@ -162,6 +170,10 @@ impl DebugViewMode {
             DebugViewMode::StretchHeatmap => "Stretch",
             DebugViewMode::UvGrid => "UV",
             DebugViewMode::QuadWireframe => "Wire",
+            DebugViewMode::HoopStretch => "HoopStretch",
+            DebugViewMode::AxialStretch => "AxialStretch",
+            DebugViewMode::Shear => "Shear",
+            DebugViewMode::AreaRatio => "AreaRatio",
         }
     }
 
@@ -171,6 +183,10 @@ impl DebugViewMode {
             DebugViewMode::StretchHeatmap => 1,
             DebugViewMode::UvGrid => 2,
             DebugViewMode::QuadWireframe => 3,
+            DebugViewMode::HoopStretch => 4,
+            DebugViewMode::AxialStretch => 5,
+            DebugViewMode::Shear => 6,
+            DebugViewMode::AreaRatio => 7,
         }
     }
 }
@@ -771,6 +787,8 @@ pub struct Recipe {
     pub garment_class: GarmentClass,
     pub silhouette: StockingSilhouette,
     pub textile: TextileParams,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub industrial: Option<crate::industrial::IndustrialSpec>,
     pub style: StyleParams,
     pub export: ExportProfile,
     /// Optional path to an external MetaHuman/custom lower-body `.obj` or `.glb` mesh.
@@ -802,6 +820,7 @@ impl Recipe {
             garment_class: GarmentClass::Stocking,
             silhouette: StockingSilhouette::default(),
             textile: TextileParams::default(),
+            industrial: None,
             style: StyleParams::default(),
             export: ExportProfile::default(),
             body_mesh_path: None,
@@ -829,11 +848,21 @@ impl Recipe {
     }
 
     pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        self.validate_industrial().map_err(serde::ser::Error::custom)?;
         serde_json::to_string_pretty(self)
     }
 
     pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(s)
+        let recipe: Self = serde_json::from_str(s)?;
+        recipe.validate_industrial().map_err(serde::de::Error::custom)?;
+        Ok(recipe)
+    }
+
+    pub fn validate_industrial(&self) -> Result<(), String> {
+        if let Some(spec) = &self.industrial {
+            spec.validate()?;
+        }
+        Ok(())
     }
 
     /// Whether a recipe contains any of the original decoration settings.

@@ -2,6 +2,8 @@
 
 用 Rust 和 wgpu 实现的程序化丝袜材质工作室。Studio 在 macOS 和 Windows 上提供实时预览，命令行可从预设或 JSON 配方生成 GLB、OBJ、MaterialX 和 PBR 贴图。
 
+在 Studio 的「材质 → 工业规格」中录入纱线和松弛态织物数据。平纹与罗纹支持环向、轴向、剪切和面积调试视图。参见[工业规格 V1 与 CLI 示例](docs/INDUSTRIAL.md)。
+
 ## 预览
 
 - **macOS**：安装 Rust 后，在项目根目录运行 `cargo run --release -p reachin-studio`。

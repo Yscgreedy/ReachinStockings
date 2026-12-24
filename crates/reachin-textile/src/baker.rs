@@ -1,5 +1,6 @@
 use std::f32::consts::TAU;
 
+use reachin_core::strain::{Reference, Strain};
 use reachin_core::{
     GarmentCutTemplate, NormalConvention, OpenPbrSurface, PatternType, Recipe, WeaveType,
 };
@@ -74,38 +75,79 @@ fn yarn_grain(u: f32, v: f32) -> f32 {
         + 0.2 * (TAU * (2.0 * u + 67.0 * v) + drift).sin()
 }
 
+#[derive(Clone, Copy)]
+struct Fit {
+    stretch: f32,
+    local: Option<(Reference, Strain)>,
+    winding:[f32;4],
+}
+
+impl Fit {
+    fn legacy(stretch: f32) -> Self {
+        Self {
+            stretch,
+            local: None,
+            winding:[0.;4],
+        }
+    }
+}
+
 /// Tangent slopes, optical mass per covered area, coverage and displacement.
 fn eval_micro_weave(
     weave: WeaveType,
     u: f32,
     v: f32,
     scale: f32,
-    stretch: f32,
+    fit: Fit,
     resolution: u32,
     grain: f32,
 ) -> (f32, f32, f32, f32, f32) {
+    let stretch = fit.stretch;
     let phase = |coord: f32, rate: f32| coord * (scale * rate).round() * TAU;
     match weave {
         WeaveType::PlainSheerNylon | WeaveType::MicroRib => {
             let ribbed = weave == WeaveType::MicroRib;
             let columns = (scale * if ribbed { 0.85 } else { 1.0 }).round() * 5.0;
             let rows = (scale * 12.0).round();
+            let ([columns, rows], opening) = fit
+                .local
+                .map_or(([columns, rows], stretch), |(reference, s)| {
+                    (reference.frequency, s.opening())
+                });
             let stitch = reachin_core::knit::atlas().sample(
                 [u * columns + 0.32 * grain, v * rows - 0.21 * grain],
-                stretch,
-                rows / resolution as f32,
+                opening,
+                rows.max(columns) / resolution as f32,
             );
             let rib = if ribbed {
-                phase(u, 0.85).sin_cos()
+                if fit.local.is_some() {
+                    (u * (columns / 5.).round() * TAU).sin_cos()
+                } else {
+                    phase(u, 0.85).sin_cos()
+                }
             } else {
                 (0.0, 0.0)
             };
             let relief = 0.58 / stretch.sqrt();
-            (
+            let mut coverage=stitch.coverage;
+            if fit.winding[0]>0. {
+                let mean=reachin_core::knit::atlas().sample([0.5;2],opening,1.).coverage;
+                coverage=(coverage*(-(-fit.winding[0]/stretch).exp_m1())/mean).min(1.);
+            }
+            let slopes = [
                 relief * stitch.normal[0] + 0.25 * rib.0,
                 relief * stitch.normal[1],
-                stitch.mass / stitch.coverage.max(0.01),
-                stitch.coverage,
+            ];
+            let [nx, ny] = fit.local.map_or(slopes, |(_, s)| {
+                let (sn,cs)=fit.winding[2].sin_cos();
+                let [x,y]=slopes;
+                s.slope([cs*x-sn*y,sn*x+cs*y])
+            });
+            (
+                nx,
+                ny,
+                stitch.mass / coverage.max(0.01),
+                coverage,
                 relief * 0.6 * stitch.height + 0.07 * rib.1,
             )
         }
@@ -298,7 +340,7 @@ pub fn bake_textile_maps_with_stretch(
     recipe: &Recipe,
     stretch_at: impl Fn(f32) -> f32,
 ) -> BakedTextureSet {
-    bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [])
+    bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], |_, _| {})
 }
 
 /// Bake the legacy maps and an optional downstream optical footprint from the same texel samples.
@@ -306,6 +348,23 @@ pub fn bake_textile_maps_with_optics_v1(
     recipe: &Recipe,
     stretch_at: impl Fn(f32) -> f32,
 ) -> Result<(BakedTextureSet, BakedOpticsV1), String> {
+    bake_with_field(recipe, stretch_at, |_, _| {}, true)
+        .map(|(maps, optics)| (maps, optics.unwrap()))
+}
+
+/// Row zero corresponds to V=1. Zero area denotes a missing material chart.
+pub fn bake_with_field(
+    recipe: &Recipe,
+    stretch_at: impl Fn(f32) -> f32,
+    row: impl Fn(usize, &mut [Strain]),
+    optics: bool,
+) -> Result<(BakedTextureSet, Option<BakedOpticsV1>), String> {
+    if !optics {
+        return Ok((
+            bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], row),
+            None,
+        ));
+    }
     if recipe.export.macro_resolution > MAX_OPTICS_V1_RESOLUTION {
         return Err(format!(
             "Optics V1 requires a macro resolution <= {MAX_OPTICS_V1_RESOLUTION}"
@@ -313,14 +372,14 @@ pub fn bake_textile_maps_with_optics_v1(
     }
     let size = recipe.export.macro_resolution.max(256);
     let mut pixels_rgb = vec![0; (size * size * 3) as usize];
-    let maps = bake_textile_maps_inner::<true>(recipe, stretch_at, &mut pixels_rgb);
+    let maps = bake_textile_maps_inner::<true>(recipe, stretch_at, &mut pixels_rgb, row);
     Ok((
         maps,
-        BakedOpticsV1 {
+        Some(BakedOpticsV1 {
             width: size,
             height: size,
             pixels_rgb,
-        },
+        }),
     ))
 }
 
@@ -338,6 +397,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
     recipe: &Recipe,
     stretch_at: impl Fn(f32) -> f32,
     optics: &mut [u8],
+    row: impl Fn(usize, &mut [Strain]),
 ) -> BakedTextureSet {
     let size = recipe.export.macro_resolution.clamp(256, 4096);
     let micro_size = recipe.export.micro_resolution.clamp(64, 1024);
@@ -359,24 +419,50 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
     let [s_start, s_end] = sil.coverage_bounds();
     let has_welt = sil.has_welt();
 
+    let reference = Reference::from_recipe(recipe);
+    let table=recipe.industrial.as_ref().and_then(reachin_core::covered::Bundle::from_spec).map(|b|b.table());
+    let mut strains = vec![Strain::default(); size as usize];
     for y in 0..size {
+        if reference.is_some() {
+            row(y as usize, &mut strains);
+        }
         // v = 1 at top row (y=0), v = 0 at bottom (y=size-1) for standard UV orientation.
         let v = 1.0 - (y as f32 + 0.5) / size as f32;
         let t = smoothstep(s_start, s_end, v);
         let base_yarn: [f32; 3] =
             std::array::from_fn(|i| pbr.base_color[i] * (1.0 - t) + top[i] * t);
-        let stretch = (stretch_at(v) * tex.stretch_ratio).clamp(0.75, 2.8);
-        let tension = smoothstep(0.8, 2.4, stretch);
-        let extinction = pbr.stocking_ext.absorption_k / stretch.powf(tex.stretch_power);
+        let fallback = (stretch_at(v) * tex.stretch_ratio).clamp(0.75, 2.8);
+        let fallback_extinction = pbr.stocking_ext.absorption_k / fallback.powf(tex.stretch_power);
 
         for x in 0..size {
             let u = (x as f32 + 0.5) / size as f32;
             let px_idx = (y * size + x) as usize;
             let idx = px_idx * 4;
 
+            let s = strains[x as usize];
+            let local = reference.filter(|_| s.area > 0.).map(|r| (r, s));
+            let stretch = if local.is_some() {
+                s.area.clamp(0.75, 2.8)
+            } else {
+                fallback
+            };
+            let tension = smoothstep(0.8, 2.4, stretch);
+            let extinction = if local.is_some() {
+                pbr.stocking_ext.absorption_k / stretch.powf(tex.stretch_power)
+            } else {
+                fallback_extinction
+            };
             let grain = yarn_grain(u, v) * tex.yarn_variation;
-            let (mut nx, mut ny, mass, weave_mask, weave_height) =
-                eval_micro_weave(tex.weave_type, u, v, tex.micro_scale, stretch, size, grain);
+            let winding=if let (Some(t),Some((_,strain)))=(&table,local){t.sample(strain.area.sqrt())}else{[0.;4]};
+            let (mut nx, mut ny, mass, weave_mask, weave_height) = eval_micro_weave(
+                tex.weave_type,
+                u,
+                v,
+                tex.micro_scale,
+                Fit { stretch, local,winding },
+                size,
+                grain,
+            );
 
             let nz = 1.0;
             let relief = tex.fiber_relief * (1.0 + 0.24 * grain);
@@ -466,7 +552,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
 
             // Procedural decorative pattern overlay (stripes, dots, argyle, hearts).
             let mut yarn_rgb = base_yarn.map(|c| (c * (1.0 - 0.12 * grain)).clamp(0.0, 1.0));
-            let mut roughness_mod = 0.06 * grain;
+            let mut roughness_mod = 0.06 * grain + 0.12 * winding[3];
             let (pat_mask, pat_relief) =
                 eval_pattern(tex.pattern, u, v, s_end, tex.pattern_scale);
             let pat_eff = pat_mask * tex.pattern_opacity;
@@ -589,7 +675,11 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
                 u,
                 v,
                 tile_freq,
-                tex.stretch_ratio.clamp(0.75, 2.8),
+                Fit::legacy(if reference.is_some() {
+                    1.0
+                } else {
+                    tex.stretch_ratio.clamp(0.75, 2.8)
+                }),
                 micro_size,
                 0.0,
             );
@@ -647,6 +737,64 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strain_equal_area_distinguishes_opening_without_double_stretch() {
+        let mut r = clean_optics_recipe(WeaveType::PlainSheerNylon);
+        let mut spec = reachin_core::industrial::IndustrialSpec::parse(include_str!(
+            "../../../docs/industrial-v1.json"
+        ))
+        .unwrap();
+        // Resolve 16 x 24 stitches without changing length per unit area.
+        spec.relaxed_circumference_mm = 160. / spec.wales_per_cm;
+        spec.relaxed_length_mm = 240. / spec.courses_per_cm;
+        r.industrial = Some(spec);
+        let sample = |recipe: &Recipe, hoop: f32, axial: f32| {
+            bake_with_field(
+                recipe,
+                |_| 2.,
+                |_, row| {
+                    row.fill(Strain {
+                        hoop,
+                        axial,
+                        shear: 0.,
+                        area: hoop * axial,
+                    })
+                },
+                true,
+            )
+            .unwrap()
+        };
+        let (a, oa) = sample(&r, 1.5, 1.);
+        let (b, ob) = sample(&r, 1., 1.5);
+        assert!(a.normal.pixels != b.normal.pixels);
+        let oa = oa.unwrap();
+        let ob = ob.unwrap();
+        assert!(oa.pixels_rgb != ob.pixels_rgb);
+        check_normal_incidence(&a, &oa);
+        check_normal_incidence(&b, &ob);
+        for (x, y) in a
+            .denier_stretch_alpha
+            .pixels
+            .as_chunks::<4>().0.iter()
+            .zip(b.denier_stretch_alpha.pixels.as_chunks::<4>().0)
+        {
+            assert_eq!(x[1], y[1]);
+        }
+        r.textile.stretch_ratio = 0.7;
+        let (again, oc) = sample(&r, 1.5, 1.);
+        assert!(again.denier_stretch_alpha.pixels == a.denier_stretch_alpha.pixels);
+        assert!(oc.unwrap().pixels_rgb == oa.pixels_rgb);
+        let spec = r.industrial.as_mut().unwrap();
+        spec.components[1].filaments=7;
+        let (seven, seven_optics)=sample(&r,1.5,1.);
+        assert!(seven.orm.pixels!=a.orm.pixels);
+        assert!(seven_optics.unwrap().pixels_rgb!=oa.pixels_rgb);
+        r.industrial.as_mut().unwrap().scy=None;
+        let (legacy, plain)=sample(&r,1.5,1.);
+        assert!(legacy.normal.pixels!=seven.normal.pixels);
+        check_normal_incidence(&legacy,&plain.unwrap());
+    }
 
     fn clean_optics_recipe(weave: WeaveType) -> Recipe {
         let mut recipe = Recipe::default();
@@ -944,7 +1092,8 @@ mod tests {
     fn fractional_weave_scales_join_on_both_axes() {
         for weave in WeaveType::ALL {
             let sample = |x, y| {
-                let (a, b, c, d, e) = eval_micro_weave(weave, x, y, 37.45, 1.62, 1024, 0.0);
+                let (a, b, c, d, e) =
+                    eval_micro_weave(weave, x, y, 37.45, Fit::legacy(1.62), 1024, 0.0);
                 [a, b, c, d, e]
             };
             for i in 0..50 {

@@ -15,6 +15,7 @@ use reachin_core::{
 use reachin_export::{export_package, validate_optics_v1_resolution};
 use reachin_gpu::{SharedViewportState, ViewportState};
 
+use crate::industrial::Draft;
 use crate::body_input::{
     BodyInputDraft, external_selected, has_external_path, select_builtin, set_external_path,
 };
@@ -91,6 +92,10 @@ fn debug_label(d: DebugViewMode) -> &'static str {
         DebugViewMode::StretchHeatmap => "拉伸",
         DebugViewMode::UvGrid => "UV",
         DebugViewMode::QuadWireframe => "线框",
+        DebugViewMode::HoopStretch => "环向",
+        DebugViewMode::AxialStretch => "轴向",
+        DebugViewMode::Shear => "剪切",
+        DebugViewMode::AreaRatio => "面积",
     }
 }
 
@@ -306,6 +311,7 @@ struct StudioCtx {
     body_mesh_error: Signal<Option<String>>,
     body_mesh_pending: Signal<bool>,
     body_input_draft: Signal<BodyInputDraft>,
+    industrial_draft: Signal<Draft>,
     export_status: Signal<String>,
     exporting: Signal<bool>,
 }
@@ -364,6 +370,7 @@ impl StudioCtx {
         self.sync_stats();
         self.active_preset.set(None);
         self.body_input_draft.set(BodyInputDraft::from_recipe(&next));
+        self.industrial_draft.set(Draft::new(next.industrial.as_ref()));
         self.recipe.set(next);
         self.waker.wake();
         self.schedule_stats_refresh();
@@ -1258,6 +1265,7 @@ fn optional_color(
         ))
 }
 
+mod industrial_panel;
 fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoElement {
     let mut panel = view().flex_col().gap(px(10.0));
 
@@ -1302,6 +1310,9 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
             .child(skin_row),
     );
 
+    let industrial = ctx.clone();
+    panel = panel.child(collapsible_card("工业规格", "V1 · 松弛态", signal(false),
+        move || industrial_panel::build(industrial.clone())));
     // 2. Optical Parameters
     let c_d = ctx.clone();
     let r_d = ctx.recipe;
@@ -1321,8 +1332,12 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
     panel = panel.child(
         card()
             .child(card_title("光学质感"))
+            .child(when(
+                move || reachin_core::strain::Reference::from_recipe(&r_d.get()).is_some(),
+                || subtle_label("工业规格已启用 · 拉伸倍率与织纹密度仅作回退"),
+            ))
             .child(studio_slider(
-                "丹尼尔厚度",
+                "光学等效旦数",
                 5.0,
                 180.0,
                 move || r_d.get().textile.denier,
@@ -1431,14 +1446,20 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
         ));
     }
     let mut debug_seg = segmented_well().w_full();
+    let mut strain_seg = segmented_well().w_full();
     for dv in DebugViewMode::ALL {
         let c1 = ctx.clone();
         let c2 = ctx.clone();
-        debug_seg = debug_seg.child(seg_item(
+        let button = seg_item(
             debug_label(dv),
             move || c1.recipe.get().style.debug_view == dv,
             move || c2.mutate(|rc| rc.style.debug_view = dv),
-        ));
+        );
+        if dv.as_u32() >= 4 {
+            strain_seg = strain_seg.child(button);
+        } else {
+            debug_seg = debug_seg.child(button);
+        }
     }
     let r_npr_check = ctx.recipe;
     let c_npr = ctx.clone();
@@ -1473,7 +1494,10 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
                 move |v| c_rim.mutate(|rc| rc.style.rim_strength = v),
             ))
             .child(subtle_label("调试视图"))
-            .child(debug_seg),
+            .child(debug_seg)
+            .child(subtle_label("工业规格应变 · 灰色表示无有效参考"))
+            .child(strain_seg)
+            .child(subtle_label("蓝 → 红  0.5× 至 2×  ·  剪切 −1 至 +1")),
     );
 
     // 5. Collapsible OpenPBR 1.39 Read-Only Parameters
@@ -2215,6 +2239,7 @@ pub fn StudioApp() -> impl IntoElement {
     let ctx = StudioCtx {
         shared: shared.clone(),
         waker: waker.clone(),
+        industrial_draft: signal(Draft::new(initial.industrial.as_ref())),
         recipe: signal(initial),
         active_preset: signal(Some("sheer_20d_black")),
         active_tab: signal(InspectorTab::Style),

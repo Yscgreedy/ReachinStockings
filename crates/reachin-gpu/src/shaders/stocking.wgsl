@@ -14,6 +14,8 @@ struct Uniforms {
     pbr_ext: vec4<f32>,       // x = fuzz_roughness, y = absorption_k, z = fresnel_beta, w = fit ratio
     flags: vec4<u32>,         // x = weave_type, y = style_profile, z = debug_view, w = pass_flags
     extra_flags: vec4<u32>,   // x = pattern_type, y = lighting_preset, z = damage_seed, w = 0
+    fabric: vec4<f32>, // metres per UV interval, stitch counts per UV interval
+    winding: array<vec4<f32>, 9>, // phase-integrated SCY samples
     // pass_flags bitmask: 1=is_stocking, 2=has_welt, 4=lace_welt, 8=back_seam, 16=reinf_toe, 32=reinf_heel, 64=reinf_gusset, 128=srgb_encode
 };
 
@@ -52,6 +54,7 @@ struct VertexIn {
     @location(5) s_param: f32,
     @location(6) joints: vec4<u32>,
     @location(7) weights: vec4<f32>,
+    @location(8) metric: vec4<f32>,
 };
 
 struct VertexOut {
@@ -62,6 +65,8 @@ struct VertexOut {
     @location(3) uv: vec2<f32>,
     @location(4) stretch: f32,
     @location(5) s_param: f32,
+    @location(6) metric: vec4<f32>,
+    @location(7) rest_pos: vec3<f32>,
 };
 
 struct BackdropOut {
@@ -610,6 +615,8 @@ fn vs_main(in: VertexIn) -> VertexOut {
     var out: VertexOut;
     out.clip_pos = u.view_proj * vec4<f32>(posed_pos, 1.0);
     out.world_pos = posed_pos;
+    out.rest_pos = in.position;
+    out.metric = in.metric;
     out.normal = posed_n;
     out.tangent = vec4<f32>(posed_t, in.tangent.w);
     out.uv = in.uv;
@@ -777,6 +784,20 @@ fn eval_runs(uv: vec2<f32>, s: f32, damage_runs: f32, seed: u32) -> vec3<f32> {
     return vec3<f32>(ladder_open, rungs, edge_gather);
 }
 
+// F = d(position) / d(relaxed chart). Screen-space derivatives cancel
+// the common projection on a triangle, including after joint skinning.
+fn fabric_strain(x: vec3<f32>, y: vec3<f32>, a: vec2<f32>, b: vec2<f32>) -> vec4<f32> {
+    let det = a.x * b.y - a.y * b.x;
+    if (abs(det) <= 1e-6 * length(a) * length(b)) { return vec4<f32>(0.0); }
+    let du = (x * b.y - y * a.y) / det;
+    let dv = (y * a.x - x * b.x) / det;
+    let lengths = vec2<f32>(length(du), length(dv));
+    let area = length(cross(du, dv));
+    let product = lengths.x * lengths.y;
+    if (min(lengths.x, lengths.y) < 1e-5 || area <= 1e-5 * product) { return vec4<f32>(0.0); }
+    return vec4<f32>(lengths, clamp(dot(du, dv) / product, -1.0, 1.0), area);
+}
+
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let pf = u.flags.w;
@@ -796,6 +817,19 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let damage_seed = u.extra_flags.z;
 
     let uv_fw = fwidth(in.uv);
+    let a = dpdx(in.uv) * u.fabric.xy;
+    let b = dpdy(in.uv) * u.fabric.xy;
+    let raw = fabric_strain(dpdx(in.world_pos), dpdy(in.world_pos), a, b);
+    let rest = fabric_strain(dpdx(in.rest_pos), dpdy(in.rest_pos), a, b);
+    let measured = raw.w > 0.0 && rest.w > 0.0 && in.metric.w > 0.0;
+    var strain = raw;
+    if (measured) {
+        // Smooth only the rest chart. Apply the relative pose change once.
+        let avg_rest = in.metric / vec4<f32>(u.fabric.xy, 1.0, u.fabric.x * u.fabric.y);
+        strain = vec4<f32>(avg_rest.xy * raw.xy / rest.xy,
+            clamp(avg_rest.z + raw.z - rest.z, -1.0, 1.0), avg_rest.w * raw.w / rest.w);
+    }
+    let stretch = clamp(select(in.stretch, strain.w, measured), 0.75, 2.8);
     let n_geo = normalize(in.normal);
     let v_dir = normalize(u.camera_pos.xyz - in.world_pos);
     let ndotv_geo = max(dot(n_geo, v_dir), 0.03);
@@ -825,8 +859,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     // --- Stocking Debug Modes ---
     if (debug_view == 1u) {
-        let t = (in.stretch - 0.75) / 2.05;
+        let t = (stretch - 0.75) / 2.05;
         return finish_output(heat_ramp(t) * 1.1, 1.0, encode_srgb);
+    } else if (debug_view >= 4u && debug_view <= 7u) {
+        if (!measured) { return finish_output(vec3<f32>(0.18), 1.0, encode_srgb); }
+        let value = raw[debug_view - 4u];
+        let t = select(0.5 + 0.5 * log2(max(value, 1e-5)), 0.5 + 0.5 * value, debug_view == 6u);
+        return finish_output(heat_ramp(t), 1.0, encode_srgb);
     } else if (debug_view == 2u) {
         let g_uv = in.uv * vec2<f32>(16.0, 24.0);
         let g_fw = uv_fw * vec2<f32>(16.0, 24.0);
@@ -863,7 +902,6 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // --- Procedural Micro-Weave with fwidth Anti-Aliasing ---
     let weave_type = u.flags.x;
     let micro_scale = u.skin_color.w;
-    let stretch = clamp(in.stretch, 0.75, 2.8);
     let sheen = u.params_a.x;
     let oiliness = u.params_a.y;
     let stretch_power = u.params_a.z;
@@ -897,31 +935,44 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var strand_axis = vec2<f32>(0.0, 1.0);
     var coherence = select(1.0, 0.6, weave_type <= 1u);
     var silk = 0.0;
+    var winding_roughness = 0.0;
     if (weave_type <= 1u) {
         let ribbed = weave_type == 1u;
-        let wale = floor(micro_scale * select(1.0, 0.85, ribbed) + 0.5);
-        let freq = vec2<f32>(5.0 * wale, floor(12.0 * micro_scale + 0.5));
+        let base_wale = floor(micro_scale * select(1.0, 0.85, ribbed) + 0.5);
+        let freq = select(vec2<f32>(5.0 * base_wale, floor(12.0 * micro_scale + 0.5)), u.fabric.zw, measured);
+        let wale = floor(freq.x / 5.0 + 0.5);
         let pitch = uv_fw * freq;
         let footprint = max(pitch.x, pitch.y);
         let resolved = 1.0 - smoothstep(0.12, 0.46, footprint);
         let detail = select(macro_weight, 1.0, ribbed) * resolved;
         silk = select(1.0 - detail, 0.0, ribbed);
-        let layer = clamp((stretch - 0.75) * 4.0, 0.0, 8.0);
+        var opening = stretch;
+        if (measured) { opening = sqrt(strain.w) * strain.x / strain.y; }
+        let layer = clamp((opening - 0.75) * 4.0, 0.0, 8.0);
         // The last mip integrates a whole stitch. Its mean optical mass is
         // one by construction, so changing gauge cannot change distant dye.
         let mean_cover = knit_sample(vec2<f32>(0.5), layer, 0, 7.0).a;
         // A grazing ray crosses the sides of loops as well as their tops.
         // Keep the same total mass when redistributing it over that area.
         let grazing = 1.0 - clamp(ndotv_geo, 0.0, 1.0);
-        let projected_cover = mix(mean_cover, 1.0, silk * grazing * (2.0 - grazing));
+        var cover_scale = 1.0;
+        var twist = vec4<f32>(0.0);
+        if (measured && u.winding[0].x > 0.0) {
+            let f = clamp((sqrt(strain.w) - 0.75) * 4.0, 0.0, 8.0);
+            let i = u32(f);
+            twist = mix(u.winding[i], u.winding[min(i + 1u, 8u)], fract(f));
+            cover_scale = (1.0 - exp(-twist.x / stretch)) / mean_cover;
+            winding_roughness = 0.12 * twist.w;
+        }
+        let projected_cover = mix(mean_cover * cover_scale, 1.0, silk * grazing * (2.0 - grazing));
         weave_alpha = projected_cover;
-        strand_mass = 1.0 / projected_cover;
+        strand_mass = 1.0 / max(0.01, projected_cover);
         if (detail > 0.0) {
             let lod = log2(max(1.0, 128.0 * footprint));
             let cell = in.uv * freq + vec2<f32>(0.32, -0.21) * grain;
             let surface = knit_sample(cell, layer, 0, lod);
             let optical = knit_sample(cell, layer, 9, lod);
-            weave_alpha = mix(projected_cover, surface.a, detail);
+            weave_alpha = mix(projected_cover, saturate(surface.a * cover_scale), detail);
             strand_mass = mix(1.0, 4.0 * optical.z, detail) / max(0.01, weave_alpha);
             n_pert = (surface.xy * 255.0 - 128.0) / 127.0 * (0.58 * detail / sqrt(stretch));
 
@@ -937,6 +988,19 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         if (ribbed) {
             let fade = 1.0 - smoothstep(0.16, 0.58, uv_fw.x * wale);
             n_pert.x += 0.25 * sin(in.uv.x * wale * TAU) * fade;
+        }
+        if (measured) {
+            coherence *= 1.0 - twist.y;
+            let c = cos(twist.z);
+            let s = sin(twist.z);
+            n_pert = mat2x2<f32>(vec2<f32>(c,s),vec2<f32>(-s,c)) * n_pert;
+            // Transform slopes by inverse transpose and yarn directions by F.
+            let nx = n_pert.x / strain.x;
+            let ny = (n_pert.y - strain.y * strain.z * nx) * strain.x / strain.w;
+            n_pert = clamp(vec2<f32>(nx, ny), vec2<f32>(-2.0), vec2<f32>(2.0));
+            strand_axis = normalize(vec2<f32>(
+                strain.x * strand_axis.x + strain.y * strain.z * strand_axis.y,
+                strain.w / strain.x * strand_axis.y));
         }
     } else if (weave_type == 2u) {
         let lambda = clamp(stretch, 1.0, 2.2);
@@ -1154,7 +1218,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // Fold the variance of unresolved fiber normals into the highlight
     // width so the relief control still works without resolving stitches.
     let fiber_variance = silk * (1.0 - overlay) * sqr(0.14 * u.top_dye.w) / stretch;
-    let rough = u.pbr_spec.y * (1.06 - 0.30 * tension) + 0.06 * grain
+    let rough = u.pbr_spec.y * (1.06 - 0.30 * tension) + 0.06 * grain + winding_roughness
         + 0.03 * (1.0 - weave_alpha) + 0.05 * pat;
     let spec_rough = clamp(sqrt(sqr(rough) + fiber_variance), 0.12, 0.92);
     let spec_aniso = min(0.95, u.pbr_spec.z * (0.48 + 0.52 * coherence) + 0.16 * tension);

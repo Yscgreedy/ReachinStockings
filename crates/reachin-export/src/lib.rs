@@ -8,6 +8,7 @@ pub mod glb;
 pub mod materialx;
 pub mod obj;
 pub mod templates;
+pub mod yarn;
 
 mod tangent_domains;
 
@@ -26,8 +27,7 @@ use reachin_geometry::{
     style_topology::{STYLE_WELD_TOLERANCE, StyleTopology, inspect_style_topology},
 };
 use reachin_textile::{
-    BakedImage, MAX_OPTICS_V1_RESOLUTION, bake_textile_maps_with_optics_v1,
-    bake_textile_maps_with_stretch,
+    BakedImage, MAX_OPTICS_V1_RESOLUTION, baker::bake_with_field,
 };
 
 /// Summary returned after exporting a full asset package.
@@ -253,6 +253,7 @@ pub fn validate_optics_v1_resolution(profile: &ExportProfile) -> Result<(), Stri
 
 /// Export a complete game + offline CG asset package for `recipe` into `out_dir`.
 pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, String> {
+    recipe.validate_industrial()?;
     let optics_v1 = recipe.export.optics_v1;
     if recipe.schema_version != SCHEMA_VERSION {
         return Err(format!(
@@ -364,12 +365,19 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     let tex_dir = out_dir.join("textures");
     fs::create_dir_all(&tex_dir).map_err(|e| format!("create dir failed: {e}"))?;
     let stretch_at = garment_stretch(&assets.lod0.vertices);
-    let (mut textures, optical_footprint) = if optics_v1 {
-        let (textures, footprint) = bake_textile_maps_with_optics_v1(fit_recipe, stretch_at)?;
-        (textures, Some(footprint))
-    } else {
-        (bake_textile_maps_with_stretch(fit_recipe, stretch_at), None)
-    };
+    let reference = reachin_core::strain::Reference::from_recipe(fit_recipe);
+    let field = reference.map(|r| reachin_geometry::strain::RestField::new(
+        &assets.lod0, r, fit_recipe.export.macro_resolution.clamp(256, 4096),
+    ));
+    let (mut textures, optical_footprint) = bake_with_field(
+        fit_recipe, stretch_at,
+        |y, row| {
+            if let Some(field) = &field {
+                field.row(y, row);
+            }
+        },
+        optics_v1,
+    )?;
     let pbr = OpenPbrSurface::from_recipe(fit_recipe);
 
     let bc_png = encode_png(&textures.base_color)?;
@@ -585,6 +593,26 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
             "version": 1,
             "lods": reports,
             "warnings": tangent_warnings,
+        });
+    }
+    if let Some(reference) = reference {
+        if let Some(yarn) = recipe.industrial.as_ref().and_then(reachin_core::covered::Bundle::from_spec) {
+            manifest["scy"] = serde_json::json!({
+                "version": 1,
+                "finished_reference_denier": yarn.finished_denier(),
+                "pitch_mm": yarn.pitch(1.0),
+                "stretch_source": "sqrt_area_ratio",
+                "optical_denier_source": "textile.denier",
+            });
+        }
+        manifest["strain"] = serde_json::json!({
+            "version": 1,
+            "basis": "lod0_rest_fit",
+            "metres_per_uv": reference.metres,
+            "stitches_per_uv": reference.frequency,
+            "overlap": "mean",
+            "fallback": "scalar_stretch",
+            "optical_area_clamp": [0.75, 2.8],
         });
     }
     if optics_v1 {

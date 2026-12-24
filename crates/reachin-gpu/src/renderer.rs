@@ -21,6 +21,7 @@ struct GpuVertex {
     s_param: f32,
     joints: [u32; 4],
     weights: [f32; 4],
+    metric: [f32; 4],
 }
 
 impl From<&GarmentVertex> for GpuVertex {
@@ -39,6 +40,7 @@ impl From<&GarmentVertex> for GpuVertex {
                 v.joints[3] as u32,
             ],
             weights: v.weights,
+            metric: [0.; 4],
         }
     }
 }
@@ -70,6 +72,8 @@ struct Uniforms {
     pbr_ext: [f32; 4],
     flags: [u32; 4],
     extra_flags: [u32; 4],
+    fabric: [f32; 4],
+    winding: [[f32;4];9],
 }
 
 struct MeshBuffers {
@@ -113,6 +117,8 @@ pub struct StockingRenderer {
     stocking_mesh: Option<MeshBuffers>,
     cached_body_profile: Option<(BodySource, u64, SharedBodyProfile)>,
     uploaded_mesh_key: Option<MeshKey>,
+    yarn_spec:Option<reachin_core::industrial::IndustrialSpec>,
+    winding:reachin_core::covered::Table,
     uploaded_recipe_rev: u64,
     last_local_pose: Option<LocalPose>,
     transition_from_local: Option<LocalPose>,
@@ -139,6 +145,8 @@ impl StockingRenderer {
             stocking_mesh: None,
             cached_body_profile: None,
             uploaded_mesh_key: None,
+            yarn_spec:None,
+            winding:Default::default(),
             uploaded_recipe_rev: 0,
             last_local_pose: None,
             transition_from_local: None,
@@ -247,6 +255,8 @@ impl StockingRenderer {
         });
 
         let init_u = Uniforms {
+            fabric: [0.; 4],
+            winding:[[0.;4];9],
             view_proj: Mat4::IDENTITY.to_cols_array_2d(),
             camera_pos: [0.0, 0.5, 1.5, 1.0],
             base_color: [0.05, 0.05, 0.06, 20.0],
@@ -392,6 +402,11 @@ impl StockingRenderer {
                     offset: 56,
                     shader_location: 6,
                     format: wgpu::VertexFormat::Uint32x4,
+                },
+                wgpu::VertexAttribute {
+                    offset: 88,
+                    shader_location: 8,
+                    format: wgpu::VertexFormat::Float32x4,
                 },
                 wgpu::VertexAttribute {
                     offset: 72,
@@ -550,8 +565,19 @@ impl StockingRenderer {
         self.depth_size = (w, h);
     }
 
-    fn upload_mesh(device: &wgpu::Device, verts: &[GarmentVertex], indices: &[u32]) -> MeshBuffers {
-        let gpu_verts: Vec<GpuVertex> = verts.iter().map(GpuVertex::from).collect();
+    fn upload_mesh(
+        device: &wgpu::Device,
+        verts: &[GarmentVertex],
+        indices: &[u32],
+        garment: bool,
+    ) -> MeshBuffers {
+        let mut gpu_verts: Vec<GpuVertex> = verts.iter().map(GpuVertex::from).collect();
+        if garment {
+            let metrics = reachin_geometry::strain::vertex_metrics(verts, indices);
+            for (v, metric) in gpu_verts.iter_mut().zip(metrics) {
+                v.metric = metric;
+            }
+        }
         let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("reachin_vb"),
             contents: bytemuck::cast_slice(&gpu_verts),
@@ -672,11 +698,13 @@ impl StockingRenderer {
                         device,
                         &assets.body_preview.vertices,
                         &assets.body_preview.indices,
+                        false,
                     ));
                     self.stocking_mesh = Some(Self::upload_mesh(
                         device,
                         &assets.lod0.vertices,
                         &assets.lod0.indices,
+                        true,
                     ));
                     (
                         MeshStats {
@@ -792,7 +820,17 @@ impl StockingRenderer {
         let [tr, tg, tb] = tex.top_color.unwrap_or(pbr.base_color);
         let [pr, pg, pb] = tex.motif_dye();
         let [s_start, s_end] = recipe.silhouette.coverage_bounds();
+        let fabric = reachin_core::strain::Reference::from_recipe(&recipe).map_or([0.; 4], |r| {
+            [r.metres[0], r.metres[1], r.frequency[0], r.frequency[1]]
+        });
+        if self.yarn_spec != recipe.industrial {
+            self.winding=recipe.industrial.as_ref().and_then(reachin_core::covered::Bundle::from_spec)
+                .map(|b|b.table()).unwrap_or_default();
+            self.yarn_spec=recipe.industrial.clone();
+        }
         let make_uniform = |is_stocking: bool| Uniforms {
+            winding:self.winding.0,
+            fabric,
             view_proj,
             camera_pos: [eye.x, eye.y, eye.z, 1.0],
             base_color: [
@@ -1148,7 +1186,7 @@ mod tests {
     #[test]
     fn uniforms_struct_is_16_byte_aligned() {
         assert_eq!(std::mem::size_of::<Uniforms>() % 16, 0);
-        assert_eq!(std::mem::size_of::<Uniforms>(), 288);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 448);
         assert_eq!(std::mem::align_of::<Uniforms>(), 4);
         assert_eq!(std::mem::size_of::<SkinUniforms>() % 16, 0);
         assert_eq!(std::mem::size_of::<SkinUniforms>(), 1072);
@@ -1257,6 +1295,142 @@ mod tests {
         let path =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../exports/sheer_distance.png");
         save_rgba_png(&path, size * 3, size, &strip);
+    }
+
+    #[test]
+    fn scy_filament_edits_refresh_cached_table() {
+        let Some((device,queue))=request_test_device() else {
+            assert!(std::env::var_os("REACHIN_REQUIRE_TEST_GPU").is_none());
+            return;
+        };
+        let mut recipe=find_preset("sheer_20d_black").unwrap();
+        let mut spec=reachin_core::industrial::IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
+        recipe.industrial=Some(spec.clone());
+        let shared=Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
+        let mut renderer=StockingRenderer::new(shared.clone());
+        renderer.prepare(&device,&queue);
+        let mut render=|s:Option<reachin_core::industrial::IndustrialSpec>|{
+            recipe.industrial=s;
+            shared.lock().unwrap().set_recipe(recipe.clone());
+            render_offscreen(&device,&queue,&mut renderer,384)
+        };
+        let original=render(Some(spec.clone()));
+        spec.components[1].filaments=7;
+        let seven=render(Some(spec.clone()));
+        assert!(original.iter().zip(&seven).filter(|(a,b)|a!=b).count()>1000);
+        spec.scy.as_mut().unwrap().turns_per_m=900.;
+        let loose=render(Some(spec.clone()));
+        assert!(loose.iter().zip(&seven).filter(|(a,b)|a!=b).count()>1000);
+        let process=spec.scy.take();
+        assert!(render(Some(spec.clone()))!=loose);
+        spec.scy=process;
+        assert!(render(Some(spec))==loose);
+    }
+
+    #[test]
+    fn strain_debug_views_and_rest_parity() {
+        use reachin_core::{DebugViewMode, industrial::IndustrialSpec, strain::Reference};
+        let Some((device, queue)) = request_test_device() else {
+            assert!(std::env::var_os("REACHIN_REQUIRE_TEST_GPU").is_none());
+            return;
+        };
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.industrial =
+            Some(IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap());
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+        let size = 384;
+        let row = size as usize * 4;
+        let mut strip = vec![0; row * size as usize * 5];
+        let mut previous = Vec::new();
+        for (i, mode) in [
+            DebugViewMode::Shaded,
+            DebugViewMode::HoopStretch,
+            DebugViewMode::AxialStretch,
+            DebugViewMode::Shear,
+            DebugViewMode::AreaRatio,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            recipe.style.debug_view = mode;
+            shared.lock().unwrap().set_recipe(recipe.clone());
+            let pixels = render_offscreen(&device, &queue, &mut renderer, size);
+            if i > 0 {
+                assert!(pixels.iter().zip(&previous).filter(|(a, b)| a != b).count() > 1000);
+            }
+            for (src, dst) in pixels
+                .chunks_exact(row)
+                .zip(strip.chunks_exact_mut(row * 5))
+            {
+                dst[i * row..(i + 1) * row].copy_from_slice(src);
+            }
+            previous = pixels;
+        }
+        save_rgba_png(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../exports/strain_views.png"),
+            size * 5,
+            size,
+            &strip,
+        );
+
+        // Inject a known rest patch into the fragment varying, leaving the
+        // actual derivative, reference, and area/legacy selection intact.
+        let reference = Reference::from_recipe(&recipe).unwrap();
+        let patch = [
+            Vec3::ZERO,
+            Vec3::new(0.24, 0., 0.),
+            Vec3::new(0.06, 0.48, 0.),
+        ];
+        let uv = [glam::Vec2::ZERO, glam::Vec2::X, glam::Vec2::Y * 0.5];
+        let expected = reachin_geometry::strain::triangle(patch, uv, reference).unwrap();
+        let source = include_str!("shaders/stocking.wgsl")
+            .replace(
+                "out.world_pos = posed_pos;",
+                "out.world_pos = vec3<f32>(0.24 * in.uv.x + 0.12 * in.uv.y, 0.96 * in.uv.y, 0.0);",
+            )
+            .replace(
+                "out.metric = in.metric;",
+                "out.metric = vec4<f32>(0.24, length(vec2<f32>(0.12,0.96)), 0.12403473, 0.2304);",
+            )
+            .replace(
+                "out.rest_pos = in.position;",
+                "out.rest_pos = out.world_pos; if (u.flags.z == 6u) { out.world_pos.y *= 1.25; }",
+            )
+            .replace(
+                "// --- Stocking Debug Modes ---",
+                "if (debug_view == 7u) { return vec4<f32>(strain.xy / 3.0, stretch / 3.0, 1.0); }
+                 if (debug_view == 6u) { return vec4<f32>(strain.z / 3.0, strain.y / 3.0, stretch / 3.0, 1.0); }",
+            );
+        let mut probe = StockingRenderer::new(shared.clone());
+        probe.prepare(&device, &queue);
+        probe.shader = Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("strain_probe"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        }));
+        let posed = reachin_geometry::strain::triangle(
+            patch.map(|p| p * Vec3::new(1., 1.25, 1.)), uv, reference,
+        ).unwrap();
+        for (mode, ratio, values) in [
+            (DebugViewMode::AreaRatio, 0.7, [expected.hoop, expected.axial, expected.area]),
+            (DebugViewMode::AreaRatio, 1.6, [expected.hoop, expected.axial, expected.area]),
+            (DebugViewMode::Shear, 1.6, [posed.shear, posed.axial, posed.area]),
+        ] {
+            recipe.style.debug_view = mode;
+            recipe.textile.stretch_ratio = ratio;
+            shared.lock().unwrap().set_recipe(recipe.clone());
+            let pixels = render_offscreen(&device, &queue, &mut probe, size);
+            let target = values.map(|v| (v * 85.).round() as u8);
+            let matches = pixels
+                .as_chunks::<4>().0.iter()
+                .filter(|p| p.iter().zip(target).all(|(a, b)| a.abs_diff(b) <= 2))
+                .count();
+            assert!(
+                matches > 1000,
+                "expected {target:?}, got {matches} matching pixels"
+            );
+        }
     }
 
     #[test]
