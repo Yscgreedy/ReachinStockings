@@ -1,6 +1,9 @@
 use std::{env, fs, path::PathBuf, process::ExitCode};
 
-use reachin_core::{ExportFitBasis, NormalConvention, PRESETS, Recipe, StyleProfile, find_preset};
+use reachin_core::{
+    ExportFitBasis, NormalConvention, PRESETS, Recipe, StyleProfile, find_preset,
+    find_preset_with_nominal_cut,
+};
 use reachin_export::export_package;
 
 fn print_usage() {
@@ -28,6 +31,15 @@ struct ExportOverrides {
 }
 
 impl ExportOverrides {
+    fn new_recipe(&self, preset: Option<&str>) -> Option<Recipe> {
+        match (preset, self.body.is_some()) {
+            (Some(id), false) => find_preset(id),
+            (Some(id), true) => find_preset_with_nominal_cut(id),
+            (None, false) => Some(Recipe::default()),
+            (None, true) => Some(Recipe::with_nominal_default_cut()),
+        }
+    }
+
     fn apply(&self, recipe: &mut Recipe) {
         if let Some(res) = self.resolution {
             recipe.export.macro_resolution = res;
@@ -239,7 +251,7 @@ fn main() -> ExitCode {
                     }
                 }
             } else if let Some(id) = preset_id {
-                match find_preset(&id) {
+                match overrides.new_recipe(Some(&id)) {
                     Some(r) => r,
                     None => {
                         eprintln!("Unknown preset: {id}");
@@ -247,7 +259,7 @@ fn main() -> ExitCode {
                     }
                 }
             } else {
-                Recipe::default()
+                overrides.new_recipe(None).unwrap()
             };
 
             overrides.apply(&mut recipe);
@@ -312,7 +324,7 @@ fn main() -> ExitCode {
 
             let mut total_files = 0usize;
             for preset in PRESETS {
-                let mut recipe = match find_preset(preset.id) {
+                let mut recipe = match overrides.new_recipe(Some(preset.id)) {
                     Some(r) => r,
                     None => {
                         eprintln!("Failed to resolve preset '{}'", preset.id);
@@ -360,6 +372,35 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_body_override_keeps_nominal_cuts_for_new_presets_and_default() {
+        let external = ExportOverrides {
+            body: Some("custom.obj".into()),
+            ..Default::default()
+        };
+        let bundled = ExportOverrides::default();
+        for descriptor in PRESETS {
+            let custom = external.new_recipe(Some(descriptor.id)).unwrap();
+            assert_eq!(custom, find_preset_with_nominal_cut(descriptor.id).unwrap());
+            assert_eq!(
+                bundled.new_recipe(Some(descriptor.id)).unwrap(),
+                find_preset(descriptor.id).unwrap(),
+            );
+        }
+        assert_eq!(
+            external.new_recipe(None).unwrap().silhouette.s_end,
+            0.78
+        );
+        assert_eq!(
+            bundled.new_recipe(None).unwrap().silhouette.s_end,
+            0.66
+        );
+        let mut authored = Recipe::default();
+        authored.silhouette.s_end = 0.77;
+        external.apply(&mut authored);
+        assert_eq!(authored.silhouette.s_end, 0.77);
+    }
 
     #[test]
     fn cli_flag_parsers_and_overrides_work() {

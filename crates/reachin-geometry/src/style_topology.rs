@@ -295,7 +295,7 @@ mod tests {
     use super::*;
     use crate::GarmentVertex;
     use reachin_body::BodySource;
-    use reachin_core::Recipe;
+    use reachin_core::{PRESETS, Recipe, find_preset};
 
     fn twin_tubes(open_bottom: bool) -> (GeneratedMesh, StockingSilhouette) {
         let silhouette = StockingSilhouette {
@@ -425,24 +425,61 @@ mod tests {
         let mut recipe = Recipe::default();
         for (cut, hi, expected_match, expected_pieces, expected_upper) in [
             (CutType::ThighHigh, 0.62, true, 2, 2),
+            (CutType::ThighHigh, 0.66, true, 2, 2),
+            (CutType::ThighHigh, 0.68, true, 2, 2),
+            (CutType::ThighHigh, 0.69, false, 1, 1),
             (CutType::ThighHigh, 0.78, false, 1, 1),
-            (CutType::Pantyhose, 0.9, true, 1, 1),
+            (CutType::Pantyhose, 0.66, false, 2, 2),
+            (CutType::Pantyhose, 0.90, true, 1, 1),
             (CutType::Pantyhose, 1.0, false, 1, 0),
         ] {
             recipe.silhouette.cut_type = cut;
             recipe.silhouette.s_end = hi;
-            let mesh = crate::generate_stocking_assets_for_body(&recipe, body.as_ref()).lod0;
-            let status = inspect_style_topology(&mesh, &recipe.silhouette);
-            assert_eq!(
-                status.matches_style(),
-                expected_match,
-                "{cut:?} {hi}: {status:?}"
-            );
-            assert_eq!(status.pieces.len(), expected_pieces);
-            assert_eq!(
-                status.pieces.iter().map(|p| p.upper_loops).sum::<usize>(),
-                expected_upper
-            );
+            for strength in [0.0, 0.35, 0.58, 1.0] {
+                recipe.silhouette.thigh_squish = strength;
+                let assets = crate::generate_stocking_assets_for_body(&recipe, body.as_ref());
+                for mesh in [&assets.lod0, &assets.lod1, &assets.lod2] {
+                    let status = inspect_style_topology(mesh, &recipe.silhouette);
+                    assert_eq!(
+                        status.matches_style(),
+                        expected_match,
+                        "{cut:?} {hi}, {strength}, {}: {status:?}",
+                        mesh.name
+                    );
+                    assert_eq!(status.pieces.len(), expected_pieces);
+                    assert_eq!(
+                        status.pieces.iter().map(|p| p.upper_loops).sum::<usize>(),
+                        expected_upper
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fresh_bundled_presets_and_default_match_their_label_at_every_lod() {
+        let body = BodySource::BundledCc0.load().unwrap();
+        let recipes = std::iter::once(Recipe::default())
+            .chain(PRESETS.map(|preset| find_preset(preset.id).unwrap()));
+        for recipe in recipes {
+            assert_eq!(BodySource::from_recipe(&recipe), Ok(BodySource::BundledCc0));
+            let assets = crate::generate_stocking_assets_for_body(&recipe, body.as_ref());
+            let expected = if recipe.silhouette.cut_type == CutType::Pantyhose {
+                1
+            } else {
+                2
+            };
+            for mesh in [&assets.lod0, &assets.lod1, &assets.lod2] {
+                let status = inspect_style_topology(mesh, &recipe.silhouette);
+                assert!(
+                    status.matches_style(),
+                    "{:?}, {}: {status:?}",
+                    recipe.silhouette.cut_type,
+                    mesh.name,
+                );
+                assert_eq!(status.pieces.len(), expected);
+                assert!(status.pieces.iter().all(|piece| piece.upper_loops == 1));
+            }
         }
     }
 

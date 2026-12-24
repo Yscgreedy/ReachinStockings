@@ -721,6 +721,15 @@ pub struct Recipe {
 
 impl Default for Recipe {
     fn default() -> Self {
+        let mut recipe = Self::with_nominal_default_cut();
+        recipe.silhouette.s_end = recipe.default_s_end_for_cut(recipe.silhouette.cut_type);
+        recipe
+    }
+}
+
+impl Recipe {
+    /// Fresh recipe with the original generic cut, for an explicitly selected non-bundled body.
+    pub fn with_nominal_default_cut() -> Self {
         Self {
             schema_version: SCHEMA_VERSION.to_string(),
             garment_class: GarmentClass::Stocking,
@@ -733,9 +742,22 @@ impl Default for Recipe {
             pose: PoseParams::default(),
         }
     }
-}
 
-impl Recipe {
+    /// Initial cut height for this recipe's selected mannequin, not a constraint on an authored cut.
+    pub fn default_s_end_for_cut(&self, cut: CutType) -> f32 {
+        let bundled_cc0 =
+            self.body_mesh_path.is_none() && !self.body_mesh_required && self.pose.use_cc0_mannequin;
+        if bundled_cc0 {
+            match cut {
+                CutType::ThighHigh => 0.66,
+                CutType::Pantyhose => 0.90,
+                _ => cut.default_s_end(),
+            }
+        } else {
+            cut.default_s_end()
+        }
+    }
+
     pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
     }
@@ -814,6 +836,43 @@ impl Recipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_cut_defaults_depend_on_selected_body_without_rewriting_authored_bounds() {
+        let mut bundled = Recipe::default();
+        let nominal = Recipe::with_nominal_default_cut();
+        assert_eq!(bundled.silhouette.s_end, 0.66);
+        assert_eq!(nominal.silhouette.s_end, 0.78);
+        bundled.silhouette.s_end = nominal.silhouette.s_end;
+        assert_eq!(bundled, nominal);
+
+        for (cut, bundled_end, nominal_end) in [
+            (CutType::Ankle, 0.24, 0.24),
+            (CutType::KneeHigh, 0.48, 0.48),
+            (CutType::OverKnee, 0.62, 0.62),
+            (CutType::ThighHigh, 0.66, 0.78),
+            (CutType::Pantyhose, 0.90, 1.0),
+        ] {
+            assert_eq!(bundled.default_s_end_for_cut(cut), bundled_end);
+            let mut procedural = bundled.clone();
+            procedural.pose.use_cc0_mannequin = false;
+            assert_eq!(procedural.default_s_end_for_cut(cut), nominal_end);
+            let mut external = bundled.clone();
+            external.body_mesh_path = Some("custom.obj".into());
+            assert_eq!(external.default_s_end_for_cut(cut), nominal_end);
+            let mut requires_external = bundled.clone();
+            requires_external.body_mesh_required = true;
+            assert_eq!(requires_external.default_s_end_for_cut(cut), nominal_end);
+        }
+        for (cut, end) in [(CutType::ThighHigh, 0.78), (CutType::Pantyhose, 1.0)] {
+            bundled.silhouette.cut_type = cut;
+            bundled.silhouette.s_end = end;
+            let saved = bundled.to_json_pretty().unwrap();
+            let mut loaded = Recipe::from_json(&saved).unwrap();
+            loaded.sanitize();
+            assert_eq!(loaded, bundled);
+        }
+    }
 
     #[test]
     fn clearing_legacy_decoration_preserves_construction_and_dye() {

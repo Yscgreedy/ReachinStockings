@@ -5,7 +5,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use reachin_core::{GarmentClass, PatternType, Recipe, SCHEMA_VERSION};
+use reachin_core::{GarmentClass, PRESETS, PatternType, Recipe, SCHEMA_VERSION, find_preset};
 
 fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_reachin-cli"))
@@ -33,6 +33,60 @@ fn relative_files(dir: &Path, root: &Path) -> Vec<PathBuf> {
     }
     files.sort_unstable();
     files
+}
+
+#[test]
+fn fresh_bundled_presets_and_default_export_with_strict_topology() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    let root = temp.join(format!("reachin-cli-bundled-defaults-{}-{nonce}", process::id()));
+    fs::create_dir(&root).unwrap();
+
+    let all = root.join("all");
+    let result = cli()
+        .args(["export-all", "--resolution", "256", "--strict-topology", "--out"])
+        .arg(&all)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let default = root.join("default");
+    let result = cli()
+        .args(["export", "--resolution", "256", "--strict-topology", "--out"])
+        .arg(&default)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+
+    for (package, expected) in PRESETS
+        .map(|preset| (all.join(preset.id), find_preset(preset.id).unwrap()))
+        .into_iter()
+        .chain(std::iter::once((default, Recipe::default())))
+    {
+        let saved = Recipe::from_json(
+            &fs::read_to_string(package.join("recipe.rsk.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved.silhouette, expected.silhouette);
+        assert!(saved.export.require_style_topology);
+        for lod in 0..3 {
+            assert!(package.join(format!("stocking_lod{lod}.glb")).is_file());
+        }
+    }
+
+    let resolved = root.canonicalize().unwrap();
+    assert_eq!(resolved.parent(), Some(temp.as_path()));
+    fs::remove_dir_all(resolved).unwrap();
 }
 
 #[test]

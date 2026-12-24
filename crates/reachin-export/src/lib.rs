@@ -1517,6 +1517,7 @@ mod tests {
         let root = std::env::temp_dir()
             .join(format!("reachin_style_topology_{}", std::process::id()));
         let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.silhouette.s_end = 0.78;
         recipe.export.macro_resolution = 256;
         recipe.export.micro_resolution = 64;
         let warn = root.join("warn");

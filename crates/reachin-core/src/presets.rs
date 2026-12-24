@@ -64,6 +64,16 @@ pub fn preset_names() -> Vec<&'static str> {
 }
 
 pub fn find_preset(id: &str) -> Option<Recipe> {
+    let mut recipe = find_preset_with_nominal_cut(id)?;
+    let cut = recipe.silhouette.cut_type;
+    if matches!(cut, CutType::ThighHigh | CutType::Pantyhose) {
+        recipe.silhouette.s_end = recipe.default_s_end_for_cut(cut);
+    }
+    Some(recipe)
+}
+
+/// Original nominal preset cuts for explicitly selected external or procedural bodies.
+pub fn find_preset_with_nominal_cut(id: &str) -> Option<Recipe> {
     let mut recipe = match id {
         "sheer_20d_black" => Recipe {
             silhouette: StockingSilhouette {
@@ -340,6 +350,28 @@ mod tests {
             let recipe = find_preset(preset.id).unwrap();
             assert!(!recipe.has_legacy_decoration(), "{}", preset.id);
             assert_eq!(recipe.textile.pattern, PatternType::None);
+        }
+    }
+
+    #[test]
+    fn bundled_preset_cuts_only_change_incompatible_nominal_heights() {
+        for (id, nominal_end, bundled_end) in [
+            ("sheer_20d_black", 0.78, 0.66),
+            ("glossy_oil_15d", 1.0, 0.90),
+            ("fishnet_thigh_high", 0.76, 0.66),
+            ("anime_jk_overknee", 0.62, 0.62),
+            ("velvet_120d_matte", 1.0, 0.90),
+            ("sheer_nude_10d", 1.0, 0.90),
+            ("white_lace_bridal", 0.77, 0.66),
+            ("jk_striped_overknee", 0.64, 0.64),
+            ("ripped_fishnet_punk", 0.78, 0.66),
+        ] {
+            let nominal = find_preset_with_nominal_cut(id).unwrap();
+            let mut bundled = find_preset(id).unwrap();
+            assert_eq!(nominal.silhouette.s_end, nominal_end, "{id}");
+            assert_eq!(bundled.silhouette.s_end, bundled_end, "{id}");
+            bundled.silhouette.s_end = nominal_end;
+            assert_eq!(bundled, nominal, "{id} non-cut parameters");
         }
     }
 
