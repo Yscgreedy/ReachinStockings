@@ -81,6 +81,10 @@ class ReachinObjectLink(bpy.types.PropertyGroup):
         name="Last Status",
         default="",
     )
+    material_name: StringProperty(
+        name="Managed Material Name",
+        default="",
+    )
 
 
 class ReachinSceneSettings(bpy.types.PropertyGroup):
@@ -216,6 +220,15 @@ class ReachinSceneSettings(bpy.types.PropertyGroup):
     )
     last_warnings: StringProperty(
         name="Last Warnings",
+        default="",
+    )
+    rebuild_material: BoolProperty(
+        name="Rebuild Material",
+        description="Build or update the native Principled BSDF & Optics V1 material nodes",
+        default=True,
+    )
+    last_material_summary: StringProperty(
+        name="Material Summary",
         default="",
     )
     generated_bundled_object: PointerProperty(

@@ -48,10 +48,13 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
         col.prop(settings, "require_style_topology")
 
         layout.separator()
+        layout.prop(settings, "rebuild_material")
         layout.operator("reachin.generate_stocking", icon="MOD_CLOTH")
         if settings.last_generation_summary:
             summary_box = layout.box()
             summary_box.label(text=settings.last_generation_summary)
+            if settings.last_material_summary:
+                summary_box.label(text=settings.last_material_summary, icon="MATERIAL")
             if settings.last_warnings:
                 summary_box.label(text=settings.last_warnings, icon="INFO")
 

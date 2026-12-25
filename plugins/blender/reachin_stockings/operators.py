@@ -12,6 +12,7 @@ from . import abi, geometry, materials
 from .properties import set_syncing
 from .recipe import (
     apply_ui_overrides,
+    compute_micro_normal_scale,
     default_recipe_json,
     parse_recipe_json,
     sync_props_from_recipe,
@@ -158,12 +159,24 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                 positions_m, indices, scale_abs = None, None, (unit_scale, unit_scale, unit_scale)
 
             # Generate completely in core memory BEFORE touching any Blender data-block.
+            raw_textures: dict[str, object] | None = None
             with abi.generate_static_assets(lib, recipe_json, positions_m, indices) as handle:
                 asset_info = handle.info()
                 lod0 = handle.lod0_mesh()
                 alignment = handle.alignment()
                 material_data = handle.material()
                 warnings = handle.warnings()
+                if settings.rebuild_material:
+                    raw_textures = {
+                        "base_color": handle.texture_u8(abi.REACHIN_TEXTURE_BASE_COLOR),
+                        "normal": handle.texture_u8(abi.REACHIN_TEXTURE_NORMAL),
+                        "orm": handle.texture_u8(abi.REACHIN_TEXTURE_ORM),
+                        "micro_detail_normal": handle.texture_u8(
+                            abi.REACHIN_TEXTURE_MICRO_DETAIL_NORMAL
+                        ),
+                        "optics_v1": handle.texture_u8(abi.REACHIN_TEXTURE_OPTICS_V1),
+                        "displacement_u16": handle.displacement_u16(),
+                    }
         except Exception as exc:
             kind = exc.kind if isinstance(exc, abi.ReachinAbiError) else "error"
             if isinstance(exc, abi.ReachinAbiError) and exc.kind in (
@@ -213,7 +226,24 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
             body_mode=settings.body_mode,
             summary=summary,
         )
-        materials.on_stocking_generated(stocking_obj, material_data, asset_info)
+        if settings.rebuild_material:
+            effective_recipe = parse_recipe_json(recipe_json)
+            micro_scale = compute_micro_normal_scale(
+                effective_recipe, int(asset_info.get("texture_resolution", 512))
+            )
+            normal_is_dx = bool(
+                asset_info.get("result_flags", 0) & abi.REACHIN_RESULT_NORMAL_DX
+            )
+            mat_summary, _caps = materials.on_stocking_generated(
+                stocking_obj=stocking_obj,
+                material_data=material_data,
+                asset_info=asset_info,
+                textures=raw_textures,
+                has_tangents=bool(lod0["has_tangents"]),
+                normal_is_dx=normal_is_dx,
+                micro_normal_scale=micro_scale,
+            )
+            settings.last_material_summary = mat_summary
 
         settings.last_generation_summary = summary
         settings.last_warnings = "; ".join(warnings)
