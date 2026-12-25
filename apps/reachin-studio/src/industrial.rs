@@ -137,6 +137,190 @@ pub fn build_yarn_craft_preset(
     }
 }
 
+/// One-click editorial look presets reproducing the three reference targets.
+pub struct ReferenceLookPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub summary: &'static str,
+}
+
+pub const REFERENCE_LOOK_PRESETS: [ReferenceLookPreset; 3] = [
+    ReferenceLookPreset {
+        id: "diamond_glint_20d",
+        label: "菱格微闪 20D",
+        summary: "参考图1：深咖黑 20D 菱格点阵暗纹提花 + 微距单丝微闪",
+    },
+    ReferenceLookPreset {
+        id: "white_eyelet_25d",
+        label: "白丝镂空 25D",
+        summary: "参考图2：象牙白 25D 全身镂空蕾丝 + 暗底透肤与拉伸畸变",
+    },
+    ReferenceLookPreset {
+        id: "studio_cobalt_30d",
+        label: "影棚黑丝 30D",
+        summary: "参考图3：影棚钴蓝连裤袜，丝绒暗边、深色脚踝与腿间 AO",
+    },
+];
+
+pub fn apply_reference_look(id: &str, rc: &mut reachin_core::Recipe) -> bool {
+    use reachin_core::{CutType, LightingPreset, PatternType, PosePreset, StyleProfile, WeaveType};
+    let yarn = |material: &str, linear_density: f64, unit: Unit, filaments: u32| Yarn {
+        material: material.to_owned(),
+        linear_density,
+        unit,
+        filaments,
+    };
+    let tension = Some(reachin_core::tension::default_nominal_profile());
+    match id {
+        "diamond_glint_20d" => {
+            rc.textile.weave_type = WeaveType::PlainSheerNylon;
+            rc.textile.base_color = [0.062, 0.036, 0.032];
+            rc.textile.top_color = None;
+            rc.textile.denier = 34.0;
+            rc.textile.sheen = 0.78;
+            rc.textile.oiliness = 0.62;
+            rc.textile.stretch_power = 1.40;
+            rc.textile.fiber_relief = 1.35;
+            rc.textile.yarn_variation = 0.30;
+            rc.textile.pattern = PatternType::DiamondJacquard;
+            rc.textile.pattern_scale = 1.6;
+            rc.textile.pattern_opacity = 0.88;
+            rc.textile.pattern_color = None;
+            rc.style.profile = StyleProfile::PhotorealPbr;
+            rc.style.lighting = LightingPreset::FashionSoftbox;
+            rc.industrial = IndustrialSpec {
+                version: 1,
+                tension,
+                dynamics: None,
+                fabric_source: Source::Nominal,
+                covering: Covering::SCY,
+                scy: Some(Process {
+                    draft: 3.0,
+                    turns_per_m: 1850.0,
+                    hand: Hand::Z,
+                    reference_mm: 5.0,
+                    core_kg_m3: 1200.0,
+                    cover_kg_m3: 1140.0,
+                }),
+                dcy: None,
+                acy: None,
+                components: vec![
+                    yarn("PU", 18.0, Unit::D, 1),
+                    yarn("PA66", 15.0, Unit::D, 7),
+                ],
+                relaxed_circumference_mm: 240.0,
+                relaxed_length_mm: 620.0,
+                wales_per_cm: 22.0,
+                courses_per_cm: 36.0,
+                loop_length_mm: 1.8,
+                needle_count: Some(400),
+                cylinder_diameter_in: Some(4.0),
+            };
+            true
+        }
+        "white_eyelet_25d" => {
+            rc.textile.weave_type = WeaveType::PlainSheerNylon;
+            rc.textile.base_color = [0.98, 0.93, 0.93];
+            rc.textile.skin_color = [0.95, 0.76, 0.70];
+            rc.textile.top_color = None;
+            rc.textile.denier = 28.0;
+            rc.textile.sheen = 0.82;
+            rc.textile.oiliness = 0.12;
+            rc.textile.stretch_power = 1.30;
+            rc.textile.fiber_relief = 1.28;
+            rc.textile.yarn_variation = 0.52;
+            rc.textile.pattern = PatternType::EyeletLace;
+            rc.textile.pattern_scale = 1.35;
+            rc.textile.pattern_opacity = 0.92;
+            rc.textile.pattern_color = None;
+            rc.style.profile = StyleProfile::PhotorealPbr;
+            rc.style.lighting = LightingPreset::DramaticDark;
+            rc.industrial = IndustrialSpec {
+                version: 1,
+                tension,
+                dynamics: None,
+                fabric_source: Source::Nominal,
+                covering: Covering::SCY,
+                scy: Some(Process {
+                    draft: 3.1,
+                    turns_per_m: 1650.0,
+                    hand: Hand::Z,
+                    reference_mm: 5.0,
+                    core_kg_m3: 1200.0,
+                    cover_kg_m3: 1140.0,
+                }),
+                dcy: None,
+                acy: None,
+                components: vec![
+                    yarn("PU", 20.0, Unit::D, 1),
+                    yarn("PA66", 20.0, Unit::D, 24),
+                ],
+                relaxed_circumference_mm: 240.0,
+                relaxed_length_mm: 640.0,
+                wales_per_cm: 20.0,
+                courses_per_cm: 34.0,
+                loop_length_mm: 1.9,
+                needle_count: Some(400),
+                cylinder_diameter_in: Some(4.0),
+            };
+            true
+        }
+        "studio_cobalt_30d" => {
+            rc.silhouette.cut_type = CutType::Pantyhose;
+            rc.silhouette.s_end = rc.default_s_end_for_cut(CutType::Pantyhose);
+            rc.silhouette.thigh_squish = 0.0;
+            rc.textile.weave_type = WeaveType::PlainSheerNylon;
+            rc.textile.base_color = [0.018, 0.016, 0.022];
+            rc.textile.top_color = None;
+            rc.textile.denier = 46.0;
+            rc.textile.sheen = 0.48;
+            rc.textile.oiliness = 0.14;
+            rc.textile.stretch_power = 1.25;
+            rc.textile.fiber_relief = 1.0;
+            rc.textile.yarn_variation = 0.20;
+            rc.textile.pattern = PatternType::None;
+            rc.textile.pattern_opacity = 0.85;
+            rc.textile.pattern_color = None;
+            rc.style.profile = StyleProfile::PhotorealPbr;
+            rc.style.lighting = LightingPreset::StudioCobalt;
+            rc.pose.preset = PosePreset::Relaxed;
+            rc.pose.knee_bend = 0.28;
+            rc.pose.hip_shift = 0.22;
+            rc.pose.heel_arch = 0.35;
+            rc.industrial = IndustrialSpec {
+                version: 1,
+                tension,
+                dynamics: None,
+                fabric_source: Source::Nominal,
+                covering: Covering::SCY,
+                scy: Some(Process {
+                    draft: 3.0,
+                    turns_per_m: 1900.0,
+                    hand: Hand::Z,
+                    reference_mm: 5.0,
+                    core_kg_m3: 1200.0,
+                    cover_kg_m3: 1140.0,
+                }),
+                dcy: None,
+                acy: None,
+                components: vec![
+                    yarn("PU", 20.0, Unit::D, 1),
+                    yarn("PA6", 22.0, Unit::D, 12),
+                ],
+                relaxed_circumference_mm: 275.0,
+                relaxed_length_mm: 800.0,
+                wales_per_cm: 24.0,
+                courses_per_cm: 40.0,
+                loop_length_mm: 1.7,
+                needle_count: Some(400),
+                cylinder_diameter_in: Some(4.0),
+            };
+            true
+        }
+        _ => false,
+    }
+}
+
 pub const NEEDLE_PRESETS: [Option<u32>; 5] = [None, Some(200), Some(320), Some(400), Some(480)];
 
 pub const CYLINDER_PRESETS: [Option<f64>; 5] =
@@ -686,6 +870,18 @@ mod tests {
             assert!((0.0..=1.0).contains(&sheen));
             let draft = Draft::new(&spec);
             assert!(draft.parse().is_ok(), "{}: draft parse failed", preset.id);
+        }
+    }
+
+    #[test]
+    fn all_reference_look_presets_validate_and_roundtrip() {
+        for preset in REFERENCE_LOOK_PRESETS {
+            let mut r = reachin_core::Recipe::default();
+            assert!(apply_reference_look(preset.id, &mut r), "{}", preset.id);
+            assert!(r.industrial.validate().is_ok(), "{}: invalid spec", preset.id);
+            let json = r.to_json_pretty().expect("serialize");
+            let back = reachin_core::Recipe::from_json(&json).expect("deserialize");
+            assert_eq!(r, back, "{}: roundtrip mismatch", preset.id);
         }
     }
 }

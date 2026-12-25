@@ -336,15 +336,19 @@ pub enum PatternType {
     PolkaDot,
     Argyle,
     HeartMotif,
+    DiamondJacquard,
+    EyeletLace,
 }
 
 impl PatternType {
-    pub const ALL: [PatternType; 5] = [
+    pub const ALL: [PatternType; 7] = [
         PatternType::None,
         PatternType::TopStripes,
         PatternType::PolkaDot,
         PatternType::Argyle,
         PatternType::HeartMotif,
+        PatternType::DiamondJacquard,
+        PatternType::EyeletLace,
     ];
 
     pub fn label(self) -> &'static str {
@@ -354,6 +358,8 @@ impl PatternType {
             PatternType::PolkaDot => "Dots",
             PatternType::Argyle => "Argyle",
             PatternType::HeartMotif => "Hearts",
+            PatternType::DiamondJacquard => "Jacquard",
+            PatternType::EyeletLace => "EyeletLace",
         }
     }
 
@@ -364,6 +370,8 @@ impl PatternType {
             PatternType::PolkaDot => 2,
             PatternType::Argyle => 3,
             PatternType::HeartMotif => 4,
+            PatternType::DiamondJacquard => 5,
+            PatternType::EyeletLace => 6,
         }
     }
 }
@@ -378,15 +386,17 @@ pub enum LightingPreset {
     HighKey,
     DramaticDark,
     AnimeKey,
+    StudioCobalt,
 }
 
 impl LightingPreset {
-    pub const ALL: [LightingPreset; 5] = [
+    pub const ALL: [LightingPreset; 6] = [
         LightingPreset::FashionSoftbox,
         LightingPreset::WarmRim,
         LightingPreset::HighKey,
         LightingPreset::DramaticDark,
         LightingPreset::AnimeKey,
+        LightingPreset::StudioCobalt,
     ];
 
     pub fn label(self) -> &'static str {
@@ -396,6 +406,7 @@ impl LightingPreset {
             LightingPreset::HighKey => "HighKey",
             LightingPreset::DramaticDark => "Dark",
             LightingPreset::AnimeKey => "Anime",
+            LightingPreset::StudioCobalt => "Cobalt",
         }
     }
 
@@ -406,6 +417,7 @@ impl LightingPreset {
             LightingPreset::HighKey => 2,
             LightingPreset::DramaticDark => 3,
             LightingPreset::AnimeKey => 4,
+            LightingPreset::StudioCobalt => 5,
         }
     }
 }

@@ -10,8 +10,8 @@ use nsh_gpu::GpuViewExt;
 use reachin_core::{
     AccessoryKit, BodyInputOrientation, BodyInputUnits, BuiltinMannequin, CutType, DebugViewMode,
     ExportFitBasis, ExportProfile, ExternalBodyInput, GarmentCutTemplate, LightingPreset,
-    MannequinFinish, NormalConvention, OpenPbrSurface, PRESETS, PosePreset, PresetCutDefaults,
-    Recipe, StyleProfile, WeaveType, create_design, create_design_for_body,
+    MannequinFinish, NormalConvention, OpenPbrSurface, PRESETS, PatternType, PosePreset,
+    PresetCutDefaults, Recipe, StyleProfile, WeaveType, create_design, create_design_for_body,
 };
 use reachin_export::{export_package, validate_optics_v1_resolution};
 use reachin_gpu::{SharedViewportState, ViewportState};
@@ -110,6 +110,19 @@ fn lighting_label(l: LightingPreset) -> &'static str {
         LightingPreset::HighKey => "高亮",
         LightingPreset::DramaticDark => "暗调",
         LightingPreset::AnimeKey => "二次元",
+        LightingPreset::StudioCobalt => "影棚钴蓝",
+    }
+}
+
+fn pattern_label(p: PatternType) -> &'static str {
+    match p {
+        PatternType::None => "无",
+        PatternType::TopStripes => "条纹",
+        PatternType::PolkaDot => "波点",
+        PatternType::Argyle => "菱格",
+        PatternType::HeartMotif => "爱心",
+        PatternType::DiamondJacquard => "菱格提花",
+        PatternType::EyeletLace => "镂空蕾丝",
     }
 }
 
@@ -1559,6 +1572,41 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
             );
         }
 
+        let mut ref_grid = view().flex_row().flex_wrap().gap(px(5.0));
+        for preset in &crate::industrial::REFERENCE_LOOK_PRESETS {
+            let c_r = ctx.clone();
+            let id = preset.id;
+            ref_grid = ref_grid.child(
+                view()
+                    .tooltip(components::tip_box(preset.summary))
+                    .child(action_button(preset.label, || false, move || {
+                        c_r.mutate(|rc| {
+                            crate::industrial::apply_reference_look(id, rc);
+                        });
+                        c_r.industrial_draft
+                            .set(Draft::new(&c_r.recipe.get().industrial));
+                    })),
+            );
+        }
+
+        let mut pattern_grid = view().flex_row().flex_wrap().gap(px(5.0));
+        for pat in PatternType::ALL {
+            let c_sel = ctx.clone();
+            let c_set = ctx.clone();
+            pattern_grid = pattern_grid.child(action_button(
+                pattern_label(pat),
+                move || c_sel.recipe.get().textile.pattern == pat,
+                move || c_set.mutate(|rc| rc.textile.pattern = pat),
+            ));
+        }
+
+        let r_pat_vis = ctx.recipe;
+        let r_pat_s = ctx.recipe;
+        let c_pat_s = ctx.clone();
+        let r_pat_o = ctx.recipe;
+        let c_pat_o = ctx.clone();
+        let ctx_pat_col = ctx.clone();
+
         let mut yarn_row = view().flex_row().items_center().justify_between();
         for (label, linear) in YARN_COLORS {
             yarn_row = yarn_row.child(yarn_swatch(label, linear, ctx.clone()));
@@ -1590,7 +1638,54 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                     .child(card_title("织法与工艺快选"))
                     .child(weave_seg)
                     .child(subtle_label("纱线工艺快捷预设（悬停查看说明）"))
-                    .child(craft_grid),
+                    .child(craft_grid)
+                    .child(subtle_label("参考质感样板（一键复现）"))
+                    .child(ref_grid),
+            )
+            .child(
+                card()
+                    .child(card_title("织物组织与提花"))
+                    .child(pattern_grid)
+                    .child(when(
+                        move || r_pat_vis.get().textile.pattern != PatternType::None,
+                        move || {
+                            let c_ps = c_pat_s.clone();
+                            let c_po = c_pat_o.clone();
+                            let ctx_pc = ctx_pat_col.clone();
+                            view()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(components::compact_pair_row(
+                                    components::stepper_slider(
+                                        "花型缩放",
+                                        "提花/镂空花型的平铺密度比例",
+                                        0.25,
+                                        4.0,
+                                        0.1,
+                                        move || r_pat_s.get().textile.pattern_scale,
+                                        |v| format!("{v:.2}×"),
+                                        move |v| c_ps.mutate(|rc| rc.textile.pattern_scale = v),
+                                    ),
+                                    components::stepper_slider(
+                                        "花型强度",
+                                        "控制提花浮雕深度或镂空开孔混入比例",
+                                        0.0,
+                                        1.0,
+                                        0.02,
+                                        move || r_pat_o.get().textile.pattern_opacity,
+                                        |v| format!("{:.0}%", v * 100.0),
+                                        move |v| c_po.mutate(|rc| rc.textile.pattern_opacity = v),
+                                    ),
+                                ))
+                                .child(optional_color(
+                                    ctx_pc,
+                                    "自定义花型纱线色",
+                                    |rc| rc.textile.pattern_color,
+                                    |rc, color| rc.textile.pattern_color = color,
+                                    [0.12, 0.10, 0.11],
+                                ))
+                        },
+                    )),
             )
             .child(
                 card()

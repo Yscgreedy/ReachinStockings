@@ -261,6 +261,30 @@ fn get_studio_rig(lighting: u32) -> StudioRig {
         r.floor_grid = vec3<f32>(0.18, 0.20, 0.28);
         r.exposure = 0.86;
         r.rim_boost = 1.10;
+    } else if (lighting == 5u) {
+        // StudioCobalt (Ref 3): rich royal-cobalt cyclorama, bright white turntable floor,
+        // soft front-side key & restrained rim so dark sheer legs keep velvety black edges.
+        r.l_key = normalize(vec3<f32>(0.42, 0.72, 0.78));
+        r.c_key = vec3<f32>(1.04, 1.02, 1.04) * 1.18;
+        r.l_fill = normalize(vec3<f32>(-0.70, 0.34, 0.56));
+        r.c_fill = vec3<f32>(0.62, 0.68, 0.92) * 0.48;
+        r.l_rim = normalize(vec3<f32>(-0.18, 0.60, -0.82));
+        r.c_rim = vec3<f32>(0.78, 0.84, 1.06) * 0.68;
+        r.sb_left_dir = normalize(vec3<f32>(-0.46, 0.14, 0.88));
+        r.sb_left_col = vec3<f32>(1.08, 1.06, 1.16) * 0.96;
+        r.sb_right_dir = normalize(vec3<f32>(0.68, 0.18, -0.71));
+        r.sb_right_col = vec3<f32>(0.88, 0.92, 1.12) * 0.76;
+        r.ambient_sky = vec3<f32>(0.18, 0.21, 0.34);
+        r.ambient_ground = vec3<f32>(0.12, 0.13, 0.18);
+        r.bg_low = vec3<f32>(0.032, 0.048, 0.145);
+        r.bg_mid = vec3<f32>(0.088, 0.128, 0.345);
+        r.bg_top = vec3<f32>(0.048, 0.068, 0.220);
+        r.bg_halo = vec3<f32>(0.085, 0.095, 0.240);
+        r.floor_base = vec3<f32>(0.54, 0.57, 0.64);
+        r.floor_pool = vec3<f32>(0.88, 0.89, 0.91);
+        r.floor_grid = vec3<f32>(0.64, 0.67, 0.74);
+        r.exposure = 0.92;
+        r.rim_boost = 0.72;
     } else {
         // FashionSoftbox (default): balanced neutral high-fashion studio.
         r.l_key = normalize(vec3<f32>(0.55, 0.80, 0.72));
@@ -438,6 +462,14 @@ fn eval_strip_softbox(
     return edge * vert_fade * fresnel_boost * energy_norm;
 }
 
+fn eval_inter_leg_ao(world_pos: vec3<f32>, n_geo: vec3<f32>) -> f32 {
+    let h_band = smoothstep(0.05, 0.16, world_pos.y) * (1.0 - smoothstep(0.84, 0.96, world_pos.y));
+    let proximity = 1.0 - smoothstep(0.015, 0.135, abs(world_pos.x));
+    let side = select(-1.0, 1.0, world_pos.x >= 0.0);
+    let inward = saturate(-side * n_geo.x);
+    return clamp(1.0 - 0.34 * inward * proximity * h_band, 0.62, 1.0);
+}
+
 fn eval_studio_skin(
     n_geo: vec3<f32>,
     v_dir: vec3<f32>,
@@ -448,6 +480,7 @@ fn eval_studio_skin(
     welt_shadow: f32,
 ) -> vec3<f32> {
     let ndotv = max(dot(n_geo, v_dir), 0.02);
+    let inter_ao = eval_inter_leg_ao(world_pos, n_geo);
     let diff_k = max(dot(n_geo, rig.l_key), 0.0);
     let diff_f = max(dot(n_geo, rig.l_fill), 0.0);
     let wrap_k = clamp((dot(n_geo, rig.l_key) + 0.34) / 1.34, 0.0, 1.0);
@@ -498,14 +531,14 @@ fn eval_studio_skin(
         + rig.c_rim * rim * 0.18
         + skin_sb;
 
-    col *= floor_ao * welt_shadow;
+    col *= floor_ao * welt_shadow * inter_ao;
 
     if (style == 2u) {
         let cel = smoothstep(0.24, 0.31, diff_k);
         let lit = skin_lin * (rig.c_key * 0.62 + vec3<f32>(0.42)) * 1.03;
         let shd = skin_lin * vec3<f32>(0.80, 0.68, 0.76) * (0.68 + rig.ambient_sky * 0.35);
         col = mix(shd, lit, cel) + rig.c_rim * rim * 0.14;
-        col *= floor_ao * welt_shadow;
+        col *= floor_ao * welt_shadow * inter_ao;
     }
 
     return col * rig.exposure;
@@ -786,6 +819,106 @@ fn eval_pattern(kind: u32, uv: vec2<f32>, fw: vec2<f32>, sc: f32) -> f32 {
     return 1.0 - smoothstep(-aa, aa, q*q*q - p.x*p.x*p.y*p.y*p.y);
 }
 
+fn eval_diamond_jacquard(uv: vec2<f32>, fw: vec2<f32>, sc: f32) -> vec3<f32> {
+    let macro_cols = max(floor(7.0 * sc + 0.5), 2.0);
+    let macro_rows = max(floor(15.0 * sc + 0.5), 4.0);
+    let d1 = abs(fract(uv.x * macro_cols + uv.y * macro_rows) - 0.5);
+    let d2 = abs(fract(uv.x * macro_cols - uv.y * macro_rows) - 0.5);
+    let m_aa = max(length(fw * vec2<f32>(macro_cols, macro_rows)) * 0.65, 0.03);
+    let diamond_zone = smoothstep(0.16 - m_aa, 0.28 + m_aa, min(d1, d2));
+
+    let micro_cols = macro_cols * 6.0;
+    let micro_rows = macro_rows * 6.0;
+    let ry = uv.y * micro_rows;
+    let stagger = (floor(ry) % 2.0) * 0.5;
+    let fx = fract(uv.x * micro_cols + stagger) - 0.5;
+    let fy = fract(ry) - 0.5;
+    let f_aa = max(length(fw * vec2<f32>(micro_cols, micro_rows)) * 0.65, 0.04);
+    let dot_fade = 1.0 - smoothstep(0.30, 0.85, max(fw.x * micro_cols, fw.y * micro_rows));
+    let raw_dot = 1.0 - smoothstep(0.24 - f_aa, 0.38 + f_aa, length(vec2<f32>(fx, fy)));
+    let dot = mix(0.45, raw_dot, dot_fade);
+
+    let mask = clamp(diamond_zone * (0.28 + 0.72 * dot), 0.0, 1.0);
+    // Multiply slopes by raw_dot (which reaches 0 before cell boundaries) for C1 continuity.
+    let nx = -fx * 3.2 * raw_dot * diamond_zone * dot_fade;
+    let ny = -fy * 3.2 * raw_dot * diamond_zone * dot_fade;
+    return vec3<f32>(mask, nx, ny);
+}
+
+fn eval_eyelet_lace(
+    uv: vec2<f32>,
+    fw: vec2<f32>,
+    sc: f32,
+    stretch: f32,
+    variation: f32,
+    macro_w: f32,
+) -> vec3<f32> {
+    let cols = max(floor(22.0 * sc + 0.5), 6.0);
+    let rows = max(floor(48.0 * sc + 0.5), 12.0);
+    let warp_amp = macro_w * saturate((stretch - 1.15) * 0.65) * (0.25 + 0.75 * variation) * 0.024;
+    let warp_x = sin(TAU * (uv.y * 9.0 + uv.x * 5.0)) * warp_amp;
+    let warp_y = cos(TAU * (uv.x * 7.0 - uv.y * 11.0)) * warp_amp;
+    let gx = (uv.x + warp_x) * cols;
+    let gy = (uv.y + warp_y) * rows;
+    let stagger = (floor(gy) % 2.0) * 0.5;
+    let fx = fract(gx + stagger) - 0.5;
+    let fy = fract(gy) - 0.5;
+    let aa = clamp(max(fw.x * cols, fw.y * rows) * 0.65, 0.025, 0.22);
+
+    let wave_u = sin(uv.y * rows * TAU + sin(uv.x * cols * 0.5 * TAU) * 0.85) * 0.07;
+    let rib_f = fract(gx + wave_u) - 0.5;
+    let main_rib = 1.0 - smoothstep(0.055, 0.145 + aa * 0.45, abs(rib_f));
+
+    let c1 = abs(fract(gx + gy) - 0.5);
+    let c2 = abs(fract(gx - gy) - 0.5);
+    let diag_mesh = (1.0 - smoothstep(0.045, 0.115 + aa * 0.45, min(c1, c2))) * 0.85;
+
+    let r = length(vec2<f32>(fx, fy));
+    let ang = atan2(fy, fx);
+    let petal = 0.25 + 0.05 * cos(ang * 6.0);
+    let ring = 1.0 - smoothstep(0.035, 0.088 + aa * 0.35, abs(r - petal));
+    let bud = 1.0 - smoothstep(0.040, 0.085 + aa * 0.35, r);
+    let eyelet_void = 1.0 - smoothstep(0.10, 0.18 + aa * 0.35, r);
+
+    let threads = clamp(main_rib * 0.92 + diag_mesh + ring * 0.88 + bud * 0.62, 0.0, 1.0);
+    let coverage = clamp(threads * (1.0 - 0.84 * eyelet_void * (1.0 - bud)), 0.0, 1.0);
+    let nx = -rib_f * 1.6 * main_rib - fx * 1.4 * ring;
+    let ny = -fy * 1.5 * (ring + bud) + (c1 - c2) * diag_mesh * 0.45;
+    return vec3<f32>(coverage, nx, ny);
+}
+
+fn eval_filament_glint(
+    cell: vec2<f32>,
+    n: vec3<f32>,
+    fiber_t: vec3<f32>,
+    fiber_b: vec3<f32>,
+    v_dir: vec3<f32>,
+    l_dir: vec3<f32>,
+    footprint: f32,
+    macro_w: f32,
+    sheen: f32,
+    oiliness: f32,
+    dpf_softness: f32,
+) -> f32 {
+    let fade = macro_w * (1.0 - smoothstep(0.09, 0.32, footprint));
+    if (fade <= 0.001) {
+        return 0.0;
+    }
+    let id = floor(cell * 1.5);
+    let h1 = hash11(id.x * 127.1 + id.y * 311.7);
+    let h2 = hash11(id.x * 269.5 + id.y * 183.3);
+    let h3 = hash11(id.x * 419.2 + id.y * 371.9);
+    let spark = smoothstep(0.55, 0.88, h3);
+    let facet_n = normalize(n + fiber_t * (h1 - 0.5) * 1.15 + fiber_b * (h2 - 0.5) * 0.85);
+    let h = normalize(l_dir + v_dir);
+    let ndoth = max(dot(facet_n, h), 0.0);
+    let sigma = sqrt(0.065 * 0.065 + 0.55 * footprint * footprint);
+    let ang = acos(clamp(ndoth, 0.0, 1.0));
+    let lobe = exp(-0.5 * sqr(ang / sigma)) * sqr(0.065 / sigma);
+    let crispness = 1.15 - 0.55 * saturate(dpf_softness / 100.0);
+    return fade * spark * lobe * (0.35 + 0.65 * sheen + 0.45 * oiliness) * crispness;
+}
+
 fn yarn_grain(uv: vec2<f32>, fw: vec2<f32>) -> f32 {
     let drift = sin(TAU * (3.0 * uv.x + 2.0 * uv.y));
     let grain = 0.5 * sin(TAU * (17.0 * uv.x + uv.y) + drift)
@@ -992,6 +1125,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var cutout_alpha = 1.0;
     var in_solid_region = false;
     var in_lace_region = false;
+    var in_eyelet_lace = false;
+    var glint_cell = in.uv * u.fabric.zw;
+    var glint_footprint = 1.0;
 
     var tension = smoothstep(0.8, 2.4, stretch);
     var bias = 0.0;
@@ -1029,6 +1165,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let wale = max(floor(freq.x / 5.0 + 0.5), 1.0);
         let pitch = uv_fw * freq;
         let footprint = max(pitch.x, pitch.y);
+        glint_footprint = footprint;
         if (use_filaments) { tilt = filament_tilt(in.uv * freq, footprint); }
         let resolved = 1.0 - smoothstep(0.12, 0.46, footprint);
         let detail = select(macro_weight, 1.0, ribbed) * resolved;
@@ -1053,12 +1190,19 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             cover_scale = (1.0 - exp(-twist.x / stretch)) / mean_cover;
             winding_roughness = 0.12 * twist.w;
         }
-        let projected_cover = mix(mean_cover * cover_scale, 1.0, silk * grazing * (2.0 - grazing));
+        let grazing_close = 1.0 - safe_pow(clamp(ndotv_geo, 0.0, 1.0), 1.45);
+        let projected_cover = mix(mean_cover * cover_scale, 1.0, silk * grazing_close);
         weave_alpha = projected_cover;
         strand_mass = 1.0 / max(0.01, projected_cover);
         if (detail > 0.0) {
             let lod = log2(max(1.0, 128.0 * footprint));
-            let cell = in.uv * freq + vec2<f32>(0.32, -0.21) * grain;
+            let warp_amp = macro_weight * saturate((stretch - 1.15) * 0.9) * (0.25 + 0.75 * u.motif_dye.w) * 0.14;
+            let warp = vec2<f32>(
+                sin(TAU * (in.uv.y * 7.0 + in.uv.x * 3.0)),
+                cos(TAU * (in.uv.x * 5.0 - in.uv.y * 9.0)),
+            ) * warp_amp;
+            let cell = in.uv * freq + vec2<f32>(0.32, -0.21) * grain + warp;
+            glint_cell = cell;
             let surface = loaded_cell(cell, layer, 0, lod, loop_load);
             let optical = loaded_cell(cell, layer, 9, lod, loop_load);
             weave_alpha = mix(projected_cover, saturate(surface.a * cover_scale), detail);
@@ -1167,15 +1311,38 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         weave_alpha = 0.99;
     }
 
-    // Procedural patterns (stripes, dots, argyle, hearts) applied over knit body.
+    // Procedural patterns & structural knit layers (stripes, dots, argyle, hearts, jacquard, eyelet lace).
     n_pert *= u.top_dye.w * (1.0 + 0.24 * grain);
-    let pat = eval_pattern(pattern_type, in.uv, uv_fw, pattern_scale) * pattern_opacity;
-    if (pat > 0.001) {
-        yarn = mix(yarn, u.motif_dye.rgb, pat);
-        denier = max(denier, mix(denier, 125.0, pat));
-        weave_alpha = max(weave_alpha, mix(weave_alpha, 0.98, pat));
-        if (weave_type == 2u) {
-            cutout_alpha = max(cutout_alpha, pat);
+    var pat = 0.0;
+    if (pattern_type == 5u) {
+        let jac = eval_diamond_jacquard(in.uv, uv_fw, pattern_scale);
+        let pat_eff = jac.x * pattern_opacity;
+        if (pat_eff > 0.001) {
+            denier *= 1.0 + 0.90 * pat_eff;
+            weave_alpha = clamp(weave_alpha + max(0.86 - weave_alpha, 0.0) * pat_eff * 0.65, 0.0, 1.0);
+            n_pert += jac.yz * pattern_opacity * 0.36;
+            yarn = mix(yarn, u.motif_dye.rgb, pat_eff * 0.18);
+        }
+    } else if (pattern_type == 6u) {
+        let lace = eval_eyelet_lace(in.uv, uv_fw, pattern_scale, stretch, u.motif_dye.w, macro_weight);
+        if (pattern_opacity > 0.001) {
+            in_eyelet_lace = true;
+            let op = saturate(pattern_opacity);
+            let target_cov = clamp(lace.x * (0.28 + 0.72 * max(weave_alpha, 0.55)), 0.0, 1.0);
+            weave_alpha = mix(weave_alpha, target_cov, op);
+            cutout_alpha = mix(1.0, lace.x, op);
+            denier = max(denier, 95.0 * lace.x * op);
+            n_pert += lace.yz * op * 0.44;
+        }
+    } else {
+        pat = eval_pattern(pattern_type, in.uv, uv_fw, pattern_scale) * pattern_opacity;
+        if (pat > 0.001) {
+            yarn = mix(yarn, u.motif_dye.rgb, pat);
+            denier = max(denier, mix(denier, 125.0, pat));
+            weave_alpha = max(weave_alpha, mix(weave_alpha, 0.98, pat));
+            if (weave_type == 2u) {
+                cutout_alpha = max(cutout_alpha, pat);
+            }
         }
     }
 
@@ -1283,7 +1450,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         top_feather = 1.0 - smoothstep(s_end - 0.0035, s_end + 0.001, in.s_param);
     }
 
-    if ((weave_type == 2u || in_lace_region) && !in_solid_region && cutout_alpha < 0.025) {
+    if ((weave_type == 2u || in_lace_region || in_eyelet_lace) && !in_solid_region && cutout_alpha < 0.025) {
         discard;
     }
 
@@ -1312,7 +1479,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // 2. Beer-Lambert attenuation uses the garment angle, not the shading normal.
     let k = max(u.pbr_ext.y, 0.015);
     let beta = max(u.pbr_ext.z, 0.5);
-    let eff_thick = (k * denier) / (safe_pow(stretch, stretch_power) * safe_pow(max(ndotv_geo, 0.09), beta));
+    let eff_thick = (k * denier) / (safe_pow(stretch, stretch_power) * safe_pow(max(ndotv_geo, 0.18), beta));
     // Dense overlays bridge holes and do not inherit the empty yarn path.
     let overlay = select(max(pat, reinf_mask_max), 1.0, in_solid_region || in_lace_region);
     let path = mix(strand_mass, 1.0, overlay);
@@ -1321,12 +1488,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var budget = vec4<f32>(0.0);
     let tau = k * denier * path / safe_pow(stretch, stretch_power);
     if (filament_weight > 0.0) {
-        budget = filament_budget(weave_alpha, tau, ndotv_geo, u.pbr_spec.w);
+        let eta = max(u.pbr_spec.w, 1.0);
+        let mu_t = sqrt(max(1e-6, 1.0 - (1.0 - ndotv_geo * ndotv_geo) / (eta * eta)));
+        let tau_view = eff_thick * path * mu_t;
+        budget = filament_budget(weave_alpha, tau_view, ndotv_geo, u.pbr_spec.w);
         transmittance = mix(transmittance, budget.x + budget.y, filament_weight);
     }
 
     // The cutout already blends with the body in the framebuffer.
-    if ((weave_type == 2u || in_lace_region) && !in_solid_region) {
+    if ((weave_type == 2u || in_lace_region || in_eyelet_lace) && !in_solid_region) {
         transmittance = exp(-eff_thick);
     }
     if (ladder_open > 0.01) {
@@ -1342,7 +1512,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let dye_tint = mix(vec3<f32>(1.0), yarn, tint);
     let legacy_transmission = mix(dye_tint, vec3<f32>(1.0), transmittance) * transmittance;
     let dyed = mix(vec3<f32>(1.0), yarn, 0.86 * (1.0 - transmittance));
-    let transmitted_skin = skin_lit * mix(legacy_transmission, vec3<f32>(budget.x) + budget.y * dyed, filament_weight);
+    let air_lift = smoothstep(0.006, 0.018, air);
+    let transmitted_skin = skin_lit
+        * mix(legacy_transmission, vec3<f32>(budget.x) + budget.y * dyed, filament_weight)
+        * (1.0 - air_lift);
 
     // 3. Unified OpenPBR Surface BRDF Evaluation.
     let base_diff_rough = u.pbr_spec.x;
@@ -1393,9 +1566,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     // No fiber glints in a resolved pore. The fishnet and lace passes
     // already apply geometric coverage during framebuffer compositing.
-    let surface_cover = select(weave_alpha, 1.0, weave_type == 2u || in_lace_region);
+    let surface_cover = select(weave_alpha, 1.0, weave_type == 2u || in_lace_region || in_eyelet_lace);
     let yarn_cover = clamp(1.0 - transmittance - budget.z * filament_weight, 0.0, 1.0);
     let yarn_luma = dot(yarn, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let inter_ao = eval_inter_leg_ao(in.world_pos, n_geo);
+    let dark_rim_scale = mix(0.38, 1.0, smoothstep(0.04, 0.42, yarn_luma));
     var lit_composite = vec3<f32>(0.0);
 
     if (style == 0u) {
@@ -1431,18 +1606,28 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let fuzz_energy = fuzz_color * fuzz_weight * (rig.c_key * fuzz_k * 0.35 + rig.c_rim * fuzz_rim * 0.22) * yarn_cover;
 
         let sss_bleed = skin_lin * vec3<f32>(1.08, 0.48, 0.30) * rig.c_key * sss_term * transmittance * 0.22;
-        let extra_spec = safe_pow(ndoth, 56.0) * (silicone_band * 0.18 + knot_highlight * 0.24);
+        let light_glow = yarn * skin_lit * sss_term * 0.24 * smoothstep(0.45, 0.85, yarn_luma) * yarn_cover;
+        let glint_k = eval_filament_glint(
+            glint_cell, n, fiber_t, fiber_b, v_dir, rig.l_key, glint_footprint,
+            macro_weight, sheen, oiliness, u.skin_color.w,
+        ) + 0.55 * eval_filament_glint(
+            glint_cell, n, fiber_t, fiber_b, v_dir, rig.l_fill, glint_footprint,
+            macro_weight, sheen, oiliness, u.skin_color.w,
+        );
+        let extra_spec = safe_pow(ndoth, 56.0) * (silicone_band * 0.18 + knot_highlight * 0.24)
+            + glint_k * 1.25;
 
-        let direct_yarn = coated_yarn * (ambient + rig.c_key * on_k * 0.76 + rig.c_fill * on_f * 0.34) * rig.exposure;
+        let direct_yarn = coated_yarn * (ambient + rig.c_key * on_k * 0.76 + rig.c_fill * on_f * 0.34)
+            * mix(1.0, inter_ao, 0.75) * rig.exposure;
         let spec_total = (
             rig.c_key * (spec_k * 0.85 + coat_k * 0.72 + extra_spec)
             + rig.c_fill * spec_f * 0.35
-            + rig.c_rim * rim * rim_strength * 0.26
+            + rig.c_rim * rim * rim_strength * 0.26 * dark_rim_scale
             + strip_energy
             + fuzz_energy
         ) * rig.exposure;
 
-        lit_composite = transmitted_skin + direct_yarn * yarn_cover + (sss_bleed + spec_total) * surface_cover;
+        lit_composite = transmitted_skin + direct_yarn * yarn_cover + light_glow + (sss_bleed + spec_total) * surface_cover;
     } else if (style == 1u) {
         // Stylized PBR (OpenPBR 1.0 + sculpted satin ribbon + boosted rim silhouette).
         let spec_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0);
@@ -1515,10 +1700,12 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         lit_composite = trans_n + direct_yarn * cover_n + anime_spec * surface_cover;
     }
 
-    // Use premultiplied alpha transparency ONLY at true cutout/edge regions.
+    // Use premultiplied alpha transparency ONLY at true cutout/edge regions or suspended air-gap fabric.
     var final_alpha = top_feather;
-    if ((weave_type == 2u || in_lace_region) && !in_solid_region) {
+    if ((weave_type == 2u || in_lace_region || in_eyelet_lace) && !in_solid_region) {
         final_alpha *= clamp(cutout_alpha, 0.0, 1.0);
+    } else if (air_lift > 0.001) {
+        final_alpha *= mix(1.0, saturate(1.0 - transmittance), air_lift);
     }
 
     return finish_output(lit_composite, final_alpha, encode_srgb);
