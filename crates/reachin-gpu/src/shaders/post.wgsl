@@ -7,6 +7,7 @@ struct PostUniforms {
 @group(0) @binding(1) var scene_sampler: sampler;
 @group(0) @binding(2) var depth_tex: texture_depth_2d;
 @group(0) @binding(3) var<uniform> post: PostUniforms;
+@group(0) @binding(4) var bloom_tex: texture_2d<f32>;
 
 struct FsOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -83,6 +84,10 @@ fn fs_tonemap_blit(in: FsOut) -> @location(0) vec4<f32> {
     return finish_post(hdr, encode_srgb);
 }
 
+fn interleaved_gradient_noise(px: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715))));
+}
+
 @fragment
 fn fs_post(in: FsOut) -> @location(0) vec4<f32> {
     let encode_srgb = post.flags.x != 0u;
@@ -135,19 +140,32 @@ fn fs_post(in: FsOut) -> @location(0) vec4<f32> {
         hdr = acc / max(w_sum, 1e-4);
     }
 
-    // 2. Soft linear-HDR highlight bloom (12-tap wider Vogel gather).
+    // 2. 5-level physical Jimenez/tent pyramid bloom (Pro-Mist style highlight glow).
     if (bloom_strength > 0.001) {
-        var bloom = vec3<f32>(0.0);
-        for (var i = 0u; i < 12u; i = i + 1u) {
-            let off = vogel_offset(i, 12u) * 18.0;
-            let suv = clamp(in.uv + off * inv_dims, vec2<f32>(0.0), vec2<f32>(1.0));
-            let c = textureSampleLevel(scene_hdr, scene_sampler, suv, 0.0).rgb;
-            let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-            let excess = max(luma - 0.85, 0.0) / max(luma, 1e-4);
-            bloom += c * excess;
-        }
-        hdr += (bloom / 12.0) * (bloom_strength * 0.35);
+        let bloom = textureSampleLevel(bloom_tex, scene_sampler, in.uv, 0.0).rgb;
+        hdr += bloom * (bloom_strength * 0.28);
     }
 
-    return finish_post(hdr, encode_srgb);
+    // 3. Subtle photographic finishing (gated off at bloom_strength == 0 for pure diagnostics).
+    let photo_fx = smoothstep(0.0, 0.04, bloom_strength);
+    let hdr_luma = dot(hdr, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let uv_c = (in.uv - vec2<f32>(0.5)) * vec2<f32>(1.05, 1.0);
+    let r2 = dot(uv_c, uv_c);
+    // Keep bright HighKey white studio cyclorama clean while adding gentle corner falloff elsewhere.
+    let vig_protect = 1.0 - 0.85 * smoothstep(0.55, 0.85, hdr_luma);
+    let vig = 1.0 - 0.025 * smoothstep(0.18, 0.72, r2) * photo_fx * vig_protect;
+    hdr *= vig;
+
+    var rgb = aces_filmic(hdr);
+    let luma_tm = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let midtone_mask = smoothstep(0.02, 0.14, luma_tm) * (1.0 - smoothstep(0.84, 0.98, luma_tm));
+    let n1 = interleaved_gradient_noise(in.clip_pos.xy);
+    let n2 = interleaved_gradient_noise(in.clip_pos.xy + vec2<f32>(17.0, 31.0));
+    let grain = (n1 + n2 - 1.0) * 0.0048 * photo_fx * midtone_mask;
+    if (encode_srgb) {
+        rgb = clamp(linear_to_srgb_vec(rgb) + vec3<f32>(grain), vec3<f32>(0.0), vec3<f32>(1.0));
+    } else {
+        rgb = clamp(rgb + vec3<f32>(grain * 0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return vec4<f32>(rgb, 1.0);
 }

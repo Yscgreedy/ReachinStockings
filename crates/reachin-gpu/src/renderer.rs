@@ -104,7 +104,14 @@ struct PostUniforms {
     flags: [u32; 4],
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct BloomUniforms {
+    params: [f32; 4],
+}
+
 const SHADOW_MAP_SIZE: u32 = 2048;
+const BLOOM_MIPS: usize = 5;
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const HAS_WELT_FLAG: u32 = 2;
 const HDR_LINEAR_FLAG: u32 = 512;
@@ -113,7 +120,7 @@ fn key_light_dir(lighting: reachin_core::LightingPreset) -> glam::Vec3 {
     use reachin_core::LightingPreset;
     match lighting {
         LightingPreset::WarmRim => glam::Vec3::new(0.48, 0.72, 0.64),
-        LightingPreset::HighKey => glam::Vec3::new(0.50, 0.82, 0.70),
+        LightingPreset::HighKey => glam::Vec3::new(0.44, 0.78, 0.74),
         LightingPreset::DramaticDark => glam::Vec3::new(0.74, 0.60, 0.48),
         LightingPreset::AnimeKey => glam::Vec3::new(0.45, 0.80, 0.72),
         LightingPreset::StudioCobalt => glam::Vec3::new(0.42, 0.72, 0.78),
@@ -152,6 +159,9 @@ struct Pipelines {
     accessory: wgpu::RenderPipeline,
     tonemap_blit: wgpu::RenderPipeline,
     post_fx: wgpu::RenderPipeline,
+    bloom_prefilter: wgpu::RenderPipeline,
+    bloom_down: wgpu::RenderPipeline,
+    bloom_up: wgpu::RenderPipeline,
 }
 
 struct AccessoryDrawBatch {
@@ -208,7 +218,15 @@ pub struct StockingRenderer {
     post_bgl: Option<wgpu::BindGroupLayout>,
     post_uniform: Option<wgpu::Buffer>,
     post_bg_hdr: Option<wgpu::BindGroup>,
+    post_bg_hdr_nobloom: Option<wgpu::BindGroup>,
     post_bg_bg: Option<wgpu::BindGroup>,
+    bloom_shader: Option<wgpu::ShaderModule>,
+    bloom_bgl: Option<wgpu::BindGroupLayout>,
+    bloom_dummy_view: Option<wgpu::TextureView>,
+    bloom_textures: [Option<wgpu::Texture>; BLOOM_MIPS],
+    bloom_views: [Option<wgpu::TextureView>; BLOOM_MIPS],
+    bloom_down_bgs: Vec<wgpu::BindGroup>,
+    bloom_up_bgs: Vec<wgpu::BindGroup>,
     pipelines: Option<Pipelines>,
     depth_texture: Option<wgpu::Texture>,
     depth_view: Option<wgpu::TextureView>,
@@ -272,7 +290,15 @@ impl StockingRenderer {
             post_bgl: None,
             post_uniform: None,
             post_bg_hdr: None,
+            post_bg_hdr_nobloom: None,
             post_bg_bg: None,
+            bloom_shader: None,
+            bloom_bgl: None,
+            bloom_dummy_view: None,
+            bloom_textures: [const { None }; BLOOM_MIPS],
+            bloom_views: [const { None }; BLOOM_MIPS],
+            bloom_down_bgs: Vec::new(),
+            bloom_up_bgs: Vec::new(),
             pipelines: None,
             depth_texture: None,
             depth_view: None,
@@ -680,6 +706,16 @@ impl StockingRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let init_post = PostUniforms {
@@ -691,6 +727,76 @@ impl StockingRenderer {
             contents: bytemuck::bytes_of(&init_post),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+
+        let bloom_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("reachin_bloom_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/bloom.wgsl").into()),
+        });
+        let bloom_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("reachin_bloom_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let bloom_dummy_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("reachin_bloom_dummy"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &bloom_dummy_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[0u8; 8],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let bloom_dummy_view = bloom_dummy_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
         self.shader = Some(shader);
         self.bind_group_layout = Some(bgl);
@@ -716,6 +822,13 @@ impl StockingRenderer {
         self.post_shader = Some(post_shader);
         self.post_bgl = Some(post_bgl);
         self.post_uniform = Some(post_uniform);
+        self.bloom_shader = Some(bloom_shader);
+        self.bloom_bgl = Some(bloom_bgl);
+        self.bloom_dummy_view = Some(bloom_dummy_view);
+        self.bloom_textures = [const { None }; BLOOM_MIPS];
+        self.bloom_views = [const { None }; BLOOM_MIPS];
+        self.bloom_down_bgs.clear();
+        self.bloom_up_bgs.clear();
         self.depth_size = (0, 0);
         self.scene_hdr_tex = None;
         self.scene_hdr_view = None;
@@ -725,6 +838,7 @@ impl StockingRenderer {
         self.ext_bg_back = None;
         self.ext_bg_shadow = None;
         self.post_bg_hdr = None;
+        self.post_bg_hdr_nobloom = None;
         self.post_bg_bg = None;
         self.knit_view = Some(knit_view);
         self.knit_sampler = Some(knit_sampler);
@@ -787,6 +901,12 @@ impl StockingRenderer {
             return;
         };
         let Some(post_bgl) = &self.post_bgl else { return };
+        let Some(bloom_shader) = &self.bloom_shader else {
+            return;
+        };
+        let Some(bloom_bgl) = &self.bloom_bgl else {
+            return;
+        };
 
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("reachin_pipe_layout"),
@@ -796,6 +916,11 @@ impl StockingRenderer {
         let post_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("reachin_post_layout"),
             bind_group_layouts: &[Some(post_bgl)],
+            immediate_size: 0,
+        });
+        let bloom_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("reachin_bloom_layout"),
+            bind_group_layouts: &[Some(bloom_bgl)],
             immediate_size: 0,
         });
 
@@ -1118,6 +1243,57 @@ impl StockingRenderer {
         let tonemap_blit = make_post_pipe("reachin_tonemap_blit_pipe", "fs_tonemap_blit", true);
         let post_fx = make_post_pipe("reachin_post_fx_pipe", "fs_post", false);
 
+        let make_bloom_pipe = |label: &str, fs_entry: &str, blend: wgpu::BlendState| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&bloom_layout),
+                vertex: wgpu::VertexState {
+                    module: bloom_shader,
+                    entry_point: Some("vs_fullscreen"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: bloom_shader,
+                    entry_point: Some(fs_entry),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let additive = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent::OVER,
+        };
+        let bloom_prefilter = make_bloom_pipe(
+            "reachin_bloom_prefilter_pipe",
+            "fs_bloom_prefilter_down",
+            wgpu::BlendState::REPLACE,
+        );
+        let bloom_down = make_bloom_pipe(
+            "reachin_bloom_down_pipe",
+            "fs_bloom_down",
+            wgpu::BlendState::REPLACE,
+        );
+        let bloom_up = make_bloom_pipe("reachin_bloom_up_pipe", "fs_bloom_up", additive);
+
         self.pipelines = Some(Pipelines {
             format,
             shadow,
@@ -1132,6 +1308,9 @@ impl StockingRenderer {
             accessory,
             tonemap_blit,
             post_fx,
+            bloom_prefilter,
+            bloom_down,
+            bloom_up,
         });
     }
 
@@ -1253,14 +1432,112 @@ impl StockingRenderer {
             self.ext_bg_shadow = Some(make_ext_bg("reachin_ext_bg_shadow", shadow_dummy_view, ext_uniform));
         }
 
-        if let (Some(post_bgl), Some(scene_sampler), Some(post_uniform), Some(dummy_depth)) = (
+        if let (
+            Some(bloom_bgl),
+            Some(scene_sampler),
+        ) = (&self.bloom_bgl, &self.scene_sampler) {
+            let mut textures: [Option<wgpu::Texture>; BLOOM_MIPS] = [const { None }; BLOOM_MIPS];
+            let mut views: [Option<wgpu::TextureView>; BLOOM_MIPS] = [const { None }; BLOOM_MIPS];
+            let mut sizes = [(1u32, 1u32); BLOOM_MIPS];
+            for mip in 0..BLOOM_MIPS {
+                let bw = (w >> (mip + 1)).max(1);
+                let bh = (h >> (mip + 1)).max(1);
+                sizes[mip] = (bw, bh);
+                let btex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("reachin_bloom_mip"),
+                    size: wgpu::Extent3d {
+                        width: bw,
+                        height: bh,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: HDR_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let bview = btex.create_view(&wgpu::TextureViewDescriptor::default());
+                textures[mip] = Some(btex);
+                views[mip] = Some(bview);
+            }
+
+            let make_bloom_bg = |label, src_view: &wgpu::TextureView, params: [f32; 4]| {
+                let ubuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("reachin_bloom_uniform"),
+                    contents: bytemuck::bytes_of(&BloomUniforms { params }),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: bloom_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(src_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(scene_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: ubuf.as_entire_binding(),
+                        },
+                    ],
+                })
+            };
+
+            let mut down_bgs = Vec::with_capacity(BLOOM_MIPS);
+            // mip 0 reads from scene_hdr with soft-knee threshold + Karis filter.
+            down_bgs.push(make_bloom_bg(
+                "reachin_bloom_down_0",
+                &scene_hdr_view,
+                [1.0 / w as f32, 1.0 / h as f32, 0.78, 0.38],
+            ));
+            for mip in 1..BLOOM_MIPS {
+                let (sw, sh) = sizes[mip - 1];
+                down_bgs.push(make_bloom_bg(
+                    "reachin_bloom_down_n",
+                    views[mip - 1].as_ref().unwrap(),
+                    [1.0 / sw as f32, 1.0 / sh as f32, 0.0, 0.0],
+                ));
+            }
+            let mut up_bgs = Vec::with_capacity(BLOOM_MIPS - 1);
+            // Upsample order: (4->3), (3->2), (2->1), (1->0)
+            for mip in (1..BLOOM_MIPS).rev() {
+                let (sw, sh) = sizes[mip];
+                up_bgs.push(make_bloom_bg(
+                    "reachin_bloom_up_n",
+                    views[mip].as_ref().unwrap(),
+                    [1.0 / sw as f32, 1.0 / sh as f32, 1.0, 0.85],
+                ));
+            }
+            self.bloom_textures = textures;
+            self.bloom_views = views;
+            self.bloom_down_bgs = down_bgs;
+            self.bloom_up_bgs = up_bgs;
+        }
+
+        if let (
+            Some(post_bgl),
+            Some(scene_sampler),
+            Some(post_uniform),
+            Some(dummy_depth),
+            Some(bloom_dummy_view),
+        ) = (
             &self.post_bgl,
             &self.scene_sampler,
             &self.post_uniform,
             &self.shadow_dummy_view,
+            &self.bloom_dummy_view,
         ) {
             let make_post_bg =
-                |label, color_view: &wgpu::TextureView, d_view: &wgpu::TextureView| {
+                |label,
+                 color_view: &wgpu::TextureView,
+                 d_view: &wgpu::TextureView,
+                 b_view: &wgpu::TextureView| {
                     device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some(label),
                         layout: post_bgl,
@@ -1281,14 +1558,31 @@ impl StockingRenderer {
                                 binding: 3,
                                 resource: post_uniform.as_entire_binding(),
                             },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: wgpu::BindingResource::TextureView(b_view),
+                            },
                         ],
                     })
                 };
-            self.post_bg_hdr = Some(make_post_bg("reachin_post_bg_hdr", &scene_hdr_view, &view));
+            let bloom_top = self.bloom_views[0].as_ref().unwrap_or(bloom_dummy_view);
+            self.post_bg_hdr = Some(make_post_bg(
+                "reachin_post_bg_hdr",
+                &scene_hdr_view,
+                &view,
+                bloom_top,
+            ));
+            self.post_bg_hdr_nobloom = Some(make_post_bg(
+                "reachin_post_bg_hdr_nobloom",
+                &scene_hdr_view,
+                &view,
+                bloom_dummy_view,
+            ));
             self.post_bg_bg = Some(make_post_bg(
                 "reachin_post_bg_bg",
                 &scene_bg_view,
                 dummy_depth,
+                bloom_dummy_view,
             ));
         }
 
@@ -2020,6 +2314,7 @@ impl StockingRenderer {
             Some(ext_bg_back),
             Some(ext_bg_shadow),
             Some(post_bg_hdr),
+            Some(post_bg_hdr_nobloom),
             Some(post_bg_bg),
         ) = (
             &self.pipelines,
@@ -2035,6 +2330,7 @@ impl StockingRenderer {
             &self.ext_bg_back,
             &self.ext_bg_shadow,
             &self.post_bg_hdr,
+            &self.post_bg_hdr_nobloom,
             &self.post_bg_bg,
         ) else {
             return;
@@ -2231,6 +2527,59 @@ impl StockingRenderer {
                 }
             }
 
+            let use_bloom = recipe.style.bloom_strength > 0.001
+                && self.bloom_down_bgs.len() == BLOOM_MIPS
+                && self.bloom_up_bgs.len() == BLOOM_MIPS - 1
+                && self.bloom_views.iter().all(Option::is_some);
+            if use_bloom {
+                for mip in 0..BLOOM_MIPS {
+                    let mut bpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("reachin_bloom_down_pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: self.bloom_views[mip].as_ref().unwrap(),
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    bpass.set_pipeline(if mip == 0 {
+                        &pipes.bloom_prefilter
+                    } else {
+                        &pipes.bloom_down
+                    });
+                    bpass.set_bind_group(0, &self.bloom_down_bgs[mip], &[]);
+                    bpass.draw(0..3, 0..1);
+                }
+                for (step, dst_mip) in (0..BLOOM_MIPS - 1).rev().enumerate() {
+                    let mut upass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("reachin_bloom_up_pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: self.bloom_views[dst_mip].as_ref().unwrap(),
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    upass.set_pipeline(&pipes.bloom_up);
+                    upass.set_bind_group(0, &self.bloom_up_bgs[step], &[]);
+                    upass.draw(0..3, 0..1);
+                }
+            }
+
             let mut ppass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("reachin_post_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2248,7 +2597,15 @@ impl StockingRenderer {
                 multiview_mask: None,
             });
             ppass.set_pipeline(&pipes.post_fx);
-            ppass.set_bind_group(0, post_bg_hdr, &[]);
+            ppass.set_bind_group(
+                0,
+                if use_bloom {
+                    post_bg_hdr
+                } else {
+                    post_bg_hdr_nobloom
+                },
+                &[],
+            );
             ppass.draw(0..3, 0..1);
         } else {
             // Debug overlays and raw diagnostic probes keep their direct path.
@@ -2565,6 +2922,8 @@ mod tests {
         assert_eq!(std::mem::align_of::<Uniforms>(), 4);
         assert_eq!(std::mem::size_of::<SkinUniforms>() % 16, 0);
         assert_eq!(std::mem::size_of::<SkinUniforms>(), 1184);
+        assert_eq!(std::mem::size_of::<BloomUniforms>() % 16, 0);
+        assert_eq!(std::mem::size_of::<BloomUniforms>(), 16);
     }
 
     #[test]
@@ -4313,5 +4672,59 @@ mod tests {
             thigh_w > ankle_w + 4.0,
             "Stretched thigh/knee should transmit warmer skin tint than ankle: thigh r-b={thigh_w:.1}, ankle r-b={ankle_w:.1}"
         );
+    }
+
+    #[test]
+    fn bloom_pyramid_and_pcss_render_cleanly_without_zero_fx_drift() {
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("No GPU adapter available; skipping bloom pyramid test");
+            return;
+        };
+
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.pose.preset = PosePreset::SeatedCrossed;
+        recipe.pose.transition_duration = 0.0;
+        recipe.style.macro_dof = 0.0;
+        recipe.style.bloom_strength = 0.0;
+        recipe.style.flyaway_fuzz = 0.0;
+
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+        {
+            let mut state = shared.lock().unwrap();
+            state.camera.target = Vec3::new(0.0, 0.36, 0.22);
+            state.camera.distance = 1.48;
+            state.camera.yaw = 0.88;
+            state.camera.pitch = 0.08;
+            state.snap_pose();
+        }
+
+        let zero_fx_a = render_offscreen(&device, &queue, &mut renderer, 256);
+        let zero_fx_b = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert_frames_match(&zero_fx_a, &zero_fx_b, 0, 0, "zero-FX bloom pyramid determinism");
+
+        recipe.style.bloom_strength = 0.35;
+        shared.lock().unwrap().set_recipe(recipe.clone());
+        let with_bloom = render_offscreen(&device, &queue, &mut renderer, 256);
+        let changed = zero_fx_a
+            .iter()
+            .zip(&with_bloom)
+            .filter(|(a, b)| a.abs_diff(**b) > 2)
+            .count();
+        assert!(
+            changed > 100,
+            "5-level bloom pyramid + finishing should visibly affect frame (changed={changed})"
+        );
+
+        // Reallocate targets with bloom active, then switch back without reading stale mips.
+        let odd_size = render_offscreen_rect(
+            &device, &queue, &mut renderer, 255, 129, wgpu::TextureFormat::Rgba8Unorm,
+        );
+        assert_eq!(odd_size.len(), 255 * 129 * 4);
+        recipe.style.bloom_strength = 0.0;
+        shared.lock().unwrap().set_recipe(recipe);
+        let zero_fx_after = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert_frames_match(&zero_fx_a, &zero_fx_after, 0, 0, "zero FX after bloom and resize");
     }
 }

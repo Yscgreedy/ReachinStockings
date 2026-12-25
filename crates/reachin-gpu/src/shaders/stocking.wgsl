@@ -209,34 +209,107 @@ fn eval_shadow(world_pos: vec3<f32>, n_geo: vec3<f32>) -> f32 {
     if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0) {
         return 1.0;
     }
-    let lighting = u.extra_flags.y;
-    var spread_px = 3.5;
-    if (lighting == 2u || lighting == 5u) {
-        spread_px = 4.8;
-    } else if (lighting == 3u) {
-        spread_px = 2.2;
-    }
-    let radius = spread_px / 2048.0;
+    let z_recv = ndc.z - bias * 0.5;
     let ang0 = hash11(dot(world_pos.xz, vec2<f32>(12.9898, 78.233)) + world_pos.y * 37.719) * TAU;
     let ca0 = cos(ang0);
     let sa0 = sin(ang0);
-    var sum = 0.0;
-    for (var i = 0u; i < 16u; i = i + 1u) {
+
+    // Include the receiver texel; the disk alone misses a one-texel blocker at its center.
+    let shadow_dims = vec2<i32>(textureDimensions(shadow_map));
+    let center_texel = clamp(vec2<i32>(suv * vec2<f32>(shadow_dims)), vec2<i32>(0), shadow_dims - vec2<i32>(1));
+    let center_depth = textureLoad(shadow_map, center_texel, 0);
+    let search_radius = vec2<f32>(11.0) / vec2<f32>(shadow_dims);
+    var blocker_sum = select(0.0, center_depth, center_depth < z_recv);
+    var blocker_count = select(0.0, 1.0, center_depth < z_recv);
+    for (var i = 1u; i < 12u; i = i + 1u) {
+        let r = sqrt((f32(i) + 0.5) / 12.0);
+        let theta = f32(i) * 2.39996323;
+        let dir = vec2<f32>(cos(theta), sin(theta));
+        let rot = vec2<f32>(dir.x * ca0 - dir.y * sa0, dir.x * sa0 + dir.y * ca0);
+        let t_uv = clamp(suv + rot * (r * search_radius), vec2<f32>(0.0), vec2<f32>(0.9999));
+        let texel = clamp(vec2<i32>(t_uv * vec2<f32>(shadow_dims)), vec2<i32>(0), shadow_dims - vec2<i32>(1));
+        let d = textureLoad(shadow_map, texel, 0);
+        if (d < z_recv) {
+            blocker_sum += d;
+            blocker_count += 1.0;
+        }
+    }
+    if (blocker_count < 0.5) {
+        return 1.0;
+    }
+
+    // PCSS Step 2: Distance-adaptive contact-hardening penumbra radius (ortho depth span = 3.4m).
+    let avg_blocker = blocker_sum / blocker_count;
+    let dist_m = max(z_recv - avg_blocker, 0.0) * 3.4;
+    let lighting = u.extra_flags.y;
+    var spread_px = clamp(1.2 + dist_m * 38.0, 1.2, 9.0);
+    if (lighting == 2u || lighting == 5u) {
+        spread_px = clamp(1.4 + dist_m * 48.0, 1.4, 12.0);
+    } else if (lighting == 3u) {
+        spread_px = clamp(1.0 + dist_m * 26.0, 1.0, 5.5);
+    }
+
+    // Use the same central tap for PCF so distant thin blockers do not vanish.
+    let radius = vec2<f32>(spread_px) / vec2<f32>(shadow_dims);
+    var sum = textureSampleCompareLevel(shadow_map, shadow_sampler, suv, z_recv);
+    for (var i = 1u; i < 16u; i = i + 1u) {
         let r = sqrt((f32(i) + 0.5) / 16.0);
         let theta = f32(i) * 2.39996323;
         let dir = vec2<f32>(cos(theta), sin(theta));
         let rot = vec2<f32>(dir.x * ca0 - dir.y * sa0, dir.x * sa0 + dir.y * ca0);
         let offset = rot * (r * radius);
-        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, suv + offset, ndc.z - bias * 0.5);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, suv + offset, z_recv);
     }
     return mix(1.0, sum / 16.0, strength);
 }
 
-fn sample_ibl(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
+// Bilateral edge-preserving frosted transmission blur for matte yarn & cloth-to-skin air gaps.
+fn sample_scene_bg_frosted(px_f: vec2<f32>, bg_dims: vec2<i32>, radius_px: f32) -> vec3<f32> {
+    let max_px = bg_dims - vec2<i32>(1);
+    let center_px = clamp(vec2<i32>(px_f), vec2<i32>(0), max_px);
+    let center = textureLoad(scene_bg, center_px, 0).rgb;
+    if (radius_px <= 0.35) {
+        return center;
+    }
+    let center_scale = max(length(center) + 0.12, 0.15);
+    let ang0 = hash11(dot(floor(px_f), vec2<f32>(12.9898, 78.233))) * TAU;
+    let ca0 = cos(ang0);
+    let sa0 = sin(ang0);
+    var acc = center;
+    var w_sum = 1.0;
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        let r = sqrt((f32(i) + 0.5) / 8.0);
+        let theta = f32(i) * 2.39996323;
+        let dir = vec2<f32>(cos(theta), sin(theta));
+        let rot = vec2<f32>(dir.x * ca0 - dir.y * sa0, dir.x * sa0 + dir.y * ca0);
+        let s_px = clamp(vec2<i32>(px_f + rot * (r * radius_px)), vec2<i32>(0), max_px);
+        let tap = textureLoad(scene_bg, s_px, 0).rgb;
+        let diff = length(tap - center) / center_scale;
+        let spatial_w = exp(-r * r * 1.45);
+        let range_w = exp(-diff * diff * 6.5);
+        let w = spatial_w * range_w;
+        acc += tap * w;
+        w_sum += w;
+    }
+    return acc / max(w_sum, 1e-4);
+}
+
+fn sample_ibl_level(dir: vec3<f32>, level: f32) -> vec3<f32> {
     let d = normalize(dir);
     let u_env = atan2(d.z, d.x) / TAU + 0.5;
     let v_env = acos(clamp(d.y, -1.0, 1.0)) / 3.14159265;
-    return textureSampleLevel(env_map, env_sampler, vec2<f32>(u_env, v_env), clamp(roughness, 0.0, 1.0) * 5.0).rgb;
+    return textureSampleLevel(env_map, env_sampler, vec2<f32>(u_env, v_env), level).rgb;
+}
+
+fn sample_ibl_specular(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
+    // The final mip is diffuse irradiance, not part of the GGX chain.
+    let max_specular_mip = f32(textureNumLevels(env_map) - 2u);
+    return sample_ibl_level(dir, clamp(roughness, 0.0, 1.0) * max_specular_mip);
+}
+
+fn sample_ibl_diffuse(normal: vec3<f32>) -> vec3<f32> {
+    let irradiance_mip = f32(textureNumLevels(env_map) - 1u);
+    return sample_ibl_level(normal, irradiance_mip);
 }
 
 fn eval_tension_slippage(uv: vec2<f32>, stretch: f32, bias: f32, variation: f32, macro_w: f32) -> vec3<f32> {
@@ -616,7 +689,7 @@ fn eval_studio_skin(
     let sss_rgb = max(sss_wrap - vec3<f32>(max(ndotl, 0.0)), vec3<f32>(0.0)) * mix(0.45, 1.0, shadow);
 
     let hemi = n_geo.y * 0.5 + 0.5;
-    let ibl_diff = sample_ibl(n_geo, 1.0);
+    let ibl_diff = sample_ibl_diffuse(n_geo);
     let ambient = mix(mix(rig.ambient_ground, rig.ambient_sky, hemi), ibl_diff * 0.58, ext.fx_params.w * 0.45);
 
     let rim = safe_pow(1.0 - ndotv, 2.8) * max(dot(n_geo, rig.l_rim) * 0.5 + 0.5, 0.0) * rig.rim_boost;
@@ -1815,8 +1888,14 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let dyed = saturate(mix(vec3<f32>(1.0), yarn * warm_shift, 0.78 * (1.0 - transmittance)) * mix(vec3<f32>(1.0), spectral_t, 0.32));
     let use_scene_bg = ext.shadow_params.z > 0.5;
     let bg_dims = vec2<i32>(textureDimensions(scene_bg));
-    let bg_px = clamp(vec2<i32>(in.clip_pos.xy), vec2<i32>(0), bg_dims - vec2<i32>(1));
-    let bg_hdr = textureLoad(scene_bg, bg_px, 0).rgb * penumbra;
+    var frost_radius_px = 0.0;
+    if (use_scene_bg && style == 0u && weave_type != 2u && !in_lace_region && !in_eyelet_lace && ladder_open < 0.05) {
+        let matte_frost = smoothstep(22.0, 90.0, denier) * (1.0 - oiliness * 0.72) * weave_alpha * 1.45;
+        let gap_frost = smoothstep(0.0004, 0.006, air) * 2.8;
+        let cam_dist = max(length(u.camera_pos.xyz - in.world_pos), 0.25);
+        frost_radius_px = clamp((matte_frost + gap_frost) * clamp(1.1 / cam_dist, 0.45, 2.0), 0.0, 3.8);
+    }
+    let bg_hdr = sample_scene_bg_frosted(in.clip_pos.xy, bg_dims, frost_radius_px) * penumbra;
     let trans_source = select(skin_lit, bg_hdr, use_scene_bg);
     let transmitted_light = trans_source
         * mix(legacy_transmission, vec3<f32>(budget.x) + budget.y * dyed, filament_weight);
@@ -1860,7 +1939,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let on_k = eval_oren_nayar_fujii(n, v_dir, rig.l_key, base_diff_rough) * shadow_s;
     let on_f = eval_oren_nayar_fujii(n, v_dir, rig.l_fill, base_diff_rough);
     let hemi = n.y * 0.5 + 0.5;
-    let ibl_diff_s = sample_ibl(n, 1.0);
+    let ibl_diff_s = sample_ibl_diffuse(n);
     let ambient = mix(mix(rig.ambient_ground, rig.ambient_sky, hemi), ibl_diff_s * 0.58, ext.fx_params.w * 0.45);
     let wrap_k = clamp((dot(n, rig.l_key) + 0.35) / 1.35, 0.0, 1.0);
     let sss_term = max(wrap_k - max(dot(n, rig.l_key), 0.0), 0.0) * mix(0.45, 1.0, shadow_s);
@@ -1945,8 +2024,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let ibl_fres = spec_f0 + (max(1.0 - spec_rough, spec_f0) - spec_f0) * safe_pow(1.0 - ndotv, 5.0);
         let ibl_dark_damp = mix(0.45, 1.0, smoothstep(0.05, 0.35, yarn_luma));
         let matte_spec_damp = mix(0.24, 1.0, smoothstep(0.0, 0.45, oiliness + sheen * 0.45));
-        let ibl_spec = (sample_ibl(r_dir, spec_rough) * ibl_fres * 0.28
-            + sample_ibl(r_dir, coat_rough) * coat_f0 * coat_weight * 0.45)
+        let ibl_spec = (sample_ibl_specular(r_dir, spec_rough) * ibl_fres * 0.28
+            + sample_ibl_specular(r_dir, coat_rough) * coat_f0 * coat_weight * 0.45)
             * ext.fx_params.w * mix(0.28, 1.0, yarn_cover) * ibl_dark_damp * matte_spec_damp * tension_luster;
         let spec_total = (
             rig.c_key * shadow_s * (spec_k * 0.85 + coat_k * 0.72 + extra_spec)
@@ -2132,7 +2211,7 @@ fn fs_accessory(in: VertexOut) -> @location(0) vec4<f32> {
     let on_k = eval_oren_nayar_fujii(n, v_dir, rig.l_key, diff_rough) * shadow_a;
     let on_f = eval_oren_nayar_fujii(n, v_dir, rig.l_fill, diff_rough);
     let hemi = n.y * 0.5 + 0.5;
-    let ambient = mix(mix(rig.ambient_ground, rig.ambient_sky, hemi), sample_ibl(n, 1.0) * 0.58, ext.fx_params.w * 0.45);
+    let ambient = mix(mix(rig.ambient_ground, rig.ambient_sky, hemi), sample_ibl_diffuse(n) * 0.58, ext.fx_params.w * 0.45);
 
     let spec_k = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_key, spec_rough, spec_aniso, 1.0) * shadow_a;
     let spec_f = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_fill, spec_rough, spec_aniso, 1.0);
@@ -2144,7 +2223,7 @@ fn fs_accessory(in: VertexOut) -> @location(0) vec4<f32> {
     let sb_l = eval_strip_softbox(r_dir, n, v_dir, rig.sb_left_dir, 0.16, sb_rough);
     let sb_r = eval_strip_softbox(r_dir, n, v_dir, rig.sb_right_dir, 0.14, sb_rough);
     let env_hemi = mix(rig.ambient_ground * 0.7, rig.ambient_sky * 1.65, r_dir.y * 0.5 + 0.5);
-    let ibl_a = sample_ibl(r_dir, sb_rough);
+    let ibl_a = sample_ibl_specular(r_dir, sb_rough);
     let env_refl = mix(
         env_hemi * 0.48 + rig.sb_left_col * sb_l * 0.78 + rig.sb_right_col * sb_r * 0.65,
         ibl_a * 0.85,
