@@ -2279,6 +2279,8 @@ impl StockingRenderer {
 #[cfg(test)]
 mod filament_tests;
 #[cfg(test)]
+mod strain_tests;
+#[cfg(test)]
 mod transmission_tests;
 
 #[cfg(test)]

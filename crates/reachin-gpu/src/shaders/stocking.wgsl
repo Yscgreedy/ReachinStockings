@@ -1153,7 +1153,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     );
     var strain = raw;
     var smooth_area = in.stretch;
-    if (measured && !pre_posed) {
+    if (measured && pre_posed) {
+        // The upload already measured the solved chart, not the bind mesh.
+        smooth_area = clamp(in.metric.w / (u.fabric.x * u.fabric.y), 0.75, 2.8);
+    } else if (measured) {
         // Smooth only the rest chart. Apply the relative pose change once.
         let avg_rest = in.metric / vec4<f32>(u.fabric.xy, 1.0, u.fabric.x * u.fabric.y);
         strain = vec4<f32>(avg_rest.xy * raw.xy / rest.xy,
