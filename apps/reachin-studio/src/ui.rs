@@ -572,6 +572,34 @@ impl StudioCtx {
         });
     }
 
+    fn open_hdri_dialog(&self) {
+        let c = self.clone();
+        spawn(async move {
+            match file_dialog()
+                .title("加载外部影棚 HDRI")
+                .button_label("加载")
+                .filter(FileFilter::new("HDRI Environment", ["hdr", "pfm"]))
+                .open_file()
+                .await
+            {
+                Ok(Some(path)) => {
+                    let path_str = path.to_string_lossy().to_string();
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("studio.hdr")
+                        .to_string();
+                    c.mutate(|rc| {
+                        rc.style.env_hdri_path = Some(path_str.clone());
+                    });
+                    c.export_status.set(format!("已加载外部 HDRI：{name}"));
+                }
+                Ok(None) => {}
+                Err(err) => c.export_status.set(format!("选择 HDRI 失败：{err}")),
+            }
+        });
+    }
+
     fn open_recipe_dialog(&self) {
         let c = self.clone();
         spawn(async move {
@@ -1845,6 +1873,14 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
         let r_bloom = ctx.recipe;
         let c_fly = ctx.clone();
         let r_fly = ctx.recipe;
+        let c_hdri_load = ctx.clone();
+        let c_hdri_clear = ctx.clone();
+        let r_hdri = ctx.recipe;
+        let r_hdri_lbl = ctx.recipe;
+        let r_hdri_rot = ctx.recipe;
+        let c_hdri_rot = ctx.clone();
+        let r_hdri_exp = ctx.recipe;
+        let c_hdri_exp = ctx.clone();
         let c_fx_on = ctx.clone();
         let c_fx_off = ctx.clone();
         let c_coat_mode = ctx.clone();
@@ -1957,7 +1993,70 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                             move |v| c_fly.mutate(|rc| rc.style.flyaway_fuzz = v),
                         ),
                     ))
-                    .child(subtle_label("HDR 双层透射、1024px PCF 软阴影与影棚 IBL 已默认启用")),
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .gap(px(4.0))
+                                    .child(action_button("加载 HDRI", || false, move || {
+                                        c_hdri_load.open_hdri_dialog();
+                                    }))
+                                    .child(action_button("恢复内置", || false, move || {
+                                        c_hdri_clear.mutate(|rc| {
+                                            rc.style.env_hdri_path = None;
+                                        });
+                                    })),
+                            )
+                            .child(
+                                text(move || match r_hdri_lbl.get().style.env_hdri_path.as_deref() {
+                                    Some(p) => std::path::Path::new(p)
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or(p)
+                                        .to_owned(),
+                                    None => "内置程序化影棚 IBL".to_owned(),
+                                })
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(text_muted()),
+                            ),
+                    )
+                    .child(when(
+                        move || r_hdri.get().style.env_hdri_path.is_some(),
+                        move || {
+                            let r_rot = r_hdri_rot;
+                            let c_rot = c_hdri_rot.clone();
+                            let r_exp = r_hdri_exp;
+                            let c_exp = c_hdri_exp.clone();
+                            components::compact_pair_row(
+                                components::stepper_slider(
+                                    "HDRI 旋转",
+                                    "水平旋转外部影棚环境贴图",
+                                    0.0,
+                                    360.0,
+                                    15.0,
+                                    move || r_rot.get().style.env_hdri_rotation_deg,
+                                    |v| format!("{v:.0}°"),
+                                    move |v| c_rot.mutate(|rc| rc.style.env_hdri_rotation_deg = v),
+                                ),
+                                components::stepper_slider(
+                                    "HDRI 曝光",
+                                    "外部影棚环境光强度倍率",
+                                    0.25,
+                                    3.0,
+                                    0.05,
+                                    move || r_exp.get().style.env_hdri_exposure,
+                                    |v| format!("{v:.2}x"),
+                                    move |v| c_exp.mutate(|rc| rc.style.env_hdri_exposure = v),
+                                ),
+                            )
+                        },
+                    ))
+                    .child(subtle_label("HDR 双层透射、2048px PCSS 软阴影、RGB 次表面散射与 GGX 影棚 IBL 已默认启用")),
             )
             .child(
                 card()

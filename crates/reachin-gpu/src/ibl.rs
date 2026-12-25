@@ -378,6 +378,270 @@ fn pack_rgba16f(pixels: &[[f32; 3]]) -> Vec<u8> {
     out
 }
 
+/// Prefilters a linear HDR equirectangular buffer (`w0 x h0`) into `ENV_MIPS` `Rgba16Float` mips.
+fn prefilter_equirect_mips(base: &[[f32; 3]], w0: usize, h0: usize) -> Vec<Vec<u8>> {
+    let mut mips = Vec::with_capacity(ENV_MIPS as usize);
+    mips.push(pack_rgba16f(base));
+    let sample_counts = [32u32, 48, 64, 64];
+    for mip in 1..ENV_MIPS {
+        let mw = (ENV_WIDTH >> mip).max(1) as usize;
+        let mh = (ENV_HEIGHT >> mip).max(1) as usize;
+        let filtered = if mip == ENV_MIPS - 1 {
+            prefilter_irradiance_mip(base, w0, h0, mw, mh, 96)
+        } else {
+            let roughness = mip as f32 / (ENV_MIPS - 1) as f32;
+            prefilter_ggx_mip(
+                base,
+                w0,
+                h0,
+                mw,
+                mh,
+                roughness,
+                sample_counts[(mip - 1) as usize],
+            )
+        };
+        mips.push(pack_rgba16f(&filtered));
+    }
+    mips
+}
+
+fn read_ascii_line<'a>(bytes: &'a [u8], cursor: &mut usize) -> Option<&'a str> {
+    if *cursor >= bytes.len() {
+        return None;
+    }
+    let start = *cursor;
+    while *cursor < bytes.len() && bytes[*cursor] != b'\n' {
+        *cursor += 1;
+    }
+    let mut end = *cursor;
+    if *cursor < bytes.len() {
+        *cursor += 1;
+    }
+    if end > start && bytes[end - 1] == b'\r' {
+        end -= 1;
+    }
+    std::str::from_utf8(&bytes[start..end]).ok()
+}
+
+fn decode_radiance_scanline(
+    bytes: &[u8],
+    cursor: &mut usize,
+    width: usize,
+    dst: &mut [[u8; 4]],
+) -> Result<(), String> {
+    if *cursor + 4 > bytes.len() {
+        return Err("Unexpected EOF in Radiance HDR scanline".to_owned());
+    }
+    let b0 = bytes[*cursor];
+    let b1 = bytes[*cursor + 1];
+    let b2 = bytes[*cursor + 2];
+    let b3 = bytes[*cursor + 3];
+    let rle_width = ((b2 as usize) << 8) | b3 as usize;
+    if b0 == 2 && b1 == 2 && (b2 & 0x80) == 0 && rle_width == width && (8..=32767).contains(&width)
+    {
+        *cursor += 4;
+        for ch in 0..4 {
+            let mut x = 0usize;
+            while x < width {
+                if *cursor >= bytes.len() {
+                    return Err("Unexpected EOF in Radiance HDR RLE channel".to_owned());
+                }
+                let code = bytes[*cursor];
+                *cursor += 1;
+                if code > 128 {
+                    let count = (code - 128) as usize;
+                    if x + count > width || *cursor >= bytes.len() {
+                        return Err("Malformed Radiance HDR RLE run".to_owned());
+                    }
+                    let val = bytes[*cursor];
+                    *cursor += 1;
+                    for px in &mut dst[x..x + count] {
+                        px[ch] = val;
+                    }
+                    x += count;
+                } else {
+                    let count = code as usize;
+                    if count == 0 || x + count > width || *cursor + count > bytes.len() {
+                        return Err("Malformed Radiance HDR literal run".to_owned());
+                    }
+                    for i in 0..count {
+                        dst[x + i][ch] = bytes[*cursor + i];
+                    }
+                    *cursor += count;
+                    x += count;
+                }
+            }
+        }
+        Ok(())
+    } else {
+        let need = width * 4;
+        if *cursor + need > bytes.len() {
+            return Err("Unexpected EOF in uncompressed Radiance HDR scanline".to_owned());
+        }
+        for (i, px) in dst.iter_mut().enumerate().take(width) {
+            let base = *cursor + i * 4;
+            *px = [bytes[base], bytes[base + 1], bytes[base + 2], bytes[base + 3]];
+        }
+        *cursor += need;
+        Ok(())
+    }
+}
+
+/// Decodes a Radiance RGBE (`.hdr`) image buffer into linear RGB float pixels.
+fn decode_radiance_hdr(bytes: &[u8]) -> Result<(usize, usize, Vec<[f32; 3]>), String> {
+    let mut cursor = 0usize;
+    let magic = read_ascii_line(bytes, &mut cursor)
+        .ok_or_else(|| "Missing Radiance HDR header".to_owned())?;
+    if !magic.starts_with("#?RADIANCE") && !magic.starts_with("#?RGBE") {
+        return Err(format!("Unsupported Radiance HDR magic: {magic}"));
+    }
+    let mut header_exposure = 1.0f32;
+    loop {
+        let line = read_ascii_line(bytes, &mut cursor)
+            .ok_or_else(|| "Unterminated Radiance HDR header".to_owned())?;
+        if line.is_empty() {
+            break;
+        }
+        if let Some(rest) = line.strip_prefix("EXPOSURE=")
+            && let Ok(val) = rest.trim().parse::<f32>()
+            && val.is_finite()
+            && val > 0.0
+        {
+            header_exposure *= val;
+        }
+    }
+    let res = read_ascii_line(bytes, &mut cursor)
+        .ok_or_else(|| "Missing Radiance HDR resolution line".to_owned())?;
+    let parts: Vec<&str> = res.split_whitespace().collect();
+    if parts.len() != 4 {
+        return Err(format!("Invalid Radiance HDR resolution line: {res}"));
+    }
+    let flip_y = match parts[0] {
+        "-Y" => false,
+        "+Y" => true,
+        _ => return Err(format!("Unsupported Radiance HDR Y axis: {}", parts[0])),
+    };
+    let h: usize = parts[1]
+        .parse()
+        .map_err(|_| format!("Invalid Radiance HDR height: {}", parts[1]))?;
+    let flip_x = match parts[2] {
+        "+X" => false,
+        "-X" => true,
+        _ => return Err(format!("Unsupported Radiance HDR X axis: {}", parts[2])),
+    };
+    let w: usize = parts[3]
+        .parse()
+        .map_err(|_| format!("Invalid Radiance HDR width: {}", parts[3]))?;
+    if !(1..=16384).contains(&w) || !(1..=8192).contains(&h) {
+        return Err(format!("Radiance HDR dimensions out of range: {w}x{h}"));
+    }
+
+    let inv_exp = if header_exposure > 1e-6 {
+        header_exposure.recip()
+    } else {
+        1.0
+    };
+    let mut scanline = vec![[0u8; 4]; w];
+    let mut pixels = vec![[0.0f32; 3]; w * h];
+    for sy in 0..h {
+        decode_radiance_scanline(bytes, &mut cursor, w, &mut scanline)?;
+        let dy = if flip_y { h - 1 - sy } else { sy };
+        for sx in 0..w {
+            let dx = if flip_x { w - 1 - sx } else { sx };
+            let [r, g, b, e] = scanline[sx];
+            let rgb = if e == 0 {
+                [0.0, 0.0, 0.0]
+            } else {
+                let s = 2.0f32.powi(e as i32 - 136) * inv_exp;
+                [
+                    (r as f32 * s).clamp(0.0, 500.0),
+                    (g as f32 * s).clamp(0.0, 500.0),
+                    (b as f32 * s).clamp(0.0, 500.0),
+                ]
+            };
+            pixels[dy * w + dx] = rgb;
+        }
+    }
+    Ok((w, h, pixels))
+}
+
+/// Decodes a color Portable FloatMap (`.pfm`, magic `PF`) image buffer into linear RGB float pixels.
+fn decode_pfm(bytes: &[u8]) -> Result<(usize, usize, Vec<[f32; 3]>), String> {
+    let mut cursor = 0usize;
+    let magic = read_ascii_line(bytes, &mut cursor)
+        .ok_or_else(|| "Missing PFM magic".to_owned())?;
+    if magic.trim() != "PF" {
+        return Err(format!("Only color PF .pfm files are supported (got {magic})"));
+    }
+    let dims = read_ascii_line(bytes, &mut cursor)
+        .ok_or_else(|| "Missing PFM dimensions".to_owned())?;
+    let mut it = dims.split_whitespace();
+    let w: usize = it
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| format!("Invalid PFM width: {dims}"))?;
+    let h: usize = it
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| format!("Invalid PFM height: {dims}"))?;
+    if !(1..=16384).contains(&w) || !(1..=8192).contains(&h) {
+        return Err(format!("PFM dimensions out of range: {w}x{h}"));
+    }
+    let scale_line = read_ascii_line(bytes, &mut cursor)
+        .ok_or_else(|| "Missing PFM scale line".to_owned())?;
+    let scale_val: f32 = scale_line
+        .trim()
+        .parse()
+        .map_err(|_| format!("Invalid PFM scale: {scale_line}"))?;
+    if !scale_val.is_finite() || scale_val == 0.0 {
+        return Err(format!("Invalid PFM scale value: {scale_val}"));
+    }
+    let little_endian = scale_val < 0.0;
+    let scale = scale_val.abs();
+    let expected_bytes = w * h * 12;
+    if cursor + expected_bytes > bytes.len() {
+        return Err("Unexpected EOF in PFM pixel data".to_owned());
+    }
+    let mut pixels = vec![[0.0f32; 3]; w * h];
+    for sy in 0..h {
+        // PFM stores scanlines bottom-to-top; equirectangular expects zenith at y = 0.
+        let dy = h - 1 - sy;
+        for sx in 0..w {
+            let off = cursor + (sy * w + sx) * 12;
+            let read_f = |o: usize| -> f32 {
+                let arr = [bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]];
+                let v = if little_endian {
+                    f32::from_le_bytes(arr)
+                } else {
+                    f32::from_be_bytes(arr)
+                };
+                if v.is_finite() {
+                    (v * scale).clamp(0.0, 500.0)
+                } else {
+                    0.0
+                }
+            };
+            pixels[dy * w + sx] = [read_f(off), read_f(off + 4), read_f(off + 8)];
+        }
+    }
+    Ok((w, h, pixels))
+}
+
+fn load_equirect_hdri(path: &std::path::Path) -> Result<(usize, usize, Vec<[f32; 3]>), String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("Failed to read HDRI '{}': {e}", path.display()))?;
+    if bytes.starts_with(b"#?") {
+        decode_radiance_hdr(&bytes)
+    } else if bytes.starts_with(b"PF") {
+        decode_pfm(&bytes)
+    } else {
+        Err(format!(
+            "Unsupported HDRI format for '{}' (expected Radiance .hdr or color .pfm)",
+            path.display()
+        ))
+    }
+}
+
 /// Generates `ENV_MIPS` prefiltered linear HDR equirectangular mip levels packed as `Rgba16Float`.
 pub fn build_studio_ibl_mips(lighting: LightingPreset) -> Vec<Vec<u8>> {
     let spec = studio_env_spec(lighting);
@@ -393,30 +657,61 @@ pub fn build_studio_ibl_mips(lighting: LightingPreset) -> Vec<Vec<u8>> {
             base.push(eval_studio_env(dir, spec));
         }
     }
+    prefilter_equirect_mips(&base, w0, h0)
+}
 
-    let mut mips = Vec::with_capacity(ENV_MIPS as usize);
-    mips.push(pack_rgba16f(&base));
-    let sample_counts = [32u32, 48, 64, 64];
-    for mip in 1..ENV_MIPS {
-        let mw = (ENV_WIDTH >> mip).max(1) as usize;
-        let mh = (ENV_HEIGHT >> mip).max(1) as usize;
-        let filtered = if mip == ENV_MIPS - 1 {
-            prefilter_irradiance_mip(&base, w0, h0, mw, mh, 96)
-        } else {
-            let roughness = mip as f32 / (ENV_MIPS - 1) as f32;
-            prefilter_ggx_mip(
-                &base,
-                w0,
-                h0,
-                mw,
-                mh,
-                roughness,
-                sample_counts[(mip - 1) as usize],
-            )
-        };
-        mips.push(pack_rgba16f(&filtered));
+/// Loads an external equirectangular `.hdr` or `.pfm` file, applies azimuthal rotation
+/// and exposure, and prefilters it into `ENV_MIPS` `Rgba16Float` mips.
+pub fn build_hdri_ibl_mips(
+    path: &std::path::Path,
+    rotation_deg: f32,
+    exposure: f32,
+) -> Result<Vec<Vec<u8>>, String> {
+    let (src_w, src_h, src) = load_equirect_hdri(path)?;
+    let w0 = ENV_WIDTH as usize;
+    let h0 = ENV_HEIGHT as usize;
+    let rot_u = if rotation_deg.is_finite() {
+        rotation_deg.rem_euclid(360.0) / 360.0
+    } else {
+        0.0
+    };
+    let exp_mul = if exposure.is_finite() {
+        exposure.clamp(0.1, 8.0)
+    } else {
+        1.0
+    };
+    let mut base = Vec::with_capacity(w0 * h0);
+    for y in 0..h0 {
+        let v = (y as f32 + 0.5) / h0 as f32;
+        for x in 0..w0 {
+            let u = ((x as f32 + 0.5) / w0 as f32 + rot_u).rem_euclid(1.0);
+            let dir = dir_from_uv(u, v);
+            let s = sample_equirect_bilinear(&src, src_w, src_h, dir);
+            base.push([
+                (s[0] * exp_mul).clamp(0.0, 120.0),
+                (s[1] * exp_mul).clamp(0.0, 120.0),
+                (s[2] * exp_mul).clamp(0.0, 120.0),
+            ]);
+        }
     }
-    mips
+    Ok(prefilter_equirect_mips(&base, w0, h0))
+}
+
+/// Builds IBL mips from an external HDRI if provided and valid; otherwise falls back to `lighting`.
+/// Returns `(mips, using_external_hdri, fallback_error)`.
+pub fn build_ibl_mips_or_fallback(
+    lighting: LightingPreset,
+    hdri_path: Option<&str>,
+    rotation_deg: f32,
+    exposure: f32,
+) -> (Vec<Vec<u8>>, bool, Option<String>) {
+    if let Some(raw) = hdri_path.map(str::trim).filter(|s| !s.is_empty()) {
+        match build_hdri_ibl_mips(std::path::Path::new(raw), rotation_deg, exposure) {
+            Ok(mips) => return (mips, true, None),
+            Err(err) => return (build_studio_ibl_mips(lighting), false, Some(err)),
+        }
+    }
+    (build_studio_ibl_mips(lighting), false, None)
 }
 
 #[cfg(test)]
@@ -450,6 +745,31 @@ mod tests {
         f32::from_bits((sign << 31) | (((exp - 15 + 127) as u32) << 23) | (mant << 13))
     }
 
+    fn write_rle_channel(out: &mut Vec<u8>, vals: &[u8]) {
+        let mut i = 0;
+        while i < vals.len() {
+            let chunk = (vals.len() - i).min(127);
+            out.push(chunk as u8);
+            out.extend_from_slice(&vals[i..i + chunk]);
+            i += chunk;
+        }
+    }
+
+    fn encode_rgbe(rgb: [f32; 3]) -> [u8; 4] {
+        let v = rgb[0].max(rgb[1]).max(rgb[2]);
+        if v < 1e-32 {
+            return [0, 0, 0, 0];
+        }
+        let exp = v.log2().floor() as i32 + 1;
+        let scale = 2.0f32.powi(-exp) * 256.0;
+        [
+            (rgb[0] * scale).clamp(0.0, 255.0) as u8,
+            (rgb[1] * scale).clamp(0.0, 255.0) as u8,
+            (rgb[2] * scale).clamp(0.0, 255.0) as u8,
+            (exp + 128).clamp(0, 255) as u8,
+        ]
+    }
+
     #[test]
     fn all_lighting_presets_generate_valid_hdr_ibl_mips() {
         for preset in LightingPreset::ALL {
@@ -479,6 +799,76 @@ mod tests {
                 peak_luma[ENV_MIPS as usize - 1]
             );
         }
+    }
+
+    #[test]
+    fn decodes_uncompressed_and_rle_radiance_hdr_and_prefilters() {
+        let (w, h) = (16usize, 8usize);
+        let mut raw = format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {h} +X {w}\n").into_bytes();
+        let mut rle = format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {h} +X {w}\n").into_bytes();
+        for y in 0..h {
+            let mut ch = [vec![0u8; w], vec![0u8; w], vec![0u8; w], vec![0u8; w]];
+            for x in 0..w {
+                let rgb = if x < w / 2 { [2.0, 1.0, 0.5] } else { [0.2, 0.4, 1.5] };
+                let p = encode_rgbe(rgb);
+                raw.extend_from_slice(&p);
+                for c in 0..4 {
+                    ch[c][x] = p[c];
+                }
+                let _ = y;
+            }
+            rle.extend_from_slice(&[2, 2, (w >> 8) as u8, (w & 0xff) as u8]);
+            for c in 0..4 {
+                write_rle_channel(&mut rle, &ch[c]);
+            }
+        }
+        let (rw, rh, rp) = decode_radiance_hdr(&raw).unwrap();
+        let (ew, eh, ep) = decode_radiance_hdr(&rle).unwrap();
+        assert_eq!((rw, rh), (w, h));
+        assert_eq!((ew, eh), (w, h));
+        for (a, b) in rp.iter().zip(&ep) {
+            for c in 0..3 {
+                assert!((a[c] - b[c]).abs() < 1e-4);
+            }
+        }
+        assert!(rp[0][0] > 1.8 && rp[w - 1][2] > 1.3);
+
+        let tmp = std::env::temp_dir().join("reachin_test_studio_rle.hdr");
+        std::fs::write(&tmp, &rle).unwrap();
+        let m0 = build_hdri_ibl_mips(&tmp, 0.0, 1.0).unwrap();
+        let m180 = build_hdri_ibl_mips(&tmp, 180.0, 1.0).unwrap();
+        let m2x = build_hdri_ibl_mips(&tmp, 0.0, 2.0).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(m0.len(), ENV_MIPS as usize);
+        assert_ne!(m0[0], m180[0], "180 deg rotation should shift environment map");
+        assert_ne!(m0[0], m2x[0], "exposure multiplier should alter environment map");
+    }
+
+    #[test]
+    fn decodes_pfm_hdri_and_falls_back_on_missing_file() {
+        let mut pfm = b"PF\n4 2\n-1.0\n".to_vec();
+        for y in 0..2 {
+            for _x in 0..4 {
+                let rgb = if y == 0 { [0.2f32, 0.3, 0.4] } else { [3.0f32, 2.5, 2.0] };
+                for c in rgb {
+                    pfm.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+        }
+        let (w, h, px) = decode_pfm(&pfm).unwrap();
+        assert_eq!((w, h), (4, 2));
+        // Bottom row (y=1 in PFM) flips to zenith (row 0 in equirect).
+        assert!(px[0][0] > 2.5 && px[w][0] < 0.5);
+
+        let (mips, used_ext, err) = build_ibl_mips_or_fallback(
+            LightingPreset::FashionSoftbox,
+            Some("nonexistent_reachin_studio.hdr"),
+            0.0,
+            1.0,
+        );
+        assert!(!used_ext);
+        assert!(err.is_some());
+        assert_eq!(mips.len(), ENV_MIPS as usize);
     }
 
     #[test]
