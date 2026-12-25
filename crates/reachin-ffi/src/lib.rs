@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char};
-use std::mem::size_of;
+use std::mem::{offset_of, size_of};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
@@ -160,6 +160,16 @@ pub struct ReachinGenerateRequest {
     pub body_indices: *const u32,
     pub body_index_count: usize,
 }
+
+// The request prefix stays unchanged across ABI versions. Inspect it without
+// first reading a ReachinGenerateRequest, whose tail a different ABI may lack.
+type GenerateRequestPrefix = [u32; 3];
+const _: () = {
+    assert!(offset_of!(ReachinGenerateRequest, abi_major) == 0);
+    assert!(offset_of!(ReachinGenerateRequest, abi_minor) == size_of::<u32>());
+    assert!(offset_of!(ReachinGenerateRequest, struct_size) == 2 * size_of::<u32>());
+    assert!(offset_of!(ReachinGenerateRequest, body_kind) == size_of::<GenerateRequestPrefix>());
+};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -473,19 +483,21 @@ fn build_handle(recipe: &Recipe, generated: StaticAssets) -> ReachinStaticAssets
 }
 
 fn classify_generation_error(err: &str) -> i32 {
-    if err.contains("Unsupported schema_version")
-        || err.contains("Unsupported garment_class")
-        || err.contains("industrial")
-        || err.contains("coat_weight_override")
-        || err.contains("optics_v1")
+    // The shared core reports strings. Map only known validation diagnostics;
+    // new/unknown errors remain GENERATION_FAILED rather than blaming the input.
+    if err.starts_with("Unsupported schema_version")
+        || err.starts_with("Unsupported garment_class")
+        || err.starts_with("coat_weight_override must be ")
+        || err.starts_with("Optics V1 (--optics-v1 or export.optics_v1) requires ")
     {
         REACHIN_STATUS_INVALID_RECIPE
-    } else if err.contains("external mannequin recipe")
-        || err.contains("no vertices")
-        || err.contains("multiple-of-3")
-        || err.contains("out of bounds")
-        || err.contains("non-finite")
-        || err.contains("body")
+    } else if err.starts_with("external mannequin recipe requires ")
+        || err == "external mannequin path is empty"
+        || err.starts_with("this recipe requires an external mannequin;")
+        || err.starts_with("explicit body axes and units require an external mannequin;")
+        || err.starts_with("imported body mesh ")
+        || err.starts_with("Explicit body normalization produced ")
+        || (err.starts_with("triangle index ") && err.contains(" out of bounds for vertex count "))
     {
         REACHIN_STATUS_INVALID_BODY
     } else {
@@ -531,44 +543,47 @@ pub extern "C" fn reachin_live_handle_count() -> usize {
 }
 
 /// # Safety
-/// `request` and `out_assets` must be valid, properly aligned pointers for the
-/// duration of the call. Slice pointers inside `request` must be valid for the
-/// declared element counts.
+/// A non-null `request` must point to a readable, initialized ABI prefix
+/// (three consecutive `u32` values). A compatible prefix declaring the exact
+/// request size must be followed by the rest of a valid, aligned request.
+/// Request storage and non-empty input buffers must remain initialized,
+/// readable, aligned and unchanged through the call.
+/// A non-null `out_assets` must point to a separate writable, aligned, initially
+/// null slot that does not overlap inputs. This function never frees an existing
+/// handle. Copy any borrowed last-error text before the next fallible call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn reachin_generate_static_assets(
     request: *const ReachinGenerateRequest,
     out_assets: *mut *mut ReachinStaticAssets,
 ) -> i32 {
-    if !out_assets.is_null() {
-        unsafe { *out_assets = ptr::null_mut() };
-    }
     ffi_guard(|| {
         if out_assets.is_null() {
             return fail(REACHIN_STATUS_INVALID_ARGUMENT, "out_assets is null");
         }
+        unsafe { out_assets.write(ptr::null_mut()) };
         if request.is_null() {
             return fail(REACHIN_STATUS_INVALID_ARGUMENT, "request is null");
         }
-        let req = unsafe { *request };
-        if !is_version_compatible(req.abi_major, req.abi_minor) {
+        let [abi_major, abi_minor, struct_size] =
+            unsafe { request.cast::<GenerateRequestPrefix>().read() };
+        if !is_version_compatible(abi_major, abi_minor) {
             return fail(
                 REACHIN_STATUS_INCOMPATIBLE_VERSION,
                 format!(
-                    "incompatible ABI version {}.{}; library is {}.{}",
-                    req.abi_major, req.abi_minor, REACHIN_ABI_MAJOR, REACHIN_ABI_MINOR
+                    "incompatible ABI version {abi_major}.{abi_minor}; library is {REACHIN_ABI_MAJOR}.{REACHIN_ABI_MINOR}"
                 ),
             );
         }
         let expected_size = size_of::<ReachinGenerateRequest>() as u32;
-        if req.struct_size != expected_size {
+        if struct_size != expected_size {
             return fail(
                 REACHIN_STATUS_INVALID_ARGUMENT,
                 format!(
-                    "invalid ReachinGenerateRequest.struct_size {}; expected {expected_size}",
-                    req.struct_size
+                    "invalid ReachinGenerateRequest.struct_size {struct_size}; expected {expected_size}"
                 ),
             );
         }
+        let req = unsafe { request.read() };
         if req.recipe_json.is_null() || req.recipe_json_len == 0 {
             return fail(
                 REACHIN_STATUS_INVALID_ARGUMENT,
@@ -1178,6 +1193,22 @@ mod tests {
         assert_eq!(
             offset_of!(ReachinVertex, weights),
             offset_of!(GarmentVertex, weights)
+        );
+    }
+
+    #[test]
+    fn classifies_known_validation_errors_but_not_failed_fit() {
+        assert_eq!(
+            classify_generation_error("triangle index 3 out of bounds for vertex count 3"),
+            REACHIN_STATUS_INVALID_BODY,
+        );
+        assert_eq!(
+            classify_generation_error("Unsupported schema_version"),
+            REACHIN_STATUS_INVALID_RECIPE,
+        );
+        assert_eq!(
+            classify_generation_error("No garment triangles at this cut range on the selected body"),
+            REACHIN_STATUS_GENERATION_FAILED,
         );
     }
 

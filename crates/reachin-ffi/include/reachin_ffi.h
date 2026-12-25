@@ -8,8 +8,9 @@
  *   - Major version changes break binary or semantic compatibility.
  *   - Minor version changes are strictly additive. Callers pass their compiled
  *     (REACHIN_ABI_MAJOR, REACHIN_ABI_MINOR) and struct_size in requests.
- *   - Compatible when request.abi_major == REACHIN_ABI_MAJOR and
- *     request.abi_minor <= REACHIN_ABI_MINOR.
+ *   - Generation first reads the fixed three-uint32_t prefix (abi_major,
+ *     abi_minor, struct_size). The full request is read only if the major
+ *     matches, the minor is supported and struct_size equals the v1 layout.
  *
  * Ownership & Lifetime:
  *   - Rust allocates and owns ReachinStaticAssets handles.
@@ -19,11 +20,13 @@
  *     until the owning ReachinStaticAssets handle is freed.
  *
  * Threading:
- *   - Last-error state (reachin_last_error_*) is thread-local.
+ *   - Last-error state (reachin_last_error_*) is thread-local. Copy borrowed
+ *     text before the next fallible call or clear on the same thread, or
+ *     before that thread exits.
  *   - A ReachinStaticAssets handle is immutable after creation and may be read
  *     concurrently from multiple threads. Freeing must not race with reads, and
  *     double-free is invalid.
- *   - Rust panics are caught at every fallible ABI boundary and converted into
+ *   - Unwinding Rust panics at fallible ABI boundaries are converted into
  *     REACHIN_STATUS_INTERNAL_PANIC with a thread-local message.
  *
  * Coordinate & UV Conventions:
@@ -77,6 +80,7 @@ extern "C" {
 /* Result flags on ReachinAssetsInfo (uint32_t bitmask). */
 #define REACHIN_RESULT_HAS_OPTICS_V1 (1u << 0)
 #define REACHIN_RESULT_HAS_ALIGNMENT (1u << 1)
+/* Presence in core results; v1.0 has no views for reference/contact data. */
 #define REACHIN_RESULT_HAS_REFERENCE (1u << 2)
 #define REACHIN_RESULT_HAS_CONTACT (1u << 3)
 #define REACHIN_RESULT_NORMAL_DX (1u << 4)
@@ -244,7 +248,13 @@ REACHIN_FFI_API size_t reachin_last_error_len(void);
 REACHIN_FFI_API void reachin_clear_last_error(void);
 REACHIN_FFI_API size_t reachin_live_handle_count(void);
 
-/* Generation & lifetime */
+/* Generation & lifetime
+ * Non-null request must have a readable, aligned prefix. On a compatible
+ * version/size it must be a complete, initialized ReachinGenerateRequest.
+ * Nonempty input buffers must be readable, aligned, initialized and unchanged
+ * for the call. Non-null out_assets must be a separate writable, aligned slot
+ * initialized to NULL. Failures leave it NULL; no previous handle is freed.
+ */
 REACHIN_FFI_API int32_t reachin_generate_static_assets(
     const ReachinGenerateRequest* request,
     ReachinStaticAssets** out_assets

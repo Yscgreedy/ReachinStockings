@@ -56,7 +56,7 @@ void require(bool cond, const std::string& msg) {
 }
 
 void require_close(double a, double b, double tol, const std::string& label) {
-    if (std::fabs(a - b) > tol) {
+    if (!std::isfinite(a) || !std::isfinite(b) || std::fabs(a - b) > tol) {
         std::ostringstream oss;
         oss << label << ": got " << std::setprecision(10) << a << ", expected " << b
             << " (tol " << tol << ")";
@@ -140,6 +140,7 @@ void write_report(
         const auto& v = lod0.vertices[lod0.indices[c.corner]];
         float u = v.uv[0];
         float v_gltf = 1.0f - v.uv[1];
+        require(std::isfinite(u) && std::isfinite(v_gltf), "non-finite report UV");
         float u_frac = u - std::floor(u);
         uint32_t px = static_cast<uint32_t>(std::floor(u_frac * static_cast<float>(base_tex.width)));
         if (px >= base_tex.width) px = base_tex.width - 1;
