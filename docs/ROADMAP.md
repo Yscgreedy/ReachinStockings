@@ -23,6 +23,7 @@ cargo run --locked --release -p reachin-cli -- export --preset sheer_20d_black -
 | A 核心 | [#62](https://github.com/Yscgreedy/ReachinStockings/issues/62) 统一材料采样与角度响应参考，标明宿主近似 | 60 | 角度扫描、缺失值和近似项 |
 | A 接口 | [#63](https://github.com/Yscgreedy/ReachinStockings/issues/63) 发布版本化 C ABI 与跨语言生命周期测试 | 61、62 | C/C++、Python 调用与释放测试 |
 | A 验证 | [#64](https://github.com/Yscgreedy/ReachinStockings/issues/64) 用同一材料样本核对 GPU 预览与 CPU 参考 | 62 | 线性响应表与 GPU 运行记录 |
+| A 资产交付 | [#70](https://github.com/Yscgreedy/ReachinStockings/issues/70) 将完整 OpenPBR 参数与丝袜光学数据内嵌 GLB | 61、62 | 单文件回读、光学贴图比对、标准材质回退 |
 | B Blender | [#65](https://github.com/Yscgreedy/ReachinStockings/issues/65) 安装插件，选取人体并原生生成可撤销的静态袜网 | 63 | 安装、生成、撤销、保存重开 |
 | B Blender | [#66](https://github.com/Yscgreedy/ReachinStockings/issues/66) 用原生节点重建薄袜光学并验证 Cycles 出图 | 65、62 | 可编辑节点组与后台渲染 |
 | B 验收 | [#67](https://github.com/Yscgreedy/ReachinStockings/issues/67) 建立 Blender 与 Studio 可复跑的分层对照 | 64、66 | Studio、旧包、插件对照报告 |
@@ -30,6 +31,8 @@ cargo run --locked --release -p reachin-cli -- export --preset sheer_20d_black -
 | C 验收 | [#69](https://github.com/Yscgreedy/ReachinStockings/issues/69) 原生材质实例与三端响应对照 | 68、62、67 | 三端误差、降级项与性能记录 |
 
 **阶段 A** 在 60 后并行开展 61 和 62。64 可在 62 后独立进行，不阻塞 65。保留现有 [CPU CI](../.github/workflows/cpu-asset-checks.yml) 与 [Windows 检查](../.github/workflows/windows-checks.yml)。有 GPU 或宿主依赖的测试单独报告。
+
+**单文件交付** 与 63 并行。70 复用 61 的内存资产和 62 的光学定义。将一个 GLB 复制到空目录后，读取器应能恢复材质参数和已启用的光学贴图。用 60 的冻结样本与原配套文件对照。插件直接调用核心，不依赖 70 完成。
 
 **阶段 B** 在干净 Blender 环境选择人体，生成、调参、撤销、保存重开和 Cycles 出图。全过程不启动 Studio，不要求用户中转文件。复用[贴合检查](../tools/test_blender_import_fit.py)、[微法线检查](../tools/test_blender_micro_normal.py)和[展示场景检查](../tools/check_display_scene_blender.py)保护旧路径。
 
