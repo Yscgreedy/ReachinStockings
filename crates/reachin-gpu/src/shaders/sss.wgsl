@@ -41,24 +41,22 @@ fn luma(c: vec3<f32>) -> f32 {
 }
 
 // Separable-free 12-tap Vogel-disk RGB screen-space subsurface diffusion for warm skin.
-// Red scatters farthest, green moderately, blue tightly; depth + chroma guards prevent
-// any bleed onto backdrops, floors, or across leg silhouettes.
+// The opaque body mask excludes the floor and backdrop. Depth keeps samples local
+// to the visible skin surface; red scatters farther than green and blue.
 @fragment
 fn fs_skin_sss(in: FsOut) -> @location(0) vec4<f32> {
     let dims_i = vec2<i32>(textureDimensions(src_hdr));
     let max_px = dims_i - vec2<i32>(1);
     let px = clamp(vec2<i32>(in.clip_pos.xy), vec2<i32>(0), max_px);
     let center = textureLoad(src_hdr, px, 0);
+    if (center.a < 1.5) {
+        return center;
+    }
     let strength = sss.params.w;
     if (strength <= 0.001) {
-        return center;
+        return vec4<f32>(center.rgb, 1.0);
     }
-
     let center_z = linearize_depth(textureLoad(depth_tex, px, 0));
-    // Skip backdrop/far floor and non-warm pixels (white/grey/cobalt cyclorama & pedestal).
-    if (center_z >= 4.5 || center.r < 0.015 || center.r <= center.b * 1.02) {
-        return center;
-    }
 
     let dims = vec2<f32>(dims_i);
     let radius_px = clamp((sss.params.z / max(center_z * 0.728, 0.10)) * dims.y, 1.2, 14.0);
@@ -75,10 +73,11 @@ fn fs_skin_sss(in: FsOut) -> @location(0) vec4<f32> {
         let d = vec2<f32>(cos(theta), sin(theta));
         let rot = vec2<f32>(d.x * ca0 - d.y * sa0, d.x * sa0 + d.y * ca0);
         let s_px = clamp(vec2<i32>(in.clip_pos.xy + rot * (r * radius_px)), vec2<i32>(0), max_px);
-        let s = textureLoad(src_hdr, s_px, 0).rgb;
-        if (s.r <= s.b * 1.01) {
+        let neighbor = textureLoad(src_hdr, s_px, 0);
+        if (neighbor.a < 1.5) {
             continue;
         }
+        let s = neighbor.rgb;
         let s_z = linearize_depth(textureLoad(depth_tex, s_px, 0));
         let dz = (s_z - center_z) / 0.010;
         let depth_w = exp(-dz * dz);
@@ -97,5 +96,5 @@ fn fs_skin_sss(in: FsOut) -> @location(0) vec4<f32> {
 
     let diffused = acc / max(w_sum, vec3<f32>(1e-4));
     let out_rgb = mix(center.rgb, diffused, strength);
-    return vec4<f32>(out_rgb, center.a);
+    return vec4<f32>(out_rgb, 1.0);
 }
