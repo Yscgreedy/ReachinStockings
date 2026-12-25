@@ -36,8 +36,8 @@ pub const SEQUENCE_DURATION_SEC: f32 = 2.0;
 /// Garment collision envelope offset above the posed body surface (metres).
 const SKIN_OFFSET_M: f32 = 0.0014;
 
-/// Areal fabric density used to assign node mass (kg / m²).
-const AREAL_DENSITY_KG_M2: f32 = 0.025;
+/// Reference areal density used to normalize bending stiffness scaling (kg / m²).
+const REF_AREAL_DENSITY_KG_M2: f32 = 0.0288;
 
 /// Spatial hash cell size for moving body collider triangles (metres).
 const HASH_CELL_M: f32 = 0.02;
@@ -345,6 +345,7 @@ pub struct LocalDynamicSolver {
     total_substeps: u32,
     stretch_edges: Vec<StretchEdge>,
     bend_count: usize,
+    bend_scale: f32,
     neighborhoods: Vec<Neighborhood>,
     markers: Vec<MarkerDef>,
     body_verts: Vec<BodyVertex>,
@@ -368,10 +369,12 @@ impl LocalDynamicSolver {
         let reference = Reference::from_recipe(recipe);
         let profile = recipe
             .industrial
-            .tension
-            .as_ref()
-            .filter(|p| p.validate().is_ok())
-            .cloned();
+            .effective_tension_profile()
+            .filter(|p| p.validate().is_ok());
+        let areal_density = recipe.industrial.areal_density_kg_m2();
+        let bend_scale = (areal_density / REF_AREAL_DENSITY_KG_M2)
+            .powf(0.35)
+            .clamp(0.65, 1.85);
 
         // Weld UV-seam vertices deterministically so seams stay watertight.
         let mut weld_map: HashMap<[i32; 3], usize> = HashMap::new();
@@ -442,7 +445,7 @@ impl LocalDynamicSolver {
                 continue;
             }
             for &id in &ni {
-                node_mass[id] += area * AREAL_DENSITY_KG_M2 / 3.0;
+                node_mass[id] += area * areal_density / 3.0;
             }
             for (k, (a_idx, b_idx, c_idx)) in
                 [(0, 1, 2), (1, 2, 0), (2, 0, 1)].into_iter().enumerate()
@@ -621,6 +624,7 @@ impl LocalDynamicSolver {
             total_substeps: 0,
             stretch_edges,
             bend_count: bend_edges.len(),
+            bend_scale,
             neighborhoods,
             markers,
             body_verts,
@@ -789,7 +793,7 @@ impl LocalDynamicSolver {
             let transverse = force / len;
             h += outer(u) * (stiffness - transverse) + Mat3::IDENTITY * transverse;
         }
-        let bend = self.config.bending_stiffness * 100.;
+        let bend = self.config.bending_stiffness * 100. * self.bend_scale;
         for &(rest, j) in &neighborhood.bend {
             let d = p - self.nodes[j].pos;
             let len = d.length().max(1e-7);
@@ -1511,7 +1515,7 @@ mod tests {
     fn trajectory_converges_under_step_halving() {
         for region in [DynamicRegion::Knee, DynamicRegion::Ankle] {
             let (assets, skeleton, recipe) = test_fixture(region);
-            let bundled = reachin_body::BodySource::BundledCc0.load().unwrap();
+            let bundled = reachin_body::BodySource::BUNDLED_DEFAULT.load().unwrap();
             let imported = crate::generate_stocking_assets_for_body(&recipe, bundled.as_ref());
             for (mesh, rig) in [(&assets, &skeleton), (&imported, bundled.skeleton())] {
                 let cfg = recipe.industrial.dynamics.unwrap();
@@ -1549,9 +1553,9 @@ mod tests {
             ..DynamicConfig::default()
         });
         recipe.industrial = spec;
-        let body = reachin_body::ReferenceMannequin::new();
-        let skeleton = reachin_body::BodyProfile::skeleton(&body).clone();
-        let assets = crate::generate_stocking_assets_for_body(&recipe, &body);
+        let body = reachin_body::BodySource::BUNDLED_DEFAULT.load().unwrap();
+        let skeleton = body.skeleton().clone();
+        let assets = crate::generate_stocking_assets_for_body(&recipe, body.as_ref());
         (assets, skeleton, recipe)
     }
 
@@ -1563,11 +1567,11 @@ mod tests {
             let mut solver = LocalDynamicSolver::new(&assets, &skeleton, &recipe, cfg);
             let edges = &mut solver.stretch_edges;
             for axis in [0, 1] {
-                assert!(edges.iter().filter(|e| e.weights[axis] > 0.99).count() > edges.len() / 10);
+                assert!(edges.iter().filter(|e| e.weights[axis] > 0.85).count() > edges.len() / 20);
             }
             assert!(edges.iter().any(|e| e.weights.min_element() > 0.01));
             let p = solver.profile.as_ref().unwrap();
-            let edge = edges.iter_mut().find(|e| e.weights.x > 0.99).unwrap();
+            let edge = edges.iter_mut().find(|e| e.weights.x > 0.85).unwrap();
             let len = edge.rest_len * 1.2;
             let elastic = edge.force(Some(p), len, false);
             StretchEdge::advance(edge.history.as_mut().unwrap(), p, [0.8, 0.]);

@@ -623,7 +623,7 @@ impl BodyProfile for ImportedBodyMesh {
             None => self.nearest_surface_fallback(side, center + dir * 0.045),
         };
 
-        // Optional thigh squish around welt band matching ReferenceMannequin behavior.
+        // Optional thigh squish around welt band.
         if let Some(s_end) = squish_s_end
             && s_end < 0.97
             && squish_strength > 0.001
@@ -807,7 +807,9 @@ impl BodyProfile for ImportedBodyMesh {
         let mut joints = Vec::with_capacity(vcount);
         let mut weights = Vec::with_capacity(vcount);
 
-        for &p in &positions {
+        // Bind skin weights to the undeformed rest anatomy so squished and
+        // released endpoints share identical joints and weights.
+        for &p in &self.positions {
             let side = if p.x >= 0.0 {
                 LegSide::Left
             } else {
@@ -1861,7 +1863,7 @@ mod tests {
 
     #[test]
     fn loads_cc0_female_lower_and_samples_quickly() {
-        let body = crate::source::bundled_cc0_mannequin().expect("load embedded CC0 mannequin");
+        let body = crate::source::bundled_cc0_mannequin(reachin_core::BuiltinMannequin::Cc0FemaleStandard).expect("load embedded CC0 mannequin");
         let lm = body.landmarks();
 
         assert_eq!(body.vertex_count(), 3900);
@@ -1913,7 +1915,7 @@ mod tests {
 
     #[test]
     fn cc0_female_lower_hip_knee_rig_and_midthigh_weights() {
-        let body = crate::source::bundled_cc0_mannequin().expect("load embedded CC0 mannequin");
+        let body = crate::source::bundled_cc0_mannequin(reachin_core::BuiltinMannequin::Cc0FemaleStandard).expect("load embedded CC0 mannequin");
         let lm = body.landmarks();
         let skel = body.skeleton();
         let thigh_l = skel.joints[bones::THIGH_L].world_position;

@@ -25,9 +25,9 @@ pub use presets::{
     find_preset, find_preset_with_nominal_cut, preset_names,
 };
 pub use recipe::{
-    BodyInputOrientation, BodyInputUnits, CutType, DebugViewMode, ExportFitBasis, ExportProfile,
-    ExternalBodyInput, GarmentClass, LightingPreset, MannequinFinish,
-    NormalConvention, PatternType, PoseParams, PosePreset, Recipe, SCHEMA_VERSION,
+    BodyInputOrientation, BodyInputUnits, BuiltinMannequin, CutType, DebugViewMode,
+    ExportFitBasis, ExportProfile, ExternalBodyInput, GarmentClass, LightingPreset,
+    MannequinFinish, NormalConvention, PatternType, PoseParams, PosePreset, Recipe, SCHEMA_VERSION,
     StockingSilhouette, StyleParams, StyleProfile, TextileParams, WeaveType,
 };
 

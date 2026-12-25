@@ -9,8 +9,12 @@
 ## 一、版权说明：为什么不内置 MetaHuman？
 
 - **Epic MetaHuman EULA 限制**：根据 Epic Games 的 MetaHuman 许可协议（EULA），MetaHuman 网格与纹理仅允许在合规的 Unreal Engine 项目/流程中使用，**不得随第三方开源或独立工具仓库重新分发**。因此，若要针对某个 MetaHuman 角色制作丝袜，需要从你自己的 UE5 工程中在本地导出其 Body 网格。
-- **开箱即用的内置素体**：为了让用户无需配置 UE5 即可立即设计、预览与调优，ReachinStockings 默认内置了基于 **CC0 1.0（MakeHuman）** 的雕刻女性下半生素体（`crates/reachin-body/assets/mannequins/cc0_female_lower.obj`，3,900 顶点 / 7,796 个三角形），开箱即支持 14 骨骼姿态驱动与动态膝部拉伸预览。
-- 你随时可以在右侧面板 **POSE & MANNEQUIN → MANNEQUIN MODEL** 中切换 `CC0 Sculpted` 与 `Procedural`，或在顶部工具栏通过 **Import Body OBJ/GLB…** 加载本地导出的 MetaHuman 素体。
+- **开箱即用的内置素体**：为了让用户无需配置 UE5 即可立即设计、预览与调优，ReachinStockings 内置了 3 款基于 **CC0 1.0（MakeHuman / MPFB2）** 的雕刻女性下半生素体：
+  - `cc0_female_lower.obj`（标准女性，3,900 顶点）
+  - `cc0_female_generic_lower.obj`（精修关节，4,094 顶点，强化膝部/腹部/腰部环线）
+  - `cc0_female_athletic_lower.obj`（运动体态，4,026 顶点，肌肉线条更明显）
+  均开箱支持 14 骨骼姿态驱动与动态膝部拉伸预览。旧版程序化人台已移除，历史配方中的 `use_cc0_mannequin` 字段仍可向后兼容读取。
+- 你随时可以在右侧 **人台 → 人台模型 (CC0 1.0)** 中切换 3 款内置素体，或将本地 UE 5.9 / Blender 导出的 `.obj` / `.glb` 放入 `local_mannequins/`（已 gitignore）并在面板中点击刷新一键切换，或通过 **导入外部人台 (OBJ / GLB)…** 任意选择文件。
 
 ---
 

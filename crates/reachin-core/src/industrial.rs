@@ -23,7 +23,35 @@ pub fn polymer_kg_m3(material: &str) -> f64 {
     match material.trim().to_ascii_uppercase().as_str() {
         "PU" | "SPANDEX" | "ELASTANE" => 1200.0,
         "PET" | "POLYESTER" => 1380.0,
+        "SILK" | "MULBERRY" => 1340.0,
+        "COTTON" | "MODAL" => 1520.0,
+        "WOOL" => 1310.0,
         _ => 1140.0,
+    }
+}
+
+/// Derived optical modifiers compiled from industrial yarn polymer, DPF, covering,
+/// and stitch tightness. Applied inside `OpenPbrSurface::from_recipe`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct YarnOpticalProfile {
+    pub ior: f32,
+    pub roughness_bias: f32,
+    pub diffuse_bias: f32,
+    pub fuzz_mult: f32,
+    pub aniso_mult: f32,
+    pub absorption_mult: f32,
+}
+
+impl Default for YarnOpticalProfile {
+    fn default() -> Self {
+        Self {
+            ior: 1.54,
+            roughness_bias: 0.0,
+            diffuse_bias: 0.0,
+            fuzz_mult: 1.0,
+            aniso_mult: 1.0,
+            absorption_mult: 1.0,
+        }
     }
 }
 
@@ -275,6 +303,158 @@ impl IndustrialSpec {
             .map_or(0.0, |dpf| (1.0 / (1.0 + dpf.max(0.05).sqrt())).clamp(0.05, 0.95))
     }
 
+    /// Knitting cover factor `K = sqrt(finished_denier) / loop_length_mm`.
+    pub fn cover_factor(&self) -> f32 {
+        let d = self.estimated_denier().unwrap_or(20.0);
+        let l = (self.loop_length_mm as f32).max(0.2);
+        (d.sqrt() / l).clamp(0.1, 20.0)
+    }
+
+    /// Estimated fabric areal density (kg/m²) from finished denier and stitch geometry:
+    /// `D * loop_length_mm * wales_per_cm * courses_per_cm / 900_000`.
+    pub fn areal_density_kg_m2(&self) -> f32 {
+        let d = self.estimated_denier().unwrap_or(20.0);
+        let raw = d
+            * self.loop_length_mm as f32
+            * self.wales_per_cm as f32
+            * self.courses_per_cm as f32
+            / 900_000.0;
+        if raw.is_finite() {
+            raw.clamp(0.012, 0.28)
+        } else {
+            0.025
+        }
+    }
+
+    /// Areal density in grams per square meter (GSM).
+    pub fn areal_density_gsm(&self) -> f32 {
+        self.areal_density_kg_m2() * 1000.0
+    }
+
+    /// Derived wales/cm from cylinder needle count and relaxed circumference.
+    pub fn derived_wales_per_cm(&self) -> Option<f64> {
+        let needles = self.needle_count? as f64;
+        let circ_cm = self.relaxed_circumference_mm / 10.0;
+        if needles > 0.0 && circ_cm.is_finite() && circ_cm > 0.0 {
+            Some((needles / circ_cm).clamp(0.3, 100.0))
+        } else {
+            None
+        }
+    }
+
+    /// Sync `wales_per_cm` from machine needle count and relaxed circumference.
+    pub fn sync_wales_from_machine(&mut self) -> bool {
+        if let Some(w) = self.derived_wales_per_cm() {
+            self.wales_per_cm = w;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Relative total yarn length per cm² compared to the 20D sheer baseline.
+    /// Invariant when `(wales_per_cm, courses_per_cm, loop_length_mm)` are scaled
+    /// to preserve constant yarn length per unit area.
+    fn relative_yarn_length_density(&self) -> f32 {
+        let len_per_cm2 = (self.loop_length_mm * self.wales_per_cm * self.courses_per_cm) as f32;
+        let baseline = 1.8 * 20.0 * 36.0;
+        (len_per_cm2 / baseline).clamp(0.2, 5.0)
+    }
+
+    /// Effective nominal mechanical stiffness multiplier derived from core elastane
+    /// denier × draft and fabric yarn length density. Returns `1.0` for `Source::Measured`
+    /// so externally calibrated lab curves are never altered.
+    pub fn mechanical_stiffness_scale(&self) -> f32 {
+        if self.fabric_source == Source::Measured {
+            return 1.0;
+        }
+        let core_d = self.components.first().map_or(18.0, |y| y.denier() as f32);
+        let draft = match self.covering {
+            Covering::SCY => self.scy.map_or(1.0, |p| p.draft as f32),
+            Covering::DCY => self.dcy.map_or(1.0, |p| p.draft as f32),
+            Covering::ACY => self.acy.map_or(1.0, |p| p.draft as f32),
+            Covering::Plain => 1.0,
+        };
+        let core_factor = ((core_d * draft.sqrt()) / (18.0 * 3.0_f32.sqrt())).powf(0.45);
+        let density_factor = self.relative_yarn_length_density().powf(0.30);
+        (core_factor * density_factor).clamp(0.45, 2.4)
+    }
+
+    /// Return the tension profile with nominal industrial stiffness coupling applied.
+    /// Leaves `Source::Measured` profiles bit-exact.
+    pub fn effective_tension_profile(&self) -> Option<crate::tension::Profile> {
+        let mut profile = self.tension.clone()?;
+        let scale = self.mechanical_stiffness_scale();
+        if (scale - 1.0).abs() > 1e-6 {
+            profile.stiffness_scale[0] = (profile.stiffness_scale[0] * scale).clamp(0.05, 20.0);
+            profile.stiffness_scale[1] = (profile.stiffness_scale[1] * scale).clamp(0.05, 20.0);
+        }
+        Some(profile)
+    }
+
+    /// Compile outermost polymer, DPF, covering process, and stitch tightness into
+    /// bounded OpenPBR 1.0 optical modifiers.
+    pub fn optical_profile(&self) -> YarnOpticalProfile {
+        let mat = self
+            .components
+            .last()
+            .map(|y| y.material.trim().to_ascii_uppercase())
+            .unwrap_or_default();
+        let (ior, mut rough_bias, mut diff_bias, mut fuzz_mult, mut aniso_mult, mut abs_mult) =
+            match mat.as_str() {
+                "PET" | "POLYESTER" => (1.60_f32, -0.05_f32, -0.06_f32, 0.90_f32, 1.08_f32, 1.02_f32),
+                "PU" | "SPANDEX" | "ELASTANE" => (1.49, 0.04, 0.06, 1.05, 0.82, 0.96),
+                "SILK" | "MULBERRY" => (1.56, -0.03, 0.02, 1.25, 1.16, 1.04),
+                "COTTON" | "MODAL" => (1.53, 0.18, 0.22, 1.45, 0.45, 1.18),
+                "WOOL" => (1.54, 0.22, 0.28, 1.65, 0.35, 1.24),
+                _ => (1.54, 0.0, 0.0, 1.0, 1.0, 1.0),
+            };
+
+        // DPF softness: low-DPF multifilament softens specular & boosts Charlie fuzz;
+        // high-DPF monofilament sharpens crystal glint and anisotropy.
+        let dpf_delta = self.dpf_softness() - 0.50;
+        rough_bias += 0.10 * dpf_delta;
+        fuzz_mult *= (1.0 + 0.35 * dpf_delta).clamp(0.65, 1.50);
+        aniso_mult *= (1.0 - 0.18 * dpf_delta).clamp(0.65, 1.25);
+
+        // Covering structure modulation.
+        match self.covering {
+            Covering::ACY => {
+                if let Some(acy) = self.acy {
+                    let ent = (acy.entangle_factor as f32).clamp(0.05, 2.0);
+                    let nips = (acy.nips_per_m as f32 / 120.0).clamp(0.2, 2.5);
+                    rough_bias += 0.03 * ent;
+                    diff_bias += 0.05 * ent;
+                    fuzz_mult *= (1.0 + 0.16 * ent * nips.sqrt()).clamp(0.9, 1.5);
+                    aniso_mult *= (1.0 - 0.14 * ent).clamp(0.55, 1.0);
+                }
+            }
+            Covering::DCY => {
+                abs_mult *= 1.06;
+                rough_bias -= 0.02;
+            }
+            Covering::SCY => {
+                if let Some(scy) = self.scy {
+                    let twist_ratio = (scy.turns_per_m as f32 / 1800.0).clamp(0.2, 2.5);
+                    rough_bias += 0.025 * (twist_ratio - 1.0).clamp(-0.6, 1.0);
+                }
+            }
+            Covering::Plain => {}
+        }
+
+        // Stitch density modulation (invariant when total yarn length/cm² is held constant).
+        abs_mult *= self.relative_yarn_length_density().powf(0.28).clamp(0.75, 1.35);
+
+        YarnOpticalProfile {
+            ior: ior.clamp(1.35, 1.85),
+            roughness_bias: rough_bias.clamp(-0.15, 0.35),
+            diffuse_bias: diff_bias.clamp(-0.15, 0.40),
+            fuzz_mult: fuzz_mult.clamp(0.5, 2.0),
+            aniso_mult: aniso_mult.clamp(0.3, 1.4),
+            absorption_mult: abs_mult.clamp(0.70, 1.50),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if let Some(profile) = &self.tension {
             profile.validate()?;
@@ -402,5 +582,53 @@ mod tests {
         let rib = IndustrialSpec::for_weave_default(crate::WeaveType::MicroRib);
         assert_eq!(rib.covering, Covering::Plain);
         assert!((rib.estimated_denier().unwrap() - 36.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn optical_and_mechanical_profiles_respond_to_polymer_covering_and_density() {
+        let pa = IndustrialSpec::for_weave_default(crate::WeaveType::PlainSheerNylon);
+        let mut pet = pa.clone();
+        pet.components[1].material = "PET".into();
+        let mut cotton = pa.clone();
+        cotton.components[1].material = "Cotton".into();
+        let mut dense = pa.clone();
+        dense.wales_per_cm *= 1.6;
+        dense.courses_per_cm *= 1.5;
+
+        let o_pa = pa.optical_profile();
+        let o_pet = pet.optical_profile();
+        let o_cotton = cotton.optical_profile();
+        let o_dense = dense.optical_profile();
+
+        assert!(o_pet.ior > o_pa.ior);
+        assert!(o_pet.roughness_bias < o_pa.roughness_bias);
+        assert!(o_cotton.roughness_bias > o_pa.roughness_bias + 0.12);
+        assert!(o_cotton.fuzz_mult > o_pa.fuzz_mult);
+        assert!(o_cotton.aniso_mult < o_pa.aniso_mult);
+        assert!(dense.areal_density_gsm() > pa.areal_density_gsm() * 2.0);
+        assert!(o_dense.absorption_mult > o_pa.absorption_mult);
+
+        // Scaling wales/courses down and loop length up at constant yarn length/cm²
+        // must keep optical absorption_mult invariant.
+        let mut same_len = pa.clone();
+        same_len.wales_per_cm = 10.0;
+        same_len.courses_per_cm = 18.0;
+        same_len.loop_length_mm = pa.loop_length_mm * 4.0;
+        assert!((same_len.optical_profile().absorption_mult - o_pa.absorption_mult).abs() < 1e-5);
+
+        let mut tighter = pa.clone();
+        tighter.loop_length_mm = 1.1;
+        assert!(tighter.cover_factor() > pa.cover_factor());
+
+        // Measured provenance must leave mechanical stiffness scale untouched.
+        let mut measured = tighter;
+        measured.fabric_source = Source::Measured;
+        assert_eq!(measured.mechanical_stiffness_scale(), 1.0);
+        assert_eq!(measured.effective_tension_profile(), measured.tension);
+
+        let mut with_machine = pa.clone();
+        with_machine.needle_count = Some(400);
+        assert!(with_machine.sync_wales_from_machine());
+        assert!((with_machine.wales_per_cm - 400.0 / 24.0).abs() < 1e-6);
     }
 }

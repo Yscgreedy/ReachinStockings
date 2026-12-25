@@ -336,15 +336,19 @@ pub enum PatternType {
     PolkaDot,
     Argyle,
     HeartMotif,
+    DiamondJacquard,
+    EyeletLace,
 }
 
 impl PatternType {
-    pub const ALL: [PatternType; 5] = [
+    pub const ALL: [PatternType; 7] = [
         PatternType::None,
         PatternType::TopStripes,
         PatternType::PolkaDot,
         PatternType::Argyle,
         PatternType::HeartMotif,
+        PatternType::DiamondJacquard,
+        PatternType::EyeletLace,
     ];
 
     pub fn label(self) -> &'static str {
@@ -354,6 +358,8 @@ impl PatternType {
             PatternType::PolkaDot => "Dots",
             PatternType::Argyle => "Argyle",
             PatternType::HeartMotif => "Hearts",
+            PatternType::DiamondJacquard => "Jacquard",
+            PatternType::EyeletLace => "EyeletLace",
         }
     }
 
@@ -364,6 +370,8 @@ impl PatternType {
             PatternType::PolkaDot => 2,
             PatternType::Argyle => 3,
             PatternType::HeartMotif => 4,
+            PatternType::DiamondJacquard => 5,
+            PatternType::EyeletLace => 6,
         }
     }
 }
@@ -378,15 +386,17 @@ pub enum LightingPreset {
     HighKey,
     DramaticDark,
     AnimeKey,
+    StudioCobalt,
 }
 
 impl LightingPreset {
-    pub const ALL: [LightingPreset; 5] = [
+    pub const ALL: [LightingPreset; 6] = [
         LightingPreset::FashionSoftbox,
         LightingPreset::WarmRim,
         LightingPreset::HighKey,
         LightingPreset::DramaticDark,
         LightingPreset::AnimeKey,
+        LightingPreset::StudioCobalt,
     ];
 
     pub fn label(self) -> &'static str {
@@ -396,6 +406,7 @@ impl LightingPreset {
             LightingPreset::HighKey => "HighKey",
             LightingPreset::DramaticDark => "Dark",
             LightingPreset::AnimeKey => "Anime",
+            LightingPreset::StudioCobalt => "Cobalt",
         }
     }
 
@@ -406,6 +417,7 @@ impl LightingPreset {
             LightingPreset::HighKey => 2,
             LightingPreset::DramaticDark => 3,
             LightingPreset::AnimeKey => 4,
+            LightingPreset::StudioCobalt => 5,
         }
     }
 }
@@ -687,6 +699,65 @@ fn default_transition_duration() -> f32 {
     0.55
 }
 
+/// Built-in CC0 1.0 female lower-body mannequin variants derived from MakeHuman / MPFB2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuiltinMannequin {
+    #[default]
+    Cc0FemaleStandard,
+    Cc0FemaleGeneric,
+    Cc0FemaleAthletic,
+}
+
+impl BuiltinMannequin {
+    pub const ALL: [BuiltinMannequin; 3] = [
+        Self::Cc0FemaleStandard,
+        Self::Cc0FemaleGeneric,
+        Self::Cc0FemaleAthletic,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Cc0FemaleStandard => "builtin_cc0_female_lower",
+            Self::Cc0FemaleGeneric => "builtin_cc0_female_generic_lower",
+            Self::Cc0FemaleAthletic => "builtin_cc0_female_athletic_lower",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cc0FemaleStandard => "标准女性",
+            Self::Cc0FemaleGeneric => "精修关节",
+            Self::Cc0FemaleAthletic => "运动体态",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Cc0FemaleStandard => "CC0 标准",
+            Self::Cc0FemaleGeneric => "CC0 精修",
+            Self::Cc0FemaleAthletic => "CC0 运动",
+        }
+    }
+
+    pub fn cli_name(self) -> &'static str {
+        match self {
+            Self::Cc0FemaleStandard => "standard",
+            Self::Cc0FemaleGeneric => "generic",
+            Self::Cc0FemaleAthletic => "athletic",
+        }
+    }
+
+    pub fn from_cli_name(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "standard" | "default" | "cc0" | "cc0_female_standard" => Some(Self::Cc0FemaleStandard),
+            "generic" | "cc0_female_generic" => Some(Self::Cc0FemaleGeneric),
+            "athletic" | "muscle" | "cc0_female_athletic" => Some(Self::Cc0FemaleAthletic),
+            _ => None,
+        }
+    }
+}
+
 fn default_use_cc0_mannequin() -> bool {
     true
 }
@@ -712,8 +783,11 @@ pub struct PoseParams {
     /// Duration (seconds) of smooth pose-to-pose transition animations.
     #[serde(default = "default_transition_duration")]
     pub transition_duration: f32,
-    /// Prefer bundled CC0 sculpted female mannequin when no custom body mesh is loaded.
-    #[serde(default = "default_use_cc0_mannequin")]
+    /// Selected built-in CC0 mannequin when no external body mesh is loaded.
+    #[serde(default)]
+    pub mannequin: BuiltinMannequin,
+    /// Legacy deserialize-only field retained for backwards compatibility with older recipes.
+    #[serde(default = "default_use_cc0_mannequin", skip_serializing)]
     pub use_cc0_mannequin: bool,
 }
 
@@ -727,6 +801,7 @@ impl Default for PoseParams {
             animate_walk: false,
             mannequin_finish: MannequinFinish::NaturalSkin,
             transition_duration: default_transition_duration(),
+            mannequin: BuiltinMannequin::default(),
             use_cc0_mannequin: default_use_cc0_mannequin(),
         }
     }
@@ -829,10 +904,7 @@ impl Recipe {
     }
 
     pub fn uses_bundled_cc0(&self) -> bool {
-        self.body_mesh_path.is_none()
-            && !self.body_mesh_required
-            && self.body_input.is_none()
-            && self.pose.use_cc0_mannequin
+        self.body_mesh_path.is_none() && !self.body_mesh_required && self.body_input.is_none()
     }
 
     /// Initial cut height for this recipe's selected mannequin, not a constraint on an authored cut.
@@ -984,9 +1056,11 @@ mod tests {
             (CutType::Pantyhose, 0.90, 1.0),
         ] {
             assert_eq!(bundled.default_s_end_for_cut(cut), bundled_end);
-            let mut procedural = bundled.clone();
-            procedural.pose.use_cc0_mannequin = false;
-            assert_eq!(procedural.default_s_end_for_cut(cut), nominal_end);
+            for m in BuiltinMannequin::ALL {
+                let mut variant = bundled.clone();
+                variant.pose.mannequin = m;
+                assert_eq!(variant.default_s_end_for_cut(cut), bundled_end);
+            }
             let mut external = bundled.clone();
             external.body_mesh_path = Some("custom.obj".into());
             assert_eq!(external.default_s_end_for_cut(cut), nominal_end);

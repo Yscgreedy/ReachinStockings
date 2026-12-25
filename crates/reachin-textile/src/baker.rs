@@ -83,6 +83,7 @@ struct Fit {
     winding:[f32;4],
 }
 
+#[cfg(test)]
 impl Fit {
     fn legacy(stretch: f32) -> Self {
         Self {
@@ -168,7 +169,13 @@ fn eval_micro_weave(
             let y = v * sy;
             let a = (x + y).rem_euclid(1.0) - 0.5;
             let b = (x - y).rem_euclid(1.0) - 0.5;
-            let width = 0.082 / stretch.clamp(0.75, 2.8).sqrt();
+            let width = if fit.winding[0] > 0.0 {
+                let phys_cover = (1.0 - (-fit.winding[0] / stretch).exp()).clamp(0.10, 0.85);
+                (0.082 * (0.65 + (1.65 - 0.65) * phys_cover) / stretch.clamp(0.75, 2.8).sqrt())
+                    .clamp(0.035, 0.22)
+            } else {
+                0.082 / stretch.clamp(0.75, 2.8).sqrt()
+            };
             let cord = |d: f32| 1.0 - smoothstep(width - 0.018, width + 0.018, d.abs());
             let (ra, rb) = (cord(a), cord(b));
             let rope = ra.max(rb);
@@ -281,6 +288,54 @@ fn eval_pattern(pattern: PatternType, u: f32, v: f32, s_end: f32, scale: f32) ->
             let val = q * q * q - fx * fx * fy * fy * fy;
             let heart = 1.0 - smoothstep(-0.08, 0.08, val);
             (heart, heart * 0.85)
+        }
+        PatternType::DiamondJacquard => {
+            // Tone-on-tone diagonal diamond-dot micro-jacquard lattice (Ref 1).
+            let macro_cols = (7.0 * sc).round().max(2.0);
+            let macro_rows = (15.0 * sc).round().max(4.0);
+            let d1 = ((u * macro_cols + v * macro_rows).fract() - 0.5).abs();
+            let d2 = ((u * macro_cols - v * macro_rows).fract() - 0.5).abs();
+            let diamond_zone = smoothstep(0.16, 0.28, d1.min(d2));
+            let micro_cols = macro_cols * 6.0;
+            let micro_rows = macro_rows * 6.0;
+            let ry = v * micro_rows;
+            let stagger = if (ry.floor() as i32) % 2 == 0 { 0.0 } else { 0.5 };
+            let fx = (u * micro_cols + stagger).fract() - 0.5;
+            let fy = ry.fract() - 0.5;
+            let dot = 1.0 - smoothstep(0.24, 0.38, (fx * fx + fy * fy).sqrt());
+            let mask = (diamond_zone * (0.28 + 0.72 * dot)).clamp(0.0, 1.0);
+            let relief = (diamond_zone * dot * 0.90).clamp(0.0, 1.0);
+            (mask, relief)
+        }
+        PatternType::EyeletLace => {
+            // Fine full-leg openwork eyelet lace with ribs, floral medallions & gossamer bridges (Ref 2).
+            let cols = (22.0 * sc).round().max(6.0);
+            let rows = (48.0 * sc).round().max(12.0);
+            let gx = u * cols;
+            let gy = v * rows;
+            let stagger = if (gy.floor() as i32) % 2 == 0 { 0.0 } else { 0.5 };
+            let fx = (gx + stagger).fract() - 0.5;
+            let fy = gy.fract() - 0.5;
+
+            let wave_u = (v * rows * TAU + (u * cols * 0.5 * TAU).sin() * 0.85).sin() * 0.07;
+            let rib_d = ((gx + wave_u).fract() - 0.5).abs();
+            let main_rib = 1.0 - smoothstep(0.055, 0.145, rib_d);
+
+            let c1 = ((gx + gy).fract() - 0.5).abs();
+            let c2 = ((gx - gy).fract() - 0.5).abs();
+            let diag_mesh = (1.0 - smoothstep(0.045, 0.115, c1.min(c2))) * 0.85;
+
+            let r = (fx * fx + fy * fy).sqrt();
+            let ang = fy.atan2(fx);
+            let petal = 0.25 + 0.05 * (ang * 6.0).cos();
+            let ring = 1.0 - smoothstep(0.035, 0.088, (r - petal).abs());
+            let bud = 1.0 - smoothstep(0.040, 0.085, r);
+            let eyelet_void = 1.0 - smoothstep(0.10, 0.18, r);
+
+            let threads = (main_rib * 0.92 + diag_mesh + ring * 0.88 + bud * 0.62).clamp(0.0, 1.0);
+            let coverage = (threads * (1.0 - 0.84 * eyelet_void * (1.0 - bud))).clamp(0.0, 1.0);
+            let relief = (main_rib * 0.78 + ring * 0.92 + bud * 0.85 + diag_mesh * 0.42).clamp(0.0, 1.0);
+            (coverage, relief)
         }
     }
 }
@@ -437,7 +492,8 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
     let has_welt = sil.has_welt();
 
     let reference = Reference::from_recipe(recipe);
-    let loads = recipe.industrial.tension.as_ref().and_then(|t| t.table());
+    let loads = recipe.industrial.effective_tension_profile().and_then(|t| t.table());
+    let opt = recipe.industrial.optical_profile();
     let table = {
         let t = reachin_core::covered::Table::from_spec(&recipe.industrial);
         (t.0[0][0] > 0.0).then_some(t)
@@ -572,25 +628,71 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
                 }
             }
 
-            // Procedural decorative pattern overlay (stripes, dots, argyle, hearts).
+            // Procedural decorative pattern & structural knit overlay.
             let mut yarn_rgb = base_yarn.map(|c| (c * (1.0 - 0.12 * grain)).clamp(0.0, 1.0));
             let mut roughness_mod = 0.06 * grain + 0.12 * winding[3];
             let (pat_mask, pat_relief) =
                 eval_pattern(tex.pattern, u, v, s_end, tex.pattern_scale);
             let pat_eff = pat_mask * tex.pattern_opacity;
-            if pat_eff > 0.001 {
-                static_optics = true;
-                yarn_rgb = [
-                    yarn_rgb[0] * (1.0 - pat_eff) + contrast_tint[0] * pat_eff,
-                    yarn_rgb[1] * (1.0 - pat_eff) + contrast_tint[1] * pat_eff,
-                    yarn_rgb[2] * (1.0 - pat_eff) + contrast_tint[2] * pat_eff,
-                ];
-                denier = (denier + (125.0 - denier).max(0.0) * pat_eff).min(180.0);
-                alpha = (alpha + (0.94 - alpha).max(0.0) * pat_eff).clamp(0.0, 1.0);
-                ny += pat_relief * tex.pattern_opacity * 0.14;
-                ao -= 0.08 * pat_relief * tex.pattern_opacity;
-                height += 0.12 * pat_relief * tex.pattern_opacity;
-                roughness_mod += 0.05 * pat_eff;
+            match tex.pattern {
+                PatternType::DiamondJacquard => {
+                    if pat_eff > 0.001 {
+                        static_optics = true;
+                        if let Some(custom) = tex.pattern_color {
+                            let tint_w = pat_eff * 0.45;
+                            yarn_rgb = [
+                                yarn_rgb[0] * (1.0 - tint_w) + custom[0] * tint_w,
+                                yarn_rgb[1] * (1.0 - tint_w) + custom[1] * tint_w,
+                                yarn_rgb[2] * (1.0 - tint_w) + custom[2] * tint_w,
+                            ];
+                        }
+                        denier = (denier * (1.0 + 0.85 * pat_eff)).min(180.0);
+                        alpha = (alpha + (0.86 - alpha).max(0.0) * pat_eff * 0.65).clamp(0.0, 1.0);
+                        ny += pat_relief * tex.pattern_opacity * 0.24;
+                        nx += (pat_relief - 0.35) * tex.pattern_opacity * 0.10;
+                        ao = (ao - 0.12 * pat_relief * tex.pattern_opacity).clamp(0.1, 1.0);
+                        height += 0.14 * pat_relief * tex.pattern_opacity;
+                        roughness_mod -= 0.05 * pat_eff;
+                    }
+                }
+                PatternType::EyeletLace => {
+                    if tex.pattern_opacity > 0.001 {
+                        static_optics = true;
+                        let op = tex.pattern_opacity.clamp(0.0, 1.0);
+                        if let Some(custom) = tex.pattern_color {
+                            let tint_w = pat_eff * 0.65;
+                            yarn_rgb = [
+                                yarn_rgb[0] * (1.0 - tint_w) + custom[0] * tint_w,
+                                yarn_rgb[1] * (1.0 - tint_w) + custom[1] * tint_w,
+                                yarn_rgb[2] * (1.0 - tint_w) + custom[2] * tint_w,
+                            ];
+                        }
+                        // Blend coverage directly toward lace strand mask so eyelet voids open cleanly.
+                        let lace_alpha = (pat_mask * (0.28 + 0.72 * alpha.max(0.55))).clamp(0.0, 1.0);
+                        alpha = (alpha * (1.0 - op) + lace_alpha * op).clamp(0.0, 1.0);
+                        denier = (denier * (1.0 + 0.95 * pat_eff)).min(180.0);
+                        ny += pat_relief * op * 0.30;
+                        ao = (ao - 0.10 * pat_relief * op).clamp(0.1, 1.0);
+                        height += (0.18 * pat_relief - 0.08 * (1.0 - pat_mask)) * op;
+                        roughness_mod += 0.04 * pat_eff;
+                    }
+                }
+                _ => {
+                    if pat_eff > 0.001 {
+                        static_optics = true;
+                        yarn_rgb = [
+                            yarn_rgb[0] * (1.0 - pat_eff) + contrast_tint[0] * pat_eff,
+                            yarn_rgb[1] * (1.0 - pat_eff) + contrast_tint[1] * pat_eff,
+                            yarn_rgb[2] * (1.0 - pat_eff) + contrast_tint[2] * pat_eff,
+                        ];
+                        denier = (denier + (125.0 - denier).max(0.0) * pat_eff).min(180.0);
+                        alpha = (alpha + (0.94 - alpha).max(0.0) * pat_eff).clamp(0.0, 1.0);
+                        ny += pat_relief * tex.pattern_opacity * 0.14;
+                        ao -= 0.08 * pat_relief * tex.pattern_opacity;
+                        height += 0.12 * pat_relief * tex.pattern_opacity;
+                        roughness_mod += 0.05 * pat_eff;
+                    }
+                }
             }
 
             // Procedural vertical snapped-wale runs / ladders.
@@ -632,6 +734,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
             let nny = (if flip_y { -ny } else { ny }) * inv_len;
             let nnz = nz * inv_len;
 
+            // `pbr.specular_roughness` already includes `industrial.optical_profile()` (polymer + DPF + covering).
             let roughness = (pbr.specular_roughness * (1.06 - 0.30 * tension)
                 + 0.03 * (1.0 - weave_mask)
                 + roughness_mod)
@@ -655,9 +758,11 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
             orm[idx + 2] = to_u8(pbr.base_metalness);
             orm[idx + 3] = 255;
 
+            let baked_sheen = (tex.sheen * (1.0 - 0.32 * tension) * opt.fuzz_mult)
+                .clamp(0.0, 1.0);
             dsa[idx] = to_u8(denier / 180.0);
             dsa[idx + 1] = to_u8((stretch - 0.95) / 1.45);
-            dsa[idx + 2] = to_u8(tex.sheen * (1.0 - 0.32 * tension));
+            dsa[idx + 2] = to_u8(baked_sheen);
             dsa[idx + 3] = to_u8(alpha);
 
             let occ_u8 = to_u8(occ_val);
@@ -687,6 +792,8 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
         WeaveType::PlainSheerNylon | WeaveType::MicroRib => 1.0,
         _ => 16.0,
     };
+    let micro_winding = table.map_or([0.0; 4], |t| t.sample(1.0));
+    let (micro_sn, micro_cs) = micro_winding[2].sin_cos();
     for y in 0..micro_size {
         let v = 1.0 - (y as f32 + 0.5) / micro_size as f32;
         for x in 0..micro_size {
@@ -697,16 +804,21 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
                 u,
                 v,
                 tile_freq,
-                Fit::legacy(1.0),
+                Fit {
+                    stretch: 1.0,
+                    local: None,
+                    response: None,
+                    winding: micro_winding,
+                },
                 micro_size,
                 0.0,
             );
             let nz = 1.0;
-            let nx = nx * tex.fiber_relief;
-            let ny = ny * tex.fiber_relief;
-            let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
-            let nnx = nx * inv_len;
-            let nny = (if flip_y { -ny } else { ny }) * inv_len;
+            let rx = (micro_cs * nx - micro_sn * ny) * tex.fiber_relief;
+            let ry = (micro_sn * nx + micro_cs * ny) * tex.fiber_relief;
+            let inv_len = 1.0 / (rx * rx + ry * ry + nz * nz).sqrt();
+            let nnx = rx * inv_len;
+            let nny = (if flip_y { -ry } else { ry }) * inv_len;
             let nnz = nz * inv_len;
             micro[idx] = to_u8(nnx * 0.5 + 0.5);
             micro[idx + 1] = to_u8(nny * 0.5 + 0.5);
@@ -1256,6 +1368,8 @@ mod tests {
             PatternType::PolkaDot,
             PatternType::Argyle,
             PatternType::HeartMotif,
+            PatternType::DiamondJacquard,
+            PatternType::EyeletLace,
         ] {
             let mut r = base_recipe.clone();
             r.textile.pattern = pattern;
@@ -1286,17 +1400,52 @@ mod tests {
                 "{pattern:?} should alter BodyOcclusionMask (diffs={occ_diffs})"
             );
 
-            let (bc_base, _) = baseline.base_color.pixels.as_chunks::<4>();
-            let (bc_pat, _) = baked.base_color.pixels.as_chunks::<4>();
-            let bc_diffs = bc_base
-                .iter()
-                .zip(bc_pat.iter())
-                .filter(|(a, b)| a[0] != b[0] || a[1] != b[1] || a[2] != b[2])
-                .count();
-            assert!(
-                bc_diffs > 100,
-                "{pattern:?} should alter BaseColor (diffs={bc_diffs})"
-            );
+            if pattern == PatternType::EyeletLace {
+                let (bc_pat, _) = baked.base_color.pixels.as_chunks::<4>();
+                let [s_start, s_end] = r.silhouette.coverage_bounds();
+                let mut min_a = 255u8;
+                let mut max_a = 0u8;
+                for y in 0..256u32 {
+                    let v = 1.0 - (y as f32 + 0.5) / 256.0;
+                    if v < s_start + 0.05 || v > s_end - r.silhouette.welt_height - 0.05 {
+                        continue;
+                    }
+                    for x in 0..256u32 {
+                        let a = bc_pat[(y * 256 + x) as usize][3];
+                        min_a = min_a.min(a);
+                        max_a = max_a.max(a);
+                    }
+                }
+                assert!(
+                    min_a < 64 && max_a > 178,
+                    "EyeletLace must have open voids (<64) and solid strands (>178), got min={min_a} max={max_a}"
+                );
+            } else if pattern == PatternType::DiamondJacquard {
+                // Tone-on-tone jacquard alters normal/density without forcing contrast dye.
+                let (n_base, _) = baseline.normal.pixels.as_chunks::<4>();
+                let (n_pat, _) = baked.normal.pixels.as_chunks::<4>();
+                let n_diffs = n_base
+                    .iter()
+                    .zip(n_pat.iter())
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert!(
+                    n_diffs > 500,
+                    "DiamondJacquard should alter baked normals (diffs={n_diffs})"
+                );
+            } else {
+                let (bc_base, _) = baseline.base_color.pixels.as_chunks::<4>();
+                let (bc_pat, _) = baked.base_color.pixels.as_chunks::<4>();
+                let bc_diffs = bc_base
+                    .iter()
+                    .zip(bc_pat.iter())
+                    .filter(|(a, b)| a[0] != b[0] || a[1] != b[1] || a[2] != b[2])
+                    .count();
+                assert!(
+                    bc_diffs > 100,
+                    "{pattern:?} should alter BaseColor (diffs={bc_diffs})"
+                );
+            }
         }
     }
 
@@ -1351,5 +1500,33 @@ mod tests {
             seed_diffs > 50,
             "different damage_seed must shift ladder placement (diffs={seed_diffs})"
         );
+    }
+
+    #[test]
+    fn industrial_polymer_dpf_and_covering_affect_baked_maps() {
+        let mut base = Recipe::default();
+        base.export.macro_resolution = 256;
+        base.export.micro_resolution = 64;
+        let m_base = bake_textile_maps(&base);
+
+        let mut cotton = base.clone();
+        cotton.industrial.components[1].material = "Cotton".into();
+        let m_cotton = bake_textile_maps(&cotton);
+        assert_ne!(m_cotton.orm.pixels, m_base.orm.pixels);
+
+        let mut fine_dpf = base.clone();
+        fine_dpf.industrial.components[1].filaments = 72;
+        let m_fine = bake_textile_maps(&fine_dpf);
+        assert_ne!(
+            m_fine.denier_stretch_alpha.pixels,
+            m_base.denier_stretch_alpha.pixels
+        );
+        assert_ne!(m_fine.orm.pixels, m_base.orm.pixels);
+
+        let mut denser = base.clone();
+        denser.industrial.wales_per_cm *= 1.6;
+        denser.industrial.courses_per_cm *= 1.5;
+        let m_dense = bake_textile_maps(&denser);
+        assert_ne!(m_dense.base_color.pixels, m_base.base_color.pixels);
     }
 }

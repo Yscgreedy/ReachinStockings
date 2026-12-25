@@ -1129,8 +1129,7 @@ impl StockingRenderer {
             self.winding = reachin_core::covered::Table::from_spec(&recipe.industrial);
             self.loads = recipe
                 .industrial
-                .tension
-                .as_ref()
+                .effective_tension_profile()
                 .and_then(|t| t.table())
                 .map_or([[0.; 4]; 65], |t| t.0);
             self.yarn_spec = Some(recipe.industrial.clone());
@@ -1386,8 +1385,8 @@ mod tests {
         ))));
 
         let mut triangle_counts = Vec::new();
-        for use_cc0 in [true, false, true] {
-            recipe.pose.use_cc0_mannequin = use_cc0;
+        for mannequin in reachin_core::BuiltinMannequin::ALL {
+            recipe.pose.mannequin = mannequin;
             let source = BodySource::from_recipe(&recipe).unwrap();
             let actual = renderer.build_assets(&recipe, &source, 0).unwrap().lod0;
             let profile = source.load().unwrap();
@@ -1402,7 +1401,8 @@ mod tests {
             }
             triangle_counts.push(actual.tri_count());
         }
-        assert_eq!(triangle_counts[0], triangle_counts[2]);
+        assert!(triangle_counts[0] > 0 && triangle_counts[1] > 0 && triangle_counts[2] > 0);
+        assert_ne!(triangle_counts[0], triangle_counts[1]);
         assert_ne!(triangle_counts[0], triangle_counts[1]);
     }
 
@@ -2776,5 +2776,188 @@ mod tests {
             assert!(pa[3].abs_diff(pb[3]) <= 1, "alpha mask mismatch: {} vs {}", pa[3], pb[3]);
         }
         assert_frames_match(&restored, &static_frame, 4, 64, "dynamics disabled fallback");
+    }
+
+    #[test]
+    fn renders_silk_reference_triptych() {
+        use reachin_core::{
+            CutType, PatternType, StyleProfile, WeaveType,
+            covered::Hand,
+            covered::Process,
+            industrial::{Covering, IndustrialSpec, Source, Unit, Yarn},
+        };
+
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("No GPU adapter available; skipping silk reference triptych test");
+            return;
+        };
+
+        let yarn = |material: &str, linear_density: f64, unit: Unit, filaments: u32| Yarn {
+            material: material.to_owned(),
+            linear_density,
+            unit,
+            filaments,
+        };
+        let make_scy = |length: f64, core_d: f64, cover_d: f64, filaments: u32, wales: f64, courses: f64, l_mm: f64| IndustrialSpec {
+            version: 1,
+            tension: Some(reachin_core::tension::default_nominal_profile()),
+            dynamics: None,
+            fabric_source: Source::Nominal,
+            covering: Covering::SCY,
+            scy: Some(Process {
+                draft: 3.0,
+                turns_per_m: 1850.0,
+                hand: Hand::Z,
+                reference_mm: 5.0,
+                core_kg_m3: 1200.0,
+                cover_kg_m3: 1140.0,
+            }),
+            dcy: None,
+            acy: None,
+            components: vec![
+                yarn("PU", core_d, Unit::D, 1),
+                yarn("PA66", cover_d, Unit::D, filaments),
+            ],
+            relaxed_circumference_mm: 240.0,
+            relaxed_length_mm: length,
+            wales_per_cm: wales,
+            courses_per_cm: courses,
+            loop_length_mm: l_mm,
+            needle_count: Some(400),
+            cylinder_diameter_in: Some(4.0),
+        };
+
+        let tile = 512u32;
+        let width = tile * 3;
+        let mut strip = vec![0u8; (width * tile * 4) as usize];
+        let copy_tile = |strip: &mut [u8], tile_idx: u32, pixels: &[u8]| {
+            for row in 0..tile {
+                let src = (row * tile * 4) as usize;
+                let dst = ((row * width + tile_idx * tile) * 4) as usize;
+                strip[dst..dst + (tile * 4) as usize]
+                    .copy_from_slice(&pixels[src..src + (tile * 4) as usize]);
+            }
+        };
+
+        // Ref 1: Dark espresso-brown 34D sheer diamond jacquard + macro micro-glints.
+        let mut ref1 = find_preset("sheer_20d_black").unwrap();
+        ref1.textile.weave_type = WeaveType::PlainSheerNylon;
+        ref1.textile.base_color = [0.062, 0.036, 0.032];
+        ref1.textile.denier = 34.0;
+        ref1.textile.sheen = 0.78;
+        ref1.textile.oiliness = 0.62;
+        ref1.textile.stretch_power = 1.40;
+        ref1.textile.fiber_relief = 1.35;
+        ref1.textile.yarn_variation = 0.30;
+        ref1.textile.pattern = PatternType::DiamondJacquard;
+        ref1.textile.pattern_scale = 1.6;
+        ref1.textile.pattern_opacity = 0.88;
+        ref1.style.profile = StyleProfile::PhotorealPbr;
+        ref1.style.lighting = LightingPreset::FashionSoftbox;
+        ref1.pose.transition_duration = 0.0;
+        ref1.industrial = make_scy(620.0, 18.0, 15.0, 7, 22.0, 36.0, 1.8);
+
+        let shared = Arc::new(Mutex::new(ViewportState::new(ref1.clone())));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+
+        {
+            let mut state = shared.lock().unwrap();
+            state.camera.set_yarn_closeup(ref1.silhouette.s_start, ref1.silhouette.s_end);
+            state.camera.distance = 0.14;
+            state.snap_pose();
+        }
+        let img1 = render_offscreen(&device, &queue, &mut renderer, tile);
+        copy_tile(&mut strip, 0, &img1);
+
+        // Verify DiamondJacquard visibly differs from PatternType::None.
+        let mut ref1_plain = ref1.clone();
+        ref1_plain.textile.pattern = PatternType::None;
+        shared.lock().unwrap().set_recipe(ref1_plain);
+        let img1_plain = render_offscreen(&device, &queue, &mut renderer, tile);
+        let jac_diff = img1
+            .iter()
+            .zip(&img1_plain)
+            .filter(|(a, b)| a.abs_diff(**b) > 2)
+            .count();
+        assert!(jac_diff > 2000, "DiamondJacquard should visibly alter macro render (diff={jac_diff})");
+
+        // Ref 2: Luminous ivory-white 28D fine openwork EyeletLace macro against DramaticDark backdrop.
+        let mut ref2 = ref1.clone();
+        ref2.textile.base_color = [0.98, 0.93, 0.93];
+        ref2.textile.skin_color = [0.95, 0.76, 0.70];
+        ref2.textile.denier = 28.0;
+        ref2.textile.sheen = 0.82;
+        ref2.textile.oiliness = 0.12;
+        ref2.textile.stretch_power = 1.30;
+        ref2.textile.fiber_relief = 1.28;
+        ref2.textile.yarn_variation = 0.52;
+        ref2.textile.pattern = PatternType::EyeletLace;
+        ref2.textile.pattern_scale = 1.35;
+        ref2.textile.pattern_opacity = 0.92;
+        ref2.style.lighting = LightingPreset::DramaticDark;
+        ref2.industrial = make_scy(640.0, 20.0, 20.0, 24, 20.0, 34.0, 1.9);
+        {
+            let mut state = shared.lock().unwrap();
+            state.set_recipe(ref2.clone());
+            state.camera.set_yarn_closeup(ref2.silhouette.s_start, ref2.silhouette.s_end);
+            state.camera.distance = 0.15;
+            state.snap_pose();
+        }
+        let img2 = render_offscreen(&device, &queue, &mut renderer, tile);
+        copy_tile(&mut strip, 1, &img2);
+
+        // Verify EyeletLace creates strong local luminance variation (strands vs open pores).
+        let center_luma: Vec<f32> = (180..332)
+            .flat_map(|y| (180..332).map(move |x| (y, x)))
+            .map(|(y, x)| {
+                let i = ((y * tile + x) * 4) as usize;
+                0.2126 * img2[i] as f32 + 0.7152 * img2[i + 1] as f32 + 0.0722 * img2[i + 2] as f32
+            })
+            .collect();
+        let min_l = center_luma.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_l = center_luma.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_l - min_l > 45.0,
+            "EyeletLace macro should exhibit clear pore/strand contrast (range={:.1})",
+            max_l - min_l
+        );
+
+        // Ref 3: StudioCobalt 46D sheer black pantyhose tight leg framing.
+        let mut ref3 = find_preset("sheer_20d_black").unwrap();
+        ref3.silhouette.cut_type = CutType::Pantyhose;
+        ref3.silhouette.s_end = ref3.default_s_end_for_cut(CutType::Pantyhose);
+        ref3.silhouette.thigh_squish = 0.0;
+        ref3.textile.base_color = [0.018, 0.016, 0.022];
+        ref3.textile.denier = 46.0;
+        ref3.textile.sheen = 0.48;
+        ref3.textile.oiliness = 0.14;
+        ref3.textile.stretch_power = 1.25;
+        ref3.textile.pattern = PatternType::None;
+        ref3.style.profile = StyleProfile::PhotorealPbr;
+        ref3.style.lighting = LightingPreset::StudioCobalt;
+        ref3.pose.preset = PosePreset::Relaxed;
+        ref3.pose.knee_bend = 0.28;
+        ref3.pose.hip_shift = 0.22;
+        ref3.pose.heel_arch = 0.35;
+        ref3.pose.transition_duration = 0.0;
+        ref3.industrial = make_scy(800.0, 20.0, 22.0, 12, 24.0, 40.0, 1.7);
+        ref3.industrial.relaxed_circumference_mm = 275.0;
+        {
+            let mut state = shared.lock().unwrap();
+            state.set_recipe(ref3);
+            state.camera.target = Vec3::new(0.0, 0.45, 0.02);
+            state.camera.distance = 1.24;
+            state.camera.yaw = 0.14;
+            state.camera.pitch = 0.04;
+            state.snap_pose();
+        }
+        let img3 = render_offscreen(&device, &queue, &mut renderer, tile);
+        copy_tile(&mut strip, 2, &img3);
+
+        let out_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../exports/verify_silk_triptych.png");
+        save_rgba_png(&out_path, width, tile, &strip);
+        assert!(out_path.exists(), "verify_silk_triptych.png must be written");
     }
 }

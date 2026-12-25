@@ -8,10 +8,10 @@ use std::{
 use nsh_core::prelude::*;
 use nsh_gpu::GpuViewExt;
 use reachin_core::{
-    AccessoryKit, BodyInputOrientation, BodyInputUnits, CutType, DebugViewMode, ExportFitBasis,
-    ExportProfile, ExternalBodyInput, GarmentCutTemplate, LightingPreset, MannequinFinish,
-    NormalConvention, OpenPbrSurface, PRESETS, PosePreset, PresetCutDefaults,
-    Recipe, StyleProfile, WeaveType, create_design, create_design_for_body,
+    AccessoryKit, BodyInputOrientation, BodyInputUnits, BuiltinMannequin, CutType, DebugViewMode,
+    ExportFitBasis, ExportProfile, ExternalBodyInput, GarmentCutTemplate, LightingPreset,
+    MannequinFinish, NormalConvention, OpenPbrSurface, PRESETS, PatternType, PosePreset,
+    PresetCutDefaults, Recipe, StyleProfile, WeaveType, create_design, create_design_for_body,
 };
 use reachin_export::{export_package, validate_optics_v1_resolution};
 use reachin_gpu::{SharedViewportState, ViewportState};
@@ -19,7 +19,8 @@ use reachin_gpu::{SharedViewportState, ViewportState};
 use crate::accessories_ui::build_accessories_tab;
 use crate::industrial::Draft;
 use crate::body_input::{
-    BodyInputDraft, external_selected, has_external_path, select_builtin, set_external_path,
+    BodyInputDraft, external_selected, has_external_path, scan_local_mannequins, select_builtin,
+    set_external_path,
 };
 use crate::viewport::{NshStockingAdapter, WakerHandle};
 
@@ -109,6 +110,19 @@ fn lighting_label(l: LightingPreset) -> &'static str {
         LightingPreset::HighKey => "高亮",
         LightingPreset::DramaticDark => "暗调",
         LightingPreset::AnimeKey => "二次元",
+        LightingPreset::StudioCobalt => "影棚钴蓝",
+    }
+}
+
+fn pattern_label(p: PatternType) -> &'static str {
+    match p {
+        PatternType::None => "无",
+        PatternType::TopStripes => "条纹",
+        PatternType::PolkaDot => "波点",
+        PatternType::Argyle => "菱格",
+        PatternType::HeartMotif => "爱心",
+        PatternType::DiamondJacquard => "菱格提花",
+        PatternType::EyeletLace => "镂空蕾丝",
     }
 }
 
@@ -489,15 +503,12 @@ impl StudioCtx {
         });
     }
 
-    fn choose_builtin(&self, use_cc0: bool) {
+    fn choose_builtin(&self, mannequin: BuiltinMannequin) {
         let mut recipe = self.recipe.get();
-        select_builtin(&mut recipe, use_cc0);
+        select_builtin(&mut recipe, mannequin);
         self.set_loaded_recipe(recipe);
-        self.export_status.set(if use_cc0 {
-            "已选择 CC0 内置人台".to_string()
-        } else {
-            "已选择程序化人台".to_string()
-        });
+        self.export_status
+            .set(format!("已选择 {} 内置人台", mannequin.short_label()));
     }
 
     fn stage_body_orientation(&self, orientation: Option<BodyInputOrientation>) {
@@ -1449,321 +1460,548 @@ fn optional_color(
         ))
 }
 
+mod components;
 mod industrial_panel;
-fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoElement {
-    let mut panel = view().flex_col().gap(px(10.0));
 
-    // 1. Weave & Color Swatches
-    let mut weave_seg = segmented_well().w_full();
-    for w in WeaveType::ALL {
-        let c1 = ctx.clone();
-        let c2 = ctx.clone();
-        weave_seg = weave_seg.child(seg_item(
-            weave_label(w),
-            move || c1.recipe.get().textile.weave_type == w,
-            move || {
-                let mut changed = false;
-                let linked = c2.denier_linked.get();
-                c2.mutate(|rc| {
-                    if rc.textile.weave_type != w {
-                        rc.textile.weave_type = w;
-                        rc.industrial = reachin_core::industrial::IndustrialSpec::for_weave_default(w);
-                        if linked {
-                            rc.sync_denier_from_industrial();
-                        }
-                        changed = true;
-                    }
-                });
-                if changed {
-                    c2.industrial_draft.set(Draft::new(&c2.recipe.get().industrial));
-                }
-            },
-        ));
-    }
-    let mut yarn_row = view().flex_row().items_center().justify_between();
-    for (label, linear) in YARN_COLORS {
-        yarn_row = yarn_row.child(yarn_swatch(label, linear, ctx.clone()));
-    }
-    let mut skin_row = view().flex_row().items_center().justify_between();
-    for (label, hex, linear) in SKIN_TONES {
-        skin_row = skin_row.child(skin_swatch(label, hex, linear, ctx.clone()));
-    }
-    panel = panel.child(
-        card()
-            .child(card_title("织法与色彩"))
-            .child(weave_seg)
-            .child(subtle_label("纱线颜色"))
-            .child(yarn_row)
-            .child(rgb_editor(
-                ctx.clone(),
-                |rc| rc.textile.base_color,
-                |rc, color| rc.textile.base_color = color,
-            ))
-            .child(optional_color(
-                ctx.clone(),
-                "渐变至袜口颜色",
-                |rc| rc.textile.top_color,
-                |rc, color| rc.textile.top_color = color,
-                [0.22, 0.055, 0.085],
-            ))
-            .child(subtle_label("人台肤色"))
-            .child(skin_row),
-    );
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MaterialSubTab {
+    Look,
+    Yarn,
+    Mechanics,
+    Render,
+}
 
-    // 2. Yarn & Fabric Structure (Primary Card)
-    panel = panel.child(industrial_panel::build_structure_card(ctx.clone()));
+impl MaterialSubTab {
+    const ALL: [MaterialSubTab; 4] = [
+        MaterialSubTab::Look,
+        MaterialSubTab::Yarn,
+        MaterialSubTab::Mechanics,
+        MaterialSubTab::Render,
+    ];
 
-    // 3. Optical Appearance (Primary Card)
-    let c_link = ctx.clone();
-    let c_d = ctx.clone();
-    let r_d = ctx.recipe;
-    let d_linked = ctx.denier_linked;
-    let d_linked_hint = ctx.denier_linked;
-    let transmission = ctx.clone();
-    let c_o = ctx.clone();
-    let r_o = ctx.recipe;
-    let c_sh = ctx.clone();
-    let r_sh = ctx.recipe;
-    let r_m = ctx.recipe;
-    let relief = ctx.clone();
-    let variation = ctx.clone();
-    panel = panel.child(
-        card()
-            .child(card_title("光学外观"))
-            .child(switch_row(
-                "旦数随纱线联动",
-                move || d_linked.get(),
-                move || {
-                    let next = !d_linked.get();
-                    d_linked.set(next);
-                    if next {
-                        c_link.mutate(|rc| rc.sync_denier_from_industrial());
-                    }
-                },
-            ))
-            .child(studio_slider(
-                "光学等效旦数",
-                5.0,
-                180.0,
-                move || r_d.get().textile.denier,
-                format_denier,
-                move |v| {
-                    d_linked.set(false);
-                    c_d.mutate(|rc| rc.textile.denier = v);
-                },
-            ))
-            .child(
-                text(move || {
-                    if d_linked_hint.get() {
-                        "已联动 · 随组分/包覆结构实时更新成纱估算 D".to_owned()
-                    } else {
-                        "手动覆盖 · 拖动纱线参数不再改写光学旦数".to_owned()
-                    }
-                })
-                .text_color(text_muted())
-                .text_size(px(10.5)),
-            )
-            .child(studio_slider(
-                "透肤对拉伸的敏感度",
-                0.2,
-                3.0,
-                move || r_d.get().textile.stretch_power,
-                |v| format!("{v:.2}"),
-                move |v| transmission.mutate(|rc| rc.textile.stretch_power = v),
-            ))
-            .child(studio_slider(
-                "油光亮泽",
-                0.0,
-                1.0,
-                move || r_o.get().textile.oiliness,
-                |v| format!("{:.0}%", v * 100.0),
-                move |v| c_o.mutate(|rc| rc.textile.oiliness = v),
-            ))
-            .child(studio_slider(
-                "微纤维丝光",
-                0.0,
-                1.0,
-                move || r_sh.get().textile.sheen,
-                |v| format!("{:.0}%", v * 100.0),
-                move |v| c_sh.mutate(|rc| rc.textile.sheen = v),
-            ))
-            .child(studio_slider(
-                "纤维起伏",
-                0.0,
-                2.0,
-                move || r_m.get().textile.fiber_relief,
-                |v| format!("{v:.2}×"),
-                move |v| relief.mutate(|rc| rc.textile.fiber_relief = v),
-            ))
-            .child(studio_slider(
-                "纱线不均度",
-                0.0,
-                1.0,
-                move || r_m.get().textile.yarn_variation,
-                |v| format!("{:.0}%", v * 100.0),
-                move |v| variation.mutate(|rc| rc.textile.yarn_variation = v),
-            ))
-            .child(subtle_label("写实模式下默认启用单丝方向散射与微闪光")),
-    );
-
-    // 4. Mechanics, Contact & Dynamics (Primary Card)
-    panel = panel.child(industrial_panel::build_mechanics_card(ctx.clone()));
-
-    // 5. Render Style & Debug View
-    let mut style_seg = segmented_well().w_full();
-    for st in StyleProfile::ALL {
-        let c1 = ctx.clone();
-        let c2 = ctx.clone();
-        style_seg = style_seg.child(seg_item(
-            style_label(st),
-            move || c1.recipe.get().style.profile == st,
-            move || c2.mutate(|rc| rc.style.profile = st),
-        ));
-    }
-    let mut debug_seg = segmented_well().w_full();
-    let mut strain_seg = segmented_well().w_full();
-    for dv in DebugViewMode::ALL {
-        let c1 = ctx.clone();
-        let c2 = ctx.clone();
-        let button = seg_item(
-            debug_label(dv),
-            move || c1.recipe.get().style.debug_view == dv,
-            move || c2.mutate(|rc| rc.style.debug_view = dv),
-        );
-        if dv.as_u32() >= 4 && dv.as_u32() <= 7 {
-            strain_seg = strain_seg.child(button);
-        } else {
-            debug_seg = debug_seg.child(button);
+    fn label(self) -> &'static str {
+        match self {
+            MaterialSubTab::Look => "外观",
+            MaterialSubTab::Yarn => "纱线",
+            MaterialSubTab::Mechanics => "力学",
+            MaterialSubTab::Render => "渲染",
         }
     }
-    let r_npr_check = ctx.recipe;
-    let c_npr = ctx.clone();
-    let r_npr = ctx.recipe;
-    let c_rim = ctx.clone();
-    let r_rim = ctx.recipe;
-    panel = panel.child(
-        card()
-            .child(card_title("渲染风格与调试"))
-            .child(style_seg)
-            .child(when(
-                move || r_npr_check.get().style.profile == StyleProfile::AnimeNpr,
-                move || {
-                    let cn = c_npr.clone();
-                    let rn = r_npr;
-                    studio_slider(
-                        "色阶数 (NPR)",
-                        2.0,
-                        8.0,
-                        move || rn.get().style.npr_steps,
-                        |v| format!("{:.0}", v.round()),
-                        move |v| cn.mutate(|rc| rc.style.npr_steps = v.round()),
-                    )
-                },
-            ))
-            .child(studio_slider(
-                "轮廓光强度",
-                0.0,
-                1.0,
-                move || r_rim.get().style.rim_strength,
-                |v| format!("{:.0}%", v * 100.0),
-                move |v| c_rim.mutate(|rc| rc.style.rim_strength = v),
-            ))
-            .child(subtle_label("调试视图"))
-            .child(debug_seg)
-            .child(subtle_label("织物应变 · 蓝 → 红  0.5× 至 2×  ·  剪切 −1 至 +1"))
-            .child(strain_seg),
+}
+
+fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoElement {
+    let subtab = signal(MaterialSubTab::Look);
+    let expert_mode = signal(false);
+    let active_comp = signal(0usize);
+
+    let mut sub_seg = segmented_well().flex_1();
+    for st in MaterialSubTab::ALL {
+        sub_seg = sub_seg.child(seg_item(
+            st.label(),
+            move || subtab.get() == st,
+            move || subtab.set(st),
+        ));
+    }
+
+    let mode_toggle = action_button(
+        "工程",
+        move || expert_mode.get(),
+        move || expert_mode.set(!expert_mode.get()),
     );
 
-    // 6. Advanced & Engineering Parameters (Collapsed by default)
-    let adv_ctx = ctx.clone();
-    panel = panel.child(collapsible_card(
-        "高级与工程参数",
-        "本构 · 机号 · OpenPBR",
-        openpbr_open,
-        move || {
-            let c_coat_mode = adv_ctx.clone();
-            let c_coat_weight = adv_ctx.clone();
-            let r_coat = adv_ctx.recipe;
-            let r1 = adv_ctx.recipe;
-            let r2 = adv_ctx.recipe;
-            let r3 = adv_ctx.recipe;
-            let r4 = adv_ctx.recipe;
-            let r5 = adv_ctx.recipe;
-            let r6 = adv_ctx.recipe;
-            let r7 = adv_ctx.recipe;
-            view()
-                .flex_col()
-                .gap(px(8.0))
-                .child(industrial_panel::build_advanced_section(adv_ctx.clone()))
-                .child(card_title("基础涂层覆写"))
-                .child(switch_row(
-                    "独立基础 PBR 涂层",
-                    move || r_coat.get().textile.coat_weight_override.is_some(),
-                    move || {
-                        c_coat_mode.mutate(|rc| {
-                            rc.textile.coat_weight_override =
-                                if rc.textile.coat_weight_override.is_some() {
-                                    None
+    // ── Sub-tab 1: Look (Weave, Craft Quick-Presets, Colors, Optical Controls) ──
+    let ctx_look = ctx.clone();
+    let look_body = move || {
+        let ctx = ctx_look.clone();
+        let mut weave_seg = segmented_well().w_full();
+        for w in WeaveType::ALL {
+            let c1 = ctx.clone();
+            let c2 = ctx.clone();
+            weave_seg = weave_seg.child(seg_item(
+                weave_label(w),
+                move || c1.recipe.get().textile.weave_type == w,
+                move || {
+                    let mut changed = false;
+                    let linked = c2.denier_linked.get();
+                    c2.mutate(|rc| {
+                        if rc.textile.weave_type != w {
+                            rc.textile.weave_type = w;
+                            rc.industrial =
+                                reachin_core::industrial::IndustrialSpec::for_weave_default(w);
+                            if linked {
+                                rc.sync_denier_from_industrial();
+                            }
+                            changed = true;
+                        }
+                    });
+                    if changed {
+                        c2.industrial_draft
+                            .set(Draft::new(&c2.recipe.get().industrial));
+                    }
+                },
+            ));
+        }
+
+        let mut craft_grid = view().flex_row().flex_wrap().gap(px(5.0));
+        for preset in &crate::industrial::YARN_CRAFT_PRESETS {
+            let c_p = ctx.clone();
+            let id = preset.id;
+            craft_grid = craft_grid.child(
+                view()
+                    .tooltip(components::tip_box(preset.summary))
+                    .child(action_button(preset.label, || false, move || {
+                        if let Some((weave, spec, denier, oil, sheen)) =
+                            crate::industrial::build_yarn_craft_preset(id)
+                        {
+                            let linked = c_p.denier_linked.get();
+                            c_p.mutate(|rc| {
+                                rc.textile.weave_type = weave;
+                                rc.industrial = spec.clone();
+                                rc.textile.oiliness = oil;
+                                rc.textile.sheen = sheen;
+                                if linked {
+                                    rc.sync_denier_from_industrial();
                                 } else {
-                                    Some(OpenPbrSurface::from_recipe(rc).coat_weight)
-                                };
+                                    rc.textile.denier = denier;
+                                }
+                            });
+                            c_p.industrial_draft
+                                .set(Draft::new(&c_p.recipe.get().industrial));
+                        }
+                    })),
+            );
+        }
+
+        let mut ref_grid = view().flex_row().flex_wrap().gap(px(5.0));
+        for preset in &crate::industrial::REFERENCE_LOOK_PRESETS {
+            let c_r = ctx.clone();
+            let id = preset.id;
+            ref_grid = ref_grid.child(
+                view()
+                    .tooltip(components::tip_box(preset.summary))
+                    .child(action_button(preset.label, || false, move || {
+                        c_r.mutate(|rc| {
+                            crate::industrial::apply_reference_look(id, rc);
                         });
-                    },
-                ))
-                .child(subtle_label("关闭时随油光和织法；独立时仅调基础涂层权重，粗糙度不变。"))
-                .child(when(
-                    move || r_coat.get().textile.coat_weight_override.is_some(),
-                    move || {
-                        let edit = c_coat_weight.clone();
-                        studio_slider(
-                            "基础涂层权重",
+                        c_r.industrial_draft
+                            .set(Draft::new(&c_r.recipe.get().industrial));
+                    })),
+            );
+        }
+
+        let mut pattern_grid = view().flex_row().flex_wrap().gap(px(5.0));
+        for pat in PatternType::ALL {
+            let c_sel = ctx.clone();
+            let c_set = ctx.clone();
+            pattern_grid = pattern_grid.child(action_button(
+                pattern_label(pat),
+                move || c_sel.recipe.get().textile.pattern == pat,
+                move || c_set.mutate(|rc| rc.textile.pattern = pat),
+            ));
+        }
+
+        let r_pat_vis = ctx.recipe;
+        let r_pat_s = ctx.recipe;
+        let c_pat_s = ctx.clone();
+        let r_pat_o = ctx.recipe;
+        let c_pat_o = ctx.clone();
+        let ctx_pat_col = ctx.clone();
+
+        let mut yarn_row = view().flex_row().items_center().justify_between();
+        for (label, linear) in YARN_COLORS {
+            yarn_row = yarn_row.child(yarn_swatch(label, linear, ctx.clone()));
+        }
+        let mut skin_row = view().flex_row().items_center().justify_between();
+        for (label, hex, linear) in SKIN_TONES {
+            skin_row = skin_row.child(skin_swatch(label, hex, linear, ctx.clone()));
+        }
+
+        let c_link = ctx.clone();
+        let c_d = ctx.clone();
+        let r_d = ctx.recipe;
+        let d_linked = ctx.denier_linked;
+        let d_linked_hint = ctx.denier_linked;
+        let transmission = ctx.clone();
+        let c_o = ctx.clone();
+        let r_o = ctx.recipe;
+        let c_sh = ctx.clone();
+        let r_sh = ctx.recipe;
+        let r_m = ctx.recipe;
+        let relief = ctx.clone();
+        let variation = ctx.clone();
+
+        view()
+            .flex_col()
+            .gap(px(9.0))
+            .child(
+                card()
+                    .child(card_title("织法与工艺快选"))
+                    .child(weave_seg)
+                    .child(subtle_label("纱线工艺快捷预设（悬停查看说明）"))
+                    .child(craft_grid)
+                    .child(subtle_label("参考质感样板（一键复现）"))
+                    .child(ref_grid),
+            )
+            .child(
+                card()
+                    .child(card_title("织物组织与提花"))
+                    .child(pattern_grid)
+                    .child(when(
+                        move || r_pat_vis.get().textile.pattern != PatternType::None,
+                        move || {
+                            let c_ps = c_pat_s.clone();
+                            let c_po = c_pat_o.clone();
+                            let ctx_pc = ctx_pat_col.clone();
+                            view()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(components::compact_pair_row(
+                                    components::stepper_slider(
+                                        "花型缩放",
+                                        "提花/镂空花型的平铺密度比例",
+                                        0.25,
+                                        4.0,
+                                        0.1,
+                                        move || r_pat_s.get().textile.pattern_scale,
+                                        |v| format!("{v:.2}×"),
+                                        move |v| c_ps.mutate(|rc| rc.textile.pattern_scale = v),
+                                    ),
+                                    components::stepper_slider(
+                                        "花型强度",
+                                        "控制提花浮雕深度或镂空开孔混入比例",
+                                        0.0,
+                                        1.0,
+                                        0.02,
+                                        move || r_pat_o.get().textile.pattern_opacity,
+                                        |v| format!("{:.0}%", v * 100.0),
+                                        move |v| c_po.mutate(|rc| rc.textile.pattern_opacity = v),
+                                    ),
+                                ))
+                                .child(optional_color(
+                                    ctx_pc,
+                                    "自定义花型纱线色",
+                                    |rc| rc.textile.pattern_color,
+                                    |rc, color| rc.textile.pattern_color = color,
+                                    [0.12, 0.10, 0.11],
+                                ))
+                        },
+                    )),
+            )
+            .child(
+                card()
+                    .child(card_title("色彩与肤色"))
+                    .child(subtle_label("纱线颜色"))
+                    .child(yarn_row)
+                    .child(rgb_editor(
+                        ctx.clone(),
+                        |rc| rc.textile.base_color,
+                        |rc, color| rc.textile.base_color = color,
+                    ))
+                    .child(optional_color(
+                        ctx.clone(),
+                        "渐变至袜口颜色",
+                        |rc| rc.textile.top_color,
+                        |rc, color| rc.textile.top_color = color,
+                        [0.22, 0.055, 0.085],
+                    ))
+                    .child(subtle_label("人台肤色"))
+                    .child(skin_row),
+            )
+            .child(
+                card()
+                    .child(card_title("光学外观"))
+                    .child(switch_row(
+                        "旦数随纱线联动",
+                        move || d_linked.get(),
+                        move || {
+                            let next = !d_linked.get();
+                            d_linked.set(next);
+                            if next {
+                                c_link.mutate(|rc| rc.sync_denier_from_industrial());
+                            }
+                        },
+                    ))
+                    .child(components::stepper_slider(
+                        "光学等效旦数",
+                        "控制透肤吸收与厚度（手动拖动将切换为覆盖模式）",
+                        5.0,
+                        180.0,
+                        1.0,
+                        move || r_d.get().textile.denier,
+                        format_denier,
+                        move |v| {
+                            d_linked.set(false);
+                            c_d.mutate(|rc| rc.textile.denier = v);
+                        },
+                    ))
+                    .child(
+                        text(move || {
+                            if d_linked_hint.get() {
+                                "已联动 · 随组分/包覆结构实时更新成纱估算 D".to_owned()
+                            } else {
+                                "手动覆盖 · 拖动纱线参数不再改写光学旦数".to_owned()
+                            }
+                        })
+                        .text_color(text_muted())
+                        .text_size(px(10.0)),
+                    )
+                    .child(components::compact_pair_row(
+                        components::stepper_slider(
+                            "油光亮泽",
+                            "控制涂层权重与高光锐度",
                             0.0,
                             1.0,
-                            move || r_coat.get().textile.coat_weight_override.unwrap_or_default(),
+                            0.02,
+                            move || r_o.get().textile.oiliness,
                             |v| format!("{:.0}%", v * 100.0),
-                            move |v| edit.mutate(|rc| {
-                                if let Some(weight) = &mut rc.textile.coat_weight_override {
-                                    *weight = v;
-                                }
-                            }),
-                        )
-                    },
-                ))
-                .child(card_title("OpenPBR 1.39 只读 IR"))
-                .child(openpbr_row("Base Roughness", move || {
-                    format!("{:.2}", OpenPbrSurface::from_recipe(&r1.get()).base_diffuse_roughness)
-                }))
-                .child(openpbr_row("Spec Rough / Aniso", move || {
-                    let m = OpenPbrSurface::from_recipe(&r2.get());
-                    format!("{:.2} / {:.2}", m.specular_roughness, m.specular_roughness_anisotropy)
-                }))
-                .child(openpbr_row("Coat / Darkening", move || {
-                    let m = OpenPbrSurface::from_recipe(&r3.get());
-                    format!("{:.2} / {:.2}", m.coat_weight, m.coat_darkening)
-                }))
-                .child(openpbr_row("Fuzz / Roughness", move || {
-                    let m = OpenPbrSurface::from_recipe(&r4.get());
-                    format!("{:.2} / {:.2}", m.fuzz_weight, m.fuzz_roughness)
-                }))
-                .child(openpbr_row("Nylon IOR / Thin-Walled", move || {
-                    let m = OpenPbrSurface::from_recipe(&r5.get());
-                    format!(
-                        "{:.2} / {}",
-                        m.specular_ior,
-                        if m.geometry_thin_walled { "ON" } else { "OFF" }
-                    )
-                }))
-                .child(openpbr_row("Opacity", move || {
-                    format!("{:.0}%", OpenPbrSurface::from_recipe(&r6.get()).geometry_opacity * 100.0)
-                }))
-                .child(openpbr_row("Beer-Lambert k / β", move || {
-                    let m = OpenPbrSurface::from_recipe(&r7.get());
-                    format!("{:.3} / {:.2}", m.stocking_ext.absorption_k, m.stocking_ext.fresnel_beta)
-                }))
-        },
-    ));
+                            move |v| c_o.mutate(|rc| rc.textile.oiliness = v),
+                        ),
+                        components::stepper_slider(
+                            "微纤维丝光",
+                            "控制 Charlie 绒光权重与掠射柔亮",
+                            0.0,
+                            1.0,
+                            0.02,
+                            move || r_sh.get().textile.sheen,
+                            |v| format!("{:.0}%", v * 100.0),
+                            move |v| c_sh.mutate(|rc| rc.textile.sheen = v),
+                        ),
+                    ))
+                    .child(components::compact_pair_row(
+                        components::stepper_slider(
+                            "透肤敏感度",
+                            "拉伸率对透肤指数的幂次敏感度",
+                            0.2,
+                            3.0,
+                            0.05,
+                            move || r_d.get().textile.stretch_power,
+                            |v| format!("{v:.2}"),
+                            move |v| transmission.mutate(|rc| rc.textile.stretch_power = v),
+                        ),
+                        components::stepper_slider(
+                            "纤维起伏",
+                            "微结构法线与高度凹凸强度",
+                            0.0,
+                            2.0,
+                            0.05,
+                            move || r_m.get().textile.fiber_relief,
+                            |v| format!("{v:.2}×"),
+                            move |v| relief.mutate(|rc| rc.textile.fiber_relief = v),
+                        ),
+                    ))
+                    .child(components::stepper_slider(
+                        "纱线不均度",
+                        "沿线圈与周向的自然染色/捻度波动",
+                        0.0,
+                        1.0,
+                        0.02,
+                        move || r_m.get().textile.yarn_variation,
+                        |v| format!("{:.0}%", v * 100.0),
+                        move |v| variation.mutate(|rc| rc.textile.yarn_variation = v),
+                    ))
+                    .child(subtle_label("写实模式下默认启用单丝方向散射与聚合物光学耦合")),
+            )
+    };
 
-    panel
+    // ── Sub-tab 4: Render & OpenPBR 1.39 IR ──
+    let ctx_render = ctx.clone();
+    let render_body = move || {
+        let ctx = ctx_render.clone();
+        let mut style_seg = segmented_well().w_full();
+        for st in StyleProfile::ALL {
+            let c1 = ctx.clone();
+            let c2 = ctx.clone();
+            style_seg = style_seg.child(seg_item(
+                style_label(st),
+                move || c1.recipe.get().style.profile == st,
+                move || c2.mutate(|rc| rc.style.profile = st),
+            ));
+        }
+        let mut debug_seg = segmented_well().w_full();
+        let mut strain_seg = segmented_well().w_full();
+        for dv in DebugViewMode::ALL {
+            let c1 = ctx.clone();
+            let c2 = ctx.clone();
+            let button = seg_item(
+                debug_label(dv),
+                move || c1.recipe.get().style.debug_view == dv,
+                move || c2.mutate(|rc| rc.style.debug_view = dv),
+            );
+            if dv.as_u32() >= 4 && dv.as_u32() <= 7 {
+                strain_seg = strain_seg.child(button);
+            } else {
+                debug_seg = debug_seg.child(button);
+            }
+        }
+        let r_npr_check = ctx.recipe;
+        let c_npr = ctx.clone();
+        let r_npr = ctx.recipe;
+        let c_rim = ctx.clone();
+        let r_rim = ctx.recipe;
+        let c_coat_mode = ctx.clone();
+        let c_coat_weight = ctx.clone();
+        let r_coat = ctx.recipe;
+        let r1 = ctx.recipe;
+        let r2 = ctx.recipe;
+        let r3 = ctx.recipe;
+        let r4 = ctx.recipe;
+        let r5 = ctx.recipe;
+        let r6 = ctx.recipe;
+        let r7 = ctx.recipe;
+
+        view()
+            .flex_col()
+            .gap(px(9.0))
+            .child(
+                card()
+                    .child(card_title("渲染风格与调试"))
+                    .child(style_seg)
+                    .child(when(
+                        move || r_npr_check.get().style.profile == StyleProfile::AnimeNpr,
+                        move || {
+                            let cn = c_npr.clone();
+                            let rn = r_npr;
+                            components::stepper_slider(
+                                "色阶数 (NPR)",
+                                "二次元透肤量化色阶",
+                                2.0,
+                                8.0,
+                                1.0,
+                                move || rn.get().style.npr_steps,
+                                |v| format!("{:.0}", v.round()),
+                                move |v| cn.mutate(|rc| rc.style.npr_steps = v.round()),
+                            )
+                        },
+                    ))
+                    .child(components::stepper_slider(
+                        "轮廓光强度",
+                        "掠射边缘逆光强化",
+                        0.0,
+                        1.0,
+                        0.02,
+                        move || r_rim.get().style.rim_strength,
+                        |v| format!("{:.0}%", v * 100.0),
+                        move |v| c_rim.mutate(|rc| rc.style.rim_strength = v),
+                    ))
+                    .child(subtle_label("调试视图"))
+                    .child(debug_seg)
+                    .child(subtle_label("织物应变 · 蓝 → 红  0.5× 至 2×  ·  剪切 −1 至 +1"))
+                    .child(strain_seg),
+            )
+            .child(
+                card()
+                    .child(card_title("基础涂层覆写"))
+                    .child(switch_row(
+                        "独立基础 PBR 涂层",
+                        move || r_coat.get().textile.coat_weight_override.is_some(),
+                        move || {
+                            c_coat_mode.mutate(|rc| {
+                                rc.textile.coat_weight_override =
+                                    if rc.textile.coat_weight_override.is_some() {
+                                        None
+                                    } else {
+                                        Some(OpenPbrSurface::from_recipe(rc).coat_weight)
+                                    };
+                            });
+                        },
+                    ))
+                    .child(subtle_label("关闭时随油光和织法；独立时仅调基础涂层权重"))
+                    .child(when(
+                        move || r_coat.get().textile.coat_weight_override.is_some(),
+                        move || {
+                            let edit = c_coat_weight.clone();
+                            components::stepper_slider(
+                                "基础涂层权重",
+                                "",
+                                0.0,
+                                1.0,
+                                0.02,
+                                move || r_coat.get().textile.coat_weight_override.unwrap_or_default(),
+                                |v| format!("{:.0}%", v * 100.0),
+                                move |v| {
+                                    edit.mutate(|rc| {
+                                        if let Some(weight) = &mut rc.textile.coat_weight_override {
+                                            *weight = v;
+                                        }
+                                    })
+                                },
+                            )
+                        },
+                    )),
+            )
+            .child(
+                card()
+                    .child(card_title("OpenPBR 1.39 只读 IR"))
+                    .child(openpbr_row("Base Roughness", move || {
+                        format!(
+                            "{:.2}",
+                            OpenPbrSurface::from_recipe(&r1.get()).base_diffuse_roughness
+                        )
+                    }))
+                    .child(openpbr_row("Spec Rough / Aniso", move || {
+                        let m = OpenPbrSurface::from_recipe(&r2.get());
+                        format!("{:.2} / {:.2}", m.specular_roughness, m.specular_roughness_anisotropy)
+                    }))
+                    .child(openpbr_row("Coat / Darkening", move || {
+                        let m = OpenPbrSurface::from_recipe(&r3.get());
+                        format!("{:.2} / {:.2}", m.coat_weight, m.coat_darkening)
+                    }))
+                    .child(openpbr_row("Fuzz / Roughness", move || {
+                        let m = OpenPbrSurface::from_recipe(&r4.get());
+                        format!("{:.2} / {:.2}", m.fuzz_weight, m.fuzz_roughness)
+                    }))
+                    .child(openpbr_row("Yarn IOR / Thin-Walled", move || {
+                        let m = OpenPbrSurface::from_recipe(&r5.get());
+                        format!(
+                            "{:.2} / {}",
+                            m.specular_ior,
+                            if m.geometry_thin_walled { "ON" } else { "OFF" }
+                        )
+                    }))
+                    .child(openpbr_row("Opacity", move || {
+                        format!(
+                            "{:.0}%",
+                            OpenPbrSurface::from_recipe(&r6.get()).geometry_opacity * 100.0
+                        )
+                    }))
+                    .child(openpbr_row("Beer-Lambert k / β", move || {
+                        let m = OpenPbrSurface::from_recipe(&r7.get());
+                        format!(
+                            "{:.3} / {:.2}",
+                            m.stocking_ext.absorption_k, m.stocking_ext.fresnel_beta
+                        )
+                    })),
+            )
+    };
+
+    let ctx_yarn = ctx.clone();
+    let ctx_mech = ctx.clone();
+
+    view()
+        .flex_col()
+        .gap(px(9.0))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(sub_seg)
+                .child(mode_toggle),
+        )
+        .child(components::metric_kpi_strip(ctx))
+        .child(when(move || subtab.get() == MaterialSubTab::Look, look_body))
+        .child(when(
+            move || subtab.get() == MaterialSubTab::Yarn,
+            move || industrial_panel::build_yarn_subtab(ctx_yarn.clone(), active_comp, expert_mode),
+        ))
+        .child(when(
+            move || subtab.get() == MaterialSubTab::Mechanics,
+            move || industrial_panel::build_mechanics_subtab(ctx_mech.clone(), expert_mode),
+        ))
+        .child(when(
+            move || subtab.get() == MaterialSubTab::Render,
+            render_body,
+        ))
 }
 
 fn build_external_body_controls(ctx: StudioCtx) -> impl IntoElement {
@@ -1879,10 +2117,19 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
     let mut panel = view().flex_col().gap(px(10.0));
 
     // 1. Mannequin Model & Finish
-    let c_m1 = ctx.clone();
-    let c_m2 = ctx.clone();
-    let c_m3 = ctx.clone();
-    let c_m4 = ctx.clone();
+    let mut builtin_seg = segmented_well().w_full();
+    for mannequin in BuiltinMannequin::ALL {
+        let c1 = ctx.clone();
+        let c2 = ctx.clone();
+        builtin_seg = builtin_seg.child(seg_item(
+            mannequin.label(),
+            move || {
+                let r = c1.recipe.get();
+                !external_selected(&r) && r.pose.mannequin == mannequin
+            },
+            move || c2.choose_builtin(mannequin),
+        ));
+    }
     let mut finish_seg = segmented_well().w_full();
     for finish in MannequinFinish::ALL {
         let c1 = ctx.clone();
@@ -1901,30 +2148,13 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
     let body_mesh_pending = ctx.body_mesh_pending;
     let external_controls = ctx.clone();
     let external_recipe = ctx.recipe;
+    let local_files = signal(scan_local_mannequins());
+    let c_local = ctx.clone();
 
     panel = panel.child(
         card()
-            .child(card_title("人台模型"))
-            .child(
-                segmented_well()
-                    .w_full()
-                    .child(seg_item(
-                        "CC0 精雕",
-                        move || {
-                            let r = c_m1.recipe.get();
-                            !external_selected(&r) && r.pose.use_cc0_mannequin
-                        },
-                        move || c_m2.choose_builtin(true),
-                    ))
-                    .child(seg_item(
-                        "程序化",
-                        move || {
-                            let r = c_m3.recipe.get();
-                            !external_selected(&r) && !r.pose.use_cc0_mannequin
-                        },
-                        move || c_m4.choose_builtin(false),
-                    )),
-            )
+            .child(card_title("人台模型 (CC0 1.0)"))
+            .child(builtin_seg)
             .child(subtle_label("表面材质"))
             .child(finish_seg)
             .child(
@@ -1956,11 +2186,62 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
                         move || {
                             let cr = c_reset_body.clone();
                             action_button("恢复默认", || false, move || {
-                                let use_cc0 = cr.recipe.get().pose.use_cc0_mannequin;
-                                cr.choose_builtin(use_cc0);
+                                let mannequin = cr.recipe.get().pose.mannequin;
+                                cr.choose_builtin(mannequin);
                             })
                         },
                     )),
+            )
+            .child(
+                view()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .pt(px(4.0))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(subtle_label("本地快速切换 (local_mannequins/)"))
+                            .child(action_button("刷新", || false, move || {
+                                local_files.set(scan_local_mannequins());
+                            })),
+                    )
+                    .child(dynamic(move || {
+                        let paths = local_files.get();
+                        if paths.is_empty() {
+                            return view()
+                                .child(
+                                    text("将本地 UE 5.9 (Quinn/MetaHuman) 或 Blender 导出的 OBJ/GLB 放入 local_mannequins/（已 gitignore）即可一键切换。")
+                                        .text_size(px(9.8))
+                                        .text_color(text_muted()),
+                                );
+                        }
+                        let mut grid = view().flex_row().flex_wrap().gap(px(5.0));
+                        for p in paths {
+                            let path_str = p.to_string_lossy().to_string();
+                            let name = p
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("body")
+                                .to_string();
+                            let p_match = path_str.clone();
+                            let p_set = path_str.clone();
+                            let name_status = name.clone();
+                            let c_pick = c_local.clone();
+                            grid = grid.child(action_button(
+                                name,
+                                move || c_local.recipe.get().body_mesh_path.as_deref() == Some(p_match.as_str()),
+                                move || {
+                                    let mut recipe = c_pick.recipe.get();
+                                    set_external_path(&mut recipe, p_set.clone());
+                                    c_pick.set_loaded_recipe(recipe);
+                                    c_pick.export_status.set(format!("已切换本地人台：{name_status}"));
+                                },
+                            ));
+                        }
+                        grid
+                    })),
             )
             .child(
                 text(move || {
@@ -1982,10 +2263,17 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
                         None if rc.body_mesh_required || rc.body_input.is_some() => {
                             "请重新导入外部人台".to_string()
                         }
-                        None if rc.pose.use_cc0_mannequin => {
-                            "所选人台：MakeHuman CC0 精雕女性下肢".to_string()
-                        }
-                        None => "所选人台：参数化程序人台".to_string(),
+                        None => match rc.pose.mannequin {
+                            BuiltinMannequin::Cc0FemaleStandard => {
+                                "所选人台：MakeHuman CC0 标准女性下肢".to_string()
+                            }
+                            BuiltinMannequin::Cc0FemaleGeneric => {
+                                "所选人台：MPFB2 CC0 精修关节女性下肢".to_string()
+                            }
+                            BuiltinMannequin::Cc0FemaleAthletic => {
+                                "所选人台：MPFB2 CC0 运动体态女性下肢".to_string()
+                            }
+                        },
                     }
                 })
                 .text_size(px(10.0))
@@ -2684,10 +2972,7 @@ pub fn StudioApp() -> impl IntoElement {
                                                         .and_then(|n| n.to_str())
                                                         .unwrap_or("自定义人台")
                                                         .to_string(),
-                                                    None if rc.pose.use_cc0_mannequin => {
-                                                        "CC0 人台".to_string()
-                                                    }
-                                                    None => "程序人台".to_string(),
+                                                    None => rc.pose.mannequin.short_label().to_string(),
                                                 }
                                             })
                                             .text_size(px(10.5))
@@ -2904,7 +3189,7 @@ pub fn StudioApp() -> impl IntoElement {
         // ── Right: Pinned 5-Tab Inspector ─────────────────────────────────────
         .child(
             view()
-                .w(px(348.0))
+                .w(px(404.0))
                 .flex_col()
                 .bg(bg_panel())
                 .border_l(px(1.0))

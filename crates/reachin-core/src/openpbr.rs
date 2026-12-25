@@ -148,22 +148,27 @@ impl OpenPbrSurface {
             StyleProfile::AnimeNpr => 0.85,
         };
 
+        let opt = recipe.industrial.optical_profile();
+        let effective_absorption_k = (absorption_k * opt.absorption_mult).clamp(0.015, 0.095);
+
         // Nominal mid-leg opacity estimate (static fallback for engines without dynamic Fresnel).
         let nominal_opacity = (1.0
-            - (-absorption_k * denier / 1.32_f32.powf(tex.stretch_power)).exp())
+            - (-effective_absorption_k * denier / 1.32_f32.powf(tex.stretch_power)).exp())
         .clamp(0.12, 0.99);
 
         Self {
             base_weight: 1.0,
             base_color,
-            base_diffuse_roughness,
+            base_diffuse_roughness: (base_diffuse_roughness + opt.diffuse_bias).clamp(0.0, 1.0),
             base_metalness: 0.0,
 
             specular_weight: 1.0,
             specular_color: [1.0, 1.0, 1.0],
-            specular_roughness: (specular_roughness * style_spec_scale).clamp(0.06, 0.95),
-            specular_roughness_anisotropy,
-            specular_ior: 1.54, // Nylon 6,6 fiber refractive index.
+            specular_roughness: ((specular_roughness + opt.roughness_bias) * style_spec_scale)
+                .clamp(0.06, 0.95),
+            specular_roughness_anisotropy: (specular_roughness_anisotropy * opt.aniso_mult)
+                .clamp(0.05, 0.95),
+            specular_ior: opt.ior,
 
             coat_weight: tex
                 .coat_weight_override
@@ -175,7 +180,7 @@ impl OpenPbrSurface {
             coat_ior: 1.50,
             coat_darkening,
 
-            fuzz_weight,
+            fuzz_weight: (fuzz_weight * opt.fuzz_mult).clamp(0.0, 1.0),
             fuzz_color,
             fuzz_roughness,
 
@@ -186,7 +191,7 @@ impl OpenPbrSurface {
                 denier,
                 stretch_power: tex.stretch_power.clamp(0.2, 3.0),
                 fresnel_beta,
-                absorption_k,
+                absorption_k: effective_absorption_k,
             },
         }
     }
@@ -316,6 +321,25 @@ mod tests {
             let back: OpenPbrSurface = serde_json::from_str(&json).expect("deserialize openpbr");
             assert_eq!(mat, back);
         }
+    }
+
+    #[test]
+    fn openpbr_reflects_industrial_polymer_and_covering() {
+        let base = Recipe::default();
+        let p_base = OpenPbrSurface::from_recipe(&base);
+
+        let mut cotton = base.clone();
+        cotton.industrial.components[1].material = "Cotton".into();
+        let p_cotton = OpenPbrSurface::from_recipe(&cotton);
+        assert!(p_cotton.specular_roughness > p_base.specular_roughness);
+        assert!(p_cotton.base_diffuse_roughness > p_base.base_diffuse_roughness);
+        assert!(p_cotton.fuzz_weight > p_base.fuzz_weight);
+
+        let mut pet = base.clone();
+        pet.industrial.components[1].material = "PET".into();
+        let p_pet = OpenPbrSurface::from_recipe(&pet);
+        assert!(p_pet.specular_ior > p_base.specular_ior);
+        assert!(p_pet.specular_roughness < p_base.specular_roughness);
     }
 
     #[test]

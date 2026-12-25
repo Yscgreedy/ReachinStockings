@@ -1,5 +1,6 @@
 /target
 /exports
+/local_mannequins
 .DS_Store
 *.swp
 *.swo

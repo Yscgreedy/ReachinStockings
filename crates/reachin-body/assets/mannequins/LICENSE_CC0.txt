@@ -1,15 +1,22 @@
-CC0 1.0 Universal (Public Domain) — MakeHuman HM08 Derived Mannequin
+CC0 1.0 Universal (Public Domain) — MakeHuman / MPFB2 HM08 Derived Mannequins
 
-The file `cc0_female_lower.obj` in this directory is derived from:
-- `makehuman/data/3dobjs/base.obj` (basemesh hm08)
-- `makehuman/data/targets/macrodetails/caucasian-female-young.target`
+The mannequin OBJ files in this directory are derived from MakeHuman Community / MPFB2
+assets explicitly released by Data Collection AB, Joel Palmius, and Jonas Hauquier into
+the public domain under CC0 1.0 Universal in September 2020
+(https://github.com/makehumancommunity/makehuman):
 
-from the MakeHuman Community repository (https://github.com/makehumancommunity/makehuman).
+1. `cc0_female_lower.obj`
+   - Derived from `makehuman/data/3dobjs/base.obj` (basemesh hm08)
+   - Applied `makehuman/data/targets/macrodetails/caucasian-female-young.target`
 
-Both source assets were explicitly released by Data Collection AB, Joel Palmius,
-and Jonas Hauquier into the public domain under CC0 1.0 Universal in September 2020.
+2. `cc0_female_generic_lower.obj`
+   - Derived from MPFB2 `data/proxymeshes/female_generic/female_generic.obj` (basemesh hm08)
+   - Female topology with refined knee, stomach, and waist edge loops
+
+3. `cc0_female_athletic_lower.obj`
+   - Derived from MPFB2 `data/proxymeshes/female_muscle_13442/female_muscle_13442.obj` (basemesh hm08)
+   - Athletic / muscular female lower-body silhouette
 
 Modifications for ReachinStockings:
-- Applied the female-young macrodetail morph target
-- Converted decimeters to meters (Y-up, +Z forward, soles grounded at y = 0)
-- Cropped to lower-body dress-form (y <= 1.09m, excluding hands/forearms) with capped waist
+- Converted decimeters to meters (Y-up, +Z forward, X-centered, soles grounded at y = 0)
+- Cropped to lower-body dress-form (y <= 1.09m, excluding hands/forearms) with +Y waist cap

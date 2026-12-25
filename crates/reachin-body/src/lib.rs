@@ -1,19 +1,18 @@
 //! UE5 / MetaHuman-compatible body profile & anatomical `(s, theta)` manifold.
 //!
 //! No copyrighted Epic MetaHuman mesh assets are bundled in this crate.
-//! Instead, we ship a clean procedural UE5-compatible reference mannequin
-//! sharing the canonical bone naming & hierarchy (`root`, `pelvis`, `thigh_l/r`,
-//! `thigh_twist_01_l/r`, `calf_l/r`, `calf_twist_01_l/r`, `foot_l/r`, `ball_l/r`).
+//! Instead, we ship three CC0 1.0 female lower-body mannequins derived from
+//! MakeHuman / MPFB2, sharing the canonical bone naming & hierarchy (`root`,
+//! `pelvis`, `thigh_l/r`, `thigh_twist_01_l/r`, `calf_l/r`, `calf_twist_01_l/r`,
+//! `foot_l/r`, `ball_l/r`).
 
 mod alignment;
-pub mod mannequin;
 pub mod metahuman;
 pub mod pose;
 pub mod skeleton;
 mod source;
 
 pub use alignment::{BodyAlignment, BodyNormalization, BodyPositionSpace, BodyScenePlacement};
-pub use mannequin::ReferenceMannequin;
 pub use metahuman::{BodyLandmarks, ImportedBodyMesh};
 pub use pose::{MAX_JOINTS, SkinPalette, evaluate_pose, evaluate_pose_blended};
 pub use skeleton::{Joint, Skeleton};
