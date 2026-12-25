@@ -16,7 +16,7 @@ fn print_usage() {
     eprintln!("  reachin-cli yarn-sample --spec <spec.json> --out <dir> [--stretch <0.75..2.75>]");
     eprintln!("  reachin-cli validate-industrial (--spec <spec.json> | --recipe <path.rsk.json>)");
     eprintln!(
-        "  reachin-cli dynamic-experiment --spec <spec.json> --out <dir> [--preset <id>] [--region <knee|ankle>] [--dt <sec>] [--ablation]"
+        "  reachin-cli dynamic-experiment (--spec <spec.json> [--preset <id>] | --recipe <path.rsk.json>) --out <dir> [--region <knee|ankle>] [--dt <sec>] [--ablation]"
     );
     eprintln!(
         "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
@@ -371,9 +371,10 @@ fn run_dynamic_experiment(args: &[String]) -> Result<(), String> {
     use reachin_core::dynamics::DynamicRegion;
 
     let mut spec_path: Option<String> = None;
+    let mut recipe_path: Option<String> = None;
     let mut out_dir: Option<PathBuf> = None;
-    let mut preset_id = "sheer_20d_black".to_owned();
-    let mut region = DynamicRegion::Knee;
+    let mut preset_id: Option<String> = None;
+    let mut region = None;
     let mut dt_sec = 1.0_f32 / 60.0;
     let mut ablation = false;
 
@@ -384,6 +385,10 @@ fn run_dynamic_experiment(args: &[String]) -> Result<(), String> {
                 spec_path = Some(args.get(i + 1).ok_or("Missing value for --spec")?.clone());
                 i += 2;
             }
+            "--recipe" => {
+                recipe_path = Some(args.get(i + 1).ok_or("Missing value for --recipe")?.clone());
+                i += 2;
+            }
             "--out" => {
                 out_dir = Some(PathBuf::from(
                     args.get(i + 1).ok_or("Missing value for --out")?,
@@ -391,19 +396,16 @@ fn run_dynamic_experiment(args: &[String]) -> Result<(), String> {
                 i += 2;
             }
             "--preset" => {
-                preset_id = args
-                    .get(i + 1)
-                    .ok_or("Missing value for --preset")?
-                    .clone();
+                preset_id = Some(args.get(i + 1).ok_or("Missing value for --preset")?.clone());
                 i += 2;
             }
             "--region" => {
                 let raw = args.get(i + 1).ok_or("Missing value for --region")?;
-                region = match raw.as_str() {
+                region = Some(match raw.as_str() {
                     "knee" => DynamicRegion::Knee,
                     "ankle" => DynamicRegion::Ankle,
                     _ => return Err(format!("Unknown --region '{raw}' (expected knee|ankle)")),
-                };
+                });
                 i += 2;
             }
             "--dt" => {
@@ -421,22 +423,39 @@ fn run_dynamic_experiment(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let spec_path = spec_path.ok_or("Missing --spec <spec.json>")?;
     let out_dir = out_dir.ok_or("Missing --out <dir>")?;
-    let mut spec = load_industrial(&spec_path)?;
-    let mut dyn_cfg = spec.dynamics.unwrap_or_default();
+    let from_recipe = recipe_path.is_some();
+    let (mut recipe, label) = match (recipe_path, spec_path, preset_id) {
+        (Some(path), None, None) => {
+            let json = fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+            (
+                Recipe::from_json(&json).map_err(|e| e.to_string())?,
+                "recipe".to_owned(),
+            )
+        }
+        (None, Some(path), preset) => {
+            let id = preset.unwrap_or_else(|| "sheer_20d_black".to_owned());
+            let mut recipe = find_preset(&id).ok_or_else(|| format!("Unknown preset '{id}'"))?;
+            recipe.industrial = load_industrial(&path)?;
+            (recipe, id)
+        }
+        (Some(_), _, _) => return Err("--recipe cannot be combined with --spec or --preset".into()),
+        _ => return Err("Specify --spec <spec.json> or --recipe <path.rsk.json>".into()),
+    };
+    let mut dyn_cfg = recipe.industrial.dynamics.unwrap_or_default();
+    let region = region.unwrap_or(if from_recipe {
+        dyn_cfg.region
+    } else {
+        DynamicRegion::Knee
+    });
     dyn_cfg.enabled = true;
     dyn_cfg.region = region;
     dyn_cfg.validate()?;
-    spec.dynamics = Some(dyn_cfg);
-
-    let mut recipe =
-        find_preset(&preset_id).ok_or_else(|| format!("Unknown preset '{preset_id}'"))?;
-    recipe.industrial = spec;
+    recipe.industrial.dynamics = Some(dyn_cfg);
 
     let report = reachin_export::dynamics::export_dynamic_experiment(
         &recipe,
-        &preset_id,
+        &label,
         region,
         dt_sec,
         ablation,
@@ -459,7 +478,7 @@ fn run_dynamic_experiment(args: &[String]) -> Result<(), String> {
         .chain(report.timestep_sweep.iter())
     {
         println!(
-            "  {:<22} dt={:.4}s mu={:.2} hyst={} damp={:.2} | {:.2} ms/frame | slip={:.2} mm | wrinkle={:.2} mm | pen={:.3} mm | residual={:.2} mm",
+            "  {:<22} dt={:.4}s mu={:.2} hyst={} damp={:.2} | {:.2} ms/frame | marker slip={:.2} mm | wrinkle={:.2} mm | vertex envelope pen={:.3} mm | residual={:.2} mm",
             run.label,
             run.dt_sec,
             run.friction,
@@ -471,6 +490,25 @@ fn run_dynamic_experiment(args: &[String]) -> Result<(), String> {
             run.worst_penetration_mm,
             run.return_residual_mean_mm
         );
+    }
+    for run in [b, &report.primary] {
+        if let Some(contact) = run
+            .keyframes
+            .iter()
+            .find(|frame| frame.label == "flex_peak")
+            .and_then(|frame| frame.surface_contact)
+        {
+            println!(
+                "  {} flex peak body-surface contacts: active {}/{}, transition {}/{}, pinned {}/{} triangles",
+                run.label,
+                contact.active_band.body_surface_contacts,
+                contact.active_band.triangles,
+                contact.transition.body_surface_contacts,
+                contact.transition.triangles,
+                contact.pinned.body_surface_contacts,
+                contact.pinned.triangles,
+            );
+        }
     }
     for pair in &report.refinement {
         println!(

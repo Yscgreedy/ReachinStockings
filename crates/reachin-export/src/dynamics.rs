@@ -40,7 +40,7 @@ pub fn export_dynamic_experiment(
         region,
         dt_sec,
         run_ablation,
-    );
+    )?;
 
     let kf_dir = out_dir.join("keyframes");
     fs::create_dir_all(&kf_dir).map_err(|e| format!("create keyframes dir failed: {e}"))?;

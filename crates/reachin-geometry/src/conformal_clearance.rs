@@ -105,6 +105,15 @@ impl BodySurface {
         Self((!triangles.is_empty()).then(|| Node::build(triangles)))
     }
 
+    /// Test the triangle itself, including contact at its edges or corners.
+    pub(crate) fn intersects_triangle(&self, triangle: [glam::Vec3; 3]) -> bool {
+        let [a, b, c] = triangle.map(|point| point.as_dvec3());
+        let points = [a, b, c, c];
+        self.0
+            .as_ref()
+            .is_some_and(|root| root.overlaps(&points, Bounds::of(&points)))
+    }
+
     /// A moved triangle sweeps the convex hull of its three old corners plus
     /// the retained vertex. Reject touching as well as crossing the body.
     pub(crate) fn blocks_collapse(
@@ -177,6 +186,37 @@ fn intersects(sweep: &[DVec3; 4], triangle: &[DVec3; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_surface_contacts_include_hidden_face_interior_crossings() {
+        use crate::GarmentVertex;
+        use glam::Vec3;
+
+        let v = |position: [f32; 3]| GarmentVertex {
+            position,
+            normal: [0., 0., 1.],
+            tangent: [1., 0., 0., 1.],
+            uv: [0.; 2],
+            stretch: 1.,
+            joints: [0; 4],
+            weights: [1., 0., 0., 0.],
+            s_param: 0.,
+        };
+        let body = GeneratedMesh {
+            name: "body".into(),
+            vertices: vec![v([-0.1, 0.3, -0.1]), v([0.1, 0.3, -0.1]), v([0., 0.3, 0.1])],
+            quads: vec![],
+            indices: vec![0, 1, 2],
+            squish_morph_deltas: vec![],
+        };
+        let surface = BodySurface::new(&body);
+        let garment = [Vec3::new(-1., 0., 0.), Vec3::new(1., 0., 0.), Vec3::Y];
+        assert!(surface.intersects_triangle(garment));
+        assert!(!surface.intersects_triangle(garment.map(|p| p + Vec3::Z)));
+        for corner in garment {
+            assert!(!surface.intersects_triangle([corner; 3]));
+        }
+    }
 
     #[test]
     fn sweep_rejects_hidden_intersection_clear_at_both_ends() {
