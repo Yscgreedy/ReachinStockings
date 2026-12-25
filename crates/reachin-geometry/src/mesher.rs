@@ -204,7 +204,7 @@ fn build_pair_mesh(params: MeshBuildParams<'_>) -> GeneratedMesh {
                 // Slight cuff thickness roll near top welt on non-pantyhose stockings.
                 let welt_lip = if params.is_stocking && params.squish_s_end.is_some() {
                     let dist = (params.s_end - s).max(0.0);
-                    0.00080 * (-(dist / 0.026).powi(2)).exp()
+                    0.00055 * (-(dist / 0.018).powi(2)).exp()
                 } else {
                     0.0
                 };
@@ -612,7 +612,7 @@ fn build_conformal_stocking_from_override(
         // Subtle elastic cuff thickness roll right beneath welt edge.
         let welt_lip = if squish_s_end.is_some() {
             let d = (s_end - s).max(0.0);
-            0.00080 * (-(d / 0.026).powi(2)).exp()
+            0.00045 * (-(d / 0.022).powi(2)).exp()
         } else {
             0.0
         };

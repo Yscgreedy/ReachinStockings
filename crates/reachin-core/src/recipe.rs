@@ -580,10 +580,8 @@ pub struct StyleParams {
     /// Grazing silhouette flyaway micro-fiber shell strength `[0, 1]`, omitted from JSON when zero.
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub flyaway_fuzz: f32,
-    /// Optional external equirectangular studio HDRI path (`.hdr` Radiance RGBE or `.pfm`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub env_hdri_path: Option<String>,
-    /// Azimuthal rotation of external studio HDRI in degrees `[0, 360)`.
+    /// Azimuthal rotation of a manually selected local preview HDRI in degrees `[0, 360)`.
+    /// The environment file itself is session-local and is not part of a recipe.
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     pub env_hdri_rotation_deg: f32,
     /// Exposure multiplier for external studio HDRI `[0.1, 8.0]`, omitted when `1.0`.
@@ -603,7 +601,6 @@ impl Default for StyleParams {
             macro_dof: 0.0,
             bloom_strength: 0.0,
             flyaway_fuzz: 0.0,
-            env_hdri_path: None,
             env_hdri_rotation_deg: 0.0,
             env_hdri_exposure: 1.0,
         }
@@ -1057,12 +1054,6 @@ impl Recipe {
         self.style.npr_steps = self.style.npr_steps.clamp(2.0, 8.0);
         self.style.stylized_highlight_width = self.style.stylized_highlight_width.clamp(0.04, 0.6);
         self.style.rim_strength = self.style.rim_strength.clamp(0.0, 1.0);
-        self.style.env_hdri_path = self
-            .style
-            .env_hdri_path
-            .take()
-            .map(|p| p.trim().to_owned())
-            .filter(|p| !p.is_empty());
         self.style.env_hdri_rotation_deg = if self.style.env_hdri_rotation_deg.is_finite() {
             self.style.env_hdri_rotation_deg.rem_euclid(360.0)
         } else {
@@ -1395,19 +1386,21 @@ mod tests {
         assert!(!json.contains("env_hdri_rotation_deg"));
         assert!(!json.contains("env_hdri_exposure"));
 
-        r.style.env_hdri_path = Some("   ".to_owned());
         r.style.env_hdri_rotation_deg = -45.0;
         r.style.env_hdri_exposure = 42.0;
         r.sanitize();
-        assert_eq!(r.style.env_hdri_path, None);
         assert!((r.style.env_hdri_rotation_deg - 315.0).abs() < 1e-4);
         assert!((r.style.env_hdri_exposure - 8.0).abs() < 1e-4);
 
-        r.style.env_hdri_path = Some("studio/softbox.hdr".to_owned());
         r.style.env_hdri_rotation_deg = 90.0;
         r.style.env_hdri_exposure = 1.5;
-        let roundtrip = Recipe::from_json(&r.to_json_pretty().unwrap()).unwrap();
-        assert_eq!(roundtrip.style.env_hdri_path.as_deref(), Some("studio/softbox.hdr"));
+        let mut legacy_json: serde_json::Value =
+            serde_json::from_str(&r.to_json_pretty().unwrap()).unwrap();
+        // Older drafts may contain an environment path: ignore it rather than
+        // retaining or opening a local file supplied by a recipe.
+        legacy_json["style"]["env_hdri_path"] = serde_json::json!("studio/softbox.hdr");
+        let roundtrip = Recipe::from_json(&legacy_json.to_string()).unwrap();
+        assert!(!roundtrip.to_json_pretty().unwrap().contains("env_hdri_path"));
         assert!((roundtrip.style.env_hdri_rotation_deg - 90.0).abs() < 1e-4);
         assert!((roundtrip.style.env_hdri_exposure - 1.5).abs() < 1e-4);
     }

@@ -121,6 +121,7 @@ const BLOOM_MIPS: usize = 5;
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const HAS_WELT_FLAG: u32 = 2;
 const HDR_LINEAR_FLAG: u32 = 512;
+const SSS_SKIN_MASK_FLAG: u32 = 1024;
 
 fn key_light_dir(lighting: reachin_core::LightingPreset) -> glam::Vec3 {
     use reachin_core::LightingPreset;
@@ -191,7 +192,7 @@ struct MeshKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct IblCacheKey {
     lighting: reachin_core::LightingPreset,
-    hdri_path: Option<String>,
+    local_revision: Option<u64>,
     rotation_bits: u32,
     exposure_bits: u32,
 }
@@ -229,7 +230,6 @@ pub struct StockingRenderer {
     env_view: Option<wgpu::TextureView>,
     env_sampler: Option<wgpu::Sampler>,
     uploaded_ibl_key: Option<IblCacheKey>,
-    using_external_hdri: bool,
     post_shader: Option<wgpu::ShaderModule>,
     post_bgl: Option<wgpu::BindGroupLayout>,
     post_uniform: Option<wgpu::Buffer>,
@@ -306,7 +306,6 @@ impl StockingRenderer {
             env_view: None,
             env_sampler: None,
             uploaded_ibl_key: None,
-            using_external_hdri: false,
             post_shader: None,
             post_bgl: None,
             post_uniform: None,
@@ -898,7 +897,6 @@ impl StockingRenderer {
         self.env_view = Some(env_view);
         self.env_sampler = Some(env_sampler);
         self.uploaded_ibl_key = None;
-        self.using_external_hdri = false;
         self.post_shader = Some(post_shader);
         self.post_bgl = Some(post_bgl);
         self.post_uniform = Some(post_uniform);
@@ -931,21 +929,18 @@ impl StockingRenderer {
         self.uploaded_recipe_rev = 0;
         self.uploaded_mesh_key = None;
 
-        self.upload_ibl(queue, reachin_core::LightingPreset::FashionSoftbox, None, 0.0, 1.0);
+        self.upload_ibl(queue, reachin_core::LightingPreset::FashionSoftbox, None, 0, 0.0, 1.0);
     }
 
     fn upload_ibl(
         &mut self,
         queue: &wgpu::Queue,
         lighting: reachin_core::LightingPreset,
-        hdri_path: Option<&str>,
+        local_hdri: Option<&crate::ibl::ExternalHdri>,
+        hdri_revision: u64,
         rotation_deg: f32,
         exposure: f32,
     ) {
-        let normalized_path = hdri_path
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
         let norm_rot = if rotation_deg.is_finite() {
             rotation_deg.rem_euclid(360.0)
         } else {
@@ -958,9 +953,9 @@ impl StockingRenderer {
         };
         let key = IblCacheKey {
             lighting,
-            hdri_path: normalized_path,
-            rotation_bits: norm_rot.to_bits(),
-            exposure_bits: norm_exp.to_bits(),
+            local_revision: local_hdri.map(|_| hdri_revision),
+            rotation_bits: if local_hdri.is_some() { norm_rot.to_bits() } else { 0 },
+            exposure_bits: if local_hdri.is_some() { norm_exp.to_bits() } else { 0 },
         };
         if self.uploaded_ibl_key.as_ref() == Some(&key) {
             return;
@@ -968,15 +963,10 @@ impl StockingRenderer {
         let Some(tex) = &self.env_texture else {
             return;
         };
-        let (mips, using_external, fallback_err) = crate::ibl::build_ibl_mips_or_fallback(
-            lighting,
-            key.hdri_path.as_deref(),
-            norm_rot,
-            norm_exp,
-        );
-        if let Some(err) = fallback_err {
-            eprintln!("External HDRI fallback to {lighting:?}: {err}");
-        }
+        let mips = match local_hdri {
+            Some(image) => crate::ibl::build_hdri_ibl_mips(image, norm_rot, norm_exp),
+            None => crate::ibl::build_studio_ibl_mips(lighting),
+        };
         for (mip, bytes) in mips.iter().enumerate() {
             let w = (crate::ibl::ENV_WIDTH >> mip).max(1);
             let h = (crate::ibl::ENV_HEIGHT >> mip).max(1);
@@ -1000,7 +990,6 @@ impl StockingRenderer {
                 },
             );
         }
-        self.using_external_hdri = using_external;
         self.uploaded_ibl_key = Some(key);
     }
 
@@ -1978,6 +1967,8 @@ impl StockingRenderer {
             dyn_playing,
             dyn_paused,
             dyn_reset_rev,
+            local_hdri,
+            hdri_revision,
         ) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let blend_t = guard.advance_transition(time_sec);
@@ -1994,6 +1985,8 @@ impl StockingRenderer {
                 guard.dynamic_playing,
                 guard.dynamic_paused,
                 guard.dynamic_reset_rev,
+                guard.local_hdri.clone(),
+                guard.hdri_revision,
             )
         };
 
@@ -2367,7 +2360,8 @@ impl StockingRenderer {
         self.upload_ibl(
             queue,
             recipe.style.lighting,
-            recipe.style.env_hdri_path.as_deref(),
+            local_hdri.as_deref(),
+            hdri_revision,
             recipe.style.env_hdri_rotation_deg,
             recipe.style.env_hdri_exposure,
         );
@@ -2375,6 +2369,11 @@ impl StockingRenderer {
         let is_shaded = recipe.style.debug_view == reachin_core::DebugViewMode::Shaded;
         let is_hdr_probe = format == HDR_FORMAT;
         let is_hdr_beauty = is_shaded && !is_hdr_probe;
+        let use_skin_sss = is_hdr_beauty
+            && recipe.pose.mannequin_finish == reachin_core::MannequinFinish::NaturalSkin
+            && recipe.style.profile == reachin_core::StyleProfile::PhotorealPbr
+            && self.body_mesh.is_some()
+            && self.sss_bg.is_some();
         let lvp = light_view_proj(recipe.style.lighting);
         let w_f = width.max(1) as f32;
         let h_f = height.max(1) as f32;
@@ -2385,7 +2384,7 @@ impl StockingRenderer {
                 recipe.style.macro_dof,
                 recipe.style.bloom_strength,
                 recipe.style.flyaway_fuzz,
-                if self.using_external_hdri { 1.35 } else { 1.0 },
+                1.0,
             ],
             shadow_params: [0.003, if is_shaded { 0.55 } else { 0.0 }, if is_shaded { 1.0 } else { 0.0 }, 0.0],
         };
@@ -2424,6 +2423,9 @@ impl StockingRenderer {
                 bu.flags[3] &= !HAS_WELT_FLAG;
             }
             bu.flags[3] |= HDR_LINEAR_FLAG;
+            if use_skin_sss {
+                bu.flags[3] |= SSS_SKIN_MASK_FLAG;
+            }
             queue.write_buffer(buf, 0, bytemuck::bytes_of(&bu));
         }
         if let Some(buf) = &self.stocking_uniform {
@@ -2632,10 +2634,6 @@ impl StockingRenderer {
         );
 
         // Pass 2.5: Screen-space RGB subsurface scattering diffusion on NaturalSkin opaque body.
-        let use_skin_sss = is_hdr_beauty
-            && recipe.pose.mannequin_finish == reachin_core::MannequinFinish::NaturalSkin
-            && recipe.style.profile == reachin_core::StyleProfile::PhotorealPbr
-            && self.body_mesh.is_some();
         if use_skin_sss && let Some(sss_bg) = &self.sss_bg {
             {
                 let mut sss_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -4951,10 +4949,20 @@ mod tests {
             changed > 100,
             "5-level bloom pyramid + finishing should visibly affect frame (changed={changed})"
         );
+
+        // Reallocate targets with bloom active, then switch back without reading stale mips.
+        let odd_size = render_offscreen_rect(
+            &device, &queue, &mut renderer, 255, 129, wgpu::TextureFormat::Rgba8Unorm,
+        );
+        assert_eq!(odd_size.len(), 255 * 129 * 4);
+        recipe.style.bloom_strength = 0.0;
+        shared.lock().unwrap().set_recipe(recipe);
+        let zero_fx_after = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert_frames_match(&zero_fx_a, &zero_fx_after, 0, 0, "zero FX after bloom and resize");
     }
 
     #[test]
-    fn skin_sss_and_crossed_soft_tissue_squash_render_cleanly() {
+    fn skin_sss_diffuses_the_same_warm_scene_without_filtering_background() {
         let Some((device, queue)) = request_test_device() else {
             eprintln!("No GPU adapter available; skipping skin SSS test");
             return;
@@ -4964,7 +4972,9 @@ mod tests {
         recipe.pose.preset = PosePreset::SeatedCrossed;
         recipe.pose.mannequin_finish = MannequinFinish::NaturalSkin;
         recipe.pose.transition_duration = 0.0;
-        recipe.style.lighting = LightingPreset::HighKey;
+        recipe.style.lighting = LightingPreset::WarmRim;
+        recipe.style.macro_dof = 0.0;
+        recipe.style.flyaway_fuzz = 0.0;
         recipe.style.bloom_strength = 0.0;
 
         let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
@@ -4978,26 +4988,42 @@ mod tests {
             state.camera.pitch = 0.08;
             state.snap_pose();
         }
-        let natural = render_offscreen(&device, &queue, &mut renderer, 256);
+        let size = 256;
+        let diffused = render_offscreen(&device, &queue, &mut renderer, size);
 
-        recipe.pose.mannequin_finish = MannequinFinish::StudioClay;
-        shared.lock().unwrap().set_recipe(recipe);
-        let clay = render_offscreen(&device, &queue, &mut renderer, 256);
-
-        let diff = natural
-            .iter()
-            .zip(&clay)
-            .filter(|(a, b)| a.abs_diff(**b) > 2)
-            .count();
-        assert!(
-            diff > 500,
-            "NaturalSkin with SSSSS and StudioClay should render cleanly and distinctly (diff={diff})"
+        let disabled = include_str!("shaders/sss.wgsl").replace(
+            "let strength = sss.params.w;",
+            "let strength = 0.0;",
         );
+        renderer.sss_shader = Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("skin_sss_no_diffusion_test"),
+            source: wgpu::ShaderSource::Wgsl(disabled.into()),
+        }));
+        renderer.pipelines = None;
+        let control = render_offscreen(&device, &queue, &mut renderer, size);
+        let mut changed_inside = 0;
+        for (i, (a, b)) in diffused
+            .chunks_exact(4)
+            .zip(control.chunks_exact(4))
+            .enumerate()
+        {
+            let x = i % size as usize;
+            if x < 16 || x >= size as usize - 16 {
+                assert_eq!(a, b, "background/floor at pixel {i} should not diffuse");
+            } else if a != b {
+                changed_inside += 1;
+            }
+        }
+        assert!(changed_inside > 0, "turning off SSS should change the same scene");
     }
 
     #[test]
-    fn wrinkle_displacement_and_flyaway_shells_render_cleanly() {
+    fn wrinkle_shading_and_flyaway_have_independent_render_controls() {
         let Some((device, queue)) = request_test_device() else {
+            assert!(
+                std::env::var_os("REACHIN_REQUIRE_GPU_TESTS").is_none(),
+                "No GPU adapter available for the requested wrinkle & flyaway test"
+            );
             eprintln!("No GPU adapter available; skipping wrinkle & flyaway test");
             return;
         };
@@ -5005,47 +5031,73 @@ mod tests {
         let mut recipe = find_preset("velvet_120d_matte").unwrap();
         recipe.silhouette.cut_type = reachin_core::CutType::Pantyhose;
         recipe.silhouette.s_end = recipe.default_s_end_for_cut(reachin_core::CutType::Pantyhose);
-        recipe.textile.reinforced_toe = true;
-        recipe.textile.reinforced_heel = true;
-        recipe.textile.reinforced_gusset = true;
         recipe.pose.preset = PosePreset::APose;
         recipe.pose.transition_duration = 0.0;
+        recipe.pose.knee_bend = 0.0;
+        recipe.pose.hip_shift = 0.0;
+        recipe.pose.heel_arch = 0.0;
+        recipe.pose.animate_walk = false;
+        recipe.style.profile = reachin_core::StyleProfile::PhotorealPbr;
         recipe.style.flyaway_fuzz = 0.0;
         recipe.style.bloom_strength = 0.0;
+        recipe.style.macro_dof = 0.0;
 
         let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
         let mut renderer = StockingRenderer::new(shared.clone());
+        let mut flat_folds = StockingRenderer::new(shared.clone());
         renderer.prepare(&device, &queue);
+        flat_folds.prepare(&device, &queue);
+        let source = include_str!("shaders/stocking.wgsl");
+        let fold = "let fold_ao = select(pose_wr.w, 1.0, pre_posed);";
+        assert_eq!(source.matches(fold).count(), 1);
+        flat_folds.shader = Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("wrinkle_ambient_occlusion_ablation"),
+            source: wgpu::ShaderSource::Wgsl(source.replace(fold, "let fold_ao = 1.0;").into()),
+        }));
         {
             let mut state = shared.lock().unwrap();
             state.camera.target = Vec3::new(0.0, 0.42, 0.0);
-            state.camera.distance = 1.45;
-            state.camera.yaw = 0.55;
+            state.camera.distance = 1.25;
+            state.camera.yaw = std::f32::consts::PI - 0.40;
             state.camera.pitch = 0.06;
             state.snap_pose();
         }
-        let apose_a = render_offscreen(&device, &queue, &mut renderer, 256);
-        let apose_b = render_offscreen(&device, &queue, &mut renderer, 256);
-        assert_frames_match(&apose_a, &apose_b, 0, 0, "APose zero-wrinkle determinism");
+        let neutral = render_offscreen(&device, &queue, &mut renderer, 256);
+        let neutral_control = render_offscreen(&device, &queue, &mut flat_folds, 256);
+        assert_frames_match(&neutral, &neutral_control, 1, 256, "A-pose has no fold AO");
 
         recipe.pose.preset = PosePreset::Squat;
-        recipe.style.flyaway_fuzz = 0.45;
-        shared.lock().unwrap().set_recipe(recipe);
-        let squat_fx = render_offscreen(&device, &queue, &mut renderer, 256);
-        let diff = apose_a
-            .iter()
-            .zip(&squat_fx)
-            .filter(|(a, b)| a.abs_diff(**b) > 2)
-            .count();
+        {
+            let mut state = shared.lock().unwrap();
+            state.set_recipe(recipe.clone());
+            state.snap_pose();
+        }
+        let flexed = render_offscreen(&device, &queue, &mut renderer, 256);
+        let flexed_control = render_offscreen(&device, &queue, &mut flat_folds, 256);
+        let changes = |a: &[u8], b: &[u8]| {
+            a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 1).count()
+        };
         assert!(
-            diff > 500,
-            "Bent-knee wrinkle displacement & 4-shell flyaway should render distinctly (diff={diff})"
+            changes(&flexed, &flexed_control) > 0,
+            "fold AO should be visible independently of the pose change"
+        );
+
+        recipe.style.flyaway_fuzz = 0.65;
+        shared.lock().unwrap().set_recipe(recipe);
+        let with_fuzz = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert!(
+            changes(&flexed, &with_fuzz) > 0,
+            "flyaway shells should be visible with pose and lighting held fixed"
         );
     }
 
     #[test]
     fn external_hdri_loads_rotates_and_falls_back_cleanly() {
         let Some((device, queue)) = request_test_device() else {
+            assert!(
+                std::env::var_os("REACHIN_REQUIRE_GPU_TESTS").is_none(),
+                "No GPU adapter available for the requested external HDRI test"
+            );
             eprintln!("No GPU adapter available; skipping external HDRI test");
             return;
         };
@@ -5063,7 +5115,7 @@ mod tests {
                 hdr.extend_from_slice(&rgb);
             }
         }
-        let tmp = std::env::temp_dir().join("reachin_gpu_external_hdri_test.hdr");
+        let tmp = std::env::temp_dir().join(format!("reachin_gpu_external_hdri_{}.hdr", std::process::id()));
         std::fs::write(&tmp, &hdr).unwrap();
 
         let mut recipe = find_preset("sheer_20d_black").unwrap();
@@ -5073,25 +5125,27 @@ mod tests {
         recipe.style.bloom_strength = 0.0;
         recipe.style.macro_dof = 0.0;
         recipe.style.flyaway_fuzz = 0.0;
-        recipe.style.env_hdri_path = None;
 
         let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
         let mut renderer = StockingRenderer::new(shared.clone());
         renderer.prepare(&device, &queue);
         let builtin = render_offscreen(&device, &queue, &mut renderer, 256);
-        assert!(!renderer.using_external_hdri);
+        assert!(renderer.uploaded_ibl_key.as_ref().unwrap().local_revision.is_none());
 
-        recipe.style.env_hdri_path = Some(tmp.to_string_lossy().to_string());
+        let image = crate::ibl::ExternalHdri::load(&tmp).unwrap();
+        let selection = shared.lock().unwrap().begin_hdri_selection();
+        assert!(shared.lock().unwrap().finish_hdri_selection(selection, Some(image)));
         recipe.style.env_hdri_rotation_deg = 0.0;
         recipe.style.env_hdri_exposure = 1.0;
         shared.lock().unwrap().set_recipe(recipe.clone());
         let hdri_0 = render_offscreen(&device, &queue, &mut renderer, 256);
-        assert!(renderer.using_external_hdri, "expected external HDRI to be active");
+        let first_revision = renderer.uploaded_ibl_key.as_ref().unwrap().local_revision;
+        assert!(first_revision.is_some(), "expected external HDRI to be active");
 
         recipe.style.env_hdri_rotation_deg = 180.0;
         shared.lock().unwrap().set_recipe(recipe.clone());
         let hdri_180 = render_offscreen(&device, &queue, &mut renderer, 256);
-        assert!(renderer.using_external_hdri);
+        assert_eq!(renderer.uploaded_ibl_key.as_ref().unwrap().local_revision, first_revision);
 
         let diff_vs_builtin = builtin
             .iter()
@@ -5112,12 +5166,30 @@ mod tests {
             "rotating external HDRI by 180 deg should shift lighting/reflections (diff={diff_rot})"
         );
 
-        // Missing file must gracefully fall back to the built-in studio IBL.
-        recipe.style.env_hdri_path = Some("nonexistent_studio_missing.hdr".to_owned());
-        shared.lock().unwrap().set_recipe(recipe);
-        let fallback = render_offscreen(&device, &queue, &mut renderer, 256);
+        // Rewrite and deliberately select the same local file again.
+        // No automatic path reopening: only an explicit host selection changes the image.
+        let updated = format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {h} +X {w}\n").into_bytes();
+        let mut updated = updated;
+        for _ in 0..w * h {
+            updated.extend_from_slice(&[64, 96, 128, 127]);
+        }
+        std::fs::write(&tmp, &updated).unwrap();
+        let cached = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert_frames_match(&hdri_180, &cached, 1, 4, "rendering never reopens a selected file");
+        let selection = shared.lock().unwrap().begin_hdri_selection();
+        let image = crate::ibl::ExternalHdri::load(&tmp).unwrap();
+        assert!(shared.lock().unwrap().finish_hdri_selection(selection, Some(image)));
+        let reloaded = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert_ne!(renderer.uploaded_ibl_key.as_ref().unwrap().local_revision, first_revision);
+        assert_ne!(reloaded, hdri_180, "same-file reselection refreshes the preview");
+
+        // The chooser can report a selection failure and restore built-in light.
         let _ = std::fs::remove_file(&tmp);
-        assert!(!renderer.using_external_hdri);
-        assert_frames_match(&builtin, &fallback, 1, 4, "missing HDRI falls back to built-in IBL");
+        let selection = shared.lock().unwrap().begin_hdri_selection();
+        assert!(crate::ibl::ExternalHdri::load(&tmp).is_err());
+        assert!(shared.lock().unwrap().finish_hdri_selection(selection, None));
+        let fallback = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert!(renderer.uploaded_ibl_key.as_ref().unwrap().local_revision.is_none());
+        assert_frames_match(&builtin, &fallback, 1, 4, "failed HDRI falls back to built-in IBL");
     }
 }

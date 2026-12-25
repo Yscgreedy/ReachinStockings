@@ -333,6 +333,7 @@ pub(super) struct StudioCtx {
     pub(super) stats_detail: Signal<String>,
     pub(super) body_mesh_error: Signal<Option<String>>,
     pub(super) body_mesh_pending: Signal<bool>,
+    hdri_name: Signal<Option<String>>,
     pub(super) body_input_draft: Signal<BodyInputDraft>,
     pub(super) industrial_draft: Signal<Draft>,
     pub(super) denier_linked: Signal<bool>,
@@ -583,21 +584,51 @@ impl StudioCtx {
                 .await
             {
                 Ok(Some(path)) => {
-                    let path_str = path.to_string_lossy().to_string();
                     let name = path
                         .file_name()
                         .and_then(|n| n.to_str())
-                        .unwrap_or("studio.hdr")
-                        .to_string();
-                    c.mutate(|rc| {
-                        rc.style.env_hdri_path = Some(path_str.clone());
-                    });
-                    c.export_status.set(format!("已加载外部 HDRI：{name}"));
+                        .unwrap_or("HDRI")
+                        .to_owned();
+                    let selection = c.shared.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .begin_hdri_selection();
+                    c.hdri_name.set(None);
+                    c.export_status.set("正在读取 HDRI（临时显示内置影棚）".to_owned());
+                    c.waker.wake();
+                    let decoded = blocking(move || reachin_gpu::ibl::ExternalHdri::load(&path)).await;
+                    let (image, error) = match decoded {
+                        Ok(Ok(image)) => (Some(image), None),
+                        Ok(Err(err)) => (None, Some(err)),
+                        Err(_) => (None, Some("读取 HDRI 失败".to_owned())),
+                    };
+                    let accepted = c.shared.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .finish_hdri_selection(selection, image);
+                    if !accepted {
+                        return; // Newer selection or clear superseded this read.
+                    }
+                    if let Some(err) = error {
+                        c.hdri_name.set(None);
+                        c.export_status.set(format!("HDRI 加载失败，已恢复内置影棚：{err}"));
+                    } else {
+                        c.hdri_name.set(Some(name.clone()));
+                        c.export_status.set(format!("已读取 HDRI，启用本地预览：{name}"));
+                    }
+                    c.waker.wake();
                 }
                 Ok(None) => {}
-                Err(err) => c.export_status.set(format!("选择 HDRI 失败：{err}")),
+                Err(_) => c.export_status.set("选择 HDRI 失败".to_owned()),
             }
         });
+    }
+
+    fn clear_local_hdri(&self) {
+        self.shared.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_hdri_selection();
+        self.hdri_name.set(None);
+        self.export_status.set("已恢复内置影棚 IBL".to_owned());
+        self.waker.wake();
     }
 
     fn open_recipe_dialog(&self) {
@@ -1875,8 +1906,8 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
         let r_fly = ctx.recipe;
         let c_hdri_load = ctx.clone();
         let c_hdri_clear = ctx.clone();
-        let r_hdri = ctx.recipe;
-        let r_hdri_lbl = ctx.recipe;
+        let r_hdri = ctx.hdri_name;
+        let r_hdri_lbl = ctx.hdri_name;
         let r_hdri_rot = ctx.recipe;
         let c_hdri_rot = ctx.clone();
         let r_hdri_exp = ctx.recipe;
@@ -2006,27 +2037,19 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                                         c_hdri_load.open_hdri_dialog();
                                     }))
                                     .child(action_button("恢复内置", || false, move || {
-                                        c_hdri_clear.mutate(|rc| {
-                                            rc.style.env_hdri_path = None;
-                                        });
+                                        c_hdri_clear.clear_local_hdri();
                                     })),
                             )
                             .child(
-                                text(move || match r_hdri_lbl.get().style.env_hdri_path.as_deref() {
-                                    Some(p) => std::path::Path::new(p)
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or(p)
-                                        .to_owned(),
-                                    None => "内置程序化影棚 IBL".to_owned(),
-                                })
+                                text(move || r_hdri_lbl.get()
+                                    .unwrap_or_else(|| "内置程序化影棚 IBL".to_owned()))
                                 .text_size(px(10.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(text_muted()),
                             ),
                     )
                     .child(when(
-                        move || r_hdri.get().style.env_hdri_path.is_some(),
+                        move || r_hdri.get().is_some(),
                         move || {
                             let r_rot = r_hdri_rot;
                             let c_rot = c_hdri_rot.clone();
@@ -2056,6 +2079,7 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                             )
                         },
                     ))
+                    .child(subtle_label("HDRI 为本地预览，不随配方导出；支持 8MP、128MiB 以内 RGBE/PFM"))
                     .child(subtle_label("HDR 双层透射、2048px PCSS 软阴影、RGB 次表面散射与 GGX 影棚 IBL 已默认启用")),
             )
             .child(
@@ -2943,6 +2967,7 @@ pub fn StudioApp() -> impl IntoElement {
         stats_detail: signal(init_detail),
         body_mesh_error: signal(None),
         body_mesh_pending: signal(true),
+        hdri_name: signal(None),
         body_input_draft: signal(draft_initial),
         export_status: signal("就绪：选择文件夹后一键导出工程资产。".to_string()),
         exporting: signal(false),
