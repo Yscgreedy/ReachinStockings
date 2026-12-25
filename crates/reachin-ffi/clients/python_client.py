@@ -283,7 +283,7 @@ def bind_library(lib_path: Path) -> ctypes.CDLL:
 
 
 def require_close(actual: float, expected: float, tol: float, label: str) -> None:
-    if abs(actual - expected) > tol:
+    if not (math.isfinite(actual) and math.isfinite(expected)) or abs(actual - expected) > tol:
         raise AssertionError(f"{label}: got {actual}, expected {expected} (tol {tol})")
 
 
@@ -629,7 +629,7 @@ def main() -> int:
                 },
                 "samples": samples_out,
             }
-            args.write_report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            args.write_report.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
         bad_lod = ReachinLodMeshView()
         assert lib.reachin_assets_get_lod_mesh(handle, 9, ctypes.byref(bad_lod)) == REACHIN_STATUS_OUT_OF_RANGE

@@ -12,8 +12,10 @@ Run with an isolated BLENDER_USER_RESOURCES directory:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import math
+import os
 import runpy
 import sys
 import tempfile
@@ -97,6 +99,26 @@ def make_strip_light(name: str, location: tuple[float, float, float], target: tu
     return lo
 
 
+def shader_tree(datablock):
+    if datablock.node_tree is None:
+        datablock.use_nodes = True
+    return datablock.node_tree
+
+
+def material_image(mat, label):
+    matches = [
+        n.image for n in mat.node_tree.nodes
+        if n.type == "TEX_IMAGE" and n.label.startswith(label)
+    ]
+    if label == "OpticsV1":
+        matches += [
+            tex.image for n in mat.node_tree.nodes if n.type == "GROUP"
+            for tex in n.node_tree.nodes
+            if tex.type == "TEX_IMAGE" and tex.label.startswith(label)
+        ]
+    return matches[0] if len(matches) == 1 else None
+
+
 def read_center_linear_rgb(exr_path: Path) -> tuple[float, float, float]:
     img = bpy.data.images.load(str(exr_path), check_existing=False)
     try:
@@ -122,6 +144,7 @@ def measure_optics_v1_transmittance(
     optics_img: bpy.types.Image,
     fresnel_beta: float,
     angle_deg: float,
+    fallback_alpha: float = 1.0,
 ) -> float:
     """Measure pure Cycles linear transmittance of the Reachin Optics V1 node group."""
     from reachin_stockings import materials
@@ -134,7 +157,7 @@ def measure_optics_v1_transmittance(
 
     world = bpy.data.worlds.new(f"ProbeWorld_{int(angle_deg)}")
     scene.world = world
-    bg = world.node_tree.nodes.get("Background")
+    bg = shader_tree(world).nodes.get("Background")
     if bg:
         bg.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
         bg.inputs["Strength"].default_value = 1.0
@@ -151,8 +174,9 @@ def measure_optics_v1_transmittance(
     scene.collection.objects.link(plane)
 
     mat = bpy.data.materials.new(f"ProbeMat_{int(angle_deg)}")
-    nodes = mat.node_tree.nodes
-    links = mat.node_tree.links
+    tree = shader_tree(mat)
+    nodes = tree.nodes
+    links = tree.links
     nodes.clear()
     out_n = nodes.new("ShaderNodeOutputMaterial")
     mix_n = nodes.new("ShaderNodeMixShader")
@@ -168,6 +192,7 @@ def measure_optics_v1_transmittance(
     og_n.node_tree = og
     og_n.inputs["Fresnel Beta"].default_value = fresnel_beta
     og_n.inputs["Min Cosine"].default_value = 0.09
+    og_n.inputs["Baked Alpha"].default_value = fallback_alpha
     links.new(uv_n.outputs["UV"], og_n.inputs["UV"])
     links.new(og_n.outputs["Opacity"], mix_n.inputs["Fac"])
     links.new(trans_n.outputs["BSDF"], mix_n.inputs[1])
@@ -186,14 +211,22 @@ def measure_optics_v1_transmittance(
     scene.collection.objects.link(cam)
     scene.camera = cam
 
-    exr_path = tmp / f"optics_v1_{int(angle_deg)}.exr"
+    exr_path = tmp / f"optics_v1_{optics_img.name}_{int(angle_deg)}.exr"
     scene.render.filepath = str(exr_path)
     with bpy.context.temp_override(scene=scene):
         bpy.ops.render.render(write_still=True)
     rgb = read_center_linear_rgb(exr_path)
     if bpy.context.window and prev_scene and prev_scene.name in bpy.data.scenes:
         bpy.context.window.scene = prev_scene
+    camera_data = cam.data
+    bpy.data.objects.remove(plane, do_unlink=True)
+    bpy.data.meshes.remove(mesh)
+    bpy.data.materials.remove(mat)
+    bpy.data.node_groups.remove(og)
+    bpy.data.objects.remove(cam, do_unlink=True)
+    bpy.data.cameras.remove(camera_data)
     bpy.data.scenes.remove(scene)
+    bpy.data.worlds.remove(world)
     return float(rgb[0])
 
 
@@ -207,7 +240,7 @@ def measure_principled_specular_coupon(
     setup_cycles(scene, 64, 64, samples=16, raw=True)
     world = bpy.data.worlds.new(f"SpecWorld_{label}")
     scene.world = world
-    bg = world.node_tree.nodes.get("Background")
+    bg = shader_tree(world).nodes.get("Background")
     if bg:
         bg.inputs["Strength"].default_value = 0.0
 
@@ -247,8 +280,43 @@ def measure_principled_specular_coupon(
     with bpy.context.temp_override(scene=scene):
         bpy.ops.render.render(write_still=True)
     rgb = read_center_linear_rgb(exr_path)
+    camera_data = cam.data
+    bpy.data.objects.remove(plane, do_unlink=True)
+    bpy.data.meshes.remove(mesh)
+    bpy.data.objects.remove(cam, do_unlink=True)
+    bpy.data.cameras.remove(camera_data)
+    bpy.data.objects.remove(lo, do_unlink=True)
+    bpy.data.lights.remove(ld)
     bpy.data.scenes.remove(scene)
+    bpy.data.worlds.remove(world)
     return float(0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2])
+
+
+def check_micro_normal_reference(recipe_module) -> None:
+    """Frozen numeric controls for the core's effective span and f64 rounding.
+
+    Frequency is stored in f32 by Reference::from_recipe, including after the
+    axial division. These controls must not use the plugin implementation to
+    calculate their expected values.
+    """
+    base = copy.deepcopy(recipe_module.DEFAULT_RECIPE)
+    cases = [
+        ({}, {}, (96.0, 272.7272542317708, 1.0)),
+        ({"open_toe": True}, {}, (96.0, 302.52099609375, 1.0)),
+        ({"s_start": 0.8, "s_end": 0.2}, {}, (96.0, 2250.00048828125, 1.0)),
+        ({"s_start": 0.23, "s_end": 0.78}, {}, (96.0, 327.2727457682292, 1.0)),
+        ({}, {"relaxed_circumference_mm": 241.25, "relaxed_length_mm": 600.25,
+              "courses_per_cm": 20.0}, (97.0, 151.64140828450522, 1.0)),
+    ]
+    for silhouette, industrial, expected in cases:
+        candidate = copy.deepcopy(base)
+        candidate["silhouette"].update(silhouette)
+        candidate["industrial"].update(industrial)
+        got = recipe_module.compute_micro_normal_scale(candidate, 512)
+        assert all(math.isclose(a, b, rel_tol=1e-7) for a, b in zip(got, expected)), (got, expected)
+    base.pop("industrial")
+    assert recipe_module.compute_micro_normal_scale(base, 512) == cases[0][2]
+    assert recipe_module.compute_micro_normal_scale(base, 512, has_reference=False) == (6.0, 6.0, 1.0)
 
 
 def main() -> None:
@@ -258,6 +326,8 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
 
+    # This must use the actual shared library embedded in the installed ZIP.
+    os.environ.pop("REACHIN_FFI_LIB", None)
     lib_path = args.lib.resolve()
     out_dir = args.out.resolve()
     if out_dir.exists():
@@ -270,11 +340,16 @@ def main() -> None:
         assert "FINISHED" in bpy.ops.preferences.addon_install(filepath=str(zip_path), overwrite=True)
         bpy.ops.wm.read_factory_settings(use_empty=True)
         assert "FINISHED" in bpy.ops.preferences.addon_enable(module="reachin_stockings")
-        bpy.context.preferences.addons["reachin_stockings"].preferences.library_path = str(lib_path)
+        bpy.context.preferences.addons["reachin_stockings"].preferences.library_path = ""
 
-        from reachin_stockings import abi, materials
+        from reachin_stockings import abi, materials, recipe
 
-        loaded_lib, _, lib_info = abi.load_library(str(lib_path))
+        check_micro_normal_reference(recipe)
+
+        loaded_lib, used_path, lib_info = abi.load_library()
+        plat, lib_name = abi.platform_lib_subpath()
+        packaged = Path(abi.__file__).resolve().parent / "lib" / plat / lib_name
+        assert used_path.resolve() == packaged
 
         # Scene setup with user-owned lights, skin material, and backdrop
         scene = bpy.context.scene
@@ -288,10 +363,15 @@ def main() -> None:
 
         body = load_obj_z_up(BUNDLED_OBJ, "UserMannequin")
         skin_mat = bpy.data.materials.new("UserSkinMat")
-        skin_bsdf = skin_mat.node_tree.nodes.get("Principled BSDF")
+        skin_bsdf = shader_tree(skin_mat).nodes.get("Principled BSDF")
         skin_bsdf.inputs["Base Color"].default_value = (0.76, 0.54, 0.42, 1.0)
         skin_bsdf.inputs["Roughness"].default_value = 0.58
         body.data.materials.append(skin_mat)
+
+        # A same-name user group must not be cleared by the plugin.
+        user_group = bpy.data.node_groups.new(materials.LAYERED_NORMALS_GROUP_NAME, "ShaderNodeTree")
+        user_group.use_fake_user = True
+        user_group.nodes.new("ShaderNodeValue").label = "KEEP user group"
 
         # Generate low-gloss black sheer stocking on bundled #60 mannequin directly from ABI
         # (no Studio, no GLB), while keeping UserMannequin's skin material & user lights untouched.
@@ -300,7 +380,7 @@ def main() -> None:
         assert "FINISHED" in bpy.ops.reachin.load_recipe_json(filepath=str(FIXTURE_RECIPE))
         settings.use_exact_recipe_json = False
         settings.oiliness = 0.08
-        settings.sheen = 0.25
+        settings.sheen = 0.45
         settings.rebuild_material = True
         assert "FINISHED" in bpy.ops.reachin.generate_stocking()
 
@@ -316,15 +396,38 @@ def main() -> None:
         assert caps_low["normal_mode"] == "layered_macro_micro"
         assert abs(caps_low["micro_normal_scale"][0] - 96.0) < 1e-4
 
+        # Verify Blender's actual UV-reconstructed tangents, not just the ABI
+        # attributes stored on the mesh. The frozen bundled fixture preserves
+        # source corner order and uses a proper rotation into Blender space.
+        frozen = json.loads((FIXTURE_RECIPE.parent / "expected.json").read_text(encoding="utf-8"))
+        mesh = stock_obj.data
+        mesh.calc_tangents(uvmap="UVMap")
+        direction = mesh.attributes["reachin_tangent"]
+        sign = mesh.attributes["reachin_tangent_sign"]
+        tangent_checks = []
+        for sample in frozen["samples"]:
+            loop = mesh.loops[sample["corner"]]
+            point = loop.vertex_index
+            cosine = loop.tangent.dot(direction.data[point].vector)
+            native_sign = float(loop.bitangent_sign)
+            core_sign = float(sign.data[point].value)
+            assert cosine >= 0.99 and native_sign == core_sign, (sample["corner"], cosine, native_sign, core_sign)
+            tangent_checks.append({"corner": sample["corner"], "cosine": cosine, "sign": native_sign})
+        mesh.free_tangents()
+        native_bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+        tangent_node = native_bsdf.inputs["Tangent"].links[0].from_node
+        assert tangent_node.type == "TANGENT" and tangent_node.uv_map == "UVMap"
+
         # Verify packed image colorspaces & exact OpticsV1 calf pixel (223, 405)
-        optics_img = bpy.data.images[f"{mat.name}_OpticsV1"]
-        base_img = bpy.data.images[f"{mat.name}_BaseColor"]
+        assert user_group.nodes[0].label == "KEEP user group"
+        optics_img = material_image(mat, "OpticsV1")
+        base_img = material_image(mat, "BaseColor")
         assert base_img.colorspace_settings.name == "sRGB"
         assert optics_img.colorspace_settings.name == "Non-Color"
         assert optics_img.packed_file is not None
-        assert bpy.data.images[f"{mat.name}_ORM"].colorspace_settings.name == "Non-Color"
-        assert bpy.data.images[f"{mat.name}_Normal"].colorspace_settings.name == "Non-Color"
-        assert bpy.data.images[f"{mat.name}_MicroDetail_Normal"].colorspace_settings.name == "Non-Color"
+        assert base_img.alpha_mode == "CHANNEL_PACKED"
+        for label in ("ORM", "Normal", "MicroDetail_Normal"):
+            assert material_image(mat, label).colorspace_settings.name == "Non-Color"
 
         px_y = TEX_RES - 1 - CALF_PX[1]
         px_i = (px_y * TEX_RES + CALF_PX[0]) * 4
@@ -338,6 +441,12 @@ def main() -> None:
         scene.render.filepath = str(low_png)
         bpy.ops.render.render(write_still=True)
         low_spec_luma = measure_principled_specular_coupon(tmp, mat, "low_gloss")
+        low_mat_name = mat.name
+        low_displacement_mode = caps_low["displacement_mode"]
+        with abi.generate_static_assets(
+            loaded_lib, stock_obj.reachin_stockings.recipe_json
+        ) as handle:
+            low_roughness = handle.material()["specular_roughness"]
 
         # Measure Cycles Optics V1 linear transmittance vs #62 CPU reference
         calf_lin = tuple(v / 255.0 for v in calf_u8)
@@ -360,13 +469,37 @@ def main() -> None:
             )
         assert occlusion_table[0]["cycles_transmittance"] > occlusion_table[1]["cycles_transmittance"] > occlusion_table[2]["cycles_transmittance"]
 
-        # Rebuild in place with high-gloss black sheer (zero duplicate materials)
+        # Real Cycles negative control: malformed RGB must use the baked-alpha input.
+        bad_img = bpy.data.images.new("InvalidOpticsPartition", 1, 1, alpha=True)
+        bad_img.colorspace_settings.name = "Non-Color"
+        bad_rgb = (230, 153, 204)
+        bad_img.pixels.foreach_set([*(v / 255.0 for v in bad_rgb), 1.0])
+        bad_img.pack()
+        fallback_alpha = 0.42
+        invalid_cpu = 1.0 - abi.eval_opacity_v1(
+            loaded_lib, tuple(v / 255.0 for v in bad_rgb), fallback_alpha, 0.5, fresnel_beta
+        )
+        invalid_cycles = measure_optics_v1_transmittance(
+            tmp, bad_img, fresnel_beta, 60.0, fallback_alpha
+        )
+        assert abs(invalid_cpu - 0.58) < 1e-6
+        assert abs(invalid_cycles - invalid_cpu) <= 0.015
+        bpy.data.images.remove(bad_img)
+
+        # Rebuild with one changed recipe parameter: oiliness only.
         mat_count_before = len([m for m in bpy.data.materials if m.get("reachin_managed")])
         settings.oiliness = 0.85
-        settings.sheen = 0.75
         assert "FINISHED" in bpy.ops.reachin.generate_stocking()
+        mat = stock_obj.data.materials[0]
+        assert mat.name != low_mat_name
         mat_count_after = len([m for m in bpy.data.materials if m.get("reachin_managed")])
         assert mat_count_after == mat_count_before == 1
+        assert user_group.nodes[0].label == "KEEP user group"
+        with abi.generate_static_assets(
+            loaded_lib, stock_obj.reachin_stockings.recipe_json
+        ) as handle:
+            high_roughness = handle.material()["specular_roughness"]
+        assert high_roughness < low_roughness
         high_png = out_dir / "02-black-high-gloss.png"
         scene.render.filepath = str(high_png)
         bpy.ops.render.render(write_still=True)
@@ -376,8 +509,13 @@ def main() -> None:
         # #62 CPU filament reference comparison at -30 / +30 deg
         view_tbn = (-0.5, 0.0, math.sqrt(0.75))
         light_tbn = (0.5, 0.0, math.sqrt(0.75))
-        cpu_low = abi.sample_filament_from_v1(loaded_lib, tuple(calf_u8), 1.54, 0.435, 0.048, 0.0, view_tbn, light_tbn)
-        cpu_high = abi.sample_filament_from_v1(loaded_lib, tuple(calf_u8), 1.54, 0.25, 0.048, 0.0, view_tbn, light_tbn)
+        cpu_low = abi.sample_filament_from_v1(
+            loaded_lib, tuple(calf_u8), 1.54, low_roughness, 0.048, 0.0, view_tbn, light_tbn
+        )
+        cpu_high = abi.sample_filament_from_v1(
+            loaded_lib, tuple(calf_u8), 1.54, high_roughness, 0.048, 0.0, view_tbn, light_tbn
+        )
+        assert cpu_low and cpu_high and cpu_high["directional"] > cpu_low["directional"]
 
         # Save & reopen .blend check
         mat_name = mat.name
@@ -385,7 +523,7 @@ def main() -> None:
         assert "FINISHED" in bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
         assert "FINISHED" in bpy.ops.wm.open_mainfile(filepath=str(blend_path))
         reopened_mat = bpy.data.materials[mat_name]
-        reopened_opt = bpy.data.images[f"{mat_name}_OpticsV1"]
+        reopened_opt = material_image(reopened_mat, "OpticsV1")
         assert reopened_opt.packed_file is not None
         assert reopened_opt.colorspace_settings.name == "Non-Color"
         bsdf_re = next(n for n in reopened_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
@@ -394,18 +532,31 @@ def main() -> None:
 
         # Missing-channel degradation checks
         reopened_stock = bpy.data.objects["ReachinStocking_Bundled"]
+        # Turning rebuild off preserves the actual material and its node edits.
+        reopened_settings = bpy.context.scene.reachin_stockings
+        reopened_settings.rebuild_material = False
+        assert "FINISHED" in bpy.ops.reachin.generate_stocking()
+        assert reopened_stock.data.materials[0] == reopened_mat
+
+        # Exercise material capability fallbacks on a separate unlinked object.
+        fallback_mesh = bpy.data.meshes.new("FallbackMesh")
+        fallback_test_obj = bpy.data.objects.new("FallbackTest", fallback_mesh)
         dummy_mat = {"base_color": [0.05, 0.05, 0.06], "specular_roughness_anisotropy": 0.65, "specular_ior": 1.54}
         _, deg_no_tan = materials.build_or_update_stocking_material(
-            reopened_stock, dummy_mat, {"texture_resolution": 512}, textures={}, has_tangents=False
+            fallback_test_obj, dummy_mat, {"texture_resolution": 512}, textures={}, has_tangents=False
         )
         assert deg_no_tan["optics_mode"] == "scalar_opacity_fallback"
         assert deg_no_tan["tangent_mode"] == "isotropic_fallback_no_tangents"
         assert deg_no_tan["normal_mode"] == "mesh_normals_only"
         assert deg_no_tan["displacement_mode"] == "none"
+        fallback_mat = fallback_test_obj.data.materials[0]
+        bpy.data.objects.remove(fallback_test_obj)
+        bpy.data.meshes.remove(fallback_mesh)
+        materials.discard_unused_material(fallback_mat)
 
         # Static alpha fallback check when optics_v1 is disabled
         assert "FINISHED" in bpy.ops.preferences.addon_enable(module="reachin_stockings")
-        bpy.context.preferences.addons["reachin_stockings"].preferences.library_path = str(lib_path)
+        bpy.context.preferences.addons["reachin_stockings"].preferences.library_path = ""
         bpy.context.scene.reachin_stockings.body_mode = "BUNDLED_MANNEQUIN"
         bpy.context.scene.reachin_stockings.optics_v1 = False
         bpy.context.scene.reachin_stockings.rebuild_material = True
@@ -421,11 +572,16 @@ def main() -> None:
             "calf_pixel": list(CALF_PX),
             "calf_optics_v1_rgb8": calf_u8,
             "micro_normal_scale": caps_low["micro_normal_scale"],
+            "native_tangent_checks": tangent_checks,
             "occlusion_vs_cpu": occlusion_table,
+            "invalid_optics_partition": {"cpu": invalid_cpu, "cycles": invalid_cycles},
+            "displacement_mode": low_displacement_mode,
             "gloss_response": {
                 "low_gloss_cycles_linear_luma": low_spec_luma,
                 "high_gloss_cycles_linear_luma": high_spec_luma,
                 "high_over_low_ratio": high_spec_luma / max(low_spec_luma, 1e-8),
+                "low_roughness": low_roughness,
+                "high_roughness": high_roughness,
                 "cpu_filament_low": cpu_low,
                 "cpu_filament_high": cpu_high,
                 "note": "Cycles uses Principled BSDF (GGX/Aniso) rather than the cylindrical filament_lobe; absolute reflectance scale differs while monotonic gloss trend matches.",

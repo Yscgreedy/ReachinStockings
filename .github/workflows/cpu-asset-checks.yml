@@ -33,8 +33,15 @@ jobs:
           cargo +stable build --locked -p reachin-ffi
           cc -std=c11 -Wall -Wextra -Werror -x c -fsyntax-only -I crates/reachin-ffi/include crates/reachin-ffi/include/reachin_ffi.h
           c++ -std=c++17 -Wall -Wextra -Werror -I crates/reachin-ffi/include crates/reachin-ffi/clients/cpp_client.cpp -L target/debug -lreachin_ffi -Wl,-rpath,"$(pwd)/target/debug" -o target/debug/reachin_cpp_client
-          ./target/debug/reachin_cpp_client
-          python3 crates/reachin-ffi/clients/python_client.py --lib target/debug/libreachin_ffi.so
+          ./target/debug/reachin_cpp_client --write-report "${RUNNER_TEMP}/reachin-cpp-report.json"
+          python3 crates/reachin-ffi/clients/python_client.py --lib target/debug/libreachin_ffi.so --write-report "${RUNNER_TEMP}/reachin-python-report.json"
+      - name: Check both ABI client reports against the frozen Asset V1 contract
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/reachin-contract-venv"
+          python="${RUNNER_TEMP}/reachin-contract-venv/bin/python"
+          "$python" -m pip install 'jsonschema>=4.20,<5' 'Pillow>=10,<13'
+          "$python" tools/asset_contract.py --report "${RUNNER_TEMP}/reachin-cpp-report.json"
+          "$python" tools/asset_contract.py --report "${RUNNER_TEMP}/reachin-python-report.json"
       - name: Run reachin-gpu CPU unit tests
         run: >-
           cargo +stable test --locked -p reachin-gpu --lib --
@@ -44,3 +51,8 @@ jobs:
           renderer::tests::uniforms_struct_is_16_byte_aligned
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
       - run: cargo +stable test --locked -p reachin-gpu --example optical_diagnostic
+      - run: cargo +stable test --locked -p reachin-gpu --example optical_parity -- --nocapture
+      - name: Export the CPU optical parity report
+        run: >-
+          cargo +stable run --locked -p reachin-gpu --example optical_parity --
+          --cpu-only --out "${RUNNER_TEMP}/optical-parity-cpu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"

@@ -8,6 +8,8 @@ parameters—without Studio, intermediate GLB, or external texture files.
 from __future__ import annotations
 
 import json
+import math
+from array import array
 from typing import Any
 
 import bpy
@@ -16,6 +18,8 @@ UNSUPPORTED_OR_APPROXIMATED = [
     "cylindrical_filament_lobe",
     "coat_darkening",
     "coat_roughness_anisotropy",
+    "openpbr_inputs_without_native_socket",
+    "true_mesh_displacement",
     "studio_strip_softbox_and_tension_luster",
     "kubelka_munk_inter_reflection_and_micro_glint",
 ]
@@ -24,111 +28,142 @@ OPTICS_GROUP_NAME = "Reachin Optics V1"
 LAYERED_NORMALS_GROUP_NAME = "Reachin Layered Normals"
 
 
-def _upsert_packed_image(
+_MANAGED = "reachin_managed"
+_RESOURCE = "reachin_blender_owned_resource"
+_OPTICS_V1_FLAG = 1 << 0  # REACHIN_RESULT_HAS_OPTICS_V1, current ABI 1.x
+
+
+def _new_packed_image(
+    resources: list,
     name: str,
     width: int,
     height: int,
-    rgba_floats_bottom_up: list[float],
+    pixels: array,
     colorspace: str,
     float_buffer: bool = False,
 ) -> bpy.types.Image:
-    """Create or update a packed Blender Image in place."""
-    img = bpy.data.images.get(name)
-    if (
-        img is None
-        or tuple(img.size) != (width, height)
-        or bool(img.is_float) != float_buffer
-    ):
-        if img is not None:
-            bpy.data.images.remove(img)
-        img = bpy.data.images.new(
-            name=name,
-            width=width,
-            height=height,
-            alpha=True,
-            float_buffer=float_buffer,
-        )
-    img.colorspace_settings.name = colorspace
-    img.pixels.foreach_set(rgba_floats_bottom_up)
-    img.pack()
-    return img
+    """Create a private image; Blender may suffix the display name."""
+    image = bpy.data.images.new(
+        name=name, width=width, height=height, alpha=True, float_buffer=float_buffer
+    )
+    resources.append(image)
+    image[_RESOURCE] = True
+    image.colorspace_settings.name = colorspace
+    image.alpha_mode = "CHANNEL_PACKED"
+    image.pixels.foreach_set(pixels)
+    image.pack()
+    return image
 
 
-def _u8_to_blender_rgba(tex: dict[str, Any]) -> list[float]:
-    """Convert top-to-bottom RGB8 or RGBA8 raw bytes into bottom-to-top RGBA floats."""
-    w = int(tex["width"])
-    h = int(tex["height"])
-    ch = int(tex["channels"])
-    raw: bytes = tex["bytes"]
-    inv = 1.0 / 255.0
-    out = [1.0] * (w * h * 4)
-    row_bytes = w * ch
-    for y in range(h):
-        src_row = (h - 1 - y) * row_bytes
-        dst_row = y * w * 4
-        if ch == 4:
-            for x in range(w):
-                si = src_row + x * 4
-                di = dst_row + x * 4
-                out[di] = raw[si] * inv
-                out[di + 1] = raw[si + 1] * inv
-                out[di + 2] = raw[si + 2] * inv
-                out[di + 3] = raw[si + 3] * inv
-        elif ch == 3:
-            for x in range(w):
-                si = src_row + x * 3
-                di = dst_row + x * 4
-                out[di] = raw[si] * inv
-                out[di + 1] = raw[si + 1] * inv
-                out[di + 2] = raw[si + 2] * inv
-                out[di + 3] = 1.0
+def _u8_to_blender_rgba(tex: dict[str, Any]) -> array:
+    """Keep encoded RGB/A and flip ABI top-down rows for Blender."""
+    width, height, channels = (int(tex[k]) for k in ("width", "height", "channels"))
+    raw = tex["bytes"]
+    if width <= 0 or height <= 0 or channels not in (3, 4):
+        raise ValueError("Invalid ABI RGB(A) texture dimensions or channel count")
+    if len(raw) != width * height * channels:
+        raise ValueError("ABI texture length does not match its dimensions")
+    out = array("f")
+    rgba = channels == 4
+    row = width * channels
+    values = tuple(i / 255.0 for i in range(256))
+    for offset in range((height - 1) * row, -1, -row):
+        chunk = raw[offset : offset + row]
+        if rgba:
+            out.extend(map(values.__getitem__, chunk))
         else:
-            raise ValueError(f"Unsupported texture channel count: {ch}")
+            for r, g, b in zip(chunk[0::3], chunk[1::3], chunk[2::3]):
+                out.extend((values[r], values[g], values[b], 1.0))
     return out
 
 
-def _u16_to_blender_rgba(disp: dict[str, Any]) -> list[float]:
-    """Convert top-to-bottom u16 grayscale buffer into bottom-to-top RGBA floats."""
-    w = int(disp["width"])
-    h = int(disp["height"])
-    vals = disp["values"]
-    inv = 1.0 / 65535.0
-    out = [1.0] * (w * h * 4)
-    for y in range(h):
-        src_row = (h - 1 - y) * w
-        dst_row = y * w * 4
-        for x in range(w):
-            v = vals[src_row + x] * inv
-            di = dst_row + x * 4
-            out[di] = v
-            out[di + 1] = v
-            out[di + 2] = v
-            out[di + 3] = 1.0
+def _u16_to_blender_rgba(disp: dict[str, Any]) -> array:
+    width, height = (int(disp[k]) for k in ("width", "height"))
+    values = disp["values"]
+    if width <= 0 or height <= 0 or len(values) != width * height:
+        raise ValueError("Invalid ABI displacement texture dimensions or length")
+    out = array("f")
+    for offset in range((height - 1) * width, -1, -width):
+        for encoded in values[offset : offset + width]:
+            value = encoded / 65535.0
+            out.extend((value, value, value, 1.0))
     return out
 
 
-def _clear_and_reset_tree(tree: bpy.types.NodeTree) -> None:
-    tree.nodes.clear()
-    tree.links.clear()
-    for item in list(tree.interface.items_tree):
-        tree.interface.remove(item)
+def _valid_optics_v1(tex: dict[str, Any] | None, info: dict[str, int], beta: float) -> bool:
+    # This texture kind fixes the byte layout and baked rest-fit semantics in ABI v1.
+    if tex is None or not (info.get("result_flags", 0) & _OPTICS_V1_FLAG):
+        return False
+    width, height = tex["width"], tex["height"]
+    return (
+        tex.get("color_space") == 0
+        and tex["channels"] == 3
+        and 256 <= width == height <= 1024
+        and width == info.get("texture_resolution")
+        and width == info.get("optics_v1_width")
+        and height == info.get("optics_v1_height")
+        and len(tex["bytes"]) == width * height * 3
+        and math.isfinite(beta)
+        and beta >= 0.0
+    )
+
+
+def _material_resources(material: bpy.types.Material) -> list:
+    """Get only our generated image/group datablocks still reachable from this material."""
+    found = []
+    seen = set()
+
+    def visit(tree):
+        if tree is None:
+            return
+        for node in tree.nodes:
+            for resource in (getattr(node, "node_tree", None), getattr(node, "image", None)):
+                if resource is None or not resource.get(_RESOURCE) or resource in seen:
+                    continue
+                seen.add(resource)
+                found.append(resource)
+                if isinstance(resource, bpy.types.NodeTree):
+                    visit(resource)
+
+    visit(material.node_tree)
+    return found
+
+
+def discard_unused_material(material: bpy.types.Material, resources: list | None = None) -> None:
+    """Release only our unused IDs, without unlinking another user's datablocks."""
+    if material.users or not material.get(_MANAGED):
+        return
+    if resources is None:
+        resources = _material_resources(material)
+    bpy.data.materials.remove(material)
+    for resource in resources:
+        if isinstance(resource, bpy.types.NodeTree) and not resource.users:
+            bpy.data.node_groups.remove(resource)
+    for resource in resources:
+        if isinstance(resource, bpy.types.Image) and not resource.users:
+            bpy.data.images.remove(resource)
 
 
 def _ensure_optics_v1_group(
     group_name: str,
     optics_image: bpy.types.Image,
+    resources: list | None = None,
 ) -> bpy.types.NodeTree:
-    """Create or rebuild an editable Optics V1 angular occlusion ShaderNodeTree."""
-    group = bpy.data.node_groups.get(group_name)
-    if group is None or group.bl_idname != "ShaderNodeTree":
-        group = bpy.data.node_groups.new(group_name, "ShaderNodeTree")
-    _clear_and_reset_tree(group)
+    """Create a private editable Optics V1 angular occlusion group."""
+    group = bpy.data.node_groups.new(group_name, "ShaderNodeTree")
+    if resources is not None:
+        resources.append(group)
+    group[_RESOURCE] = True
 
     group.interface.new_socket(name="UV", in_out="INPUT", socket_type="NodeSocketVector")
     beta_sock = group.interface.new_socket(
         name="Fresnel Beta", in_out="INPUT", socket_type="NodeSocketFloat"
     )
     beta_sock.default_value = 1.05
+    fallback_sock = group.interface.new_socket(
+        name="Baked Alpha", in_out="INPUT", socket_type="NodeSocketFloat"
+    )
+    fallback_sock.default_value = 1.0
     min_cos_sock = group.interface.new_socket(
         name="Min Cosine", in_out="INPUT", socket_type="NodeSocketFloat"
     )
@@ -158,6 +193,7 @@ def _ensure_optics_v1_group(
     gin = node("NodeGroupInput", "Inputs", 0, 0)
     uv = gin.outputs["UV"]
     beta = gin.outputs["Fresnel Beta"]
+    fallback = gin.outputs["Baked Alpha"]
     min_cos = gin.outputs["Min Cosine"]
 
     split = node("ShaderNodeSeparateXYZ", "Separate UV", 1, 0)
@@ -199,20 +235,31 @@ def _ensure_optics_v1_group(
     t_safe = math_node("MULTIPLY", "Safe oblique T", 11, 1, t_oblique, t0_pos)
     strand_op = math_node("SUBTRACT", "1 - T", 12, 1, 1.0, t_safe)
     dynamic_op = math_node("MULTIPLY", "Coverage * (1 - T)", 13, 1, coverage, strand_op)
-    opacity = math_node("ADD", "Static + dynamic", 14, 0, residual, dynamic_op, clamp=True)
+    raw_opacity = math_node("ADD", "Static + dynamic", 14, 0, residual, dynamic_op, clamp=True)
 
-    gout = node("NodeGroupOutput", "Outputs", 15, 0)
+    # Match the CPU guard for filtered coverage and covered transmission.
+    partition = math_node("ADD", "Coverage + static", 11, 4, coverage, residual)
+    invalid_partition = math_node(
+        "GREATER_THAN", "Invalid coverage partition", 12, 4, partition, 1.0 + 4.0 * 2**-23
+    )
+    invalid_transmission = math_node("GREATER_THAN", "G > R", 12, 5, covered_t, coverage)
+    invalid_beta = math_node("LESS_THAN", "Invalid beta", 12, 6, beta, 0.0)
+    invalid = math_node("MAXIMUM", "Invalid channels", 13, 4, invalid_partition, invalid_transmission)
+    invalid = math_node("MAXIMUM", "Invalid data", 14, 4, invalid, invalid_beta)
+    delta = math_node("SUBTRACT", "Static fallback delta", 15, 1, fallback, raw_opacity)
+    opacity = math_node("MULTIPLY_ADD", "Validated opacity", 16, 0, invalid, delta, raw_opacity, clamp=True)
+
+    gout = node("NodeGroupOutput", "Outputs", 17, 0)
     group.links.new(opacity, gout.inputs["Opacity"])
     group.links.new(coverage, gout.inputs["Coverage"])
     return group
 
 
-def _ensure_layered_normals_group(group_name: str = LAYERED_NORMALS_GROUP_NAME) -> bpy.types.NodeTree:
-    """Create or rebuild the shortest-arc macro + micro normal layering group."""
-    group = bpy.data.node_groups.get(group_name)
-    if group is None or group.bl_idname != "ShaderNodeTree":
-        group = bpy.data.node_groups.new(group_name, "ShaderNodeTree")
-    _clear_and_reset_tree(group)
+def _ensure_layered_normals_group(resources: list) -> bpy.types.NodeTree:
+    """Create a private shortest-arc macro + micro normal layering group."""
+    group = bpy.data.node_groups.new(LAYERED_NORMALS_GROUP_NAME, "ShaderNodeTree")
+    resources.append(group)
+    group[_RESOURCE] = True
 
     for name in ("Surface", "Baked", "Micro"):
         group.interface.new_socket(name=name, in_out="INPUT", socket_type="NodeSocketVector")
@@ -275,26 +322,17 @@ def _dx_to_opengl_node(
     return conv.outputs["Vector"]
 
 
-def build_or_update_stocking_material(
-    stocking_obj: bpy.types.Object,
+def _build_material_nodes(
+    mat: bpy.types.Material,
+    resources: list,
     material_data: dict[str, Any],
     asset_info: dict[str, int],
-    textures: dict[str, Any] | None = None,
-    has_tangents: bool = True,
-    normal_is_dx: bool = True,
-    micro_normal_scale: tuple[float, float, float] = (6.0, 6.0, 1.0),
+    textures: dict[str, Any],
+    has_tangents: bool,
+    normal_is_dx: bool,
+    micro_normal_scale: tuple[float, float, float],
 ) -> tuple[str, dict[str, Any]]:
-    """Build or update the stocking's editable native Blender material in place.
-
-    Preserves unrelated materials, user lights, world, and skin shaders.
-    """
-    textures = textures or {}
-    mat_name = stocking_obj.reachin_stockings.material_name or f"{stocking_obj.name}_Mat"
-    mat = bpy.data.materials.get(mat_name)
-    if mat is None or not mat.get("reachin_managed"):
-        mat = bpy.data.materials.new(name=mat_name)
-        mat["reachin_managed"] = True
-        mat_name = mat.name
+    mat_name = mat.name
 
     # Blender 5.x always initializes node_tree; avoid deprecated use_nodes write when present.
     if getattr(mat, "node_tree", None) is None:
@@ -359,7 +397,8 @@ def build_or_update_stocking_material(
     base_tex_data = textures.get("base_color")
     base_img_node = None
     if base_tex_data is not None:
-        base_img = _upsert_packed_image(
+        base_img = _new_packed_image(
+            resources,
             f"{mat_name}_BaseColor",
             int(base_tex_data["width"]),
             int(base_tex_data["height"]),
@@ -376,7 +415,8 @@ def build_or_update_stocking_material(
     # ORM (linear Non-Color: R=AO, G=Roughness, B=Metallic)
     orm_tex_data = textures.get("orm")
     if orm_tex_data is not None:
-        orm_img = _upsert_packed_image(
+        orm_img = _new_packed_image(
+            resources,
             f"{mat_name}_ORM",
             int(orm_tex_data["width"]),
             int(orm_tex_data["height"]),
@@ -399,21 +439,31 @@ def build_or_update_stocking_material(
     ext = material_data.get("stocking_ext") or {}
     fresnel_beta = float(ext.get("fresnel_beta", 1.05))
     optics_tex_data = textures.get("optics_v1")
-    if optics_tex_data is not None:
-        optics_img = _upsert_packed_image(
+    optics_metadata_valid = _valid_optics_v1(optics_tex_data, asset_info, fresnel_beta)
+    if optics_metadata_valid:
+        optics_img = _new_packed_image(
+            resources,
             f"{mat_name}_OpticsV1",
             int(optics_tex_data["width"]),
             int(optics_tex_data["height"]),
             _u8_to_blender_rgba(optics_tex_data),
             colorspace="Non-Color",
         )
-        optics_group = _ensure_optics_v1_group(f"{OPTICS_GROUP_NAME} ({mat_name})", optics_img)
+        optics_group = _ensure_optics_v1_group(
+            f"{OPTICS_GROUP_NAME} ({mat_name})", optics_img, resources
+        )
         og_node = nodes.new("ShaderNodeGroup")
         og_node.node_tree = optics_group
         og_node.label = "Reachin Optics V1 (replaces alpha)"
         og_node.location = (-160, -180)
         og_node.inputs["Fresnel Beta"].default_value = fresnel_beta
         og_node.inputs["Min Cosine"].default_value = 0.09
+        if base_img_node is not None:
+            links.new(base_img_node.outputs["Alpha"], og_node.inputs["Baked Alpha"])
+        else:
+            og_node.inputs["Baked Alpha"].default_value = float(
+                material_data.get("geometry_opacity", 1.0)
+            )
         links.new(uv_node.outputs["UV"], og_node.inputs["UV"])
         links.new(og_node.outputs["Opacity"], bsdf.inputs["Alpha"])
         optics_mode = "optics_v1"
@@ -427,8 +477,9 @@ def build_or_update_stocking_material(
     # Macro normal & micro detail normal layering
     macro_normal_socket = None
     norm_tex_data = textures.get("normal")
-    if norm_tex_data is not None:
-        norm_img = _upsert_packed_image(
+    if has_tangents and norm_tex_data is not None:
+        norm_img = _new_packed_image(
+            resources,
             f"{mat_name}_Normal",
             int(norm_tex_data["width"]),
             int(norm_tex_data["height"]),
@@ -445,14 +496,16 @@ def build_or_update_stocking_material(
             col_sock = _dx_to_opengl_node(tree, col_sock, (-380, -340))
         nmap = nodes.new("ShaderNodeNormalMap")
         nmap.label = "Macro Normal"
+        nmap.uv_map = "UVMap"
         nmap.location = (-200, -340)
         links.new(col_sock, nmap.inputs["Color"])
         macro_normal_socket = nmap.outputs["Normal"]
 
     micro_normal_socket = None
     micro_tex_data = textures.get("micro_detail_normal")
-    if micro_tex_data is not None:
-        micro_img = _upsert_packed_image(
+    if has_tangents and micro_tex_data is not None:
+        micro_img = _new_packed_image(
+            resources,
             f"{mat_name}_MicroDetail_Normal",
             int(micro_tex_data["width"]),
             int(micro_tex_data["height"]),
@@ -474,6 +527,7 @@ def build_or_update_stocking_material(
             m_col_sock = _dx_to_opengl_node(tree, m_col_sock, (-380, -600))
         micro_nmap = nodes.new("ShaderNodeNormalMap")
         micro_nmap.label = "Micro Normal"
+        micro_nmap.uv_map = "UVMap"
         micro_nmap.inputs["Strength"].default_value = 0.35
         micro_nmap.location = (-200, -600)
         links.new(m_col_sock, micro_nmap.inputs["Color"])
@@ -482,7 +536,7 @@ def build_or_update_stocking_material(
     if macro_normal_socket is not None and micro_normal_socket is not None:
         geo_n = nodes.new("ShaderNodeNewGeometry")
         geo_n.location = (-200, -240)
-        layered_group = _ensure_layered_normals_group(LAYERED_NORMALS_GROUP_NAME)
+        layered_group = _ensure_layered_normals_group(resources)
         ln_node = nodes.new("ShaderNodeGroup")
         ln_node.node_tree = layered_group
         ln_node.label = "Baked + micro normal"
@@ -501,10 +555,11 @@ def build_or_update_stocking_material(
     else:
         normal_mode = "mesh_normals_only"
 
-    # Displacement16 (optional SubD micro-displacement)
+    # Read the 16-bit source as a bump channel; no geometry displacement.
     disp_data = textures.get("displacement_u16")
     if disp_data is not None:
-        disp_img = _upsert_packed_image(
+        disp_img = _new_packed_image(
+            resources,
             f"{mat_name}_Displacement16",
             int(disp_data["width"]),
             int(disp_data["height"]),
@@ -523,19 +578,17 @@ def build_or_update_stocking_material(
         disp_node.inputs["Scale"].default_value = 0.0015
         links.new(disp_tex.outputs["Color"], disp_node.inputs["Height"])
         links.new(disp_node.outputs["Displacement"], out_node.inputs["Displacement"])
-        displacement_mode = "displacement_16"
+        mat.displacement_method = "BUMP"
+        displacement_mode = "displacement_16_bump_only"
     else:
         displacement_mode = "none"
 
-    # Assign managed material without disturbing unrelated slots.
-    if len(stocking_obj.data.materials) == 0:
-        stocking_obj.data.materials.append(mat)
-    else:
-        stocking_obj.data.materials[0] = mat
-    stocking_obj.reachin_stockings.material_name = mat.name
-
     capabilities = {
         "optics_mode": optics_mode,
+        "optics_v1_input": (
+            "verified_abi_v1" if optics_metadata_valid else
+            ("invalid_abi_v1" if optics_tex_data is not None else "disabled_or_missing")
+        ),
         "tangent_mode": tangent_mode,
         "normal_mode": normal_mode,
         "normal_convention": "direct_x_flipped_to_opengl" if normal_is_dx else "open_g_l",
@@ -553,6 +606,51 @@ def build_or_update_stocking_material(
     return summary, capabilities
 
 
+def build_or_update_stocking_material(
+    stocking_obj: bpy.types.Object,
+    material_data: dict[str, Any],
+    asset_info: dict[str, int],
+    textures: dict[str, Any] | None = None,
+    has_tangents: bool = True,
+    normal_is_dx: bool = True,
+    micro_normal_scale: tuple[float, float, float] = (6.0, 6.0, 1.0),
+) -> tuple[str, dict[str, Any]]:
+    """Build isolated datablocks before assigning a new generated material.
+
+    Production calls this on a staged mesh. The caller can dispose of the
+    unused old material after committing the mesh swap.
+    """
+    old_material = next(
+        (material for material in stocking_obj.data.materials if material and material.get(_MANAGED)),
+        None,
+    )
+    name = old_material.name if old_material else f"{stocking_obj.name}_Mat"
+    material = bpy.data.materials.new(name)
+    material[_MANAGED] = True
+    resources = []
+    try:
+        result = _build_material_nodes(
+            material, resources, material_data, asset_info, textures or {},
+            has_tangents, normal_is_dx, micro_normal_scale,
+        )
+        slots = stocking_obj.data.materials
+        if old_material is not None:
+            index = next(i for i, current in enumerate(slots) if current == old_material)
+            slots[index] = material
+        else:
+            index = len(slots)
+            slots.append(material)
+        if stocking_obj.data.polygons:
+            stocking_obj.data.polygons.foreach_set(
+                "material_index", array("i", [index]) * len(stocking_obj.data.polygons)
+            )
+        stocking_obj.reachin_stockings.material_name = material.name
+    except Exception:
+        discard_unused_material(material, resources)
+        raise
+    return result
+
+
 def on_stocking_generated(
     stocking_obj: bpy.types.Object,
     material_data: dict[str, Any],
@@ -562,13 +660,7 @@ def on_stocking_generated(
     normal_is_dx: bool = True,
     micro_normal_scale: tuple[float, float, float] = (6.0, 6.0, 1.0),
 ) -> tuple[str, dict[str, Any]]:
-    """Hook invoked after native stocking geometry is created or rebuilt."""
     return build_or_update_stocking_material(
-        stocking_obj=stocking_obj,
-        material_data=material_data,
-        asset_info=asset_info,
-        textures=textures,
-        has_tangents=has_tangents,
-        normal_is_dx=normal_is_dx,
-        micro_normal_scale=micro_normal_scale,
+        stocking_obj, material_data, asset_info, textures,
+        has_tangents, normal_is_dx, micro_normal_scale,
     )

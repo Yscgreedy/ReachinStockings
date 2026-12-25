@@ -18,7 +18,7 @@ cargo run --locked --release -p reachin-textile --example optical_reference -- -
 
 ## 两条参考路径
 
-1. **导出遮挡**。`opacity_v1` 读取线性 [Optics V1](OPTICS_V1.md) RGB，计算双面几何法线角度遮挡。条件透射分母与 HLSL 一致，下限 1e−6。输出向量的 `v1_t` 等于 1 减遮挡。正视与原 alpha 的容差为一个 8 位码值。加固区沿用 B，空孔全透。缺图、异常数值或 G > R 时使用原静态 alpha，若静态 alpha 也非有限则回退为不透明。贴图已包含旦数与拉伸。
+1. **导出遮挡**。`opacity_v1` 读取线性 [Optics V1](OPTICS_V1.md) RGB，计算双面几何法线角度遮挡。条件透射分母与 HLSL 一致，下限 1e−6。输出向量的 `v1_t` 等于 1 减遮挡。正视与原 alpha 的容差为一个 8 位码值。加固区沿用 B，空孔全透。缺图、异常数值、G > R 或 R + B 超过 1（允许四个 f32 epsilon 的线性过滤舍入误差）时使用原静态 alpha，若静态 alpha 也非有限则回退为不透明。贴图已包含旦数与拉伸。
 2. **单丝探针**。`Filament::sample` 复现 [stocking.wgsl](../crates/reachin-gpu/src/shaders/stocking.wgsl) 的 filament_budget 与 filament_lobe，采用 [filament_probe.wgsl](../crates/reachin-gpu/src/shaders/filament_probe.wgsl) 的单位照明。视向能量按孔隙直通 hole、纱线透射 yarn、界面反射 reflected、未返回能量 residual 分解。总透过率为 hole + yarn。directional 使用入射方向的反射预算乘圆柱纤维瓣，含入射余弦，属于方向响应，不计入四项能量和。
 
 两条路径独立对照，禁止叠乘。单丝预算单独计入界面 Fresnel，故其正视透射也可与 V1 不同。默认示例用 `Filament::from_v1` 从普通未过滤纹素的 R 推断覆盖率，从 G/R 估计法向 Beer 因子。G 为零时直接表示不透射，无需取对数。静态 B 非零时无从分解，返回 None。调用者有真实覆盖率与消光数据时可直接构造 Filament。无方向时仍返回能量预算，directional 为 None。
