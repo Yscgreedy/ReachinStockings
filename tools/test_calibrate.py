@@ -191,6 +191,11 @@ class CalibrationTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
 
+        # Reusing an output directory must not expose a stale profile as this fit.
+        write_stretch("stretch-weft.csv", 0.0, 0.0)
+        empty = calibrate.yarn_level(self.folder, out_dir, run_replay=False)
+        self.assertIsNone(empty["fabrics"]["SJ_TEST"]["candidate_profile"])
+
     def test_rt_pair_linear_ratio(self):
         try:
             from PIL import Image
