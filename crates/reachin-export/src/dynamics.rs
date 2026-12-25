@@ -22,8 +22,8 @@ pub fn export_dynamic_experiment(
     run_ablation: bool,
     out_dir: &Path,
 ) -> Result<DynamicExperimentReport, String> {
-    if !dt_sec.is_finite() || !(1.0 / 480.0..=1.0 / 15.0).contains(&dt_sec) {
-        return Err("dt must be finite and within [1/480, 1/15] seconds".into());
+    if !dt_sec.is_finite() || !(1.0 / 960.0..=1.0 / 15.0).contains(&dt_sec) {
+        return Err("dt must be finite and within [1/960, 1/15] seconds".into());
     }
     let body = reachin_body::BodySource::from_recipe(recipe)?.load()?;
     let skeleton = body.skeleton().clone();

@@ -29,7 +29,7 @@ fn default_iterations() -> u32 {
     8
 }
 
-/// Local anatomical region solved by the dynamic XPBD experiment.
+/// Local anatomical region solved by the dynamic VBD experiment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DynamicRegion {
@@ -64,7 +64,7 @@ impl DynamicRegion {
     }
 }
 
-/// Optional local XPBD simulation parameters stored inside `industrial.dynamics`.
+/// Optional local VBD simulation parameters stored inside `industrial.dynamics`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DynamicConfig {
@@ -202,6 +202,18 @@ pub struct DynamicRunMetrics {
     pub keyframes: Vec<KeyframeSummary>,
 }
 
+/// Differences between two integrations at identical material and motion settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RefinementMetrics {
+    pub coarse_hz: u32,
+    pub fine_hz: u32,
+    pub marker_samples: usize,
+    pub trajectory_rms_mm: f32,
+    pub peak_slip_delta_mm: f32,
+    pub wrinkle_delta_mm: f32,
+    pub return_residual_delta_mm: f32,
+}
+
 /// Full report emitted by `reachin-cli dynamic-experiment`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DynamicExperimentReport {
@@ -215,6 +227,8 @@ pub struct DynamicExperimentReport {
     pub primary: DynamicRunMetrics,
     pub ablations: Vec<DynamicRunMetrics>,
     pub timestep_sweep: Vec<DynamicRunMetrics>,
+    #[serde(default)]
+    pub refinement: Vec<RefinementMetrics>,
     pub limits: Vec<String>,
 }
 

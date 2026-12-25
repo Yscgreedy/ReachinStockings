@@ -671,7 +671,7 @@ pub(super) fn build_mechanics_card(ctx: StudioCtx) -> impl IntoElement {
         }))
         .child(subtle_label("无张力数据时，开启接触将载入标称本构"))
         .child(switch_row(
-            "局部动态仿真 (XPBD)",
+            "局部动态仿真 (VBD)",
             move || d.get().dynamics.enabled,
             move || {
                 let mut draft = d.get();
