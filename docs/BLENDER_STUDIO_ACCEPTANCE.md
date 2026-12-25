@@ -8,9 +8,9 @@
 3. **Studio GPU**（`reachin-gpu` `optical_parity` + `optical_diagnostic` / Khronos PBR Neutral）
 
 严格按三层推进：
-- **第 1 层**：`#60` 配方、几何与贴图数据（顶点数、三角面数、CRC32、10 个解剖角点、`OpticsV1` RGB8、`alpha8`、材质连线）
-- **第 2 层**：`#62` 线性光学响应（`0° / 60° / 75°` Raw EXR `Optics V1` 线性透射率 + Studio GPU `optical_parity`）
-- **第 3 层**：成片展示与 5 个腿部区域（`ankle`、`calf`、`knee`、`thigh`、`welt`）的透肤、轮廓边缘/中心比与高光 FWHM 宽度
+- **第 1 层**：验证 CLI 包的 #60 完整契约。两条 Blender 路径另各自回读 10 个冻结锚点、贴图、法线、UV 与连线；两条路径互比 Blender 重算的切线和底左 UV 符号（Y-up/Z-up 为保持手性的旋转）；原生 BaseColor 必须为 `CHANNEL_PACKED`。GLB 导入可能重排顶点，冻结的索引 CRC32 只对原生网格要求一致。
+- **第 2 层**：从两条 Blender 路径实际连到 Alpha 的节点组分别取样，比较 `0° / 60° / 75°` Raw EXR 线性透射与 #62。另运行 Studio #64 固定夹具扫角，不把它冒充为对三个成片样本的逐材质线性测量。
+- **第 3 层**：成片与 5 个腿部 ROI（`ankle`、`calf`、`knee`、`thigh`、`welt`）。PNG 反解 sRGB 的亮度比、边缘/中心比及高光半峰宽代理均是显示端描述指标，不是光学透射率或摄影标定。当前轮廓遮罩使用亮度差启发式，入射/光色不同或袜口皮肤穿模时不得把结果解释为物理差异。Blender 回读实际相机数据；Studio 诊断回执核对请求的轨道与声明的渲染 FOV，并非测得的相机矩阵。
 
 > 私人照片不入库；参考图仅作观察，所有报告与测试均基于合成冻结配方。
 
@@ -40,21 +40,25 @@ python3 -m unittest discover -s tools -p test_compare_blender_studio.py -v
 # 2. 缺宿主模式验证（显式标记 unverified，仍运行确定性故障注入）
 uv run tools/compare_blender_studio.py \
   --out target/comparison-v1-unverified \
-  --skip-blender --skip-gpu --samples black_sheer_baseline --overwrite
+  --skip-blender --skip-gpu --samples black_sheer_baseline
 
 # 3. 完整三样本、三栏分层对照（要求 Blender 与 GPU 均可用）
 uv run tools/compare_blender_studio.py \
   --out target/comparison-v1-full \
-  --require-blender --require-gpu --overwrite
+  --require-blender --require-gpu
 ```
 
-输出目录（均在 `target/` 下，不提交进 git）包含：
+每次指定未使用的输出目录；主控和 Blender 工作脚本均拒绝已有目录，不会清除已有结果。缺少任一宿主、仅软件 GPU、仅执行黑色基准、使用 `--skip-build` 复用未验证的二进制、Git 跟踪源码不洁净/运行中变化/不可确认，或跳过宿主回归/故障对照时，汇总标为 `partial`，未跑的栏保持 `unverified`；未测 Cycles 误差为 `null`，不是零。报告注明源码与构建来源。任何所选样本未通过其已运行的数值验证均返回非零。
+
+输出目录（示例在 `target/` 下，不提交进 git）包含：
 - `comparison_report.json`（`schema: "reachin.blender-studio-comparison.v1"`, `version: 1`）
 - `comparison_report.md`（分层汇总报告）
 - `<sample_id>/3col_comparison.png` 与 `<sample_id>/3col_comparison_rois.png`（三栏并排对照图及带 5 个腿部 ROI 框版本）
 - `optical-parity/parity_report.json`（`#64` GPU/CPU 线性光学对照报告）
 
-## 本机实测环境与结果
+## 原作者历史实测（修复前）
+
+以下是原作者报告值，不是本次修复后的新宿主证据。旧 Cycles 探针两栏共用重建的原生节点组，旧成片验证未实际回读镜头，因此不能据此关闭 #67。更新 PR 后须用新提交的完整运行（包括两条实际节点路径和 sRGB 数值故障）替换这些结果。
 
 - **Git Commit**: `877581f`（堆叠于 PR `#75` `#64` 与 PR `#77` `#66`）
 - **OS / Arch**: `macOS-27.0.1-arm64`
@@ -97,7 +101,9 @@ uv run tools/compare_blender_studio.py \
 
 > 完整 5 个腿部区域（`ankle`、`calf`、`knee`、`thigh`、`welt`）明细由 `target/comparison-v1-full/comparison_report.md` 输出。
 
-## 故意引入错误的失败用例（5/5 已拦截）
+## 故意引入错误的失败用例
+
+修复后的实机 sRGB 对照必须使数值误差超界，仅元数据变更不足以通过。下表为原作者历史报告。
 
 | 用例 ID | 层级 | 注入故障 | 结果 |
 | --- | --- | --- | --- |

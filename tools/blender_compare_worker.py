@@ -77,6 +77,7 @@ def load_normalized_body_obj(path: Path, name: str, skin_color_srgb: list[float]
     bpy.context.scene.collection.objects.link(obj)
 
     mat = bpy.data.materials.new("ReachinCompareSkinMat")
+    mat.use_nodes = True
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
     if bsdf is not None:
         r, g, b = (srgb_to_linear(c) for c in skin_color_srgb)
@@ -172,6 +173,7 @@ def setup_matched_lighting_and_world(scene: bpy.types.Scene, scene_cfg: dict[str
 
     world = bpy.data.worlds.new("ReachinCompareWorld")
     scene.world = world
+    world.use_nodes = True
     bg = world.node_tree.nodes.get("Background")
     if bg is not None:
         wc = cy["world_color_linear"]
@@ -204,51 +206,65 @@ def find_stocking_object() -> bpy.types.Object:
     return candidates[0]
 
 
+def connected_optics_group(mat: bpy.types.Material) -> bpy.types.Node | None:
+    """Read the actual Principled Alpha input, not an unconnected node with a matching name."""
+    bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    links = bsdf.inputs["Alpha"].links if bsdf else ()
+    if len(links) == 1:
+        src = links[0].from_node
+        if (src.type == "GROUP" and src.node_tree is not None
+                and "Optics V1" in src.node_tree.name
+                and links[0].from_socket.name == "Opacity" and src.inputs["UV"].is_linked):
+            return src
+    return None
+
+
 def find_optics_v1_image_and_params(mat: bpy.types.Material) -> tuple[bpy.types.Image | None, float, float]:
-    """Find the OpticsV1 ShaderNodeTexImage and Fresnel params inside a material or its node group."""
-    for node in mat.node_tree.nodes:
-        if node.type == "GROUP" and node.node_tree is not None and "Optics V1" in node.node_tree.name:
-            img = None
-            beta = 0.45
-            min_cos = 0.09
-            has_beta_input = False
-            has_min_cos_input = False
-            for inp in node.inputs:
-                if inp.name == "Fresnel Beta":
-                    beta = float(inp.default_value)
-                    has_beta_input = True
-                elif inp.name == "Min Cosine":
-                    min_cos = float(inp.default_value)
-                    has_min_cos_input = True
-            for gn in node.node_tree.nodes:
-                if gn.type == "TEX_IMAGE" and gn.image is not None:
-                    img = gn.image
-                elif (
-                    not has_beta_input
-                    and gn.type == "MATH"
-                    and gn.operation == "POWER"
-                    and "path" in gn.label.lower()
-                    and not gn.inputs[1].is_linked
-                ):
-                    try:
-                        val = float(gn.inputs[1].default_value)
-                        if val < 0.0:
-                            beta = -val
-                    except Exception:
-                        pass
-                elif (
-                    not has_min_cos_input
-                    and gn.type == "MATH"
-                    and gn.operation == "MAXIMUM"
-                    and "grazing" in gn.label.lower()
-                    and not gn.inputs[1].is_linked
-                ):
-                    try:
-                        min_cos = float(gn.inputs[1].default_value)
-                    except Exception:
-                        pass
-            return img, beta, min_cos
-    return None, 0.45, 0.09
+    """Read the connected Optics V1 image and the two angle parameters."""
+    connected = connected_optics_group(mat)
+    if connected is None:
+        return None, 0.45, 0.09
+    node = connected
+    img = None
+    beta = 0.45
+    min_cos = 0.09
+    has_beta_input = False
+    has_min_cos_input = False
+    for inp in node.inputs:
+        if inp.name == "Fresnel Beta":
+            beta = float(inp.default_value)
+            has_beta_input = True
+        elif inp.name == "Min Cosine":
+            min_cos = float(inp.default_value)
+            has_min_cos_input = True
+    for gn in node.node_tree.nodes:
+        if gn.type == "TEX_IMAGE" and gn.image is not None:
+            img = gn.image
+        elif (
+            not has_beta_input
+            and gn.type == "MATH"
+            and gn.operation == "POWER"
+            and "path" in gn.label.lower()
+            and not gn.inputs[1].is_linked
+        ):
+            try:
+                val = float(gn.inputs[1].default_value)
+                if val < 0.0:
+                    beta = -val
+            except Exception:
+                pass
+        elif (
+            not has_min_cos_input
+            and gn.type == "MATH"
+            and gn.operation == "MAXIMUM"
+            and "grazing" in gn.label.lower()
+            and not gn.inputs[1].is_linked
+        ):
+            try:
+                min_cos = float(gn.inputs[1].default_value)
+            except Exception:
+                pass
+    return img, beta, min_cos
 
 
 def extract_layer1_from_object(
@@ -270,48 +286,10 @@ def extract_layer1_from_object(
         if uv_layer is None:
             raise RuntimeError(f"Stocking mesh '{obj.name}' has no UV layer")
 
-        tri_indices: list[int] = []
-        vertex_positions: list[list[float]] = []
-        vertex_normals: list[list[float]] = []
-        vertex_tangents: list[list[float]] = []
-        vertex_uvs: list[list[float]] = []
-
-        # Collect raw corner stream from evaluated loop triangles.
-        # For glTF/Blender imported meshes we preserve exact evaluated loop vertices;
-        # for native plugin readback we check vertex indices & CRC32 directly against #60.
-        vert_map: dict[int, int] = {}
-        for tri in mesh.loop_triangles:
-            for loop_idx in tri.loops:
-                loop = mesh.loops[loop_idx]
-                vi = loop.vertex_index
-                if vi not in vert_map:
-                    vert_map[vi] = vi
-                tri_indices.append(vi)
-
-        # Build dense vertex arrays indexed by mesh.vertices index
+        # Read exact triangle corners. Per-vertex collapse hides UV seams and split normals.
+        corner_loops = [mesh.loops[idx] for tri in mesh.loop_triangles for idx in tri.loops]
+        tri_indices = [loop.vertex_index for loop in corner_loops]
         n_verts = len(mesh.vertices)
-        pos_arr: list[list[float]] = [[0.0, 0.0, 0.0]] * n_verts
-        nrm_arr: list[list[float]] = [[0.0, 1.0, 0.0]] * n_verts
-        tan_arr: list[list[float]] = [[1.0, 0.0, 0.0, 1.0]] * n_verts
-        uv_arr: list[list[float]] = [[0.0, 0.0]] * n_verts
-        filled = [False] * n_verts
-
-        for tri in mesh.loop_triangles:
-            for loop_idx in tri.loops:
-                loop = mesh.loops[loop_idx]
-                vi = loop.vertex_index
-                if filled[vi]:
-                    continue
-                filled[vi] = True
-                wp = world_m @ mesh.vertices[vi].co
-                wn = (normal_m @ loop.normal).normalized()
-                wt = (world_m.to_3x3() @ loop.tangent).normalized()
-                uv = uv_layer.data[loop_idx].uv
-                pos_arr[vi] = z_up_to_y_up(wp)
-                nrm_arr[vi] = z_up_to_y_up(wn)
-                t_y = z_up_to_y_up(wt)
-                tan_arr[vi] = [t_y[0], t_y[1], t_y[2], float(loop.bitangent_sign)]
-                uv_arr[vi] = [float(uv.x), 1.0 - float(uv.y)]
 
         crc32_hex = f"{zlib.crc32(struct.pack(f'<{len(tri_indices)}I', *tri_indices)):08x}"
 
@@ -319,14 +297,12 @@ def extract_layer1_from_object(
         if mat is None:
             raise RuntimeError(f"Stocking mesh '{obj.name}' has no material")
         optics_img, fresnel_beta, min_cos = find_optics_v1_image_and_params(mat)
-        base_img = bpy.data.images.get(f"{mat.name}_BaseColor")
-        if base_img is None:
-            # Find Base Color image linked to Principled BSDF for legacy GLB import
-            bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
-            if bsdf and bsdf.inputs["Base Color"].is_linked:
-                src = bsdf.inputs["Base Color"].links[0].from_node
-                if src.type == "TEX_IMAGE":
-                    base_img = src.image
+        base_img = None
+        bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf and bsdf.inputs["Base Color"].is_linked:
+            src = bsdf.inputs["Base Color"].links[0].from_node
+            if src.type == "TEX_IMAGE":
+                base_img = src.image
 
         opt_w, opt_h = tuple(optics_img.size) if optics_img else (0, 0)
         opt_buf: list[float] = []
@@ -347,8 +323,12 @@ def extract_layer1_from_object(
             for side, corner_idx in (("negative_x", neg_c), ("positive_x", pos_c)):
                 if corner_idx >= len(tri_indices):
                     raise RuntimeError(f"Corner index {corner_idx} out of range ({len(tri_indices)})")
-                vi = tri_indices[corner_idx]
-                uv = uv_arr[vi]
+                loop = corner_loops[corner_idx]
+                wp = world_m @ mesh.vertices[loop.vertex_index].co
+                wn = (normal_m @ loop.normal).normalized()
+                wt = (world_m.to_3x3() @ loop.tangent).normalized()
+                uv_b = uv_layer.data[loop.index].uv
+                uv = [float(uv_b.x), 1.0 - float(uv_b.y)]
                 px = int((uv[0] % 1.0) * opt_w) if opt_w else 0
                 py_gltf = min(opt_h - 1, max(0, int(uv[1] * opt_h))) if opt_h else 0
                 py_blender = (opt_h - 1 - py_gltf) if opt_h else 0
@@ -367,9 +347,9 @@ def extract_layer1_from_object(
                         "region": region,
                         "side": side,
                         "corner": corner_idx,
-                        "position_m": pos_arr[vi],
-                        "normal": nrm_arr[vi],
-                        "tangent": tan_arr[vi],
+                        "position_m": z_up_to_y_up(wp),
+                        "normal": z_up_to_y_up(wn),
+                        "tangent": [*z_up_to_y_up(wt), float(loop.bitangent_sign)],
                         "uv": uv,
                         "pixel": [px, py_gltf],
                         "optics_rgb8": optics_rgb8,
@@ -385,11 +365,11 @@ def extract_layer1_from_object(
             "base_colorspace": base_img.colorspace_settings.name if base_img else None,
             "base_alpha_mode": base_img.alpha_mode if base_img else None,
         }
-        bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
         out_node = next((n for n in mat.node_tree.nodes if n.type == "OUTPUT_MATERIAL"), None)
         wiring = {
             "base_color_linked": bool(bsdf and bsdf.inputs["Base Color"].is_linked),
             "alpha_linked": bool(bsdf and bsdf.inputs["Alpha"].is_linked),
+            "optics_alpha_linked": connected_optics_group(mat) is not None,
             "normal_linked": bool(bsdf and bsdf.inputs["Normal"].is_linked),
             "displacement_linked": bool(out_node and out_node.inputs["Displacement"].is_linked),
         }
@@ -406,7 +386,7 @@ def extract_layer1_from_object(
             "vertex_count": n_verts,
             "triangles": len(tri_indices) // 3,
             "index_crc32": crc32_hex,
-            "resolution": opt_w,
+            "resolution": opt_w if opt_w == opt_h == base_w == base_h else None,
             "material": material_meta,
             "wiring": wiring,
             "samples": samples,
@@ -440,17 +420,14 @@ def read_center_linear_rgb(exr_path: Path) -> tuple[float, float, float]:
 
 def measure_optics_v1_transmittance_cycles(
     tmp: Path,
-    optics_img: bpy.types.Image,
-    fresnel_beta: float,
-    min_cosine: float,
+    source_group: bpy.types.Node,
+    baked_alpha: float,
     calf_px: tuple[int, int],
     tex_res: int,
     angle_deg: float,
     tag: str,
 ) -> float:
-    """Measure pure Cycles linear transmittance of the Reachin Optics V1 node group."""
-    from reachin_stockings import materials
-
+    """Isolate the actual imported/native opacity group in a linear Cycles coupon."""
     scene = bpy.data.scenes.new(f"OpticsProbe_{tag}_{int(angle_deg)}")
     prev_scene = bpy.context.window.scene if bpy.context.window else bpy.context.scene
     if bpy.context.window:
@@ -459,6 +436,7 @@ def measure_optics_v1_transmittance_cycles(
 
     world = bpy.data.worlds.new(f"ProbeWorld_{tag}_{int(angle_deg)}")
     scene.world = world
+    world.use_nodes = True
     bg = world.node_tree.nodes.get("Background")
     if bg:
         bg.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
@@ -475,6 +453,7 @@ def measure_optics_v1_transmittance_cycles(
     scene.collection.objects.link(plane)
 
     mat = bpy.data.materials.new(f"ProbeMat_{tag}_{int(angle_deg)}")
+    mat.use_nodes = True
     nodes = mat.node_tree.nodes
     links = mat.node_tree.links
     nodes.clear()
@@ -487,11 +466,15 @@ def measure_optics_v1_transmittance_cycles(
     black_n.inputs["Strength"].default_value = 0.0
     uv_n = nodes.new("ShaderNodeUVMap")
     uv_n.uv_map = "UVMap"
-    og = materials._ensure_optics_v1_group(f"ProbeOptics_{tag}_{int(angle_deg)}", optics_img)
     og_n = nodes.new("ShaderNodeGroup")
-    og_n.node_tree = og
-    og_n.inputs["Fresnel Beta"].default_value = fresnel_beta
-    og_n.inputs["Min Cosine"].default_value = min_cosine
+    og_n.node_tree = source_group.node_tree
+    for name in ("Fresnel Beta", "Min Cosine"):
+        if name in og_n.inputs:
+            if source_group.inputs[name].is_linked:
+                raise RuntimeError(f"Cannot isolate linked optical parameter: {name}")
+            og_n.inputs[name].default_value = source_group.inputs[name].default_value
+    if "Baked Alpha" in og_n.inputs:
+        og_n.inputs["Baked Alpha"].default_value = baked_alpha
     links.new(uv_n.outputs["UV"], og_n.inputs["UV"])
     links.new(og_n.outputs["Opacity"], mix_n.inputs["Fac"])
     links.new(trans_n.outputs["BSDF"], mix_n.inputs[1])
@@ -530,6 +513,7 @@ def measure_principled_specular_coupon(
     setup_cycles(scene, 64, 64, samples=16, raw=True)
     world = bpy.data.worlds.new(f"SpecWorld_{label}")
     scene.world = world
+    world.use_nodes = True
     bg = world.node_tree.nodes.get("Background")
     if bg:
         bg.inputs["Strength"].default_value = 0.0
@@ -579,11 +563,11 @@ def render_bare_and_stocking(
     samples: int,
     bare_path: Path,
     stocking_path: Path,
-) -> None:
+) -> dict[str, Any]:
     scene = bpy.context.scene
     cam_cfg = scene_cfg["camera"]
     setup_cycles(scene, int(cam_cfg["width"]), int(cam_cfg["height"]), samples=samples, raw=False)
-    setup_matched_camera(scene, cam_cfg)
+    cam_obj = setup_matched_camera(scene, cam_cfg)
     setup_matched_lighting_and_world(scene, scene_cfg)
     body_path = REPO_ROOT / scene_cfg["body"]["obj_path"]
     load_normalized_body_obj(body_path, "ReachinCompareBody", recipe["textile"]["skin_color"])
@@ -595,6 +579,18 @@ def render_bare_and_stocking(
     stocking_obj.hide_render = False
     scene.render.filepath = str(stocking_path)
     bpy.ops.render.render(write_still=True)
+    return {
+        "camera": {
+            "vertical_fov_deg": math.degrees(cam_obj.data.angle_y),
+            "resolution": [scene.render.resolution_x, scene.render.resolution_y],
+            "eye_m": z_up_to_y_up(cam_obj.matrix_world.translation),
+            "forward": z_up_to_y_up(cam_obj.matrix_world.to_quaternion() @ Vector((0.0, 0.0, -1.0))),
+            "source": "Blender camera and render settings readback",
+        },
+        "view_transform": scene.view_settings.view_transform,
+        "exposure": scene.view_settings.exposure,
+        "samples": scene.cycles.samples,
+    }
 
 
 def run_column_legacy(
@@ -617,16 +613,17 @@ def run_column_legacy(
     tex_res = int(layer1["resolution"] or 512)
 
     transmittance = {}
-    if optics_img is not None:
+    optics_group = connected_optics_group(mat)
+    if optics_group is not None and optics_img is not None:
         for deg in (0.0, 60.0, 75.0):
             transmittance[f"{int(deg)}"] = measure_optics_v1_transmittance_cycles(
-                tmp, optics_img, fresnel_beta, min_cos, calf_px, tex_res, deg, "legacy"
+                tmp, optics_group, calf_sample["alpha8"] / 255.0, calf_px, tex_res, deg, "legacy"
             )
     spec_luma = measure_principled_specular_coupon(tmp, mat, calf_px, tex_res, "legacy")
 
     bare_png = out_dir / "legacy_bare.png"
     stocking_png = out_dir / "legacy_stocking.png"
-    render_bare_and_stocking(scene_cfg, recipe, stocking_obj, samples, bare_png, stocking_png)
+    camera_receipt = render_bare_and_stocking(scene_cfg, recipe, stocking_obj, samples, bare_png, stocking_png)
 
     return {
         "column": "legacy_glb",
@@ -642,10 +639,7 @@ def run_column_legacy(
         "layer3": {
             "bare_png": str(bare_png.name),
             "stocking_png": str(stocking_png.name),
-            "view_transform": "AgX",
-            "exposure": 0.0,
-            "samples": samples,
-            "resolution": [int(scene_cfg["camera"]["width"]), int(scene_cfg["camera"]["height"])],
+            **camera_receipt,
         },
     }
 
@@ -691,16 +685,20 @@ def run_column_native(
     tex_res = int(layer1["resolution"] or 512)
 
     transmittance = {}
+    optics_group = connected_optics_group(mat)
+    if optics_group is None:
+        raise RuntimeError("Native Optics V1 opacity group is not connected")
     for deg in (0.0, 60.0, 75.0):
         transmittance[f"{int(deg)}"] = measure_optics_v1_transmittance_cycles(
-            tmp, optics_img, fresnel_beta, min_cos, calf_px, tex_res, deg, "native"
+            tmp, optics_group, calf_sample["alpha8"] / 255.0, calf_px, tex_res, deg, "native"
         )
     spec_luma = measure_principled_specular_coupon(tmp, mat, calf_px, tex_res, "native")
 
     bare_png = out_dir / "native_bare.png"
     stocking_png = out_dir / "native_stocking.png"
-    if not fault_srgb_optics:
-        render_bare_and_stocking(scene_cfg, recipe, stocking_obj, samples, bare_png, stocking_png)
+    camera_receipt = (
+        {} if fault_srgb_optics else render_bare_and_stocking(scene_cfg, recipe, stocking_obj, samples, bare_png, stocking_png)
+    )
 
     return {
         "column": "native_plugin",
@@ -718,10 +716,7 @@ def run_column_native(
         "layer3": {
             "bare_png": str(bare_png.name) if not fault_srgb_optics else None,
             "stocking_png": str(stocking_png.name) if not fault_srgb_optics else None,
-            "view_transform": "AgX",
-            "exposure": 0.0,
-            "samples": samples,
-            "resolution": [int(scene_cfg["camera"]["width"]), int(scene_cfg["camera"]["height"])],
+            **camera_receipt,
         },
     }
 
@@ -745,8 +740,8 @@ def main() -> None:
     lib_path = args.lib.resolve()
     scene_cfg = json.loads(args.scene.resolve().read_text(encoding="utf-8"))
     recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
-    out_dir = args.out.resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = args.out.absolute()
+    out_dir.mkdir(parents=True, exist_ok=False)
 
     builder = runpy.run_path(str(REPO_ROOT / "plugins" / "blender" / "build_zip.py"))
     with tempfile.TemporaryDirectory() as tmpdir:

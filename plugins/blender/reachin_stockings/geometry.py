@@ -43,14 +43,16 @@ def extract_static_body_mesh(
     if len(mesh.vertices) == 0 or len(mesh.polygons) == 0:
         raise ReachinAbiError("invalid_input", f"Body mesh '{body_obj.name}' has no geometry")
 
-    _, _, scale = body_obj.matrix_world.decompose()
-    sx = abs(float(scale.x)) * float(unit_scale)
-    sy = abs(float(scale.y)) * float(unit_scale)
-    sz = abs(float(scale.z)) * float(unit_scale)
-    if sx <= 1e-6 or sy <= 1e-6 or sz <= 1e-6:
-        raise ReachinAbiError(
-            "invalid_input", f"Body object '{body_obj.name}' has near-zero scale"
-        )
+    linear = body_obj.matrix_world.to_3x3()
+    axes = [linear.col[i].copy() for i in range(3)]
+    sx, sy, sz = (v.length * unit_scale for v in axes)
+    if not all(math.isfinite(s) and s > 1e-6 for s in (sx, sy, sz)):
+        raise ReachinAbiError("invalid_input", "Body scale must be finite and nonzero")
+    if linear.determinant() <= 0 or any(
+        abs(axes[i].normalized().dot(axes[j].normalized())) > 1e-5
+        for i, j in ((0, 1), (0, 2), (1, 2))
+    ):
+        raise ReachinAbiError("invalid_input", "Apply reflected or sheared body transforms first")
 
     mesh.calc_loop_triangles()
     if len(mesh.loop_triangles) == 0:
@@ -118,31 +120,48 @@ def build_native_mesh(
         faces.append((a, c, b) if flip_winding else (a, b, c))
 
     mesh = bpy.data.meshes.new(mesh_name)
-    mesh.from_pydata(positions, [], faces)
+    try:
+        mesh.from_pydata(positions, [], faces)
 
-    if len(mesh.polygons) > 0:
-        mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
+        if len(mesh.polygons) > 0:
+            mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
 
-    uv_layer = mesh.uv_layers.new(name="UVMap")
-    core_uvs = lod0["uvs"]
-    uv_flat: list[float] = []
-    for loop in mesh.loops:
-        u, v = core_uvs[loop.vertex_index]
-        uv_flat.extend((u, v))
-    uv_layer.data.foreach_set("uv", uv_flat)
+        uv_layer = mesh.uv_layers.new(name="UVMap")
+        core_uvs = lod0["uvs"]
+        uv_flat: list[float] = []
+        for loop in mesh.loops:
+            u, v = core_uvs[loop.vertex_index]
+            uv_flat.extend((u, v))
+        uv_layer.data.foreach_set("uv", uv_flat)
 
-    # Preserve custom vertex normals (no legacy use_auto_smooth required in Blender 4.1+/5.x).
-    mesh.normals_split_custom_set_from_vertices(normals)
+        # Preserve custom vertex normals (no legacy use_auto_smooth required in Blender 4.1+/5.x).
+        mesh.normals_split_custom_set_from_vertices(normals)
 
-    # Store per-vertex engineering attributes as clean seams for #66 material nodes.
-    for attr_name, values in (
-        ("reachin_stretch", lod0["stretches"]),
-        ("reachin_s_param", lod0["s_params"]),
-    ):
-        attr = mesh.attributes.new(name=attr_name, type="FLOAT", domain="POINT")
-        attr.data.foreach_set("value", values)
+        # Store per-vertex engineering attributes as clean seams for #66 material nodes.
+        for attr_name, values in (
+            ("reachin_stretch", lod0["stretches"]),
+            ("reachin_s_param", lod0["s_params"]),
+        ):
+            attr = mesh.attributes.new(name=attr_name, type="FLOAT", domain="POINT")
+            attr.data.foreach_set("value", values)
 
-    mesh.update()
+        if lod0["has_tangents"]:
+            directions = []
+            signs = []
+            for t in lod0["tangents"]:
+                direction = rot3 @ Vector(t[:3])
+                direction.normalize()
+                directions.extend(direction)
+                signs.append(-t[3] if flip_winding else t[3])
+            tangent = mesh.attributes.new(name="reachin_tangent", type="FLOAT_VECTOR", domain="POINT")
+            tangent.data.foreach_set("vector", directions)
+            sign = mesh.attributes.new(name="reachin_tangent_sign", type="FLOAT", domain="POINT")
+            sign.data.foreach_set("value", signs)
+
+        mesh.update()
+    except Exception:
+        bpy.data.meshes.remove(mesh)
+        raise
     return mesh
 
 
@@ -156,41 +175,58 @@ def upsert_stocking_object(
     recipe_json: str,
     body_mode: str,
     summary: str,
+    prepare=None,
 ) -> bpy.types.Object:
-    """Create or replace a stocking object in place without stacking duplicates."""
-    target_obj = existing_obj
-    if target_obj is not None and target_obj.name not in bpy.data.objects:
-        target_obj = None
-
-    if target_obj is not None:
-        old_mesh = target_obj.data
-        existing_mats = [slot.material for slot in target_obj.material_slots]
-        target_obj.data = new_mesh
-        for mat in existing_mats:
-            if mat is not None:
-                target_obj.data.materials.append(mat)
-        if old_mesh is not None and old_mesh != new_mesh and old_mesh.users == 0:
+    """Prepare an unlinked candidate before publishing its mesh and associations."""
+    name = f"{source_obj.name}_Stocking" if source_obj else "ReachinStocking_Bundled"
+    owner = source_obj.reachin_stockings if source_obj else context.scene.reachin_stockings
+    owner_attr = "generated_object" if source_obj else "generated_bundled_object"
+    previous_link = getattr(owner, owner_attr)
+    old_mesh = existing_obj.data if existing_obj else None
+    old_world = existing_obj.matrix_world.copy() if existing_obj else None
+    link_attrs = ("source_object", "body_mode", "recipe_json", "last_status")
+    old_settings = ({k: getattr(existing_obj.reachin_stockings, k) for k in link_attrs}
+                    if existing_obj else {})
+    old_meta = existing_obj.get("reachin_stockings_meta") if existing_obj else None
+    staged = None
+    swapping = False
+    try:
+        staged = bpy.data.objects.new(name, new_mesh)
+        if existing_obj:
+            for mat in old_mesh.materials:
+                new_mesh.materials.append(mat)
+        if prepare is not None:
+            prepare(staged)
+        encoded_meta = json.dumps(metadata, allow_nan=False)
+        target_obj = existing_obj or staged
+        swapping = True
+        if existing_obj:
+            target_obj.data = new_mesh
+        target_obj.matrix_world = target_matrix_world
+        link = target_obj.reachin_stockings
+        link.source_object, link.body_mode = source_obj, body_mode
+        link.recipe_json, link.last_status = recipe_json, summary
+        target_obj["reachin_stockings_meta"] = encoded_meta
+        if not existing_obj:
+            (context.collection or context.scene.collection).objects.link(target_obj)
+        setattr(owner, owner_attr, target_obj)
+    except Exception:
+        if swapping:
+            setattr(owner, owner_attr, previous_link)
+            if existing_obj:
+                existing_obj.data = old_mesh
+                existing_obj.matrix_world = old_world
+                for key, value in old_settings.items():
+                    setattr(existing_obj.reachin_stockings, key, value)
+                if old_meta is not None:
+                    existing_obj["reachin_stockings_meta"] = old_meta
+        if staged is not None:
+            bpy.data.objects.remove(staged, do_unlink=True)
+        if new_mesh.users == 0:
+            bpy.data.meshes.remove(new_mesh)
+        raise
+    if existing_obj:
+        bpy.data.objects.remove(staged, do_unlink=True)
+        if old_mesh.users == 0:
             bpy.data.meshes.remove(old_mesh)
-    else:
-        name = (
-            f"{source_obj.name}_Stocking"
-            if source_obj is not None
-            else "ReachinStocking_Bundled"
-        )
-        target_obj = bpy.data.objects.new(name, new_mesh)
-        collection = context.collection or context.scene.collection
-        collection.objects.link(target_obj)
-
-    target_obj.matrix_world = target_matrix_world
-    if source_obj is not None:
-        source_obj.reachin_stockings.generated_object = target_obj
-        target_obj.reachin_stockings.source_object = source_obj
-    else:
-        target_obj.reachin_stockings.source_object = None
-        context.scene.reachin_stockings.generated_bundled_object = target_obj
-
-    target_obj.reachin_stockings.recipe_json = recipe_json
-    target_obj.reachin_stockings.body_mode = body_mode
-    target_obj.reachin_stockings.last_status = summary
-    target_obj["reachin_stockings_meta"] = json.dumps(metadata)
     return target_obj

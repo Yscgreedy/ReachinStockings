@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from array import array
 import os
 import platform
 from pathlib import Path
@@ -258,9 +259,10 @@ def discover_library(preferred_path: str = "") -> Path:
     candidates = [addon_root / "lib" / plat_dir / lib_name]
 
     # Dev checkout fallback: plugins/blender/reachin_stockings -> repo root
-    for parent in addon_root.parents:
-        candidates.append(parent / "target" / "release" / lib_name)
-        candidates.append(parent / "target" / "debug" / lib_name)
+    if addon_root.parent.name == "blender" and addon_root.parent.parent.name == "plugins":
+        repo_root = addon_root.parent.parent.parent
+        if (repo_root / "crates" / "reachin-ffi" / "Cargo.toml").is_file():
+            candidates.extend(repo_root / "target" / mode / lib_name for mode in ("release", "debug"))
 
     for candidate in candidates:
         if candidate.is_file():
@@ -594,12 +596,14 @@ class StaticAssetsHandle:
         n = int(count.value)
         if n == 0 or not data_ptr:
             return None
-        arr = (ctypes.c_uint16 * n)()
-        ctypes.memmove(arr, data_ptr, n * ctypes.sizeof(ctypes.c_uint16))
+        if n != int(width.value) * int(height.value):
+            raise ReachinAbiError("invalid_output", "Invalid ABI displacement length")
+        values = array("H")
+        values.frombytes(ctypes.string_at(data_ptr, n * ctypes.sizeof(ctypes.c_uint16)))
         return {
             "width": int(width.value),
             "height": int(height.value),
-            "values": list(arr),
+            "values": values,
         }
 
     def warnings(self) -> list[str]:

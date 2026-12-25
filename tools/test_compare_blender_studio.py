@@ -6,10 +6,12 @@ Uses only Python stdlib so it runs in CI without Blender, GPU, PIL, or jsonschem
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -115,31 +117,25 @@ class CompareBlenderStudioTests(unittest.TestCase):
         }
         snapshot = {
             "tolerances": self.scene["tolerances"],
+            "frozen": self.expected_60,
             "legacy_l1": {
                 "vertex_count": 3164,
                 "triangles": 5306,
                 "index_crc32": self.expected_60["index_crc32"],
+                "resolution": self.expected_60["resolution"],
                 "denier": 20.0,
                 "samples": self.expected_60["samples"],
-                "wiring": {
-                    "base_color_linked": True,
-                    "alpha_linked": True,
-                    "normal_linked": True,
-                    "displacement_linked": True,
-                },
+                "wiring": dict.fromkeys(cmp_mod.REQUIRED_WIRING, True),
             },
             "native_l1": {
                 "vertex_count": 3164,
                 "triangles": 5306,
                 "index_crc32": self.expected_60["index_crc32"],
+                "resolution": self.expected_60["resolution"],
                 "denier": 20.0,
                 "samples": self.expected_60["samples"],
-                "wiring": {
-                    "base_color_linked": True,
-                    "alpha_linked": True,
-                    "normal_linked": True,
-                    "displacement_linked": True,
-                },
+                "material": {"base_alpha_mode": "CHANNEL_PACKED"},
+                "wiring": dict.fromkeys(cmp_mod.REQUIRED_WIRING, True),
             },
             "calf_optics_rgb8": calf_rgb8,
             "fresnel_beta": beta,
@@ -151,6 +147,97 @@ class CompareBlenderStudioTests(unittest.TestCase):
         for r in results:
             self.assertTrue(r["triggered_failure"], f"Fault did not fail: {r}")
             self.assertTrue(len(r["errors"]) > 0)
+
+    def test_layer1_rejects_equal_but_incomplete_or_drifted_readbacks(self) -> None:
+        golden = {
+            **self.expected_60,
+            "denier": self.expected_60["material"]["denier"],
+            "material": {**self.expected_60["material"], "base_alpha_mode": "CHANNEL_PACKED"},
+            "wiring": dict.fromkeys(cmp_mod.REQUIRED_WIRING, True),
+        }
+        tol = self.scene["tolerances"]["contract_60"]
+        self.assertTrue(cmp_mod.validate_layer1_parity(golden, golden, tol, self.expected_60)["passed"])
+        for mutation in (
+            lambda both: both["samples"].clear(),
+            lambda both: both["wiring"].clear(),
+            lambda both: both["samples"][0]["position_m"].__setitem__(0, 0.123),
+            lambda both: both["samples"][0]["normal"].__setitem__(0, math.nan),
+            lambda both: both["samples"][0]["uv"].pop(),
+            lambda both: both["samples"][0]["pixel"].__setitem__(0, 0),
+        ):
+            other = copy.deepcopy(golden)
+            mutation(other)
+            self.assertFalse(cmp_mod.validate_layer1_parity(other, other, tol, self.expected_60)["passed"])
+
+        other = copy.deepcopy(golden)
+        other["samples"][0]["tangent"][3] *= -1
+        self.assertFalse(cmp_mod.validate_layer1_parity(golden, other, tol, self.expected_60)["passed"])
+
+        other = copy.deepcopy(golden)
+        other["material"]["base_alpha_mode"] = "STRAIGHT"
+        result = cmp_mod.validate_layer1_parity(golden, other, tol, self.expected_60)
+        self.assertFalse(result["passed"])
+        self.assertTrue(any("CHANNEL_PACKED" in err for err in result["errors"]))
+
+    def test_layer2_range_and_missing_host_status(self) -> None:
+        tol = self.scene["tolerances"]["optics_62_64"]
+        cpu = {"0": 0.8, "60": 0.65, "75": 0.55}
+        col = {"optics_colorspace": "Non-Color", "transmittance_by_angle_deg": cpu}
+        self.assertTrue(cmp_mod.validate_layer2_optics(cpu, col, col, True, tol)["passed"])
+        self.assertIsNone(cmp_mod.validate_layer2_optics(cpu, None, None, None, tol)["max_cycles_transmittance_err"])
+        for bad in (math.nan, math.inf, -0.1, 1.001):
+            mutant = {**col, "transmittance_by_angle_deg": {**cpu, "0": bad}}
+            self.assertFalse(cmp_mod.validate_layer2_optics(cpu, mutant, col, True, tol)["passed"])
+        self.assertEqual([cmp_mod.evidence_status(True, n, 3) for n in range(4)],
+                         ["unverified", "partial", "partial", "verified"])
+        self.assertEqual(cmp_mod.evidence_status(False, 3, 3), "failed")
+
+    def test_full_comparison_requires_source_build_scope_and_all_hosts(self) -> None:
+        complete = dict(blender_present=True, gpu_status="verified", fresh_build=True,
+                        clean_unchanged_source=True, all_samples=True, legacy_checks=True,
+                        live_fault=True)
+        self.assertTrue(cmp_mod.full_comparison_verified(**complete))
+        for field in ("blender_present", "fresh_build", "clean_unchanged_source",
+                      "all_samples", "legacy_checks", "live_fault"):
+            self.assertFalse(cmp_mod.full_comparison_verified(**{**complete, field: False}), field)
+        for gpu_status in ("software_or_unknown", "unverified"):
+            self.assertFalse(cmp_mod.full_comparison_verified(**{**complete, "gpu_status": gpu_status}))
+
+    def test_layer3_requires_camera_readback_and_all_regions(self) -> None:
+        config = self.scene["camera"]
+        eye = cmp_mod.orbit_eye_m(config)
+        camera = {
+            "vertical_fov_deg": config["vertical_fov_deg"],
+            "resolution": [config["width"], config["height"]],
+            "eye_m": eye,
+            "forward": cmp_mod._vec_norm(cmp_mod._vec_sub(config["target_m"], eye)),
+        }
+        data = [
+            {
+                "label": region,
+                "changed_pixel_count": 3,
+                "sheerness": {"apparent_linear_transmittance": 0.8},
+                "silhouette": {"edge_over_center_ratio": 0.7},
+                "highlight_width": {"fwhm_px": 4.0},
+            }
+            for region in cmp_mod.LEG_REGIONS
+        ]
+        self.assertTrue(cmp_mod.validate_layer3_beauty({"blender": data}, {"blender": camera}, self.scene)["passed"])
+        for metrics, actual_camera in (
+            (data[:-1], camera),
+            (data, {**camera, "vertical_fov_deg": math.nan}),
+            (data, {**camera, "eye_m": [4.0, 0.0, 0.0]}),
+            (data, {**camera, "forward": []}),
+        ):
+            self.assertFalse(cmp_mod.validate_layer3_beauty(
+                {"blender": metrics}, {"blender": actual_camera}, self.scene
+            )["passed"])
+        self.assertFalse(cmp_mod.validate_layer3_beauty({"blender": data}, {}, self.scene)["passed"])
+
+    def test_entry_point_does_not_touch_an_existing_output_directory(self) -> None:
+        with patch.object(sys, "argv", ["compare", "--out", str(REPO_ROOT), "--skip-blender", "--skip-gpu"]):
+            with self.assertRaises(FileExistsError):
+                cmp_mod.main()
 
     def test_unverified_host_report_formatting(self) -> None:
         report = {

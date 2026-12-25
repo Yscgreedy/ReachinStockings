@@ -338,16 +338,44 @@ def analyze_leg_region_rgb(
     }
 
 
-def _vec_max_abs_diff(a: list[float], b: list[float]) -> float:
-    return max(abs(float(x) - float(y)) for x, y in zip(a, b))
+LEG_REGIONS = ("ankle", "calf", "knee", "thigh", "welt")
+EXPECTED_CORNER_KEYS = {(region, side) for region in LEG_REGIONS for side in ("negative_x", "positive_x")}
+REQUIRED_WIRING = ("base_color_linked", "alpha_linked", "optics_alpha_linked", "normal_linked", "displacement_linked")
+
+
+def _vec_max_abs_diff(a: list[float], b: list[float], dimensions: int) -> float:
+    if len(a) != dimensions or len(b) != dimensions:
+        return math.inf
+    if not all(math.isfinite(x) for x in (*a, *b)):
+        return math.inf
+    return max(abs(x - y) for x, y in zip(a, b))
+
+
+def evidence_status(passed: bool, observed: int, required: int) -> str:
+    if not passed:
+        return "failed"
+    if observed == 0:
+        return "unverified"
+    return "verified" if observed == required else "partial"
+
+
+def full_comparison_verified(
+    *, blender_present: bool, gpu_status: str, fresh_build: bool,
+    clean_unchanged_source: bool, all_samples: bool, legacy_checks: bool,
+    live_fault: bool,
+) -> bool:
+    """Only a complete, versioned run qualifies for full comparison evidence."""
+    return all((blender_present, gpu_status == "verified", fresh_build,
+                clean_unchanged_source, all_samples, legacy_checks, live_fault))
 
 
 def validate_layer1_parity(
     legacy_l1: dict[str, Any],
     native_l1: dict[str, Any],
     tol: dict[str, Any],
+    frozen: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compare Layer 1 geometry, corner attributes, OpticsV1 pixels, and recipe denier."""
+    """Compare the two host readbacks and, for the baseline, frozen #60 anchors."""
     errors: list[str] = []
     if int(legacy_l1["vertex_count"]) != int(native_l1["vertex_count"]):
         errors.append(
@@ -357,7 +385,7 @@ def validate_layer1_parity(
         errors.append(
             f"triangles mismatch: legacy={legacy_l1['triangles']} vs native={native_l1['triangles']}"
         )
-    if abs(float(legacy_l1.get("denier", 0.0)) - float(native_l1.get("denier", 0.0))) > float(tol["material"]):
+    if _vec_max_abs_diff([legacy_l1["denier"]], [native_l1["denier"]], 1) > tol["material"]:
         errors.append(
             f"denier mismatch: legacy={legacy_l1.get('denier')} vs native={native_l1.get('denier')}"
         )
@@ -365,25 +393,51 @@ def validate_layer1_parity(
     # Compare corresponding sample corners (by region + side)
     legacy_map = {(s["region"], s["side"]): s for s in legacy_l1["samples"]}
     native_map = {(s["region"], s["side"]): s for s in native_l1["samples"]}
-    if set(legacy_map.keys()) != set(native_map.keys()):
-        errors.append("corner sample key mismatch between legacy and native")
+    for name, col, samples in (("legacy", legacy_l1, legacy_map), ("native", native_l1, native_map)):
+        if set(samples) != EXPECTED_CORNER_KEYS or len(col["samples"]) != len(EXPECTED_CORNER_KEYS):
+            errors.append(f"{name}: expected ten unique anatomical corner samples")
+        if col.get("resolution") != 512:
+            errors.append(f"{name}: expected the 512px Optics V1 and BaseColor textures")
+    if frozen is not None:
+        fixed_map = {(s["region"], s["side"]): s for s in frozen["samples"]}
+        for name, col, samples in (("legacy", legacy_l1, legacy_map), ("native", native_l1, native_map)):
+            for field in ("triangles", "resolution"):
+                if col.get(field) != frozen[field]:
+                    errors.append(f"{name}: frozen {field} mismatch")
+            for key in sorted(fixed_map.keys() & samples.keys()):
+                row, expected = samples[key], fixed_map[key]
+                for field, dims in (("position_m", 3), ("normal", 3), ("uv", 2),
+                                    ("optics_rgb8", 3), ("pixel", 2)):
+                    if _vec_max_abs_diff(row[field], expected[field], dims) > tol.get(field, 0):
+                        errors.append(f"{name} {key}: frozen {field} mismatch")
+                if row["corner"] != expected["corner"] or abs(row["alpha8"] - expected["alpha8"]) > tol["alpha8"]:
+                    errors.append(f"{name} {key}: frozen corner or alpha8 mismatch")
+        for field in ("vertex_count", "index_crc32"):
+            if native_l1.get(field) != frozen[field]:
+                errors.append(f"native: frozen {field} mismatch")
+        for name, col in (("legacy", legacy_l1), ("native", native_l1)):
+            if _vec_max_abs_diff([col["denier"]], [frozen["material"]["denier"]], 1) > tol["material"]:
+                errors.append(f"{name}: frozen denier mismatch")
 
     max_pos_err = 0.0
     max_nrm_err = 0.0
     max_uv_err = 0.0
+    max_tan_err = 0.0
     max_opt_err = 0
     max_alpha_err = 0
 
     for key in sorted(legacy_map.keys() & native_map.keys()):
         ls, ns = legacy_map[key], native_map[key]
-        pe = _vec_max_abs_diff(ls["position_m"], ns["position_m"])
-        ne = _vec_max_abs_diff(ls["normal"], ns["normal"])
-        ue = _vec_max_abs_diff(ls["uv"], ns["uv"])
-        oe = max(abs(int(a) - int(b)) for a, b in zip(ls["optics_rgb8"], ns["optics_rgb8"]))
+        pe = _vec_max_abs_diff(ls["position_m"], ns["position_m"], 3)
+        ne = _vec_max_abs_diff(ls["normal"], ns["normal"], 3)
+        ue = _vec_max_abs_diff(ls["uv"], ns["uv"], 2)
+        te = _vec_max_abs_diff(ls["tangent"], ns["tangent"], 4)
+        oe = _vec_max_abs_diff(ls["optics_rgb8"], ns["optics_rgb8"], 3)
         ae = abs(int(ls["alpha8"]) - int(ns["alpha8"]))
         max_pos_err = max(max_pos_err, pe)
         max_nrm_err = max(max_nrm_err, ne)
         max_uv_err = max(max_uv_err, ue)
+        max_tan_err = max(max_tan_err, te)
         max_opt_err = max(max_opt_err, oe)
         max_alpha_err = max(max_alpha_err, ae)
         if pe > float(tol["position_m"]):
@@ -392,6 +446,10 @@ def validate_layer1_parity(
             errors.append(f"{key} normal err {ne:.3e} > {tol['normal']}")
         if ue > float(tol["uv"]):
             errors.append(f"{key} uv err {ue:.3e} > {tol['uv']}")
+        if te > tol["tangent"] or abs(ls["tangent"][3]) != 1 or abs(ns["tangent"][3]) != 1:
+            errors.append(f"{key} Blender-recomputed tangent/sign mismatch")
+        if ls["corner"] != ns["corner"] or ls["pixel"] != ns["pixel"]:
+            errors.append(f"{key} corner or sampled pixel mismatch")
         if oe > int(tol["optics_rgb8"]):
             errors.append(f"{key} optics_rgb8 err {oe} > {tol['optics_rgb8']}")
         if ae > int(tol["alpha8"]):
@@ -401,15 +459,14 @@ def validate_layer1_parity(
     # importer can reorder/split vertices at UV seams, so we record both CRC32 values and
     # strictly enforce native CRC32 against #60 asset_contract when present).
     crc_match = legacy_l1.get("index_crc32") == native_l1.get("index_crc32")
-    if legacy_l1.get("expected_index_crc32") and native_l1.get("index_crc32") != legacy_l1.get("expected_index_crc32"):
-        errors.append(
-            f"native index_crc32 mismatch: {native_l1.get('index_crc32')} vs {legacy_l1.get('expected_index_crc32')}"
-        )
 
     for col_name, col in (("legacy_glb", legacy_l1), ("native_plugin", native_l1)):
         wiring = col.get("wiring") or {}
-        if wiring and not all(wiring.values()):
+        if any(wiring.get(key) is not True for key in REQUIRED_WIRING):
             errors.append(f"{col_name} incomplete material wiring: {wiring}")
+
+    if (native_l1.get("material") or {}).get("base_alpha_mode") != "CHANNEL_PACKED":
+        errors.append("native_plugin BaseColor must keep RGB and alpha independent (CHANNEL_PACKED)")
 
     return {
         "passed": len(errors) == 0,
@@ -417,6 +474,7 @@ def validate_layer1_parity(
         "max_position_err_m": max_pos_err,
         "max_normal_err": max_nrm_err,
         "max_uv_err": max_uv_err,
+        "max_host_recomputed_tangent_err": max_tan_err,
         "max_optics_rgb8_err": max_opt_err,
         "max_alpha8_err": max_alpha_err,
         "legacy_index_crc32": legacy_l1.get("index_crc32"),
@@ -434,13 +492,13 @@ def validate_layer2_optics(
 ) -> dict[str, Any]:
     """Validate Layer 2 linear optical response against #62 CPU reference."""
     errors: list[str] = []
-    max_cyc_err = 0.0
+    max_cyc_err: float | None = None
     cyc_tol = float(tol["cycles_optics_v1_transmittance"])
     angle_keys = ("0", "60", "75")
 
     t0, t60, t75 = (float(cpu_transmittance[k]) for k in angle_keys)
-    if not (t0 > t60 > t75):
-        errors.append(f"CPU transmittance not strictly decreasing: T0={t0:.5f}, T60={t60:.5f}, T75={t75:.5f}")
+    if not (1.0 >= t0 > t60 > t75 >= 0.0):
+        errors.append(f"CPU transmittance out of range or not strictly decreasing: T0={t0:.5f}, T60={t60:.5f}, T75={t75:.5f}")
 
     details: dict[str, Any] = {}
     for col_name, col in (("legacy_glb", cycles_legacy), ("native_plugin", cycles_native)):
@@ -457,9 +515,13 @@ def validate_layer2_optics(
             if k not in t_map:
                 errors.append(f"{col_name} missing transmittance at {k} deg")
                 continue
-            err = abs(float(t_map[k]) - float(cpu_transmittance[k]))
+            value = float(t_map[k])
+            if not 0.0 <= value <= 1.0:
+                errors.append(f"{col_name} invalid transmittance at {k} deg: {value}")
+                continue
+            err = abs(value - float(cpu_transmittance[k]))
             col_errs[k] = err
-            max_cyc_err = max(max_cyc_err, err)
+            max_cyc_err = err if max_cyc_err is None else max(max_cyc_err, err)
             if err > cyc_tol:
                 errors.append(
                     f"{col_name} OpticsV1 {k} deg err {err:.5f} > {cyc_tol} "
@@ -500,15 +562,25 @@ def validate_layer3_beauty(
     expected_fov = float(scene_cfg["camera"]["vertical_fov_deg"])
     expected_res = [int(scene_cfg["camera"]["width"]), int(scene_cfg["camera"]["height"])]
 
+    if set(column_metrics) != set(camera_meta_by_col):
+        errors.append("beauty renderer readbacks and camera readbacks disagree")
+    expected_eye = orbit_eye_m(scene_cfg["camera"])
+    expected_direction = _vec_norm(_vec_sub(scene_cfg["camera"]["target_m"], expected_eye))
     for col_name, cam_meta in camera_meta_by_col.items():
-        if abs(float(cam_meta.get("vertical_fov_deg", -1.0)) - expected_fov) > 0.1:
+        if _vec_max_abs_diff([float(cam_meta.get("vertical_fov_deg", -1.0))], [expected_fov], 1) > 0.1:
             errors.append(
                 f"{col_name} vertical_fov_deg={cam_meta.get('vertical_fov_deg')} != {expected_fov}"
             )
         if list(cam_meta.get("resolution", [])) != expected_res:
             errors.append(f"{col_name} resolution={cam_meta.get('resolution')} != {expected_res}")
 
+        for field, expected in (("eye_m", expected_eye), ("forward", expected_direction)):
+            if _vec_max_abs_diff(cam_meta.get(field, []), expected, 3) > 1e-5:
+                errors.append(f"{col_name} rendered camera {field} does not match the fixture")
+
     for col_name, regions in column_metrics.items():
+        if len(regions) != len(LEG_REGIONS) or {r["label"] for r in regions} != set(LEG_REGIONS):
+            errors.append(f"{col_name} must report all five unique leg regions")
         for reg in regions:
             if reg["label"] in ("ankle", "calf", "knee", "thigh") and reg["changed_pixel_count"] <= 0:
                 errors.append(f"{col_name} region {reg['label']} has 0 changed pixels (bare==stocking?)")
@@ -543,9 +615,8 @@ def run_fault_injection_suite(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
     nat_bad = copy.deepcopy(snapshot["native_l1"])
     nat_bad["denier"] = float(nat_bad.get("denier", 20.0)) + 20.0
     nat_bad["index_crc32"] = "00000000"
-    leg_bad["expected_index_crc32"] = snapshot["native_l1"].get("index_crc32", "f95bcbac")
     nat_bad["samples"][0]["position_m"][0] += 0.005
-    r1 = validate_layer1_parity(leg_bad, nat_bad, tol["contract_60"])
+    r1 = validate_layer1_parity(leg_bad, nat_bad, tol["contract_60"], snapshot["frozen"])
     results.append(
         {
             "id": "fault_layer1_denier_and_crc_drift",
@@ -601,24 +672,37 @@ def run_fault_injection_suite(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
     )
 
     # Fault 4: Layer 3 bare swapped for stocking (0 changed px) + mismatched FOV
-    bad_regions = [
+    scene = snapshot["scene_cfg"]
+    cfg = scene["camera"]
+    eye = orbit_eye_m(cfg)
+    valid_regions = [
         {
-            "label": "calf",
-            "changed_pixel_count": 0,
-            "sheerness": {"apparent_linear_transmittance": 1.0},
-            "silhouette": {"edge_over_center_ratio": 1.0},
-            "highlight_width": {"fwhm_px": 0.0},
+            "label": region,
+            "changed_pixel_count": 10,
+            "sheerness": {"apparent_linear_transmittance": 0.8},
+            "silhouette": {"edge_over_center_ratio": 0.8},
+            "highlight_width": {"fwhm_px": 4.0},
         }
+        for region in LEG_REGIONS
     ]
-    bad_cam = {"col": {"vertical_fov_deg": 55.0, "resolution": [384, 512]}}
-    r4 = validate_layer3_beauty({"col": bad_regions}, bad_cam, snapshot["scene_cfg"], require_edge_darkening=True)
+    cam = {
+        "vertical_fov_deg": cfg["vertical_fov_deg"],
+        "resolution": [cfg["width"], cfg["height"]],
+        "eye_m": eye,
+        "forward": _vec_norm(_vec_sub(cfg["target_m"], eye)),
+    }
+    bad_regions = copy.deepcopy(valid_regions)
+    next(row for row in bad_regions if row["label"] == "calf")["changed_pixel_count"] = 0
+    swapped = validate_layer3_beauty({"col": bad_regions}, {"col": cam}, scene, require_edge_darkening=True)
+    bad_cam = {"col": {**cam, "vertical_fov_deg": cfg["vertical_fov_deg"] + 15.0}}
+    wrong_fov = validate_layer3_beauty({"col": valid_regions}, bad_cam, scene, require_edge_darkening=True)
     results.append(
         {
             "id": "fault_layer3_bare_swapped_and_fov_mismatch",
             "layer": 3,
             "injected_fault": "bare image swapped for stocking (0 changed px) & FOV 40°->55°",
-            "triggered_failure": not r4["passed"],
-            "errors": r4["errors"],
+            "triggered_failure": not swapped["passed"] and not wrong_fov["passed"],
+            "errors": swapped["errors"] + wrong_fov["errors"],
         }
     )
     return results
@@ -666,6 +750,18 @@ def get_version_line(cmd: list[str]) -> str:
         return out[0] if out else "unknown"
     except Exception as exc:
         return f"error: {exc}"
+
+
+def source_receipt() -> tuple[str, str]:
+    """Read the tracked source revision/state without refreshing the Git index."""
+    try:
+        head = run_cmd(["git", "rev-parse", "HEAD"]).stdout.strip()
+        if len(head) != 40 or any(ch not in "0123456789abcdef" for ch in head):
+            return "unknown", "unknown"
+        state = run_cmd(["git", "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=no"]).stdout
+        return head, "dirty" if state.strip() else "clean"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown", "unknown"
 
 
 def _load_abi_module():
@@ -772,7 +868,9 @@ def format_markdown_report(report: dict[str, Any]) -> str:
     lines: list[str] = [
         "# Blender 与 Studio 分层对照报告 (`reachin.blender-studio-comparison.v1`)",
         "",
-        f"- **Git Commit**: `{report['environment']['git_commit']}`",
+        f"- **总体状态**: `{report.get('status', 'partial')}`",
+        f"- **Git Commit**: `{report['environment']['git_commit']}`（tracked: `{report['environment'].get('git_tracked_state', 'unknown')}`）",
+        f"- **Core build provenance**: `{report['environment'].get('binary_source', 'unknown')}`",
         f"- **OS / Arch**: `{report['environment']['platform']}`",
         f"- **Rustc**: `{report['environment']['rustc_version']}`",
         f"- **Blender**: `{report['environment']['blender_version']}`",
@@ -865,26 +963,25 @@ def main() -> int:
     parser.add_argument("--samples", choices=("black_sheer_baseline", "all"), default="all")
     parser.add_argument("--cycles-samples", type=int, default=24)
     parser.add_argument("--blender", default=None)
-    parser.add_argument("--skip-blender", action="store_true")
-    parser.add_argument("--require-blender", action="store_true")
-    parser.add_argument("--skip-gpu", action="store_true")
-    parser.add_argument("--require-gpu", action="store_true")
+    blender_mode = parser.add_mutually_exclusive_group()
+    blender_mode.add_argument("--skip-blender", action="store_true")
+    blender_mode.add_argument("--require-blender", action="store_true")
+    gpu_mode = parser.add_mutually_exclusive_group()
+    gpu_mode.add_argument("--skip-gpu", action="store_true")
+    gpu_mode.add_argument("--require-gpu", action="store_true")
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--skip-legacy-tests", action="store_true")
     parser.add_argument("--skip-live-blender-fault", action="store_true")
-    parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
 
-    out_dir = args.out.resolve()
-    if out_dir.exists():
-        if not args.overwrite:
-            raise FileExistsError(f"Output directory already exists: {out_dir} (pass --overwrite)")
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    # Require an unused directory. Never recursively delete old results or unrelated files.
+    out_dir = args.out.absolute()
+    out_dir.mkdir(parents=True, exist_ok=False)
 
     scene_cfg = json.loads(SCENE_JSON.read_text(encoding="utf-8"))
     expected_60 = json.loads((ASSET_V1_FIXTURE / "expected.json").read_text(encoding="utf-8"))
 
+    start_commit, start_tracked_state = source_receipt()
     target_dir = discover_target_dir()
     release_dir = target_dir / "release"
     if not args.skip_build:
@@ -930,13 +1027,18 @@ def main() -> int:
             raise RuntimeError(f"optical_parity failed:\n{proc.stdout}\n{proc.stderr}")
         p_report = json.loads((parity_out / "parity_report.json").read_text(encoding="utf-8"))
         adapter = p_report.get("adapter")
-        if adapter:
-            gpu_status = "verified"
+        if p_report.get("schema") != "reachin.studio-optical-parity.v1":
+            raise RuntimeError("unrecognized Studio GPU parity report schema")
+        if p_report.get("gpu_status") == "passed" and adapter and p_report.get("gpu_deviations"):
+            hardware = adapter.get("hardware", adapter.get("device_type") in ("IntegratedGpu", "DiscreteGpu")) is True
+            if args.require_gpu and not hardware:
+                raise RuntimeError(f"Hardware GPU required, but optical_parity used {adapter}")
+            gpu_status = "verified" if hardware else "software_or_unknown"
             gpu_adapter_str = f"{adapter.get('name')} ({adapter.get('backend')})"
             studio_parity_ok = True
         else:
-            if args.require_gpu:
-                raise RuntimeError("GPU required (--require-gpu) but optical_parity found no adapter")
+            if args.require_gpu or p_report.get("gpu_status") != "skipped_no_adapter":
+                raise RuntimeError(f"Studio GPU parity did not complete: {p_report.get('gpu_status')!r}")
             gpu_status = "unverified"
 
     # Compute fixed 3D-projected ROIs once for all samples
@@ -951,7 +1053,9 @@ def main() -> int:
     _, _, abi_info = abi.load_library(str(lib_path))
 
     env_meta = {
-        "git_commit": get_version_line(["git", "rev-parse", "--short", "HEAD"]),
+        "git_commit": start_commit,
+        "git_tracked_state": start_tracked_state,
+        "binary_source": "reused_unverified" if args.skip_build else "cargo_build_this_run",
         "platform": platform.platform(),
         "rustc_version": get_version_line(["rustc", "--version"]),
         "blender_version": blender_version,
@@ -1076,11 +1180,15 @@ def main() -> int:
                     cmd.append("--is-baseline")
                 run_cmd(cmd, env=b_env)
             b_worker_res = json.loads((b_out / "blender_worker_result.json").read_text(encoding="utf-8"))
+            if (b_worker_res.get("schema") != "reachin.blender-compare-worker.v1"
+                    or b_worker_res.get("sample_id") != sid or b_worker_res.get("fault_srgb_optics") is not False):
+                raise RuntimeError(f"Unexpected Blender worker report for {sid}")
 
         # Run Studio optical_diagnostic (Column 3)
         studio_out = s_dir / "studio"
         studio_pair_info: dict[str, Any] | None = None
-        if gpu_status == "verified":
+        studio_camera: dict[str, Any] | None = None
+        if studio_parity_ok is True:
             cap_cfg = {
                 "width": w,
                 "height": h,
@@ -1100,6 +1208,20 @@ def main() -> int:
             cap_path.write_text(json.dumps(cap_cfg, indent=2) + "\n", encoding="utf-8")
             run_cmd([str(diag_bin), str(diag_recipe_path), str(cap_path), str(studio_out)])
             studio_manifest = json.loads((studio_out / "optical-diagnostic.json").read_text(encoding="utf-8"))
+            capture = studio_manifest["capture"]
+            eye = orbit_eye_m(capture["camera"])
+            studio_camera = {
+                "vertical_fov_deg": studio_manifest["output"]["fov_y_deg"],
+                "resolution": [capture["width"], capture["height"]],
+                "eye_m": eye,
+                "forward": _vec_norm(_vec_sub(capture["camera"]["target_m"], eye)),
+                "source": "Studio diagnostic manifest: requested orbit and declared renderer FOV (not measured camera matrix)",
+            }
+            matching_adapter = all(studio_manifest["adapter"].get(k) == adapter.get(k) for k in ("name", "backend"))
+            if (studio_manifest.get("schema") != "reachin.optical-diagnostic.v1"
+                    or not matching_adapter or len(studio_manifest["pairs"]) != 1
+                    or studio_manifest["pairs"][0]["lighting"] != scene_cfg["lighting"]["preset"]):
+                raise RuntimeError("Studio diagnostic report does not match the requested lighting")
             studio_pair_info = studio_manifest["pairs"][0]
 
         # Read calf OpticsV1 RGB8 + Fresnel beta from exported package manifest/OpticsV1
@@ -1116,9 +1238,10 @@ def main() -> int:
         if b_worker_res is not None:
             leg_l1 = b_worker_res["legacy_glb"]["layer1"]
             nat_l1 = b_worker_res["native_plugin"]["layer1"]
-            if s_cfg["is_baseline"]:
-                leg_l1["expected_index_crc32"] = expected_60["index_crc32"]
-            l1_res = validate_layer1_parity(leg_l1, nat_l1, scene_cfg["tolerances"]["contract_60"])
+            l1_res = validate_layer1_parity(
+                leg_l1, nat_l1, scene_cfg["tolerances"]["contract_60"],
+                expected_60 if s_cfg["is_baseline"] else None,
+            )
             l1_res["status"] = "verified" if l1_res["passed"] else "failed"
             l1_res["package_asset_contract_60"] = pkg_contract_ok
         else:
@@ -1149,10 +1272,20 @@ def main() -> int:
         if cyc_nat_l2:
             l2_res["columns"]["native_plugin"]["transmittance_by_angle_deg"] = cyc_nat_l2["transmittance_by_angle_deg"]
             l2_res["columns"]["native_plugin"]["specular_coupon_linear_luma"] = cyc_nat_l2["specular_coupon_linear_luma"]
-        if b_worker_res is None and studio_parity_ok is None:
-            l2_res["status"] = "unverified"
-        else:
-            l2_res["status"] = "verified" if l2_res["passed"] else "failed"
+        l2_res["status"] = evidence_status(
+            l2_res["passed"], 2 * (b_worker_res is not None) + (studio_parity_ok is True), 3
+        )
+        l2_res["studio_scope"] = "Independent #64 fixture/sweep; not this sample's rendered material"
+        for col_name, col in (("legacy_glb", cyc_leg_l2), ("native_plugin", cyc_nat_l2)):
+            if col is not None and (
+                not _vec_max_abs_diff([col["fresnel_beta"]], [fresnel_beta], 1) <= 1e-6
+                or not _vec_max_abs_diff([col["min_cosine"]], [0.09], 1) <= 1e-6
+                or col["calf_pixel"] != calf_px
+            ):
+                l2_res["errors"].append(f"{col_name}: optical coupon metadata differs from the package input")
+        if l2_res["errors"]:
+            l2_res["passed"] = False
+            l2_res["status"] = "failed"
 
         # Layer 3 per-region metrics
         regions_by_col: dict[str, list[dict[str, Any]]] = {}
@@ -1165,9 +1298,10 @@ def main() -> int:
                 stock_p = s_dir / "blender" / b_worker_res[col_name]["layer3"]["stocking_png"]
                 bare_bytes, bw, bh = load_rgb_bytes(bare_p)
                 stock_bytes, sw, sh = load_rgb_bytes(stock_p)
-                assert (bw, bh) == (sw, sh) == (w, h)
+                if (bw, bh) != (w, h) or (sw, sh) != (w, h):
+                    raise RuntimeError(f"{col_name}: render dimensions differ from the fixture")
                 regions_by_col[col_name] = [analyze_leg_region_rgb(bare_bytes, stock_bytes, w, h, r) for r in rois]
-                cam_meta_by_col[col_name] = {"vertical_fov_deg": float(cam_cfg["vertical_fov_deg"]), "resolution": [w, h]}
+                cam_meta_by_col[col_name] = b_worker_res[col_name]["layer3"]["camera"]
                 col_pngs.append((title, stock_p, "UNVERIFIED"))
         else:
             col_pngs.append(("1. Legacy GLB (Cycles AgX)", None, "UNVERIFIED (Blender skipped/missing)"))
@@ -1178,9 +1312,10 @@ def main() -> int:
             stock_p = studio_out / studio_pair_info["stocking_png"]
             bare_bytes, bw, bh = load_rgb_bytes(bare_p)
             stock_bytes, sw, sh = load_rgb_bytes(stock_p)
-            assert (bw, bh) == (sw, sh) == (w, h)
+            if (bw, bh) != (w, h) or (sw, sh) != (w, h):
+                raise RuntimeError("Studio render dimensions differ from the fixture")
             regions_by_col["studio_gpu"] = [analyze_leg_region_rgb(bare_bytes, stock_bytes, w, h, r) for r in rois]
-            cam_meta_by_col["studio_gpu"] = {"vertical_fov_deg": 40.0, "resolution": [w, h]}
+            cam_meta_by_col["studio_gpu"] = studio_camera
             col_pngs.append(("3. Studio GPU (PBR Neutral)", stock_p, "UNVERIFIED"))
         else:
             col_pngs.append(("3. Studio GPU (PBR Neutral)", None, "UNVERIFIED (GPU skipped/missing)"))
@@ -1193,9 +1328,8 @@ def main() -> int:
         )
         l3_res["regions_by_column"] = regions_by_col
         l3_res["rois"] = rois
-        l3_res["status"] = (
-            "unverified" if not regions_by_col else ("verified" if l3_res["passed"] else "failed")
-        )
+        l3_res["camera_by_column"] = cam_meta_by_col
+        l3_res["status"] = evidence_status(l3_res["passed"], len(regions_by_col), 3)
 
         # Generate 3-column contact sheet PNGs
         sheet_plain = s_dir / "3col_comparison.png"
@@ -1217,15 +1351,16 @@ def main() -> int:
             }
         )
 
+        if not all(layer["passed"] for layer in (l1_res, l2_res, l3_res)):
+            raise RuntimeError(
+                f"{sid} failed.\n"
+                f"L1={l1_res['errors']}\nL2={l2_res['errors']}\nL3={l3_res['errors']}"
+            )
         if s_cfg["is_baseline"]:
-            if not (l1_res["passed"] and l2_res["passed"] and l3_res["passed"]):
-                raise RuntimeError(
-                    f"Black baseline failed — halting extra samples.\n"
-                    f"L1={l1_res['errors']}\nL2={l2_res['errors']}\nL3={l3_res['errors']}"
-                )
             if b_worker_res is not None:
                 baseline_fault_snapshot = {
                     "tolerances": scene_cfg["tolerances"],
+                    "frozen": expected_60,
                     "legacy_l1": b_worker_res["legacy_glb"]["layer1"],
                     "native_l1": b_worker_res["native_plugin"]["layer1"],
                     "calf_optics_rgb8": calf_rgb8,
@@ -1238,21 +1373,25 @@ def main() -> int:
     if baseline_fault_snapshot is None:
         baseline_fault_snapshot = {
             "tolerances": scene_cfg["tolerances"],
+            "frozen": expected_60,
             "legacy_l1": {
                 "vertex_count": 3164,
                 "triangles": 5306,
                 "index_crc32": expected_60["index_crc32"],
+                "resolution": expected_60["resolution"],
                 "denier": 20.0,
                 "samples": expected_60["samples"],
-                "wiring": {"base_color_linked": True, "alpha_linked": True, "normal_linked": True, "displacement_linked": True},
+                "wiring": dict.fromkeys(REQUIRED_WIRING, True),
             },
             "native_l1": {
                 "vertex_count": 3164,
                 "triangles": 5306,
                 "index_crc32": expected_60["index_crc32"],
+                "resolution": expected_60["resolution"],
                 "denier": 20.0,
                 "samples": expected_60["samples"],
-                "wiring": {"base_color_linked": True, "alpha_linked": True, "normal_linked": True, "displacement_linked": True},
+                "material": {"base_alpha_mode": "CHANNEL_PACKED"},
+                "wiring": dict.fromkeys(REQUIRED_WIRING, True),
             },
             "calf_optics_rgb8": [121, 66, 0],
             "fresnel_beta": 0.45,
@@ -1285,6 +1424,9 @@ def main() -> int:
                 env=b_env,
             )
         f_res = json.loads((f_out / "blender_worker_result.json").read_text(encoding="utf-8"))
+        if (f_res.get("schema") != "reachin.blender-compare-worker.v1"
+                or f_res.get("sample_id") != b_cfg["id"] or f_res.get("fault_srgb_optics") is not True):
+            raise RuntimeError("Unexpected Blender live fault report")
         f_l2 = validate_layer2_optics(
             baseline_fault_snapshot["cpu_transmittance"],
             None,
@@ -1292,12 +1434,14 @@ def main() -> int:
             True,
             scene_cfg["tolerances"]["optics_62_64"],
         )
+        measured_err = f_l2["max_cycles_transmittance_err"]
+        numeric_fault = measured_err is not None and measured_err > f_l2["tolerance"]
         fault_checks.append(
             {
                 "id": "fault_live_cycles_optics_v1_srgb",
                 "layer": 2,
                 "injected_fault": "live Blender Cycles OpticsV1 image colorspace flipped to sRGB",
-                "triggered_failure": not f_l2["passed"],
+                "triggered_failure": not f_l2["passed"] and numeric_fault,
                 "errors": f_l2["errors"],
             }
         )
@@ -1306,8 +1450,26 @@ def main() -> int:
     if not all_faults_triggered:
         raise RuntimeError(f"Some fault injection checks did NOT trigger failure: {fault_checks}")
 
+    end_commit, end_tracked_state = source_receipt()
+    source_unchanged = (
+        start_tracked_state == end_tracked_state == "clean" and start_commit == end_commit
+    )
+    env_meta["source_matches_start"] = source_unchanged
+    env_meta["git_commit_after"] = end_commit
+    env_meta["git_tracked_state_after"] = end_tracked_state
+    env_meta["sample_scope"] = args.samples
+    full_evidence = full_comparison_verified(
+        blender_present=blender_bin is not None,
+        gpu_status=gpu_status,
+        fresh_build=not args.skip_build,
+        clean_unchanged_source=source_unchanged,
+        all_samples=args.samples == "all",
+        legacy_checks=not args.skip_legacy_tests,
+        live_fault=not args.skip_live_blender_fault,
+    )
     report = {
         "schema": "reachin.blender-studio-comparison.v1",
+        "status": "verified" if full_evidence else "partial",
         "version": 1,
         "environment": env_meta,
         "scene": scene_cfg,
@@ -1316,13 +1478,13 @@ def main() -> int:
         "fault_injection_checks": fault_checks,
     }
     (out_dir / "comparison_report.json").write_text(
-        json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8"
     )
     (out_dir / "comparison_report.md").write_text(
         format_markdown_report(report), encoding="utf-8"
     )
     print(
-        f"COMPARE_BLENDER_STUDIO_OK samples={len(sample_reports)} "
+        f"COMPARE_BLENDER_STUDIO_{'OK' if full_evidence else 'PARTIAL'} samples={len(sample_reports)} "
         f"blender={env_meta['blender_status']} gpu={env_meta['gpu_status']} "
         f"faults={len(fault_checks)}/{len(fault_checks)} out={out_dir}"
     )

@@ -2,8 +2,8 @@
 //! against the `#62` CPU material reference using the `#60` frozen sample.
 //!
 //! CPU baseline and fault-injection checks run standalone with zero GPU.
-//! Real GPU parity checks run when a `wgpu` adapter is available, or skip
-//! explicitly unless `--require-gpu` / `REACHIN_REQUIRE_GPU_TESTS` is set.
+//! Shader and screen checks use the selected `wgpu` adapter (including software).
+//! No adapter skips explicitly; `--require-gpu` / `REACHIN_REQUIRE_GPU_TESTS` requires hardware.
 
 use std::{
     env, fs,
@@ -40,7 +40,7 @@ const SPREAD_PROBE: f32 = 0.048;
 
 // Engineering tolerances from #60 and #62
 const MATERIAL_SCALAR_TOL: f32 = 1e-6;
-// GPU f32 transcendental sensitivity (sin/cos/exp) in the steep Gaussian filament_lobe density
+// GPU f32 transcendental sensitivity in the steep Gaussian filament_lobe density
 const GPU_DIRECTIONAL_TOL: f32 = 5e-6;
 const ANGLE_STEP_DEG: f32 = 0.5;
 const ALPHA_CODE_TOL: f32 = 1.0 / 255.0 + 1e-6;
@@ -54,28 +54,25 @@ struct ProbeCase {
     ior: f32,
     roughness: f32,
     spread: f32,
-    axis_rad: f32,
-    fixed_deg: f32,
+    axis_x: f32,
+    axis_y: f32,
+    fixed_x: f32,
+    fixed_z: f32,
     scan_light: u32,
     optics_r: f32,
     optics_g: f32,
     optics_b: f32,
     fresnel_beta: f32,
-    fallback_alpha: f32,
     _pad0: f32,
     _pad1: f32,
-    _pad2: f32,
 };
 
 @group(0) @binding(4) var<storage, read_write> parity_out: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> parity_cases: array<ProbeCase>;
+@group(0) @binding(6) var<storage, read> parity_rays: array<vec4<f32>>;
 
-fn parity_ray(deg: f32) -> vec3<f32> {
-    let rad = radians(deg);
-    return vec3<f32>(sin(rad), 0.0, cos(rad));
-}
-
-fn opacity_v1_wgsl(c: ProbeCase, ndotv: f32) -> f32 {
+// Valid baked Optics V1 tuple; this export formula is not Studio's fragment path.
+fn baked_v1_opacity(c: ProbeCase, ndotv: f32) -> f32 {
     if (c.optics_r == 0.0) {
         return c.optics_b;
     }
@@ -94,16 +91,16 @@ fn parity_sweep(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let c = parity_cases[case_idx];
     let n = vec3<f32>(0.0, 0.0, 1.0);
-    let axis = vec3<f32>(cos(c.axis_rad), sin(c.axis_rad), 0.0);
-    let moving = parity_ray(f32(angle_idx) * 0.5 - 89.0);
-    let fixed_dir = parity_ray(c.fixed_deg);
+    let axis = vec3<f32>(c.axis_x, c.axis_y, 0.0);
+    let moving = parity_rays[angle_idx].xyz;
+    let fixed_dir = vec3<f32>(c.fixed_x, 0.0, c.fixed_z);
     let v = select(moving, fixed_dir, c.scan_light != 0u);
     let l = select(fixed_dir, moving, c.scan_light != 0u);
 
     let budget = filament_budget(c.coverage, c.tau_normal, v.z, c.ior);
     let key_refl = filament_budget(c.coverage, c.tau_normal, l.z, c.ior).z;
     let directional = key_refl * filament_lobe(n, axis, v, l, c.roughness, c.spread);
-    let v1_t = 1.0 - opacity_v1_wgsl(c, v.z);
+    let v1_t = 1.0 - baked_v1_opacity(c, v.z);
 
     let out_base = 2u * (case_idx * 357u + angle_idx);
     parity_out[out_base] = budget;
@@ -119,17 +116,17 @@ struct GpuProbeCase {
     ior: f32,
     roughness: f32,
     spread: f32,
-    axis_rad: f32,
-    fixed_deg: f32,
+    axis_x: f32,
+    axis_y: f32,
+    fixed_x: f32,
+    fixed_z: f32,
     scan_light: u32,
     optics_r: f32,
     optics_g: f32,
     optics_b: f32,
     fresnel_beta: f32,
-    fallback_alpha: f32,
     _pad0: f32,
     _pad1: f32,
-    _pad2: f32,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -212,6 +209,10 @@ struct ScreenRegionStats {
 fn ray(deg: f32) -> [f32; 3] {
     let (x, z) = deg.to_radians().sin_cos();
     [x, 0.0, z]
+}
+
+fn sweep_angle(idx: usize) -> f32 {
+    idx as f32 * ANGLE_STEP_DEG - 89.0
 }
 
 fn srgb_to_linear(code: u8) -> f64 {
@@ -299,13 +300,16 @@ fn build_coupon_case(
         1.0e6
     };
 
+    let fixed = ray(fixed_deg);
+    let (axis_y, axis_x) = axis_rad.sin_cos();
     let mut cpu_points = Vec::with_capacity(SWEEP_COUNT);
     for idx in 0..SWEEP_COUNT {
-        let angle_deg = idx as f32 * 0.5 - 89.0;
+        let angle_deg = sweep_angle(idx);
+        let moving = ray(angle_deg);
         let (v, l) = if scan == "view" {
-            (ray(angle_deg), ray(fixed_deg))
+            (moving, fixed)
         } else {
-            (ray(fixed_deg), ray(angle_deg))
+            (fixed, moving)
         };
         let resp = filament.sample(v, l)?;
         let dir = resp.directional.ok_or("missing directional response")?;
@@ -327,17 +331,17 @@ fn build_coupon_case(
         ior: filament.ior,
         roughness: filament.roughness,
         spread: filament.spread,
-        axis_rad,
-        fixed_deg,
+        axis_x,
+        axis_y,
+        fixed_x: fixed[0],
+        fixed_z: fixed[2],
         scan_light: u32::from(scan == "light"),
         optics_r: linear_rgb[0],
         optics_g: linear_rgb[1],
         optics_b: linear_rgb[2],
         fresnel_beta: pbr.stocking_ext.fresnel_beta,
-        fallback_alpha: alpha,
         _pad0: 0.0,
         _pad1: 0.0,
-        _pad2: 0.0,
     };
 
     Ok(CouponCase {
@@ -390,8 +394,12 @@ fn compare_curves(
     scalar_tol: f32,
     directional_tol: f32,
 ) -> Result<CurveDeviation, String> {
-    if reference.len() != candidate.len() {
-        return Err(format!("{case_id}: length mismatch {} vs {}", reference.len(), candidate.len()));
+    if reference.len() != SWEEP_COUNT || candidate.len() != SWEEP_COUNT {
+        return Err(format!(
+            "{case_id}: expected {SWEEP_COUNT} samples, got {} and {}",
+            reference.len(),
+            candidate.len()
+        ));
     }
     let mut d = CurveDeviation {
         case_id: case_id.to_owned(),
@@ -404,17 +412,17 @@ fn compare_curves(
         cpu_peak: measure_peak(reference),
         gpu_peak: measure_peak(candidate),
     };
-    for (r, c) in reference.iter().zip(candidate.iter()) {
-        for val in [
-            c.v1_t,
-            c.hole,
-            c.yarn,
-            c.reflected,
-            c.residual,
-            c.directional,
-        ] {
-            if !val.is_finite() {
-                return Err(format!("{case_id}: non-finite sample at angle {}", c.angle_deg));
+    for (idx, (r, c)) in reference.iter().zip(candidate.iter()).enumerate() {
+        let expected_angle = sweep_angle(idx);
+        if r.angle_deg != expected_angle || c.angle_deg != expected_angle {
+            return Err(format!("{case_id}: wrong angle at sample {idx}"));
+        }
+        for p in [r, c] {
+            if ![p.v1_t, p.hole, p.yarn, p.reflected, p.residual, p.directional]
+                .into_iter()
+                .all(f32::is_finite)
+            {
+                return Err(format!("{case_id}: non-finite sample at angle {expected_angle}"));
             }
         }
         d.max_abs_v1_t = d.max_abs_v1_t.max((r.v1_t - c.v1_t).abs());
@@ -438,6 +446,9 @@ fn compare_curves(
             ));
         }
     }
+    if d.cpu_peak.is_some() != d.gpu_peak.is_some() {
+        return Err(format!("{case_id}: peak presence mismatch"));
+    }
     if let (Some(cp), Some(gp)) = (&d.cpu_peak, &d.gpu_peak) {
         if (cp.peak_deg - gp.peak_deg).abs() > ANGLE_STEP_DEG {
             return Err(format!(
@@ -459,8 +470,7 @@ fn verify_negative_faults(
     label: &str,
     baseline_t_ref: &[LinearPoint],
     baseline_b_cand: &[LinearPoint],
-    stretched_t_ref: &[LinearPoint],
-    stretched_t_cand: &[LinearPoint],
+    stretched_t: &[LinearPoint],
     stretch_factor: f32,
 ) -> Result<Vec<FaultCheck>, String> {
     let mut checks = Vec::new();
@@ -474,11 +484,18 @@ fn verify_negative_faults(
         GPU_DIRECTIONAL_TOL,
     );
     match r1 {
-        Err(detail) => checks.push(FaultCheck {
-            name: format!("{label}:wrong_fiber_direction"),
-            triggered_failure: true,
-            detail,
-        }),
+        Err(detail) if detail.starts_with("fault_wrong_direction: directional ") => {
+            checks.push(FaultCheck {
+                name: format!("{label}:wrong_fiber_direction"),
+                triggered_failure: true,
+                detail,
+            })
+        }
+        Err(detail) => {
+            return Err(format!(
+                "{label}: wrong-direction control failed on an unrelated field: {detail}"
+            ));
+        }
         Ok(_) => return Err(format!("{label}: wrong_fiber_direction failed to trigger error")),
     }
 
@@ -498,16 +515,23 @@ fn verify_negative_faults(
         MATERIAL_SCALAR_TOL,
     );
     match r2 {
-        Err(detail) => checks.push(FaultCheck {
-            name: format!("{label}:double_attenuation_multiplied_transmission"),
-            triggered_failure: true,
-            detail,
-        }),
+        Err(detail) if detail.starts_with("fault_multiplied_transmission: v1_t ") => {
+            checks.push(FaultCheck {
+                name: format!("{label}:double_attenuation_multiplied_transmission"),
+                triggered_failure: true,
+                detail,
+            })
+        }
+        Err(detail) => {
+            return Err(format!(
+                "{label}: multiplied-transmission control failed on an unrelated field: {detail}"
+            ));
+        }
         Ok(_) => return Err(format!("{label}: multiplied transmission failed to trigger error")),
     }
 
     // 3. Double attenuation by re-applying stretch exponent to already-baked stretched Optics V1
-    let restretched: Vec<LinearPoint> = stretched_t_cand
+    let restretched: Vec<LinearPoint> = stretched_t
         .iter()
         .map(|p| LinearPoint {
             v1_t: p.v1_t.powf(1.0 / stretch_factor),
@@ -516,17 +540,24 @@ fn verify_negative_faults(
         .collect();
     let r3 = compare_curves(
         "fault_repeated_stretch",
-        stretched_t_ref,
+        stretched_t,
         &restretched,
         MATERIAL_SCALAR_TOL,
         MATERIAL_SCALAR_TOL,
     );
     match r3 {
-        Err(detail) => checks.push(FaultCheck {
-            name: format!("{label}:double_attenuation_repeated_stretch"),
-            triggered_failure: true,
-            detail,
-        }),
+        Err(detail) if detail.starts_with("fault_repeated_stretch: v1_t ") => {
+            checks.push(FaultCheck {
+                name: format!("{label}:double_attenuation_repeated_stretch"),
+                triggered_failure: true,
+                detail,
+            })
+        }
+        Err(detail) => {
+            return Err(format!(
+                "{label}: repeated-stretch control failed on an unrelated field: {detail}"
+            ));
+        }
         Ok(_) => return Err(format!("{label}: repeated stretch failed to trigger error")),
     }
 
@@ -593,6 +624,18 @@ fn run_gpu_compute_probe(
         contents: bytemuck::cast_slice(&gpu_cases),
         usage: wgpu::BufferUsages::STORAGE,
     });
+    // Compare shader material math, not differences in native CPU and GPU sin/cos.
+    let rays: Vec<[f32; 4]> = (0..SWEEP_COUNT)
+        .map(|idx| {
+            let [x, y, z] = ray(sweep_angle(idx));
+            [x, y, z, 0.0]
+        })
+        .collect();
+    let ray_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("parity_rays"),
+        contents: bytemuck::cast_slice(&rays),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
     let out_bytes = (cases.len() * SWEEP_COUNT * 2 * 16) as u64;
     let out_buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("parity_out"),
@@ -617,6 +660,10 @@ fn run_gpu_compute_probe(
             wgpu::BindGroupEntry {
                 binding: 5,
                 resource: case_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: ray_buf.as_entire_binding(),
             },
         ],
     });
@@ -655,7 +702,7 @@ fn run_gpu_compute_probe(
             let b = rows[base];
             let o = rows[base + 1];
             pts.push(LinearPoint {
-                angle_deg: angle_idx as f32 * 0.5 - 89.0,
+                angle_deg: sweep_angle(angle_idx),
                 v1_t: o[0],
                 hole: b[0],
                 yarn: b[1],
@@ -795,7 +842,6 @@ fn run_parity(cpu_only: bool, require_gpu: bool, out_dir: Option<&Path>) -> Resu
         &cases[base_t_i].cpu_points,
         &cases[base_b_i].cpu_points,
         &cases[stretch_t_i].cpu_points,
-        &cases[stretch_t_i].cpu_points,
         stretch_factor,
     )?;
 
@@ -822,6 +868,20 @@ fn run_parity(cpu_only: bool, require_gpu: bool, out_dir: Option<&Path>) -> Resu
             }
             Ok(adapter) => {
                 let info = adapter.get_info();
+                let hardware = matches!(
+                    info.device_type,
+                    wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu
+                );
+                eprintln!(
+                    "optical_parity adapter: {} ({:?}, {:?}; hardware={hardware})",
+                    info.name, info.backend, info.device_type
+                );
+                if require_gpu && !hardware {
+                    return Err(format!(
+                        "GPU parity requires a physical GPU; selected {}",
+                        info.name
+                    ));
+                }
                 let (device, queue) =
                     pollster::block_on(adapter.request_device(&Default::default()))
                         .map_err(|e| e.to_string())?;
@@ -829,6 +889,7 @@ fn run_parity(cpu_only: bool, require_gpu: bool, out_dir: Option<&Path>) -> Resu
                     "name": info.name,
                     "backend": format!("{:?}", info.backend),
                     "device_type": format!("{:?}", info.device_type),
+                    "hardware": hardware,
                     "driver": info.driver,
                     "driver_info": info.driver_info,
                 });
@@ -846,9 +907,8 @@ fn run_parity(cpu_only: bool, require_gpu: bool, out_dir: Option<&Path>) -> Resu
                 }
                 let gpu_faults = verify_negative_faults(
                     "gpu",
-                    &cases[base_t_i].cpu_points,
+                    &curves[base_t_i],
                     &curves[base_b_i],
-                    &cases[stretch_t_i].cpu_points,
                     &curves[stretch_t_i],
                     stretch_factor,
                 )?;
@@ -912,13 +972,18 @@ fn run_parity(cpu_only: bool, require_gpu: bool, out_dir: Option<&Path>) -> Resu
                 let b_calf = measure_screen_region(&base_pair, calf_roi);
                 let b_bg = measure_screen_region(&base_pair, bg_roi);
                 let m_calf = measure_screen_region(&mat_pair, calf_roi);
+                let m_bg = measure_screen_region(&mat_pair, bg_roi);
                 let l_calf = measure_screen_region(&light_pair, calf_roi);
+                let l_bg = measure_screen_region(&light_pair, bg_roi);
 
-                if b_calf.changed_rgb_pixels == 0 {
-                    return Err("calf_center ROI did not overlap any stocking pixels".into());
+                if [&b_calf, &m_calf, &l_calf]
+                    .iter()
+                    .any(|roi| roi.changed_rgb_pixels < roi.pixel_count / 2)
+                {
+                    return Err("calf_center contrast was too small in at least one pair".into());
                 }
-                if b_bg.changed_rgb_pixels != 0 {
-                    return Err("background ROI unexpectedly overlapped stocking pixels".into());
+                if [&b_bg, &m_bg, &l_bg].iter().any(|roi| roi.changed_rgb_pixels != 0) {
+                    return Err("background RGB unexpectedly changed in at least one pair".into());
                 }
                 let bare_max_diff = base_pair
                     .bare_rgba
@@ -970,7 +1035,7 @@ fn run_parity(cpu_only: bool, require_gpu: bool, out_dir: Option<&Path>) -> Resu
                             "lighting": "fashion_softbox",
                             "recipe_change": "denier=40.0, oiliness=0.75",
                             "luma_delta_vs_baseline": mat_luma_delta,
-                            "regions": [m_calf]
+                            "regions": [m_calf, m_bg]
                         },
                         {
                             "name": "lighting_only_highkey",
@@ -978,11 +1043,11 @@ fn run_parity(cpu_only: bool, require_gpu: bool, out_dir: Option<&Path>) -> Resu
                             "recipe_change": "none (lighting only)",
                             "bare_luma_delta_vs_baseline": light_bare_delta,
                             "stocking_luma_delta_vs_baseline": light_stock_delta,
-                            "regions": [l_calf]
+                            "regions": [l_calf, l_bg]
                         }
                     ],
                     "screen_composition_explanation": [
-                        "Layer 1 compares production stocking.wgsl filament_budget / filament_lobe / opacity_v1 directly in linear space with zero lighting rig or tone mapping.",
+                        "Layer 1 compares production stocking.wgsl filament_budget / filament_lobe and a separate WGSL port of baked Optics V1 on identical linear inputs without the lighting rig or tone mapping.",
                         "Layer 2 compares Studio display-referred sRGB beauty captures via capture_optical_diagnostic_pair (DoF, bloom, flyaway fuzz, dynamics, and accessories disabled).",
                         "Apparent linear ratio (stocking_roi / bare_roi) diverges from CPU linear v1_t and (hole + yarn) because Studio additionally applies: dye tinting and frosted scene background transmission, multi-light key/fill/rim + studio IBL + shadows + inter-leg AO, dual strip softbox gain + tension_luster, clearcoat + Charlie fuzz + Kubelka-Munk inter-reflection + SSS bleed + micro-glints, and preset exposure + tone mapping."
                     ]
@@ -995,14 +1060,17 @@ fn run_parity(cpu_only: bool, require_gpu: bool, out_dir: Option<&Path>) -> Resu
         }
     }
 
-    let worst_overall = deviations.iter().fold(0.0f32, |acc, d| {
-        acc.max(d.max_abs_v1_t)
-            .max(d.max_abs_hole)
-            .max(d.max_abs_yarn)
-            .max(d.max_abs_reflected)
-            .max(d.max_abs_residual)
-            .max(d.max_abs_directional)
-    });
+    let worst_overall = deviations
+        .iter()
+        .map(|d| {
+            d.max_abs_v1_t
+                .max(d.max_abs_hole)
+                .max(d.max_abs_yarn)
+                .max(d.max_abs_reflected)
+                .max(d.max_abs_residual)
+                .max(d.max_abs_directional)
+        })
+        .reduce(f32::max);
 
     if let Some(dir) = out_dir {
         fs::create_dir(dir).map_err(|e| e.to_string())?;
@@ -1052,7 +1120,12 @@ fn run_parity(cpu_only: bool, require_gpu: bool, out_dir: Option<&Path>) -> Resu
                 "ior": c.ior,
                 "fresnel_beta": c.fresnel_beta,
                 "cpu_peak": measure_peak(&c.cpu_points),
-                "v1_t_normal": c.cpu_points[SWEEP_COUNT / 2].v1_t,
+                "v1_t_normal": 1.0 - opacity_v1(
+                    Some(c.optics_rgb8.map(|code| f32::from(code) / 255.0)),
+                    f32::from(c.alpha8) / 255.0,
+                    1.0,
+                    c.fresnel_beta,
+                ),
             })).collect::<Vec<_>>(),
             "gpu_deviations": deviations,
             "negative_fault_checks": fault_checks,
@@ -1066,8 +1139,10 @@ fn run_parity(cpu_only: bool, require_gpu: bool, out_dir: Option<&Path>) -> Resu
         f.flush().map_err(|e| e.to_string())?;
     }
 
+    let worst_display =
+        worst_overall.map_or_else(|| "not_measured".into(), |err| format!("{err:.3e}"));
     println!(
-        "optical_parity OK: gpu_status={gpu_status} cases={} faults_caught={} worst_linear_err={worst_overall:.3e}",
+        "optical_parity OK: gpu_status={gpu_status} cases={} faults_caught={} worst_linear_err={worst_display}",
         cases.len(),
         fault_checks.len()
     );
@@ -1139,12 +1214,38 @@ mod tests {
             base_t,
             base_b,
             &stretch_t.cpu_points,
-            &stretch_t.cpu_points,
             factor,
         )
         .unwrap();
         assert_eq!(checks.len(), 3);
         assert!(checks.iter().all(|c| c.triggered_failure));
+    }
+
+    #[test]
+    fn comparator_rejects_missing_reordered_and_non_finite_samples() {
+        let points: Vec<_> = (0..SWEEP_COUNT)
+            .map(|idx| LinearPoint {
+                angle_deg: sweep_angle(idx),
+                v1_t: 1.0,
+                hole: 1.0,
+                yarn: 0.0,
+                reflected: 0.0,
+                residual: 0.0,
+                directional: 0.0,
+            })
+            .collect();
+        let compare = |reference: &[LinearPoint], candidate: &[LinearPoint]| {
+            compare_curves("test", reference, candidate, MATERIAL_SCALAR_TOL, GPU_DIRECTIONAL_TOL)
+        };
+        assert!(compare(&points, &points).is_ok());
+        assert!(compare(&[], &[]).unwrap_err().contains("expected 357 samples"));
+        let mut bad = points.clone();
+        bad.swap(0, 1);
+        assert!(compare(&points, &bad).unwrap_err().contains("wrong angle"));
+        bad.swap(0, 1);
+        bad[0].v1_t = f32::NAN;
+        assert!(compare(&bad, &points).unwrap_err().contains("non-finite"));
+        assert!(compare(&points, &bad).unwrap_err().contains("non-finite"));
     }
 
     #[test]

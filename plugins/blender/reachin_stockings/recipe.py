@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+from ctypes import c_float
 from typing import Any
 
 # Verbatim match with validation/asset-v1/black.rsk.json (schema 0.1.0).
@@ -133,40 +134,91 @@ def parse_recipe_json(text: str) -> dict[str, Any]:
         raise ValueError("Recipe JSON root must be an object")
     if data.get("garment_class") != "stocking":
         raise ValueError(f"Unsupported garment_class: {data.get('garment_class')!r}")
+    for name in ("silhouette", "textile", "export"):
+        if name in data and not isinstance(data[name], dict):
+            raise ValueError(f"Recipe {name} must be an object")
     return data
 
 
+def effective_body_recipe(recipe: dict[str, Any], body_mode: str) -> dict[str, Any]:
+    """The host selection, not a loaded file's body path/axes, controls input."""
+    out = copy.deepcopy(recipe)
+    if body_mode == "SELECTED_MESH":
+        out.pop("body_mesh_path", None)
+        out["body_mesh_required"] = True
+        # geometry.extract_static_body_mesh has already converted Blender units
+        # to metres. Object-local front is -Y and up is +Z.
+        out["body_input"] = {"orientation": "z_up_negative_y", "units": "m"}
+    else:
+        if "body_mesh_path" in out:
+            out["body_mesh_path"] = None
+        out.pop("body_input", None)
+        if "body_mesh_required" in out:
+            out["body_mesh_required"] = False
+    return out
+
+
+def _f32(value: float) -> float:
+    """Round to the core's f32 geometry/frequency precision."""
+    return float(c_float(value).value)
+
+
+def _positive_round(value: float) -> int:
+    """Rust f64::round for a positive number, avoiding Python ties-to-even."""
+    integer = math.floor(value)
+    return integer + int(value - integer >= 0.5)
+
+
 def compute_micro_normal_scale(
-    recipe: dict[str, Any], macro_resolution: int
+    recipe: dict[str, Any],
+    macro_resolution: int,
+    *,
+    has_reference: bool = True,
 ) -> tuple[float, float, float]:
-    """Match templates.rs::micro_normal_scale and reachin-core Reference::from_recipe."""
+    """Match Reference::from_recipe's clamped effective span and legacy tiling.
+
+    The ABI currently reports reference presence but not its frequency. After a
+    successful generation, the four authored dimensions/densities reproduce
+    its count; old plain-sheer recipes without industrial data use the same
+    nominal chart as Recipe::from_json.
+    """
     legacy = (6.0, 6.0, 1.0)
     tex = recipe.get("textile") or {}
-    if tex.get("weave_type") != "plain_sheer_nylon":
+    if not has_reference or tex.get("weave_type") != "plain_sheer_nylon":
         return legacy
-    ind = recipe.get("industrial") or {}
+    ind = recipe.get("industrial", DEFAULT_RECIPE["industrial"])
     sil = recipe.get("silhouette") or {}
+    # The legacy material bridge also checks the authored macro resolution.
+    resolution = (recipe.get("export") or {}).get("macro_resolution", macro_resolution)
     try:
         circ_mm = float(ind["relaxed_circumference_mm"])
         len_mm = float(ind["relaxed_length_mm"])
         wales_cm = float(ind["wales_per_cm"])
         courses_cm = float(ind["courses_per_cm"])
-        s_start = float(sil.get("s_start", 0.0))
-        s_end = float(sil.get("s_end", 0.78))
-    except (KeyError, TypeError, ValueError):
+        raw_start = _f32(float(sil["s_start"]))
+        raw_end = _f32(float(sil["s_end"]))
+    except (KeyError, TypeError, ValueError, OverflowError):
         return legacy
-    span = s_end - s_start
     if not (
-        span > 0.0
+        math.isfinite(raw_start) and math.isfinite(raw_end)
         and all(math.isfinite(x) and x > 0.0 for x in (circ_mm, len_mm, wales_cm, courses_cm))
-        and 256 <= macro_resolution <= 4096
+        and type(resolution) is int and 256 <= resolution <= 4096
     ):
         return legacy
-    wales = round(circ_mm * wales_cm / 10.0)
-    courses = round(len_mm * courses_cm / 10.0) / span
+    start = min(max(raw_start, 0.0), _f32(0.9))
+    end_floor = min(_f32(raw_start + _f32(0.08)), 1.0)
+    end = min(max(raw_end, end_floor), 1.0)
+    if sil.get("open_toe", False):
+        start = max(start, _f32(0.065))
+    span = _f32(end - start)
+    counts = (circ_mm * wales_cm / 10.0, len_mm * courses_cm / 10.0)
+    if span <= 0.0 or not all(0.0 < x <= 1_000_000.5 for x in counts):
+        return legacy
+    wales = _f32(_positive_round(counts[0]))
+    courses = _f32(_f32(_positive_round(counts[1])) / span)
     if not (1 <= wales <= 1_000_000 and 1.0 <= courses <= 1_000_000.0):
         return legacy
-    if max(wales, courses) < macro_resolution:
+    if max(wales, courses) < resolution:
         return legacy
     u_tiles = round(wales / 5.0)
     if u_tiles < 1 or abs(5 * u_tiles - wales) * 100 > wales:

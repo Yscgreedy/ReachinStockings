@@ -122,7 +122,7 @@ class ReachinSceneSettings(bpy.types.PropertyGroup):
         name="Sheen",
         min=0.0,
         max=1.0,
-        default=0.55,
+        default=0.45,
         update=_on_recipe_prop_changed,
     )
     base_color: FloatVectorProperty(
@@ -131,7 +131,7 @@ class ReachinSceneSettings(bpy.types.PropertyGroup):
         size=3,
         min=0.0,
         max=1.0,
-        default=(0.025, 0.025, 0.03),
+        default=(0.055, 0.05, 0.062),
         update=_on_recipe_prop_changed,
     )
     cut_type: EnumProperty(
@@ -150,14 +150,14 @@ class ReachinSceneSettings(bpy.types.PropertyGroup):
         name="Top Height (s_end)",
         min=0.1,
         max=1.0,
-        default=0.78,
+        default=0.66,
         update=_on_recipe_prop_changed,
     )
     thigh_squish: FloatProperty(
         name="Thigh Squish",
         min=0.0,
         max=1.0,
-        default=0.35,
+        default=0.38,
         update=_on_recipe_prop_changed,
     )
     weave_type: EnumProperty(
@@ -207,8 +207,8 @@ class ReachinSceneSettings(bpy.types.PropertyGroup):
     )
     use_exact_recipe_json: BoolProperty(
         name="Use Exact Recipe JSON",
-        description="Send loaded recipe_json verbatim without applying UI overrides",
-        default=False,
+        description="Send the selected or bundled recipe verbatim until a panel control changes",
+        default=True,
     )
     last_abi_status: StringProperty(
         name="ABI Status",
@@ -224,7 +224,7 @@ class ReachinSceneSettings(bpy.types.PropertyGroup):
     )
     rebuild_material: BoolProperty(
         name="Rebuild Material",
-        description="Build or update the native Principled BSDF & Optics V1 material nodes",
+        description="Replace the generated material; off preserves the previous material and node edits",
         default=True,
     )
     last_material_summary: StringProperty(

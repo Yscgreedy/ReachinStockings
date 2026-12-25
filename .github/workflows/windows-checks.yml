@@ -36,7 +36,7 @@ jobs:
           renderer::tests::uniforms_struct_is_16_byte_aligned
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
       - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example optical_diagnostic
-      - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example optical_parity
+      - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example optical_parity -- --nocapture
       - run: cargo +stable-x86_64-pc-windows-msvc build --locked -p reachin-studio -p reachin-cli -p reachin-ffi
       - run: python crates/reachin-ffi/clients/python_client.py --lib target\debug\reachin_ffi.dll
       - run: .\Launch-Studio.cmd --help
