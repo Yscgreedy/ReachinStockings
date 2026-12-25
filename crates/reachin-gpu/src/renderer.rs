@@ -2692,7 +2692,7 @@ impl StockingRenderer {
                         hpass.set_pipeline(&pipes.flyaway_hdr);
                         hpass.set_bind_group(0, stock_hdr_bg, &[]);
                         hpass.set_bind_group(1, ext_bg, &[]);
-                        hpass.draw_indexed(0..stocking.index_count, 0, 0..2);
+                        hpass.draw_indexed(0..stocking.index_count, 0, 0..4);
                     }
                 }
                 if !self.accessory_batches.is_empty() {
@@ -4939,6 +4939,54 @@ mod tests {
         assert!(
             diff > 500,
             "NaturalSkin with SSSSS and StudioClay should render cleanly and distinctly (diff={diff})"
+        );
+    }
+
+    #[test]
+    fn wrinkle_displacement_and_flyaway_shells_render_cleanly() {
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("No GPU adapter available; skipping wrinkle & flyaway test");
+            return;
+        };
+
+        let mut recipe = find_preset("velvet_120d_matte").unwrap();
+        recipe.silhouette.cut_type = reachin_core::CutType::Pantyhose;
+        recipe.silhouette.s_end = recipe.default_s_end_for_cut(reachin_core::CutType::Pantyhose);
+        recipe.textile.reinforced_toe = true;
+        recipe.textile.reinforced_heel = true;
+        recipe.textile.reinforced_gusset = true;
+        recipe.pose.preset = PosePreset::APose;
+        recipe.pose.transition_duration = 0.0;
+        recipe.style.flyaway_fuzz = 0.0;
+        recipe.style.bloom_strength = 0.0;
+
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+        {
+            let mut state = shared.lock().unwrap();
+            state.camera.target = Vec3::new(0.0, 0.42, 0.0);
+            state.camera.distance = 1.45;
+            state.camera.yaw = 0.55;
+            state.camera.pitch = 0.06;
+            state.snap_pose();
+        }
+        let apose_a = render_offscreen(&device, &queue, &mut renderer, 256);
+        let apose_b = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert_frames_match(&apose_a, &apose_b, 0, 0, "APose zero-wrinkle determinism");
+
+        recipe.pose.preset = PosePreset::Squat;
+        recipe.style.flyaway_fuzz = 0.45;
+        shared.lock().unwrap().set_recipe(recipe);
+        let squat_fx = render_offscreen(&device, &queue, &mut renderer, 256);
+        let diff = apose_a
+            .iter()
+            .zip(&squat_fx)
+            .filter(|(a, b)| a.abs_diff(**b) > 2)
+            .count();
+        assert!(
+            diff > 500,
+            "Bent-knee wrinkle displacement & 4-shell flyaway should render distinctly (diff={diff})"
         );
     }
 }
