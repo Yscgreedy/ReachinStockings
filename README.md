@@ -1,6 +1,14 @@
 # ReachinStockings
 
-用 Rust 和 wgpu 实现的程序化丝袜材质工作室。Studio 在 macOS 和 Windows 上提供实时预览，命令行可从预设或 JSON 配方生成 GLB、OBJ、MaterialX 和 PBR 贴图。
+ReachinStockings 用 Rust 生成程序化丝袜网格、织物和材质。项目采用共享算法、宿主原生实现的架构，独立版用于工程验证，Blender 和 Unreal Engine 插件面向生产。
+
+| 入口 | 当前状态 |
+| --- | --- |
+| Studio 与 CLI | 已有。macOS 和 Windows 上使用 NSH 与 wgpu 实时预览，CLI 可从配方生成 GLB、OBJ、MaterialX 和 PBR 贴图。 |
+| Blender | 已有导出包导入脚本。原生插件规划中，首轮覆盖选取人体、生成静态网格、可编辑节点与 Cycles 验证。 |
+| Unreal Engine | 已有材质参考和手动适配指南。编辑器插件规划在 Blender 基准之后，先验证静态资产与原生材质。 |
+
+[架构与职责](docs/ARCHITECTURE.md) · [里程碑与验收](docs/ROADMAP.md) · [GitHub 总路线图 #59](https://github.com/Yscgreedy/ReachinStockings/issues/59)
 
 Studio 启动、选择预设及 CLI 新建均统一使用工业规格模型（覆盖平纹、微罗纹、渔网 `SCY`/`DCY` 与天鹅绒 `ACY` 全部 9 个预设），默认启用双轴应变、双向张力本构、静态接触求解（`contact: true`）以及写实 PBR 单丝方向散射光学。已移除旧版 `PresetGeneration` / `--preset-generation`、`filament_optics` 开关、`micro_scale`、`stretch_ratio` 及 `StretchHeatmap`。参见[工业规格 V1 与 CLI 示例](docs/INDUSTRIAL.md)。
 
