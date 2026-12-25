@@ -4716,5 +4716,15 @@ mod tests {
             changed > 100,
             "5-level bloom pyramid + finishing should visibly affect frame (changed={changed})"
         );
+
+        // Reallocate targets with bloom active, then switch back without reading stale mips.
+        let odd_size = render_offscreen_rect(
+            &device, &queue, &mut renderer, 255, 129, wgpu::TextureFormat::Rgba8Unorm,
+        );
+        assert_eq!(odd_size.len(), 255 * 129 * 4);
+        recipe.style.bloom_strength = 0.0;
+        shared.lock().unwrap().set_recipe(recipe);
+        let zero_fx_after = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert_frames_match(&zero_fx_a, &zero_fx_after, 0, 0, "zero FX after bloom and resize");
     }
 }

@@ -11,6 +11,8 @@ use reachin_core::LightingPreset;
 pub const ENV_WIDTH: u32 = 256;
 pub const ENV_HEIGHT: u32 = 128;
 pub const ENV_MIPS: u32 = 6;
+const ENV_IRRADIANCE_MIP: u32 = ENV_MIPS - 1;
+const ENV_SPECULAR_MAX_MIP: u32 = ENV_IRRADIANCE_MIP - 1;
 
 /// Pure-Rust IEEE-754 binary32 -> binary16 conversion (round-to-nearest-even-ish, flush subnormals cleanly).
 #[inline]
@@ -396,14 +398,14 @@ pub fn build_studio_ibl_mips(lighting: LightingPreset) -> Vec<Vec<u8>> {
 
     let mut mips = Vec::with_capacity(ENV_MIPS as usize);
     mips.push(pack_rgba16f(&base));
-    let sample_counts = [32u32, 48, 64, 64];
+    let sample_counts: [u32; ENV_SPECULAR_MAX_MIP as usize] = [32, 48, 64, 64];
     for mip in 1..ENV_MIPS {
         let mw = (ENV_WIDTH >> mip).max(1) as usize;
         let mh = (ENV_HEIGHT >> mip).max(1) as usize;
-        let filtered = if mip == ENV_MIPS - 1 {
+        let filtered = if mip == ENV_IRRADIANCE_MIP {
             prefilter_irradiance_mip(&base, w0, h0, mw, mh, 96)
         } else {
-            let roughness = mip as f32 / (ENV_MIPS - 1) as f32;
+            let roughness = mip as f32 / ENV_SPECULAR_MAX_MIP as f32;
             prefilter_ggx_mip(
                 &base,
                 w0,
@@ -448,6 +450,34 @@ mod tests {
             };
         }
         f32::from_bits((sign << 31) | (((exp - 15 + 127) as u32) << 23) | (mant << 13))
+    }
+
+    #[test]
+    fn prefiltered_reflection_chain_ends_at_full_ggx_roughness() {
+        let preset = LightingPreset::StudioCobalt;
+        let spec = studio_env_spec(preset);
+        let (w, h) = (ENV_WIDTH as usize, ENV_HEIGHT as usize);
+        let base: Vec<_> = (0..h)
+            .flat_map(|y| {
+                (0..w).map(move |x| {
+                    let u = (x as f32 + 0.5) / w as f32;
+                    let v = (y as f32 + 0.5) / h as f32;
+                    eval_studio_env(dir_from_uv(u, v), spec)
+                })
+            })
+            .collect();
+        let (rw, rh) = (w >> ENV_SPECULAR_MAX_MIP, h >> ENV_SPECULAR_MAX_MIP);
+        let (dw, dh) = (w >> ENV_IRRADIANCE_MIP, h >> ENV_IRRADIANCE_MIP);
+        let mips = build_studio_ibl_mips(preset);
+
+        let full_roughness = pack_rgba16f(&prefilter_ggx_mip(&base, w, h, rw, rh, 1.0, 64));
+        let former_endpoint = pack_rgba16f(&prefilter_ggx_mip(&base, w, h, rw, rh, 0.8, 64));
+        assert_eq!(mips[ENV_SPECULAR_MAX_MIP as usize], full_roughness);
+        assert_ne!(mips[ENV_SPECULAR_MAX_MIP as usize], former_endpoint);
+        assert_eq!(
+            mips[ENV_IRRADIANCE_MIP as usize],
+            pack_rgba16f(&prefilter_irradiance_mip(&base, w, h, dw, dh, 96))
+        );
     }
 
     #[test]
