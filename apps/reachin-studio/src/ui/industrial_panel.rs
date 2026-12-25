@@ -409,9 +409,10 @@ pub(super) fn build_yarn_subtab(
         let label = match preset {
             None => "无",
             Some(200) => "200",
-            Some(320) => "320",
             Some(400) => "400",
-            Some(480) => "480",
+            Some(600) => "600",
+            Some(800) => "800",
+            Some(1000) => "1000",
             Some(_) => "其他",
         };
         let c_btn = c_n.clone();
@@ -766,7 +767,7 @@ pub(super) fn build_yarn_subtab(
                         FIELDS[2],
                         "环向线圈纵密（wales/cm）",
                         0.5,
-                        40.0,
+                        80.0,
                         |s| &mut s.fabric[2],
                     ),
                     density_per_cm_slider(
@@ -774,7 +775,7 @@ pub(super) fn build_yarn_subtab(
                         FIELDS[3],
                         "轴向线圈横密（courses/cm）",
                         0.3,
-                        60.0,
+                        100.0,
                         |s| &mut s.fabric[3],
                     ),
                 ))
@@ -843,6 +844,38 @@ pub(super) fn build_yarn_subtab(
                 )
                 .child(subtle_label("总针数"))
                 .child(needles)
+                .child(components::stepper_slider(
+                    "精确总针数",
+                    "支持 0–1000 针（0 表示未设置）",
+                    0.0,
+                    1000.0,
+                    20.0,
+                    move || {
+                        d.get()
+                            .fabric[5]
+                            .trim()
+                            .parse::<f32>()
+                            .ok()
+                            .unwrap_or(0.0)
+                    },
+                    |v| {
+                        if v < 1.0 {
+                            "未设置".to_owned()
+                        } else {
+                            format!("{:.0} 针", v.round())
+                        }
+                    },
+                    move |v| {
+                        let mut draft = d.get();
+                        draft.fabric[5] = if v < 1.0 {
+                            String::new()
+                        } else {
+                            format!("{:.0}", v.round())
+                        };
+                        d.set(draft.clone());
+                        commit_draft(&c_n, &draft);
+                    },
+                ))
                 .child(subtle_label("针筒直径 in"))
                 .child(cylinders)
                 .child(openpbr_row("推导机号 / 理论纵密", move || {

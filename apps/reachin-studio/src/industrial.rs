@@ -321,7 +321,8 @@ pub fn apply_reference_look(id: &str, rc: &mut reachin_core::Recipe) -> bool {
     }
 }
 
-pub const NEEDLE_PRESETS: [Option<u32>; 5] = [None, Some(200), Some(320), Some(400), Some(480)];
+pub const NEEDLE_PRESETS: [Option<u32>; 6] =
+    [None, Some(200), Some(400), Some(600), Some(800), Some(1000)];
 
 pub const CYLINDER_PRESETS: [Option<f64>; 5] =
     [None, Some(3.5), Some(3.75), Some(4.0), Some(4.5)];

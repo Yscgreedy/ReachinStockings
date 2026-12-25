@@ -336,7 +336,7 @@ impl IndustrialSpec {
         let needles = self.needle_count? as f64;
         let circ_cm = self.relaxed_circumference_mm / 10.0;
         if needles > 0.0 && circ_cm.is_finite() && circ_cm > 0.0 {
-            Some((needles / circ_cm).clamp(0.3, 60.0))
+            Some((needles / circ_cm).clamp(0.3, 100.0))
         } else {
             None
         }
