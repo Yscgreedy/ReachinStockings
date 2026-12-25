@@ -10,6 +10,9 @@ use wgpu::util::DeviceExt;
 
 use crate::{MeshStats, SharedViewportState};
 
+mod optical_diagnostic;
+pub use optical_diagnostic::{OpticalDiagnosticPair, capture_optical_diagnostic_pair};
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct GpuVertex {
@@ -97,6 +100,7 @@ struct PostUniforms {
 
 const SHADOW_MAP_SIZE: u32 = 1024;
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const HAS_WELT_FLAG: u32 = 2;
 const HDR_LINEAR_FLAG: u32 = 512;
 
 fn key_light_dir(lighting: reachin_core::LightingPreset) -> glam::Vec3 {
@@ -1730,7 +1734,7 @@ impl StockingRenderer {
 
         let mut base_flags = 0u32;
         if recipe.silhouette.has_welt() {
-            base_flags |= 2;
+            base_flags |= HAS_WELT_FLAG;
         }
         if recipe.silhouette.lace_welt {
             base_flags |= 4;
@@ -1893,6 +1897,9 @@ impl StockingRenderer {
 
         if let Some(buf) = &self.body_uniform {
             let mut bu = make_uniform(false);
+            if self.stocking_mesh.is_none() {
+                bu.flags[3] &= !HAS_WELT_FLAG;
+            }
             bu.flags[3] |= HDR_LINEAR_FLAG;
             queue.write_buffer(buf, 0, bytemuck::bytes_of(&bu));
         }
