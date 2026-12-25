@@ -6,7 +6,7 @@ use reachin_core::{
     StyleProfile, create_design, find_accessory_kit, find_preset,
 };
 use reachin_core::industrial::IndustrialSpec;
-use reachin_export::export_package;
+use reachin_export::{DisplayCamera, export_package_with_camera};
 
 fn print_usage() {
     eprintln!("ReachinStockings CLI 0.1.0");
@@ -19,10 +19,10 @@ fn print_usage() {
         "  reachin-cli dynamic-experiment --spec <spec.json> --out <dir> [--preset <id>] [--region <knee|ankle>] [--dt <sec>] [--ablation]"
     );
     eprintln!(
-        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology]"
+        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
     );
     eprintln!(
-        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology]"
+        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
     );
     eprintln!("  --body-axes: y_up_positive_z | y_up_negative_z | z_up_positive_y | z_up_negative_y (pair with --body-units), or auto alone");
 }
@@ -50,6 +50,8 @@ struct ExportOverrides {
     optics_v1: bool,
     gltf_weighted_sheen: Option<bool>,
     strict_topology: bool,
+    display_scene: bool,
+    display_camera: Option<DisplayCamera>,
 }
 
 impl ExportOverrides {
@@ -118,6 +120,10 @@ impl ExportOverrides {
         }
         if self.strict_topology {
             recipe.export.require_style_topology = true;
+        }
+        recipe.export.display_scene |= self.display_scene;
+        if self.display_camera.is_some() && !recipe.export.display_scene {
+            return Err("--display-camera requires --display-scene or export.display_scene in the recipe".into());
         }
         recipe.sanitize();
         Ok(())
@@ -190,6 +196,21 @@ fn parse_coat_weight(value: &str) -> Result<Option<f32>, String> {
     Ok(Some(weight as f32))
 }
 
+fn parse_display_camera(value: &str) -> Result<DisplayCamera, String> {
+    let invalid = || "Expected --display-camera ex,ey,ez,tx,ty,tz with finite metre coordinates";
+    let coordinates: [f32; 6] = value
+        .split(',')
+        .map(|coordinate| coordinate.parse::<f32>().ok().filter(|value| value.is_finite()))
+        .collect::<Option<Vec<_>>>()
+        .and_then(|values| values.try_into().ok())
+        .ok_or_else(invalid)?;
+    let [ex, ey, ez, tx, ty, tz] = coordinates;
+    Ok(DisplayCamera {
+        eye_m: [ex, ey, ez],
+        target_m: [tx, ty, tz],
+    })
+}
+
 fn parse_common_flag(
     args: &[String],
     i: &mut usize,
@@ -257,6 +278,20 @@ fn parse_common_flag(
                 .get(*i + 1)
                 .ok_or_else(|| "Missing value for --body-units".to_string())?;
             overrides.body_units = Some(parse_body_units(val)?);
+            *i += 2;
+            Ok(true)
+        }
+        "--display-scene" => {
+            overrides.display_scene = true;
+            *i += 1;
+            Ok(true)
+        }
+        "--display-camera" => {
+            let value = args.get(*i + 1).ok_or("Missing value for --display-camera")?;
+            if overrides.display_camera.is_some() {
+                return Err("Duplicate --display-camera".to_owned());
+            }
+            overrides.display_camera = Some(parse_display_camera(value)?);
             *i += 2;
             Ok(true)
         }
@@ -626,7 +661,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
 
-            match export_package(&recipe, &out_dir) {
+            match export_package_with_camera(&recipe, &out_dir, overrides.display_camera.unwrap_or_default()) {
                 Ok(report) => {
                     println!(
                         "Exported {} files to {}",
@@ -698,7 +733,7 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
                 let preset_dir = out_dir.join(preset.id);
-                match export_package(&recipe, &preset_dir) {
+                match export_package_with_camera(&recipe, &preset_dir, overrides.display_camera.unwrap_or_default()) {
                     Ok(report) => {
                         total_files += report.files.len();
                         println!(

@@ -13,7 +13,7 @@ use reachin_core::{
     MannequinFinish, NormalConvention, OpenPbrSurface, PRESETS, PatternType, PosePreset,
     PresetCutDefaults, Recipe, StyleProfile, WeaveType, create_design, create_design_for_body,
 };
-use reachin_export::{export_package, validate_optics_v1_resolution};
+use reachin_export::{DisplayCamera, export_package_with_camera, validate_optics_v1_resolution};
 use reachin_gpu::{SharedViewportState, ViewportState};
 
 use crate::accessories_ui::build_accessories_tab;
@@ -2493,6 +2493,8 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
     let c_topology_warn2 = ctx.clone();
     let c_topology_strict1 = ctx.clone();
     let c_topology_strict2 = ctx.clone();
+    let c_display_label = ctx.clone();
+    let c_display_toggle = ctx.clone();
     let c_exp = ctx.clone();
     let exporting = ctx.exporting;
     let status = ctx.export_status;
@@ -2613,6 +2615,16 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
                         move || c_topology_strict2.mutate(|rc| rc.export.require_style_topology = true),
                     )),
             )
+            .child(switch_row(
+                "附导出展示姿势与镜头",
+                move || c_display_label.recipe.get().export.display_scene,
+                move || c_display_toggle.mutate(|rc| {
+                    rc.export.display_scene = !rc.export.display_scene;
+                }),
+            ))
+            .child(text("另存静态姿势与当前镜头，不改变工程 GLB。人台不随包导出，布光仅作记录，不含动态解算。")
+                .text_size(px(10.5))
+                .text_color(text_muted()))
             .child(
                 view()
                     .h(px(36.0))
@@ -2638,6 +2650,13 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
                             st.set(format!("导出失败：{}", optics_export_hint(&recipe.export)));
                             return;
                         }
+                        let camera = {
+                            let guard = c_exp.shared.lock().unwrap_or_else(|e| e.into_inner());
+                            DisplayCamera {
+                                eye_m: guard.camera.eye_position().to_array(),
+                                target_m: guard.camera.target.to_array(),
+                            }
+                        };
                         let flag = c_exp.exporting;
                         spawn(async move {
                             match file_dialog()
@@ -2649,7 +2668,9 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
                                 Ok(Some(folder)) => {
                                     flag.set(true);
                                     st.set("正在导出 GLB + PBR 资产包…".to_string());
-                                    let res = blocking(move || export_package(&recipe, &folder)).await;
+                                    let res = blocking(move || {
+                                        export_package_with_camera(&recipe, &folder, camera)
+                                    }).await;
                                     flag.set(false);
                                     match res {
                                         Ok(Ok(report)) => {

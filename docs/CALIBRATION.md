@@ -80,6 +80,32 @@ cargo run --locked --release -p reachin-cli -- validate-industrial --spec ../rep
 
 局限：`YarnLevelFabrics` 属于运动服/成衣单面平针（140–250 g/m²），不含超薄丝袜透光与光学测量；结合 `SJ10` 实测结果，`Profile::validate()` 的二维针织泊松比上限已放宽至 `0..=0.95`，可直接表达 `0.613 / 0.799` 而无需截断。
 
+## Studio 光学外观对照（合成）
+
+用同一个实际人台、静态姿势、机位和灯光，分别输出穿袜和裸人台画面。诊断使用 Studio 的原生渲染器和固定色调映射，不自动曝光。暂时关闭走路、动态求解、配饰、景深、泛光和飞丝，不改写输入配方。袜体自身的材质与静态贴合仍按配方渲染。裸对照只移除袜体绘制和袜口接触阴影，保留与着袜一致的已塑形人台（包括静态袜口凹陷）；不是完全脱袜后的人体恢复形状。
+
+从仓库根目录执行，输出目录必须尚不存在，父目录必须已存在。需要可用的 wgpu 适配器；没有适配器时命令报错，不会生成占位图。
+
+```sh
+cargo run --locked -p reachin-gpu --example optical_diagnostic -- \
+  ../recipe.rsk.json ../capture.json ../optical-pairs
+```
+
+示例 `capture.json`（机位与 ROI 随人台和姿势调整）：
+
+```json
+{
+  "width": 768, "height": 768,
+  "camera": {"target_m": [0, 0.48, 0.01], "yaw_rad": -0.2, "pitch_rad": 0.03, "distance_m": 1.4},
+  "lighting": ["fashion_softbox", "high_key"],
+  "regions": [{"label": "shin", "x": 237, "y": 487, "width": 11, "height": 11}]
+}
+```
+
+每组灯光输出一对 PNG。原生灯光名称可用 `fashion_softbox`、`warm_rim`、`high_key`、`dramatic_dark`、`anime_key`、`studio_cobalt`。不同预设会同时改变光源、固定曝光、环境和背景；每对图的曝光相同，但跨预设并不锁定曝光，也不是单独扫某个光源角度。各对照采用同一机位；相机按项目 Y-up、米、弧度约定。
+
+`optical-diagnostic.json` 记录适配器、控制参数和各 ROI 的裸人台 / 着袜 RGB 均值、差值、变化像素数。ROI 左上角为坐标原点，统计包括区内全部像素，不识别背景或袜口；建议先检查两图，把 ROI 选在人台表面内部，避开轮廓与遮挡边界。配方比较时保留原始配方与捕获设置，复用同一适配器和渲染版本。这里比较的是色调映射后 0–255 sRGB 码值，不是线性辐射亮度或透光率，不能作为实物标定或替代上方的测量流程。
+
 ## #22 实测反射对照（UBOFAB19 多样本弹性尼龙）
 
 从 [UBOFAB19](https://cg.cs.uni-bonn.de/data/bonn-svbrdf-database) 获取验证集中的 4 组弹性尼龙（`stretch nylon`）样本 `mat0216`、`mat0217`、`mat0226`、`mat0227`，每个子目录放置 `<id>.txt`、`<id>_pan.exr`、`<id>_xyz_rot000.exr` 和 `<id>_calibration.mat`（均保留在仓库外）。按[发布者说明](https://cg.cs.uni-bonn.de/data/bonn-svbrdf-database)用于研究。此步骤需 GPU。

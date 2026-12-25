@@ -35,3 +35,4 @@ jobs:
           viewport_state_tests::
           renderer::tests::uniforms_struct_is_16_byte_aligned
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
+      - run: cargo +stable test --locked -p reachin-gpu --example optical_diagnostic
