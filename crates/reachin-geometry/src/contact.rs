@@ -201,7 +201,7 @@ mod tests {
                 "../../../docs/tension-v1.json"
             ))
             .unwrap();
-        let body = reachin_body::BodySource::BundledCc0.load().unwrap();
+        let body = reachin_body::BodySource::BUNDLED_DEFAULT.load().unwrap();
         let imported = crate::generate_stocking_assets_for_body(&r, body.as_ref());
         let contact = imported.contact.unwrap();
         assert!(contact.gap.iter().any(|&h| h > 0.00005));

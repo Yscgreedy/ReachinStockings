@@ -1386,8 +1386,8 @@ mod tests {
         ))));
 
         let mut triangle_counts = Vec::new();
-        for use_cc0 in [true, false, true] {
-            recipe.pose.use_cc0_mannequin = use_cc0;
+        for mannequin in reachin_core::BuiltinMannequin::ALL {
+            recipe.pose.mannequin = mannequin;
             let source = BodySource::from_recipe(&recipe).unwrap();
             let actual = renderer.build_assets(&recipe, &source, 0).unwrap().lod0;
             let profile = source.load().unwrap();
@@ -1402,7 +1402,8 @@ mod tests {
             }
             triangle_counts.push(actual.tri_count());
         }
-        assert_eq!(triangle_counts[0], triangle_counts[2]);
+        assert!(triangle_counts[0] > 0 && triangle_counts[1] > 0 && triangle_counts[2] > 0);
+        assert_ne!(triangle_counts[0], triangle_counts[1]);
         assert_ne!(triangle_counts[0], triangle_counts[1]);
     }
 

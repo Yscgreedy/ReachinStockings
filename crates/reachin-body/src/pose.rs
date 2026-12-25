@@ -574,7 +574,7 @@ mod tests {
 
     #[test]
     fn seated_pose_has_horizontal_thighs_and_vertical_shins_on_cc0() {
-        let body = crate::source::bundled_cc0_mannequin().expect("load embedded CC0 mannequin");
+        let body = crate::source::bundled_cc0_mannequin(reachin_core::BuiltinMannequin::Cc0FemaleStandard).expect("load embedded CC0 mannequin");
         let skel = crate::BodyProfile::skeleton(body.as_ref());
         let seated = PoseParams {
             preset: PosePreset::Seated,

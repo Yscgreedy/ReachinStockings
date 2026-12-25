@@ -365,8 +365,8 @@ fn frame_ref(frame: &anchors::SocketFrame) -> &anchors::SocketFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reachin_body::{BodySource, ReferenceMannequin};
-    use reachin_core::{ACCESSORY_KITS, find_accessory_kit};
+    use reachin_body::BodySource;
+    use reachin_core::{ACCESSORY_KITS, BuiltinMannequin, find_accessory_kit};
 
     fn validate_parts(parts: &[AccessoryPartMesh]) {
         assert!(!parts.is_empty());
@@ -387,42 +387,45 @@ mod tests {
     }
 
     #[test]
-    fn all_builtin_kits_generate_valid_lods_on_procedural_and_cc0_bodies() {
-        let proc_body = ReferenceMannequin::new();
-        let cc0_body = BodySource::from_recipe(&Recipe::default())
-            .expect("default body source")
-            .load()
-            .expect("bundled CC0 mannequin");
+    fn all_builtin_kits_generate_valid_lods_on_all_cc0_bodies() {
+        for mannequin in BuiltinMannequin::ALL {
+            let body = BodySource::Bundled(mannequin)
+                .load()
+                .expect("bundled CC0 mannequin");
 
-        for info in ACCESSORY_KITS {
-            let kit = find_accessory_kit(info.id).expect("kit");
-            let recipe = Recipe {
-                accessories: kit.accessories,
-                ..Default::default()
-            };
-            let bands = collect_squish_bands(&recipe);
+            for info in ACCESSORY_KITS {
+                let kit = find_accessory_kit(info.id).expect("kit");
+                let recipe = Recipe {
+                    accessories: kit.accessories,
+                    ..Default::default()
+                };
+                let bands = collect_squish_bands(&recipe);
 
-            let l0 = generate_accessories_for_body(&recipe, &proc_body, &bands, AccessoryLod::Lod0);
-            let l1 = generate_accessories_for_body(&recipe, &proc_body, &bands, AccessoryLod::Lod1);
-            let l2 = generate_accessories_for_body(&recipe, &proc_body, &bands, AccessoryLod::Lod2);
-            validate_parts(&l0);
-            validate_parts(&l1);
-            validate_parts(&l2);
+                let l0 =
+                    generate_accessories_for_body(&recipe, body.as_ref(), &bands, AccessoryLod::Lod0);
+                let l1 =
+                    generate_accessories_for_body(&recipe, body.as_ref(), &bands, AccessoryLod::Lod1);
+                let l2 =
+                    generate_accessories_for_body(&recipe, body.as_ref(), &bands, AccessoryLod::Lod2);
+                validate_parts(&l0);
+                validate_parts(&l1);
+                validate_parts(&l2);
 
-            let t0: usize = l0.iter().map(|p| p.mesh.tri_count()).sum();
-            let t1: usize = l1.iter().map(|p| p.mesh.tri_count()).sum();
-            let t2: usize = l2.iter().map(|p| p.mesh.tri_count()).sum();
-            assert!(t0 >= t1 && t1 >= t2, "LOD budget order failed for {}: {t0} {t1} {t2}", info.id);
-
-            let cc0_parts =
-                generate_accessories_for_body(&recipe, cc0_body.as_ref(), &bands, AccessoryLod::Lod0);
-            validate_parts(&cc0_parts);
+                let t0: usize = l0.iter().map(|p| p.mesh.tri_count()).sum();
+                let t1: usize = l1.iter().map(|p| p.mesh.tri_count()).sum();
+                let t2: usize = l2.iter().map(|p| p.mesh.tri_count()).sum();
+                assert!(
+                    t0 >= t1 && t1 >= t2,
+                    "LOD budget order failed for {mannequin:?}/{}: {t0} {t1} {t2}",
+                    info.id
+                );
+            }
         }
     }
 
     #[test]
     fn track_welt_moves_accessory_when_stocking_height_changes() {
-        let body = ReferenceMannequin::new();
+        let body = BodySource::BUNDLED_DEFAULT.load().unwrap();
         let mut r = Recipe::default();
         r.silhouette.s_end = 0.55;
         r.accessories.push(AccessoryItem::new(
@@ -430,11 +433,11 @@ mod tests {
             "Bow",
             AccessoryKind::default_bow_ribbon(),
         ));
-        let p_low = generate_accessories_for_body(&r, &body, &[], AccessoryLod::Lod0);
+        let p_low = generate_accessories_for_body(&r, body.as_ref(), &[], AccessoryLod::Lod0);
         let y_low = p_low[0].mesh.vertices[0].position[1];
 
         r.silhouette.s_end = 0.75;
-        let p_high = generate_accessories_for_body(&r, &body, &[], AccessoryLod::Lod0);
+        let p_high = generate_accessories_for_body(&r, body.as_ref(), &[], AccessoryLod::Lod0);
         let y_high = p_high[0].mesh.vertices[0].position[1];
         assert!(y_high > y_low + 0.12, "expected bow to track welt: {y_low} vs {y_high}");
     }

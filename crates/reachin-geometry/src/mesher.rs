@@ -2,7 +2,7 @@ use std::f32::consts::TAU;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use reachin_body::{BodyProfile, LegSide, ReferenceMannequin, SquishBand, skeleton::bones};
+use reachin_body::{BodyProfile, BodySource, LegSide, SquishBand, skeleton::bones};
 use reachin_core::{GarmentCutTemplate, Recipe};
 
 use crate::accessories::{
@@ -317,10 +317,12 @@ fn build_pair_mesh(params: MeshBuildParams<'_>) -> GeneratedMesh {
 }
 
 /// Generate `LOD0`, `LOD1`, `LOD2`, and the synchronized reference body preview mesh
-/// for the given `Recipe` using the built-in [`ReferenceMannequin`].
+/// for the given `Recipe` using the selected built-in CC0 mannequin.
 pub fn generate_stocking_assets(recipe: &Recipe) -> StockingAssetSet {
-    let body = ReferenceMannequin::new();
-    generate_stocking_assets_for_body(recipe, &body)
+    let body = BodySource::Bundled(recipe.pose.mannequin)
+        .load()
+        .expect("bundled CC0 mannequin should load");
+    generate_stocking_assets_for_body(recipe, body.as_ref())
 }
 
 /// Generate `LOD0`, `LOD1`, `LOD2`, and preview body meshes conformed to any [`BodyProfile`].
@@ -370,6 +372,12 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
     if let Some((positions, normals, indices, joints, weights)) =
         body.preview_mesh_override_with_squish_bands(&squish_bands)
     {
+        let unsquished_positions = if !squish_bands.is_empty() {
+            body.preview_mesh_override_with_squish_bands(&[])
+                .map(|(p, _, _, _, _)| p)
+        } else {
+            None
+        };
         let body_preview = build_override_body_mesh(
             "ImportedBody_Preview",
             positions,
@@ -381,6 +389,7 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
         let lod0 = build_conformal_stocking_from_override(
             "Stocking_LOD0",
             &body_preview,
+            unsquished_positions.as_deref(),
             s_start,
             s_end,
             0.0014,
@@ -389,6 +398,7 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
         let lod1 = build_conformal_stocking_from_override(
             "Stocking_LOD1",
             &body_preview,
+            unsquished_positions.as_deref(),
             s_start,
             s_end,
             0.0018,
@@ -397,6 +407,7 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
         let lod2 = build_conformal_stocking_from_override(
             "Stocking_LOD2",
             &body_preview,
+            unsquished_positions.as_deref(),
             s_start,
             s_end,
             0.0022,
@@ -474,28 +485,36 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
 fn build_conformal_stocking_from_override(
     name: &str,
     body_preview: &GeneratedMesh,
+    unsquished_positions: Option<&[Vec3]>,
     s_start: f32,
     s_end: f32,
     normal_offset: f32,
     squish_s_end: Option<f32>,
 ) -> GeneratedMesh {
+    let ref_pos = |i: usize| -> Vec3 {
+        unsquished_positions
+            .filter(|u| u.len() == body_preview.vertices.len())
+            .map_or_else(|| Vec3::from_array(body_preview.vertices[i].position), |u| u[i])
+    };
     let mut min_y = f32::MAX;
     let mut max_y = f32::MIN;
-    for v in &body_preview.vertices {
-        min_y = min_y.min(v.position[1]);
-        max_y = max_y.max(v.position[1]);
+    for i in 0..body_preview.vertices.len() {
+        let p = ref_pos(i);
+        min_y = min_y.min(p.y);
+        max_y = max_y.max(p.y);
     }
     let height = (max_y - min_y).max(0.2);
 
     // Estimate per-Y-slice leg centerlines (cx(y), cz(y)) across 32 vertical buckets
-    // so cylindrical UV u=0 (front) and u=0.5 (back seam) track the actual sculpted leg.
+    // using the unsquished rest body so UVs, s_param, and clipped topology match
+    // identically between squished and released endpoints.
     const UV_BUCKETS: usize = 32;
     let mut sum_l = vec![Vec3::ZERO; UV_BUCKETS];
     let mut cnt_l = vec![0u32; UV_BUCKETS];
     let mut sum_r = vec![Vec3::ZERO; UV_BUCKETS];
     let mut cnt_r = vec![0u32; UV_BUCKETS];
-    for v in &body_preview.vertices {
-        let p = Vec3::from_array(v.position);
+    for i in 0..body_preview.vertices.len() {
+        let p = ref_pos(i);
         let s = ((p.y - min_y) / height).clamp(0.0, 0.999_99);
         let b = (s * UV_BUCKETS as f32) as usize;
         if p.x > 0.005 {
@@ -542,12 +561,13 @@ fn build_conformal_stocking_from_override(
 
     // Map each vertex to conformal offset position + cylindrical UV + realistic stretch.
     let mut base_verts: Vec<GarmentVertex> = Vec::with_capacity(body_preview.vertices.len());
-    for v in &body_preview.vertices {
+    for (idx, v) in body_preview.vertices.iter().enumerate() {
         let p = Vec3::from_array(v.position);
+        let rp = ref_pos(idx);
         let n = Vec3::from_array(v.normal).normalize_or(Vec3::Y);
-        let s = ((p.y - min_y) / height).clamp(0.0, 1.0);
+        let s = ((rp.y - min_y) / height).clamp(0.0, 1.0);
 
-        let is_left = p.x >= 0.0;
+        let is_left = rp.x >= 0.0;
         let [cx, cz] = if is_left {
             sample_center(&centers_l, s)
         } else {
@@ -556,8 +576,8 @@ fn build_conformal_stocking_from_override(
         let side_sign = if is_left { 1.0 } else { -1.0 };
 
         // Compute cylindrical angle around per-slice leg center: theta=0 front (+Z), π rear (-Z).
-        let dx = (p.x - cx) * side_sign;
-        let dz = p.z - cz;
+        let dx = (rp.x - cx) * side_sign;
+        let dz = rp.z - cz;
         let mut theta = dx.atan2(dz);
         if theta < 0.0 {
             theta += TAU;
@@ -595,7 +615,22 @@ fn build_conformal_stocking_from_override(
 
     let (vertices, indices) =
         clip_conformal_mesh(&base_verts, &body_preview.indices, [s_start, s_end]);
-    let squish_morph_deltas = vec![[0.0, 0.0, 0.0]; vertices.len()];
+    let squish_morph_deltas = if let Some(unsq) = unsquished_positions
+        && unsq.len() == body_preview.vertices.len()
+        && unsq
+            .iter()
+            .zip(&body_preview.vertices)
+            .any(|(u, v)| u.distance_squared(Vec3::from_array(v.position)) > 1e-10)
+    {
+        // Signal non-zero squish deformation so the exporter computes exact endpoint deltas.
+        let mut deltas = vec![[0.0, 0.0, 0.0]; vertices.len()];
+        if let Some(first) = deltas.first_mut() {
+            *first = [0.0, 1e-5, 0.0];
+        }
+        deltas
+    } else {
+        vec![[0.0, 0.0, 0.0]; vertices.len()]
+    };
 
     GeneratedMesh {
         name: name.to_string(),
@@ -1367,7 +1402,7 @@ mod tests {
 
     #[test]
     fn bundled_mannequin_garment_uses_exact_cut_bounds_at_all_lods() {
-        let body = reachin_body::BodySource::BundledCc0.load().unwrap();
+        let body = reachin_body::BodySource::BUNDLED_DEFAULT.load().unwrap();
         for (open_toe, s_end) in [(false, 0.78), (true, 0.78), (true, 0.08)] {
             let mut recipe = Recipe::default();
             recipe.silhouette.open_toe = open_toe;

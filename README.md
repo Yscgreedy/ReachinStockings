@@ -27,7 +27,7 @@ cargo run --release -p reachin-cli -- export --preset sheer_20d_black --out expo
 cargo run --release -p reachin-cli -- export --recipe exports/sheer/recipe.rsk.json --out exports/rebake
 ```
 
-Studio 和 CLI 使用相同的人台选择：显式指定的 OBJ/GLB 优先，其次按配方选择内置 CC0 人台（默认）或程序化人台。以前 CLI 默认导出程序化网格；如需保留旧几何，请将配方的 `pose.use_cc0_mannequin` 设为 `false`。`manifest.json` 记录实际人台类型，不包含本地路径。
+Studio 和 CLI 使用相同的人台选择：显式指定的 OBJ/GLB 优先，其次按配方选择内置 CC0 1.0 女性素体（默认 `cc0_female_standard`，另有 `cc0_female_generic` 与 `cc0_female_athletic` 衍生自 MakeHuman / MPFB2）。旧版程序化人台已移除，历史配方中的 `pose.use_cc0_mannequin` 仍可向后兼容反序列化并自动回落到内置 CC0 素体。将本地 UE 5.9（Quinn/MetaHuman）或 Blender 导出的 `.glb`/`.obj` 放入 `local_mannequins/`（已 `.gitignore`）可在 Studio 人台面板一键切换。`manifest.json` 记录实际人台类型，不包含本地路径。
 
 外部网格的轴向和单位默认沿用原来的自动推断；轴向已知时可显式指定两者，例如：
 ```sh

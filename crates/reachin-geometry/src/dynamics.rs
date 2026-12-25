@@ -1511,7 +1511,7 @@ mod tests {
     fn trajectory_converges_under_step_halving() {
         for region in [DynamicRegion::Knee, DynamicRegion::Ankle] {
             let (assets, skeleton, recipe) = test_fixture(region);
-            let bundled = reachin_body::BodySource::BundledCc0.load().unwrap();
+            let bundled = reachin_body::BodySource::BUNDLED_DEFAULT.load().unwrap();
             let imported = crate::generate_stocking_assets_for_body(&recipe, bundled.as_ref());
             for (mesh, rig) in [(&assets, &skeleton), (&imported, bundled.skeleton())] {
                 let cfg = recipe.industrial.dynamics.unwrap();
@@ -1549,9 +1549,9 @@ mod tests {
             ..DynamicConfig::default()
         });
         recipe.industrial = spec;
-        let body = reachin_body::ReferenceMannequin::new();
-        let skeleton = reachin_body::BodyProfile::skeleton(&body).clone();
-        let assets = crate::generate_stocking_assets_for_body(&recipe, &body);
+        let body = reachin_body::BodySource::BUNDLED_DEFAULT.load().unwrap();
+        let skeleton = body.skeleton().clone();
+        let assets = crate::generate_stocking_assets_for_body(&recipe, body.as_ref());
         (assets, skeleton, recipe)
     }
 

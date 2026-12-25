@@ -8,9 +8,9 @@ use std::{
 use nsh_core::prelude::*;
 use nsh_gpu::GpuViewExt;
 use reachin_core::{
-    AccessoryKit, BodyInputOrientation, BodyInputUnits, CutType, DebugViewMode, ExportFitBasis,
-    ExportProfile, ExternalBodyInput, GarmentCutTemplate, LightingPreset, MannequinFinish,
-    NormalConvention, OpenPbrSurface, PRESETS, PosePreset, PresetCutDefaults,
+    AccessoryKit, BodyInputOrientation, BodyInputUnits, BuiltinMannequin, CutType, DebugViewMode,
+    ExportFitBasis, ExportProfile, ExternalBodyInput, GarmentCutTemplate, LightingPreset,
+    MannequinFinish, NormalConvention, OpenPbrSurface, PRESETS, PosePreset, PresetCutDefaults,
     Recipe, StyleProfile, WeaveType, create_design, create_design_for_body,
 };
 use reachin_export::{export_package, validate_optics_v1_resolution};
@@ -19,7 +19,8 @@ use reachin_gpu::{SharedViewportState, ViewportState};
 use crate::accessories_ui::build_accessories_tab;
 use crate::industrial::Draft;
 use crate::body_input::{
-    BodyInputDraft, external_selected, has_external_path, select_builtin, set_external_path,
+    BodyInputDraft, external_selected, has_external_path, scan_local_mannequins, select_builtin,
+    set_external_path,
 };
 use crate::viewport::{NshStockingAdapter, WakerHandle};
 
@@ -489,15 +490,12 @@ impl StudioCtx {
         });
     }
 
-    fn choose_builtin(&self, use_cc0: bool) {
+    fn choose_builtin(&self, mannequin: BuiltinMannequin) {
         let mut recipe = self.recipe.get();
-        select_builtin(&mut recipe, use_cc0);
+        select_builtin(&mut recipe, mannequin);
         self.set_loaded_recipe(recipe);
-        self.export_status.set(if use_cc0 {
-            "已选择 CC0 内置人台".to_string()
-        } else {
-            "已选择程序化人台".to_string()
-        });
+        self.export_status
+            .set(format!("已选择 {} 内置人台", mannequin.short_label()));
     }
 
     fn stage_body_orientation(&self, orientation: Option<BodyInputOrientation>) {
@@ -1879,10 +1877,19 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
     let mut panel = view().flex_col().gap(px(10.0));
 
     // 1. Mannequin Model & Finish
-    let c_m1 = ctx.clone();
-    let c_m2 = ctx.clone();
-    let c_m3 = ctx.clone();
-    let c_m4 = ctx.clone();
+    let mut builtin_seg = segmented_well().w_full();
+    for mannequin in BuiltinMannequin::ALL {
+        let c1 = ctx.clone();
+        let c2 = ctx.clone();
+        builtin_seg = builtin_seg.child(seg_item(
+            mannequin.label(),
+            move || {
+                let r = c1.recipe.get();
+                !external_selected(&r) && r.pose.mannequin == mannequin
+            },
+            move || c2.choose_builtin(mannequin),
+        ));
+    }
     let mut finish_seg = segmented_well().w_full();
     for finish in MannequinFinish::ALL {
         let c1 = ctx.clone();
@@ -1901,30 +1908,13 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
     let body_mesh_pending = ctx.body_mesh_pending;
     let external_controls = ctx.clone();
     let external_recipe = ctx.recipe;
+    let local_files = signal(scan_local_mannequins());
+    let c_local = ctx.clone();
 
     panel = panel.child(
         card()
-            .child(card_title("人台模型"))
-            .child(
-                segmented_well()
-                    .w_full()
-                    .child(seg_item(
-                        "CC0 精雕",
-                        move || {
-                            let r = c_m1.recipe.get();
-                            !external_selected(&r) && r.pose.use_cc0_mannequin
-                        },
-                        move || c_m2.choose_builtin(true),
-                    ))
-                    .child(seg_item(
-                        "程序化",
-                        move || {
-                            let r = c_m3.recipe.get();
-                            !external_selected(&r) && !r.pose.use_cc0_mannequin
-                        },
-                        move || c_m4.choose_builtin(false),
-                    )),
-            )
+            .child(card_title("人台模型 (CC0 1.0)"))
+            .child(builtin_seg)
             .child(subtle_label("表面材质"))
             .child(finish_seg)
             .child(
@@ -1956,11 +1946,62 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
                         move || {
                             let cr = c_reset_body.clone();
                             action_button("恢复默认", || false, move || {
-                                let use_cc0 = cr.recipe.get().pose.use_cc0_mannequin;
-                                cr.choose_builtin(use_cc0);
+                                let mannequin = cr.recipe.get().pose.mannequin;
+                                cr.choose_builtin(mannequin);
                             })
                         },
                     )),
+            )
+            .child(
+                view()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .pt(px(4.0))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(subtle_label("本地快速切换 (local_mannequins/)"))
+                            .child(action_button("刷新", || false, move || {
+                                local_files.set(scan_local_mannequins());
+                            })),
+                    )
+                    .child(dynamic(move || {
+                        let paths = local_files.get();
+                        if paths.is_empty() {
+                            return view()
+                                .child(
+                                    text("将本地 UE 5.9 (Quinn/MetaHuman) 或 Blender 导出的 OBJ/GLB 放入 local_mannequins/（已 gitignore）即可一键切换。")
+                                        .text_size(px(9.8))
+                                        .text_color(text_muted()),
+                                );
+                        }
+                        let mut grid = view().flex_row().flex_wrap().gap(px(5.0));
+                        for p in paths {
+                            let path_str = p.to_string_lossy().to_string();
+                            let name = p
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("body")
+                                .to_string();
+                            let p_match = path_str.clone();
+                            let p_set = path_str.clone();
+                            let name_status = name.clone();
+                            let c_pick = c_local.clone();
+                            grid = grid.child(action_button(
+                                name,
+                                move || c_local.recipe.get().body_mesh_path.as_deref() == Some(p_match.as_str()),
+                                move || {
+                                    let mut recipe = c_pick.recipe.get();
+                                    set_external_path(&mut recipe, p_set.clone());
+                                    c_pick.set_loaded_recipe(recipe);
+                                    c_pick.export_status.set(format!("已切换本地人台：{name_status}"));
+                                },
+                            ));
+                        }
+                        grid
+                    })),
             )
             .child(
                 text(move || {
@@ -1982,10 +2023,17 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
                         None if rc.body_mesh_required || rc.body_input.is_some() => {
                             "请重新导入外部人台".to_string()
                         }
-                        None if rc.pose.use_cc0_mannequin => {
-                            "所选人台：MakeHuman CC0 精雕女性下肢".to_string()
-                        }
-                        None => "所选人台：参数化程序人台".to_string(),
+                        None => match rc.pose.mannequin {
+                            BuiltinMannequin::Cc0FemaleStandard => {
+                                "所选人台：MakeHuman CC0 标准女性下肢".to_string()
+                            }
+                            BuiltinMannequin::Cc0FemaleGeneric => {
+                                "所选人台：MPFB2 CC0 精修关节女性下肢".to_string()
+                            }
+                            BuiltinMannequin::Cc0FemaleAthletic => {
+                                "所选人台：MPFB2 CC0 运动体态女性下肢".to_string()
+                            }
+                        },
                     }
                 })
                 .text_size(px(10.0))
@@ -2684,10 +2732,7 @@ pub fn StudioApp() -> impl IntoElement {
                                                         .and_then(|n| n.to_str())
                                                         .unwrap_or("自定义人台")
                                                         .to_string(),
-                                                    None if rc.pose.use_cc0_mannequin => {
-                                                        "CC0 人台".to_string()
-                                                    }
-                                                    None => "程序人台".to_string(),
+                                                    None => rc.pose.mannequin.short_label().to_string(),
                                                 }
                                             })
                                             .text_size(px(10.5))

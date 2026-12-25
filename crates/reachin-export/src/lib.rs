@@ -325,7 +325,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         .map(|(name, status)| style_topology_json(name, status))
         .collect();
     let release_assets = if recipe.export.export_body_squish_morph
-        && body_source == BodySource::Procedural
+        && matches!(body_source, BodySource::Bundled(_))
         && lods
             .iter()
             .any(|(_, mesh)| mesh.squish_morph_deltas.iter().flatten().any(|&d| d != 0.0))
@@ -663,10 +663,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         "micro_resolution": recipe.export.micro_resolution,
         "body_mesh_source": body_source.manifest_id(),
         "skeleton_joint_count": skeleton.joints.len(),
-        "skeleton_source": match body_source {
-            BodySource::Procedural => "reachin_procedural_reference",
-            _ => "reachin_estimated_from_geometry",
-        },
+        "skeleton_source": "reachin_estimated_from_geometry",
         "thigh_release": thigh_release,
         "lod_budgets": {
             "lod0_tris": assets.lod0.tri_count(),
@@ -935,7 +932,7 @@ mod tests {
     #[test]
     fn weighted_gltf_sheen_maps_canonical_fuzz_for_every_weave_and_lod() {
         use reachin_core::WeaveType;
-        let body = BodySource::BundledCc0.load().unwrap();
+        let body = BodySource::BUNDLED_DEFAULT.load().unwrap();
         let mut recipe = Recipe::default();
         let mesh = reachin_geometry::generate_stocking_assets_for_body(&recipe, body.as_ref());
         let lods = [&mesh.lod0, &mesh.lod1, &mesh.lod2]
@@ -1287,10 +1284,10 @@ mod tests {
     #[test]
     fn fit_basis_exports_the_neutral_payload_without_changing_design_recipe() {
         let root = std::env::temp_dir().join(format!("reachin_target_neutral_{}", std::process::id()));
-        for use_cc0 in [false, true] {
-            let dir = root.join(if use_cc0 { "cc0" } else { "procedural" });
+        for mannequin in reachin_core::BuiltinMannequin::ALL {
+            let dir = root.join(mannequin.cli_name());
             let mut design = find_preset("sheer_20d_black").unwrap();
-            design.pose.use_cc0_mannequin = use_cc0;
+            design.pose.mannequin = mannequin;
             design.silhouette.thigh_squish = 0.38;
             design.export.macro_resolution = 256;
             design.export.micro_resolution = 64;
@@ -1491,7 +1488,7 @@ mod tests {
             squish_morph_deltas: vec![[0., 0., 0.1]; 3],
         };
         let recipe = find_preset("sheer_20d_black").unwrap();
-        let body = BodySource::Procedural.load().unwrap();
+        let body = BodySource::BUNDLED_DEFAULT.load().unwrap();
         let pbr = OpenPbrSurface::from_recipe(&recipe);
         let png = encode_png(&BakedImage {
             width: 1,
@@ -1666,7 +1663,6 @@ mod tests {
     #[test]
     fn export_package_writes_valid_glb_obj_mtlx_and_pngs() {
         let mut recipe = find_preset("sheer_20d_black").unwrap();
-        recipe.pose.use_cc0_mannequin = false;
         recipe.export.macro_resolution = 256;
         recipe.export.micro_resolution = 64;
 
@@ -1893,14 +1889,14 @@ mod tests {
 
         let (obj_quads, obj_triangles) = assert_obj_faces(&dir, &mesh);
         assert_eq!(obj_quads, mesh.quad_count());
-        assert!(obj_triangles > 0, "closed toe triangles must be exported");
+        assert!(obj_triangles > 0, "exported triangles must be present");
 
         // --- Engineering manifest.json ---
         let manifest_text = fs::read_to_string(dir.join("manifest.json")).unwrap();
         let manifest: serde_json::Value =
             serde_json::from_str(&manifest_text).expect("valid manifest.json");
         assert_eq!(manifest["schema_version"].as_str().unwrap(), recipe.schema_version);
-        assert_eq!(manifest["body_mesh_source"], "builtin_reference_mannequin");
+        assert_eq!(manifest["body_mesh_source"], "builtin_cc0_female_lower");
         assert_eq!(
             manifest["material_standard"].as_str().unwrap(),
             "OpenPBR 1.0 (MaterialX 1.39)"
@@ -1943,7 +1939,7 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("reachin_export_cc0_{}", std::process::id()));
         let report = export_package(&recipe, &dir).expect("bundled export");
-        let profile = BodySource::BundledCc0.load().unwrap();
+        let profile = BodySource::BUNDLED_DEFAULT.load().unwrap();
         let mesh = generate_stocking_assets_for_body(&recipe, profile.as_ref()).lod0;
         assert_eq!(assert_obj_faces(&dir, &mesh), (0, report.lod0_tris));
         assert!(report.lod0_tris > 0);
@@ -1976,8 +1972,10 @@ mod tests {
         ).unwrap();
         assert_eq!(manifest["body_mesh_source"], "builtin_cc0_female_lower");
         assert_eq!(manifest["skeleton_source"], "reachin_estimated_from_geometry");
-        assert!(manifest["thigh_release"].is_null());
-        assert_no_thigh_release(&glb);
+        assert_eq!(
+            manifest["thigh_release"]["target_name"],
+            serde_json::json!(glb::THIGH_RELEASE_TARGET)
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -483,9 +483,12 @@ mod viewport_state_tests {
         assert_ne!(state.body_revision, retry_revision);
         assert!(!state.publish_mesh_result(retry_revision, &explicit_source, &cut, &[], &initial_contact, stats, None));
 
-        state.update_recipe(|r| r.pose.use_cc0_mannequin = false);
+        state.update_recipe(|r| r.pose.mannequin = reachin_core::BuiltinMannequin::Cc0FemaleAthletic);
         assert!(state.body_mesh_pending);
-        assert_eq!(BodySource::from_recipe(&state.recipe), Ok(BodySource::Procedural));
+        assert_eq!(
+            BodySource::from_recipe(&state.recipe),
+            Ok(BodySource::Bundled(reachin_core::BuiltinMannequin::Cc0FemaleAthletic))
+        );
     }
 
     #[test]
