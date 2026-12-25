@@ -27,7 +27,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: cpu-asset-checks
-      - run: cargo +stable test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-cli
+      - run: cargo +stable test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli
+      - name: Verify C ABI header, C++17 client, and Python ctypes client
+        run: |
+          cargo +stable build --locked -p reachin-ffi
+          cc -std=c11 -Wall -Wextra -Werror -x c -fsyntax-only -I crates/reachin-ffi/include crates/reachin-ffi/include/reachin_ffi.h
+          c++ -std=c++17 -Wall -Wextra -Werror -I crates/reachin-ffi/include crates/reachin-ffi/clients/cpp_client.cpp -L target/debug -lreachin_ffi -Wl,-rpath,"$(pwd)/target/debug" -o target/debug/reachin_cpp_client
+          ./target/debug/reachin_cpp_client
+          python3 crates/reachin-ffi/clients/python_client.py --lib target/debug/libreachin_ffi.so
       - name: Run reachin-gpu CPU unit tests
         run: >-
           cargo +stable test --locked -p reachin-gpu --lib --

@@ -6,7 +6,7 @@ ReachinStockings 用一套 Rust 算法定义丝袜的版型、织物和材料响
 
 ## 当前代码边界
 
-已有 Studio、CLI、[Rust 静态资产内存接口](STATIC_ASSETS.md)、导出包内的 Blender 导入脚本和引擎材质模板。C ABI 和两个可安装插件仍为规划。旧版设计中的技术选型、扩品类设想和阶段目标见[历史版本](https://github.com/Yscgreedy/ReachinStockings/blob/7cc2fd17c3f6e933d9024992ee9c4f006c6126fd/docs/ARCHITECTURE.md)。
+已有 Studio、CLI、[Rust 静态资产内存接口](STATIC_ASSETS.md)、[版本化 C ABI](C_ABI.md)、导出包内的 Blender 导入脚本和引擎材质模板。两个可安装宿主插件仍为规划。旧版设计中的技术选型、扩品类设想和阶段目标见[历史版本](https://github.com/Yscgreedy/ReachinStockings/blob/7cc2fd17c3f6e933d9024992ee9c4f006c6126fd/docs/ARCHITECTURE.md)。
 
 | 现有模块 | 真实职责与复用点 |
 | --- | --- |
