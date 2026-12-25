@@ -6,6 +6,7 @@
 
 pub mod dynamics;
 pub mod glb;
+pub mod glb_material;
 pub mod materialx;
 pub mod obj;
 pub mod templates;
@@ -323,13 +324,18 @@ pub fn export_package_with_camera(
     }
 
     const OPTICS_V1_FILENAME: &str = "OpticsV1.png";
-    if let Some(footprint) = optical_footprint {
-        let bytes = encode_png8(
-            footprint.width,
-            footprint.height,
-            png::ColorType::Rgb,
-            &footprint.pixels_rgb,
-        )?;
+    let optics_png = optical_footprint
+        .as_ref()
+        .map(|footprint| {
+            encode_png8(
+                footprint.width,
+                footprint.height,
+                png::ColorType::Rgb,
+                &footprint.pixels_rgb,
+            )
+        })
+        .transpose()?;
+    if let Some(bytes) = &optics_png {
         let path = tex_dir.join(OPTICS_V1_FILENAME);
         fs::write(&path, bytes).map_err(|e| format!("write {OPTICS_V1_FILENAME} failed: {e}"))?;
         files.push(path);
@@ -377,15 +383,23 @@ pub fn export_package_with_camera(
                 is_lace: part.material.is_lace(),
             })
             .collect();
-        let document = prepared.document_with_accessories(
-            skeleton,
-            &pbr,
-            sheen_mapping,
-            &bc_png,
-            &glb_normal,
-            &orm_png,
-            &glb_acc,
-        );
+        let document = prepared
+            .document_with_accessories(
+                skeleton,
+                &pbr,
+                sheen_mapping,
+                &bc_png,
+                &glb_normal,
+                &orm_png,
+                &glb_acc,
+            )
+            .with_material_delivery(
+                &pbr,
+                recipe,
+                reference.as_ref(),
+                &micro_png,
+                optics_png.as_deref(),
+            );
         if i == 0 && let Some(scene) = &display_scene {
             let path = out_dir.join(display_scene::DISPLAY_GLB);
             fs::write(&path, document.pack_display(scene))
@@ -572,14 +586,7 @@ pub fn export_package_with_camera(
         "skeleton_joint_count": skeleton.joints.len(),
         "skeleton_source": "reachin_estimated_from_geometry",
         "thigh_release": thigh_release,
-        "industrial_derived": {
-            "estimated_denier": recipe.industrial.estimated_denier(),
-            "outer_dpf": recipe.industrial.outer_dpf(),
-            "areal_density_gsm": recipe.industrial.areal_density_gsm(),
-            "cover_factor": recipe.industrial.cover_factor(),
-            "specular_ior": pbr.specular_ior,
-            "machine_gauge": recipe.industrial.machine_gauge(),
-        },
+        "industrial_derived": glb_material::industrial_derived(recipe, &pbr),
         "lod_budgets": {
             "lod0_tris": assets.lod0.tri_count(),
             "lod0_quads": assets.lod0.quad_count(),
@@ -669,19 +676,11 @@ pub fn export_package_with_camera(
         });
     }
     if recipe.export.optics_v1 {
-        manifest["optics"] = serde_json::json!({
-            "version": 1,
-            "file": format!("textures/{OPTICS_V1_FILENAME}"),
-            "encoding": "linear_rgb8",
-            "channels": {
-                "r": "dynamic_projected_coverage",
-                "g": "covered_transmission_at_normal_incidence",
-                "b": "static_opacity",
-            },
-            "fresnel_beta": pbr.stocking_ext.fresnel_beta,
-            "min_abs_ndotv": 0.09,
-            "stretch": "baked_rest_fit",
-        });
+        let mut descriptor = glb_material::optics_descriptor();
+        descriptor["version"] = serde_json::json!(1);
+        descriptor["file"] = serde_json::json!(format!("textures/{OPTICS_V1_FILENAME}"));
+        descriptor["fresnel_beta"] = serde_json::json!(pbr.stocking_ext.fresnel_beta);
+        manifest["optics"] = descriptor;
     }
     if recipe.export.gltf_weighted_sheen {
         manifest["glb_sheen_mapping"] = serde_json::json!({
@@ -766,7 +765,7 @@ mod tests {
     }
 
     #[test]
-    fn optics_v1_adds_only_a_linear_rgb8_map_and_manifest_metadata() {
+    fn optics_v1_adds_a_linear_rgb8_map_without_changing_standard_assets() {
         let mut recipe = find_preset("ripped_fishnet_punk").unwrap();
         recipe.silhouette.lace_welt = true;
         recipe.textile.damage_runs = 0.42;
@@ -796,11 +795,23 @@ mod tests {
         for file in legacy_report.files {
             let relative = file.strip_prefix(&legacy).unwrap();
             if relative != Path::new("manifest.json") && relative != Path::new("recipe.rsk.json") {
-                assert_eq!(
-                    fs::read(&file).unwrap(),
-                    fs::read(optical.join(relative)).unwrap(),
-                    "{relative:?}"
-                );
+                let before = fs::read(&file).unwrap();
+                let after = fs::read(optical.join(relative)).unwrap();
+                if relative.extension().is_some_and(|ext| ext == "glb")
+                    && relative != Path::new("accessories_lod0.glb")
+                {
+                    let (before, before_bin) = read_glb_json(&before);
+                    let (mut after, after_bin) = read_glb_json(&after);
+                    assert!(after_bin.starts_with(before_bin), "{relative:?}");
+                    for field in ["bufferViews", "images", "textures", "samplers"] {
+                        after[field].as_array_mut().unwrap().pop().unwrap();
+                    }
+                    after["buffers"] = before["buffers"].clone();
+                    after["materials"][0]["extras"] = before["materials"][0]["extras"].clone();
+                    assert_eq!(before, after, "{relative:?}");
+                } else {
+                    assert_eq!(before, after, "{relative:?}");
+                }
             }
         }
 
@@ -1047,6 +1058,13 @@ mod tests {
                             assert_eq!(clearcoat["clearcoatFactor"], serde_json::json!(weight));
                             clearcoat["clearcoatFactor"] = original["materials"][0]["extensions"]
                                 ["KHR_materials_clearcoat"]["clearcoatFactor"].clone();
+                            let embedded = &mut updated["materials"][0]["extras"][glb_material::KEY]
+                                ["openpbr_surface"];
+                            assert_eq!(
+                                serde_json::from_value::<OpenPbrSurface>(embedded.clone()).unwrap(),
+                                expected
+                            );
+                            embedded["coat_weight"] = serde_json::json!(auto.coat_weight);
                             assert_eq!(updated, original);
                         }
                         path => assert!(new == old, "{path} changed"),
