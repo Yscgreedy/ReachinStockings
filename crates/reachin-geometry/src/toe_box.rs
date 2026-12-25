@@ -846,22 +846,35 @@ mod tests {
                 .collect();
             assert!(!left_fwd.is_empty(), "{mannequin:?}: missing left forefoot vertices");
 
-            // Check zero toe-box intersections against bare body across standing & bent poses.
-            for preset in [PosePreset::APose, PosePreset::Seated, PosePreset::SeatedCrossed, PosePreset::HighHeel] {
-                let b_posed = posed_mesh(&assets.body_preview, body.as_ref(), preset);
-                let s_posed = posed_mesh(&assets.lod0, body.as_ref(), preset);
-                let surf = BodySurface::new(&b_posed);
-                let hits = s_posed
+            // Select faces in the rest mesh so bent feet cannot move out of the test region.
+            for (lod, mesh) in [&assets.lod0, &assets.lod1, &assets.lod2].into_iter().enumerate() {
+                let forefoot: Vec<_> = mesh
                     .indices
                     .as_chunks::<3>()
                     .0
                     .iter()
                     .filter(|tri| {
-                        let pts = tri.map(|i| Vec3::from_array(s_posed.vertices[i as usize].position));
-                        pts.iter().all(|p| p.y < 0.09 && p.z > 0.12) && surf.intersects_triangle(pts)
+                        tri.iter().all(|&i| {
+                            let [_, y, z] = mesh.vertices[i as usize].position;
+                            y < 0.09 && z > 0.12
+                        })
                     })
-                    .count();
-                assert_eq!(hits, 0, "{mannequin:?} {preset:?}: toe box crossed bare toes ({hits} hits)");
+                    .collect();
+                assert!(forefoot.len() >= 100, "{mannequin:?} LOD{lod}: missing forefoot faces");
+
+                for preset in [PosePreset::APose, PosePreset::Seated, PosePreset::SeatedCrossed, PosePreset::HighHeel] {
+                    let b_posed = posed_mesh(&assets.body_preview, body.as_ref(), preset);
+                    let s_posed = posed_mesh(mesh, body.as_ref(), preset);
+                    let surf = BodySurface::new(&b_posed);
+                    let hits = forefoot
+                        .iter()
+                        .filter(|tri| {
+                            let pts = tri.map(|i| Vec3::from_array(s_posed.vertices[i as usize].position));
+                            surf.intersects_triangle(pts)
+                        })
+                        .count();
+                    assert_eq!(hits, 0, "{mannequin:?} {preset:?} LOD{lod}: toe box crossed bare toes ({hits} hits)");
+                }
             }
         }
     }

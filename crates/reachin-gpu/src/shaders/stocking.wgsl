@@ -859,12 +859,6 @@ fn eval_vertex(in: VertexIn) -> VertexOut {
     let glute_stretch = 0.42 * hip_flex * back * exp(-dh_back * dh_back);
     let dyn_stretch = clamp((in.stretch + knee_stretch + knee_compress + glute_stretch) * u.pbr_ext.w, 0.75, 2.8);
 
-    // Pull static contact-solved stocking slightly closer to skin visually to eliminate
-    // the 1.4 mm dual-pass silhouette black halo without changing mesh clearance or plane fixtures.
-    if ((u.flags.w & 1u) != 0u && !pre_posed && in.gap >= 0.0 && u.flags.z == 0u) {
-        posed_pos -= posed_n * 0.00095;
-    }
-
     var out: VertexOut;
     out.clip_pos = u.view_proj * vec4<f32>(posed_pos, 1.0);
     out.world_pos = posed_pos;
