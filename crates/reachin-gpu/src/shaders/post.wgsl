@@ -27,14 +27,23 @@ fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> FsOut {
     return out;
 }
 
+// Khronos PBR Neutral tone mapper (keeps shadows & mid-grey neutral without ACES contrast/hue shift).
 fn aces_filmic(x: vec3<f32>) -> vec3<f32> {
-    let a = 2.51;
-    let b = 0.03;
-    let c = 2.43;
-    let d = 0.59;
-    let e = 0.14;
-    let col = max(x, vec3<f32>(0.0));
-    return clamp((col * (a * col + b)) / (col * (c * col + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+    let start_compression = 0.76;
+    let desaturation = 0.15;
+    var color = max(x, vec3<f32>(0.0));
+    let m = min(color.r, min(color.g, color.b));
+    let offset = select(0.04, m - 6.25 * m * m, m < 0.08);
+    color -= vec3<f32>(offset);
+    let peak = max(color.r, max(color.g, color.b));
+    if (peak < start_compression) {
+        return clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    let d = 1.0 - start_compression;
+    let new_peak = 1.0 - d * d / (peak + d - start_compression);
+    color *= new_peak / peak;
+    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
+    return clamp(mix(color, vec3<f32>(new_peak), g), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn linear_to_srgb_vec(c: vec3<f32>) -> vec3<f32> {

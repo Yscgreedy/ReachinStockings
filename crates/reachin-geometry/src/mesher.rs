@@ -634,8 +634,23 @@ fn build_conformal_stocking_from_override(
         });
     }
 
+    let ref_positions: Vec<Vec3> = (0..body_preview.vertices.len())
+        .map(ref_pos)
+        .collect();
+    let (wrapped_verts, wrapped_indices) = if s_start < 0.05 {
+        crate::toe_box::wrap_forefoot_toe_box(
+            &base_verts,
+            &ref_positions,
+            &body_preview.indices,
+            min_y,
+            height,
+            normal_offset,
+        )
+    } else {
+        (base_verts, body_preview.indices.clone())
+    };
     let (vertices, indices) =
-        clip_conformal_mesh(&base_verts, &body_preview.indices, [s_start, s_end]);
+        clip_conformal_mesh(&wrapped_verts, &wrapped_indices, [s_start, s_end]);
     let squish_morph_deltas = if let Some(unsq) = unsquished_positions
         && unsq.len() == body_preview.vertices.len()
         && unsq
@@ -653,13 +668,17 @@ fn build_conformal_stocking_from_override(
         vec![[0.0, 0.0, 0.0]; vertices.len()]
     };
 
-    GeneratedMesh {
+    let mut out = GeneratedMesh {
         name: name.to_string(),
         vertices,
         quads: Vec::new(),
         indices,
         squish_morph_deltas,
+    };
+    if s_start < 0.05 {
+        recompute_smooth_normals(&mut out);
     }
+    out
 }
 
 fn conformal_lod_target(triangles: usize, ratio: f32) -> usize {

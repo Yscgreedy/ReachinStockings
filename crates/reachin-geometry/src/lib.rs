@@ -4,6 +4,7 @@
 pub mod accessories;
 mod conformal_clearance;
 mod conformal_cut;
+mod toe_box;
 pub mod contact;
 pub mod dynamics;
 pub mod mesher;

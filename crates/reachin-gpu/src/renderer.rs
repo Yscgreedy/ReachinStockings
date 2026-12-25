@@ -61,6 +61,8 @@ struct SkinUniforms {
     feet_xz: [f32; 4],
     joint_flex: [f32; 4],
     mannequin_flags: [u32; 4],
+    ankle_flex: [f32; 4],
+    leg_joints: [[f32; 4]; 6],
 }
 
 #[repr(C)]
@@ -102,7 +104,7 @@ struct PostUniforms {
     flags: [u32; 4],
 }
 
-const SHADOW_MAP_SIZE: u32 = 1024;
+const SHADOW_MAP_SIZE: u32 = 2048;
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const HAS_WELT_FLAG: u32 = 2;
 const HDR_LINEAR_FLAG: u32 = 512;
@@ -423,6 +425,8 @@ impl StockingRenderer {
             feet_xz: [0.098, 0.065, -0.098, 0.065],
             joint_flex: [0.0; 4],
             mannequin_flags: [0, 0, 0, 0],
+            ankle_flex: [0.0; 4],
+            leg_joints: reachin_body::SkinPalette::default().leg_joints,
         };
 
         let body_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1746,6 +1750,8 @@ impl StockingRenderer {
             ],
             joint_flex: palette.joint_flex,
             mannequin_flags: [recipe.pose.mannequin_finish.as_u32(), 0, 0, 0],
+            ankle_flex: palette.ankle_flex,
+            leg_joints: palette.leg_joints,
         };
         if let Some(buf) = &self.skin_uniform {
             queue.write_buffer(buf, 0, bytemuck::bytes_of(&skin_u));
@@ -2558,7 +2564,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Uniforms>(), 1488);
         assert_eq!(std::mem::align_of::<Uniforms>(), 4);
         assert_eq!(std::mem::size_of::<SkinUniforms>() % 16, 0);
-        assert_eq!(std::mem::size_of::<SkinUniforms>(), 1072);
+        assert_eq!(std::mem::size_of::<SkinUniforms>(), 1184);
     }
 
     #[test]
@@ -4151,6 +4157,161 @@ mod tests {
         assert!(
             thigh > calf && calf > ankle,
             "Expected monotonic top-to-bottom darkening: thigh={thigh:.1} > calf={calf:.1} > ankle={ankle:.1}"
+        );
+    }
+
+    #[test]
+    fn renders_photo2_grey_velvet_replica() {
+        use reachin_core::{
+            CutType, PatternType, StyleProfile, WeaveType,
+            covered::AcyProcess,
+            industrial::{Covering, IndustrialSpec, Source, Unit, Yarn},
+        };
+
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("No GPU adapter available; skipping photo2 replica test");
+            return;
+        };
+
+        let yarn = |material: &str, linear_density: f64, unit: Unit, filaments: u32| Yarn {
+            material: material.to_owned(),
+            linear_density,
+            unit,
+            filaments,
+        };
+
+        let mut recipe = find_preset("velvet_120d_matte").unwrap();
+        recipe.silhouette.cut_type = CutType::Pantyhose;
+        recipe.silhouette.s_end = recipe.default_s_end_for_cut(CutType::Pantyhose);
+        recipe.silhouette.thigh_squish = 0.0;
+        recipe.textile.weave_type = WeaveType::OpaqueVelvet;
+        recipe.textile.base_color = [0.36, 0.34, 0.35];
+        recipe.textile.skin_color = [0.92, 0.77, 0.70];
+        recipe.textile.denier = 52.0;
+        recipe.textile.sheen = 0.28;
+        recipe.textile.oiliness = 0.01;
+        recipe.textile.stretch_power = 1.45;
+        recipe.textile.yarn_variation = 0.14;
+        recipe.textile.pattern = PatternType::None;
+        recipe.style.profile = StyleProfile::PhotorealPbr;
+        recipe.style.lighting = LightingPreset::HighKey;
+        recipe.style.rim_strength = 0.12;
+        recipe.style.macro_dof = 0.0;
+        recipe.style.bloom_strength = 0.04;
+        recipe.style.flyaway_fuzz = 0.16;
+        recipe.pose.preset = PosePreset::SeatedCrossed;
+        recipe.pose.transition_duration = 0.0;
+        recipe.industrial = IndustrialSpec {
+            version: 1,
+            tension: Some(reachin_core::tension::default_nominal_profile()),
+            dynamics: None,
+            fabric_source: Source::Nominal,
+            covering: Covering::ACY,
+            scy: None,
+            dcy: None,
+            acy: Some(AcyProcess {
+                draft: 2.8,
+                nips_per_m: 140.0,
+                entangle_factor: 0.65,
+                reference_mm: 20.0,
+                core_kg_m3: 1200.0,
+                cover_kg_m3: 1140.0,
+            }),
+            components: vec![
+                yarn("PU", 30.0, Unit::D, 1),
+                yarn("PA66", 50.0, Unit::D, 72),
+            ],
+            relaxed_circumference_mm: 245.0,
+            relaxed_length_mm: 800.0,
+            wales_per_cm: 28.0,
+            courses_per_cm: 48.0,
+            loop_length_mm: 1.65,
+            needle_count: Some(560),
+            cylinder_diameter_in: Some(4.0),
+        };
+
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe)));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+        {
+            let mut state = shared.lock().unwrap();
+            state.camera.target = Vec3::new(0.0, 0.36, 0.22);
+            state.camera.distance = 1.48;
+            state.camera.yaw = 0.88;
+            state.camera.pitch = 0.08;
+            state.snap_pose();
+        }
+
+        let (w, h) = (640u32, 800u32);
+        let pixels = render_offscreen_rect(
+            &device,
+            &queue,
+            &mut renderer,
+            w,
+            h,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+
+        let out_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../exports/replica_photo2.png");
+        save_rgba_png(&out_path, w, h, &pixels);
+        assert!(out_path.exists(), "replica_photo2.png must be written");
+
+        // Top-right corner is clean HighKey studio backdrop.
+        let bg_rgb = {
+            let mut sum = [0.0f64; 3];
+            let mut n = 0u64;
+            for y in 20..80 {
+                for x in 560..620 {
+                    let i = ((y * w + x) * 4) as usize;
+                    for c in 0..3 {
+                        sum[c] += pixels[i + c] as f64;
+                    }
+                    n += 1;
+                }
+            }
+            sum.map(|v| (v / n as f64) as f32)
+        };
+        let bg_luma = 0.2126 * bg_rgb[0] + 0.7152 * bg_rgb[1] + 0.0722 * bg_rgb[2];
+
+        let stats = |y0: u32, y1: u32| -> (f32, f32) {
+            let mut luma_sum = 0.0f64;
+            let mut warm_sum = 0.0f64;
+            let mut count = 0u64;
+            for y in y0..y1 {
+                for x in 120..520 {
+                    let i = ((y * w + x) * 4) as usize;
+                    let r = pixels[i] as f64;
+                    let g = pixels[i + 1] as f64;
+                    let b = pixels[i + 2] as f64;
+                    let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    if l > bg_luma as f64 - 14.0 {
+                        continue;
+                    }
+                    luma_sum += l;
+                    warm_sum += r - b;
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                (0.0, 0.0)
+            } else {
+                ((luma_sum / count as f64) as f32, (warm_sum / count as f64) as f32)
+            }
+        };
+        let (thigh_l, thigh_w) = stats(180, 360);
+        let (ankle_l, ankle_w) = stats(520, 680);
+        eprintln!(
+            "Photo 2 replica: bg={bg_luma:.1}, thigh=(luma={thigh_l:.1}, r-b={thigh_w:.1}), ankle=(luma={ankle_l:.1}, r-b={ankle_w:.1})"
+        );
+        assert!(bg_luma > 215.0, "HighKey backdrop should be bright white (got {bg_luma:.1})");
+        assert!(
+            bg_luma > thigh_l + 20.0 && bg_luma > ankle_l + 20.0,
+            "HighKey backdrop should stay clearly brighter than grey velvet stocking"
+        );
+        assert!(
+            thigh_w > ankle_w + 4.0,
+            "Stretched thigh/knee should transmit warmer skin tint than ankle: thigh r-b={thigh_w:.1}, ankle r-b={ankle_w:.1}"
         );
     }
 }

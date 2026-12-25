@@ -133,6 +133,7 @@ fn pose_label(p: PosePreset) -> &'static str {
         PosePreset::HighHeel => "高跟",
         PosePreset::WalkStride => "步态",
         PosePreset::Seated => "坐姿",
+        PosePreset::SeatedCrossed => "坐姿交叠",
         PosePreset::Squat => "蹲姿",
         PosePreset::APose => "A-Pose",
     }

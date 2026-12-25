@@ -28,6 +28,8 @@ struct SkinUniforms {
     feet_xz: vec4<f32>,          // xy = left foot XZ, zw = right foot XZ
     joint_flex: vec4<f32>,       // x = knee_l, y = knee_r, z = hip_l, w = hip_r
     mannequin_flags: vec4<u32>,  // x = mannequin_finish (0 = NaturalSkin, 1 = StudioClay)
+    ankle_flex: vec4<f32>,       // x = dorsi_l, y = dorsi_r, z = plantar_l, w = plantar_r
+    leg_joints: array<vec4<f32>, 6>, // [l_hip, l_knee, l_ankle, r_hip, r_knee, r_ankle]; w = radius
 };
 
 @group(0) @binding(1)
@@ -148,14 +150,23 @@ fn hash11(p_in: f32) -> f32 {
     return fract(p);
 }
 
+// Khronos PBR Neutral tone mapper (keeps shadows & mid-grey neutral without ACES contrast/hue shift).
 fn aces_filmic(x: vec3<f32>) -> vec3<f32> {
-    let a = 2.51;
-    let b = 0.03;
-    let c = 2.43;
-    let d = 0.59;
-    let e = 0.14;
-    let col = max(x, vec3<f32>(0.0));
-    return clamp((col * (a * col + b)) / (col * (c * col + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+    let start_compression = 0.76;
+    let desaturation = 0.15;
+    var color = max(x, vec3<f32>(0.0));
+    let m = min(color.r, min(color.g, color.b));
+    let offset = select(0.04, m - 6.25 * m * m, m < 0.08);
+    color -= vec3<f32>(offset);
+    let peak = max(color.r, max(color.g, color.b));
+    if (peak < start_compression) {
+        return clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    let d = 1.0 - start_compression;
+    let new_peak = 1.0 - d * d / (peak + d - start_compression);
+    color *= new_peak / peak;
+    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
+    return clamp(mix(color, vec3<f32>(new_peak), g), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn linear_to_srgb_vec(c: vec3<f32>) -> vec3<f32> {
@@ -198,15 +209,27 @@ fn eval_shadow(world_pos: vec3<f32>, n_geo: vec3<f32>) -> f32 {
     if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0) {
         return 1.0;
     }
-    let texel = 1.0 / 1024.0;
-    var sum = 0.0;
-    for (var oy = -1; oy <= 1; oy = oy + 1) {
-        for (var ox = -1; ox <= 1; ox = ox + 1) {
-            let offset = vec2<f32>(f32(ox), f32(oy)) * texel;
-            sum += textureSampleCompareLevel(shadow_map, shadow_sampler, suv + offset, ndc.z - bias * 0.5);
-        }
+    let lighting = u.extra_flags.y;
+    var spread_px = 3.5;
+    if (lighting == 2u || lighting == 5u) {
+        spread_px = 4.8;
+    } else if (lighting == 3u) {
+        spread_px = 2.2;
     }
-    return mix(1.0, sum / 9.0, strength);
+    let radius = spread_px / 2048.0;
+    let ang0 = hash11(dot(world_pos.xz, vec2<f32>(12.9898, 78.233)) + world_pos.y * 37.719) * TAU;
+    let ca0 = cos(ang0);
+    let sa0 = sin(ang0);
+    var sum = 0.0;
+    for (var i = 0u; i < 16u; i = i + 1u) {
+        let r = sqrt((f32(i) + 0.5) / 16.0);
+        let theta = f32(i) * 2.39996323;
+        let dir = vec2<f32>(cos(theta), sin(theta));
+        let rot = vec2<f32>(dir.x * ca0 - dir.y * sa0, dir.x * sa0 + dir.y * ca0);
+        let offset = rot * (r * radius);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, suv + offset, ndc.z - bias * 0.5);
+    }
+    return mix(1.0, sum / 16.0, strength);
 }
 
 fn sample_ibl(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
@@ -259,28 +282,28 @@ fn get_studio_rig(lighting: u32) -> StudioRig {
         r.exposure = 0.88;
         r.rim_boost = 1.20;
     } else if (lighting == 2u) {
-        // HighKey: bright editorial pearl-white studio cyclorama.
-        r.l_key = normalize(vec3<f32>(0.50, 0.82, 0.70));
-        r.c_key = vec3<f32>(1.04, 1.02, 1.00) * 1.30;
-        r.l_fill = normalize(vec3<f32>(-0.68, 0.42, 0.56));
-        r.c_fill = vec3<f32>(0.88, 0.90, 0.96) * 0.78;
-        r.l_rim = normalize(vec3<f32>(-0.18, 0.65, -0.78));
-        r.c_rim = vec3<f32>(1.02, 1.04, 1.10) * 0.95;
+        // HighKey: bright clean editorial white studio cyclorama (kept just below clipping).
+        r.l_key = normalize(vec3<f32>(0.44, 0.78, 0.74));
+        r.c_key = vec3<f32>(1.02, 1.00, 0.99) * 1.15;
+        r.l_fill = normalize(vec3<f32>(-0.68, 0.38, 0.58));
+        r.c_fill = vec3<f32>(0.90, 0.91, 0.94) * 0.68;
+        r.l_rim = normalize(vec3<f32>(-0.18, 0.62, -0.78));
+        r.c_rim = vec3<f32>(1.00, 1.01, 1.04) * 0.45;
         r.sb_left_dir = normalize(vec3<f32>(-0.48, 0.18, 0.86));
-        r.sb_left_col = vec3<f32>(1.15, 1.14, 1.18) * 1.35;
+        r.sb_left_col = vec3<f32>(1.06, 1.05, 1.08) * 0.78;
         r.sb_right_dir = normalize(vec3<f32>(0.72, 0.22, -0.66));
-        r.sb_right_col = vec3<f32>(1.05, 1.08, 1.15) * 1.10;
-        r.ambient_sky = vec3<f32>(0.56, 0.58, 0.62);
-        r.ambient_ground = vec3<f32>(0.36, 0.35, 0.34);
-        r.bg_low = vec3<f32>(0.34, 0.36, 0.40);
-        r.bg_mid = vec3<f32>(0.58, 0.60, 0.64);
-        r.bg_top = vec3<f32>(0.42, 0.45, 0.50);
-        r.bg_halo = vec3<f32>(0.24, 0.24, 0.26);
-        r.floor_base = vec3<f32>(0.32, 0.34, 0.38);
-        r.floor_pool = vec3<f32>(0.68, 0.70, 0.74);
-        r.floor_grid = vec3<f32>(0.40, 0.42, 0.48);
-        r.exposure = 1.02;
-        r.rim_boost = 0.85;
+        r.sb_right_col = vec3<f32>(1.02, 1.04, 1.08) * 0.66;
+        r.ambient_sky = vec3<f32>(0.58, 0.59, 0.62);
+        r.ambient_ground = vec3<f32>(0.52, 0.51, 0.52);
+        r.bg_low = vec3<f32>(0.70, 0.69, 0.71);
+        r.bg_mid = vec3<f32>(0.78, 0.77, 0.79);
+        r.bg_top = vec3<f32>(0.74, 0.73, 0.75);
+        r.bg_halo = vec3<f32>(0.10, 0.098, 0.10);
+        r.floor_base = vec3<f32>(0.68, 0.67, 0.69);
+        r.floor_pool = vec3<f32>(0.84, 0.83, 0.85);
+        r.floor_grid = vec3<f32>(0.60, 0.60, 0.64);
+        r.exposure = 1.00;
+        r.rim_boost = 0.42;
     } else if (lighting == 3u) {
         // DramaticDark: moody noir contrast with razor vertical strip highlights.
         r.l_key = normalize(vec3<f32>(0.74, 0.60, 0.48));
@@ -329,28 +352,28 @@ fn get_studio_rig(lighting: u32) -> StudioRig {
         r.rim_boost = 1.10;
     } else if (lighting == 5u) {
         // StudioCobalt (Ref 3): rich royal-cobalt cyclorama, bright matte-white circular pedestal,
-        // creamy diffused editorial softbox lighting with gentle key-to-fill contrast.
+        // creamy diffused editorial softbox lighting with gentle sculptural cylinder falloff.
         r.l_key = normalize(vec3<f32>(0.42, 0.72, 0.78));
         r.c_key = vec3<f32>(1.02, 1.00, 1.02) * 0.98;
         r.l_fill = normalize(vec3<f32>(-0.70, 0.34, 0.56));
-        r.c_fill = vec3<f32>(0.68, 0.72, 0.90) * 0.56;
+        r.c_fill = vec3<f32>(0.68, 0.72, 0.90) * 0.36;
         r.l_rim = normalize(vec3<f32>(-0.18, 0.60, -0.82));
-        r.c_rim = vec3<f32>(0.78, 0.84, 1.06) * 0.44;
+        r.c_rim = vec3<f32>(0.78, 0.84, 1.06) * 0.38;
         r.sb_left_dir = normalize(vec3<f32>(-0.46, 0.14, 0.88));
-        r.sb_left_col = vec3<f32>(1.08, 1.06, 1.16) * 0.68;
+        r.sb_left_col = vec3<f32>(1.08, 1.06, 1.16) * 0.56;
         r.sb_right_dir = normalize(vec3<f32>(0.68, 0.18, -0.71));
-        r.sb_right_col = vec3<f32>(0.88, 0.92, 1.12) * 0.52;
-        r.ambient_sky = vec3<f32>(0.20, 0.22, 0.34);
-        r.ambient_ground = vec3<f32>(0.13, 0.14, 0.18);
-        r.bg_low = vec3<f32>(0.025, 0.036, 0.088);
-        r.bg_mid = vec3<f32>(0.068, 0.098, 0.310);
-        r.bg_top = vec3<f32>(0.042, 0.060, 0.195);
-        r.bg_halo = vec3<f32>(0.095, 0.112, 0.285);
+        r.sb_right_col = vec3<f32>(0.88, 0.92, 1.12) * 0.42;
+        r.ambient_sky = vec3<f32>(0.14, 0.16, 0.26);
+        r.ambient_ground = vec3<f32>(0.09, 0.10, 0.14);
+        r.bg_low = vec3<f32>(0.025, 0.036, 0.092);
+        r.bg_mid = vec3<f32>(0.068, 0.098, 0.320);
+        r.bg_top = vec3<f32>(0.042, 0.060, 0.200);
+        r.bg_halo = vec3<f32>(0.095, 0.112, 0.295);
         r.floor_base = vec3<f32>(0.032, 0.042, 0.068);
         r.floor_pool = vec3<f32>(0.88, 0.89, 0.91);
         r.floor_grid = vec3<f32>(0.64, 0.67, 0.74);
         r.exposure = 0.94;
-        r.rim_boost = 0.55;
+        r.rim_boost = 0.45;
     } else {
         // FashionSoftbox (default): balanced neutral high-fashion studio.
         r.l_key = normalize(vec3<f32>(0.55, 0.80, 0.72));
@@ -528,30 +551,69 @@ fn eval_strip_softbox(
     return edge * vert_fade * fresnel_boost * energy_norm;
 }
 
-fn eval_inter_leg_ao(world_pos: vec3<f32>, n_geo: vec3<f32>) -> f32 {
-    let h_band = smoothstep(0.05, 0.16, world_pos.y) * (1.0 - smoothstep(0.84, 0.96, world_pos.y));
-    let proximity = 1.0 - smoothstep(0.015, 0.135, abs(world_pos.x));
-    let side = select(-1.0, 1.0, world_pos.x >= 0.0);
-    let inward = saturate(-side * n_geo.x);
-    return clamp(1.0 - 0.18 * inward * proximity * h_band, 0.78, 1.0);
+fn closest_point_on_segment(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>) -> vec4<f32> {
+    let ab = b - a;
+    let denom = max(dot(ab, ab), 1e-6);
+    let t = clamp(dot(p - a, ab) / denom, 0.0, 1.0);
+    return vec4<f32>(a + ab * t, t);
+}
+
+// Pose-aware inter-leg capsule AO using the opposite leg's posed thigh and calf segments.
+fn eval_inter_leg_ao(world_pos: vec3<f32>, rest_pos: vec3<f32>, n_geo: vec3<f32>) -> f32 {
+    let is_left = rest_pos.x >= 0.0;
+    let base_idx = select(0, 3, is_left);
+    let hip = skin.leg_joints[base_idx];
+    let knee = skin.leg_joints[base_idx + 1];
+    let ankle = skin.leg_joints[base_idx + 2];
+
+    let c1 = closest_point_on_segment(world_pos, hip.xyz, knee.xyz);
+    let r1 = mix(hip.w, knee.w, c1.w);
+    let v1 = c1.xyz - world_pos;
+    let d1 = length(v1);
+    let gap1 = d1 - r1;
+    let dir1 = v1 / max(d1, 1e-4);
+    let occ1 = (1.0 - smoothstep(0.0, 0.125, gap1)) * saturate(dot(n_geo, dir1) * 0.65 + 0.35);
+
+    let c2 = closest_point_on_segment(world_pos, knee.xyz, ankle.xyz);
+    let r2 = mix(knee.w, ankle.w, c2.w);
+    let v2 = c2.xyz - world_pos;
+    let d2 = length(v2);
+    let gap2 = d2 - r2;
+    let dir2 = v2 / max(d2, 1e-4);
+    let occ2 = (1.0 - smoothstep(0.0, 0.115, gap2)) * saturate(dot(n_geo, dir2) * 0.65 + 0.35);
+
+    let occ = max(occ1, occ2);
+    return clamp(1.0 - 0.32 * occ, 0.66, 1.0);
 }
 
 fn eval_studio_skin(
     n_geo: vec3<f32>,
     v_dir: vec3<f32>,
     world_pos: vec3<f32>,
+    rest_pos: vec3<f32>,
+    s_param: f32,
     skin_lin: vec3<f32>,
     style: u32,
     rig: StudioRig,
     welt_shadow: f32,
 ) -> vec3<f32> {
     let ndotv = max(dot(n_geo, v_dir), 0.02);
-    let inter_ao = eval_inter_leg_ao(world_pos, n_geo);
+    let inter_ao = eval_inter_leg_ao(world_pos, rest_pos, n_geo);
     let shadow = eval_shadow(world_pos, n_geo);
-    let diff_k = max(dot(n_geo, rig.l_key), 0.0) * shadow;
+    let ndotl = dot(n_geo, rig.l_key);
+    let diff_k = max(ndotl, 0.0) * shadow;
     let diff_f = max(dot(n_geo, rig.l_fill), 0.0);
-    let wrap_k = clamp((dot(n_geo, rig.l_key) + 0.34) / 1.34, 0.0, 1.0);
-    let sss_band = max(wrap_k - max(dot(n_geo, rig.l_key), 0.0), 0.0) * mix(0.45, 1.0, shadow);
+
+    // Subtle anatomical skin blush around knee front and ankle/heel + gentle natural tone drift.
+    let knee_blush = exp(-sqr((s_param - 0.50) / 0.075));
+    let ankle_blush = exp(-sqr((s_param - 0.14) / 0.065));
+    let blush = saturate(knee_blush * 0.72 + ankle_blush * 0.45);
+    let mottle = 0.015 * sin(rest_pos.y * 19.0 + rest_pos.x * 23.0) * cos(rest_pos.z * 17.0 - rest_pos.y * 11.0);
+    let skin_toned = skin_lin * mix(vec3<f32>(1.0), vec3<f32>(1.06, 0.94, 0.92), blush * 0.65) * (1.0 + mottle);
+
+    // Multi-channel RGB wrap-diffuse approximating pre-integrated skin SSS.
+    let sss_wrap = clamp((vec3<f32>(ndotl) + vec3<f32>(0.42, 0.24, 0.14)) / vec3<f32>(1.42, 1.24, 1.14), vec3<f32>(0.0), vec3<f32>(1.0));
+    let sss_rgb = max(sss_wrap - vec3<f32>(max(ndotl, 0.0)), vec3<f32>(0.0)) * mix(0.45, 1.0, shadow);
 
     let hemi = n_geo.y * 0.5 + 0.5;
     let ibl_diff = sample_ibl(n_geo, 1.0);
@@ -559,13 +621,13 @@ fn eval_studio_skin(
 
     let rim = safe_pow(1.0 - ndotv, 2.8) * max(dot(n_geo, rig.l_rim) * 0.5 + 0.5, 0.0) * rig.rim_boost;
     let h_k = normalize(rig.l_key + v_dir);
-    let spec_k = safe_pow(max(dot(n_geo, h_k), 0.0), 32.0) * 0.14;
+    let spec_k = safe_pow(max(dot(n_geo, h_k), 0.0), 18.0) * 0.055 * (0.45 + 0.55 * safe_pow(1.0 - ndotv, 3.0));
 
     // Gentle vertical strip reflection on bare skin for cohesive studio presence.
     let r_dir = reflect(-v_dir, n_geo);
     let sb_l = eval_strip_softbox(r_dir, n_geo, v_dir, rig.sb_left_dir, 0.20, 0.55);
     let sb_r = eval_strip_softbox(r_dir, n_geo, v_dir, rig.sb_right_dir, 0.18, 0.60);
-    let skin_sb = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r) * 0.055;
+    let skin_sb = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r) * 0.042;
 
     // Soft studio ambient occlusion near the floor contact.
     let floor_ao = smoothstep(0.0, 0.14, world_pos.y) * 0.22 + 0.78;
@@ -593,8 +655,8 @@ fn eval_studio_skin(
         return clay_col * rig.exposure;
     }
 
-    var col = skin_lin * (ambient + rig.c_key * diff_k * 0.72 + rig.c_fill * diff_f * 0.34)
-        + skin_lin * vec3<f32>(1.05, 0.44, 0.28) * rig.c_key * sss_band * 0.26
+    var col = skin_toned * (ambient + rig.c_key * diff_k * 0.72 + rig.c_fill * diff_f * 0.34)
+        + skin_toned * rig.c_key * sss_rgb * 0.34
         + rig.c_key * spec_k
         + rig.c_rim * rim * 0.18
         + skin_sb;
@@ -603,8 +665,8 @@ fn eval_studio_skin(
 
     if (style == 2u) {
         let cel = smoothstep(0.24, 0.31, diff_k);
-        let lit = skin_lin * (rig.c_key * 0.62 + vec3<f32>(0.42)) * 1.03;
-        let shd = skin_lin * vec3<f32>(0.80, 0.68, 0.76) * (0.68 + rig.ambient_sky * 0.35);
+        let lit = skin_toned * (rig.c_key * 0.62 + vec3<f32>(0.42)) * 1.03;
+        let shd = skin_toned * vec3<f32>(0.80, 0.68, 0.76) * (0.68 + rig.ambient_sky * 0.35);
         col = mix(shd, lit, cel) + rig.c_rim * rim * 0.14;
         col *= floor_ao * welt_shadow * inter_ao;
     }
@@ -796,6 +858,12 @@ fn eval_vertex(in: VertexIn) -> VertexOut {
     let knee_compress = -0.30 * knee_flex * back * exp(-dk_back * dk_back);
     let glute_stretch = 0.42 * hip_flex * back * exp(-dh_back * dh_back);
     let dyn_stretch = clamp((in.stretch + knee_stretch + knee_compress + glute_stretch) * u.pbr_ext.w, 0.75, 2.8);
+
+    // Pull static contact-solved stocking slightly closer to skin visually to eliminate
+    // the 1.4 mm dual-pass silhouette black halo without changing mesh clearance or plane fixtures.
+    if ((u.flags.w & 1u) != 0u && !pre_posed && in.gap >= 0.0 && u.flags.z == 0u) {
+        posed_pos -= posed_n * 0.00095;
+    }
 
     var out: VertexOut;
     out.clip_pos = u.view_proj * vec4<f32>(posed_pos, 1.0);
@@ -1127,6 +1195,58 @@ fn fabric_strain(x: vec3<f32>, y: vec3<f32>, a: vec2<f32>, b: vec2<f32>) -> vec4
     return vec4<f32>(lengths, clamp(dot(du, dv) / product, -1.0, 1.0), area);
 }
 
+// Pose-driven local compression micro-wrinkles at ankle dorsiflexion, Achilles, and popliteal fossa.
+// Returns vec3(ny_bump, nx_bump, fold_gather); strictly zero in pure A-Pose.
+fn eval_pose_wrinkles(
+    uv: vec2<f32>,
+    s: f32,
+    knee_flex: f32,
+    ankle_dorsi: f32,
+    ankle_plantar: f32,
+    uv_fw: vec2<f32>,
+) -> vec3<f32> {
+    if (knee_flex <= 0.001 && ankle_dorsi <= 0.001 && ankle_plantar <= 0.001) {
+        return vec3<f32>(0.0);
+    }
+    let theta_cos = cos(uv.x * TAU);
+    let front = smoothstep(-0.15, 0.72, theta_cos);
+    let back = smoothstep(-0.15, 0.72, -theta_cos);
+    let chevron = sin(uv.x * 2.0 * TAU) * 0.012;
+
+    let fade_y = 1.0 - smoothstep(0.18, 0.55, uv_fw.y * 58.0);
+    var ny = 0.0;
+    var nx = 0.0;
+    var gather = 0.0;
+
+    // Anterior ankle dorsiflexion micro-wrinkles (e.g. above loafers in Ref 2).
+    let d_env = ankle_dorsi * front * exp(-sqr((s - 0.165) / 0.032));
+    if (d_env > 0.002) {
+        let ph = (s + chevron) * 58.0 * TAU;
+        ny += cos(ph) * d_env * 0.36 * fade_y;
+        nx += sin(uv.x * 2.0 * TAU) * sin(ph) * d_env * 0.10 * fade_y;
+        gather += (0.5 - 0.5 * sin(ph)) * d_env * 0.24 * fade_y;
+    }
+
+    // Posterior Achilles plantarflexion creases.
+    let p_env = ankle_plantar * back * exp(-sqr((s - 0.155) / 0.028));
+    if (p_env > 0.002) {
+        let ph = (s - chevron * 0.6) * 52.0 * TAU;
+        ny += cos(ph) * p_env * 0.28 * fade_y;
+        gather += (0.5 - 0.5 * sin(ph)) * p_env * 0.20 * fade_y;
+    }
+
+    // Popliteal fossa (back of knee) compression folds.
+    let k_env = knee_flex * back * exp(-sqr((s - 0.50) / 0.045));
+    if (k_env > 0.002) {
+        let ph = (s + chevron * 0.8) * 44.0 * TAU;
+        ny += cos(ph) * k_env * 0.38 * fade_y;
+        nx += sin(uv.x * 2.0 * TAU) * sin(ph) * k_env * 0.12 * fade_y;
+        gather += (0.5 - 0.5 * sin(ph)) * k_env * 0.26 * fade_y;
+    }
+
+    return vec3<f32>(ny, nx, gather);
+}
+
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let pf = u.flags.w;
@@ -1177,6 +1297,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             smooth_area = clamp(avg_rest.w + flex_delta, 0.72, 2.8);
         }
     }
+    let is_left_leg = in.rest_pos.x >= 0.0;
+    let knee_flex_leg = select(skin.joint_flex.y, skin.joint_flex.x, is_left_leg);
+    let ankle_dorsi_leg = select(skin.ankle_flex.y, skin.ankle_flex.x, is_left_leg);
+    let ankle_plantar_leg = select(skin.ankle_flex.w, skin.ankle_flex.z, is_left_leg);
+    if (knee_flex_leg > 0.001) {
+        let theta_c = cos(in.uv.x * TAU);
+        let patella = smoothstep(0.55, 0.96, theta_c) * exp(-sqr((in.s_param - 0.505) / 0.048));
+        let side_hollow = smoothstep(0.10, 0.55, abs(sin(in.uv.x * TAU))) * smoothstep(-0.2, 0.5, theta_c) * exp(-sqr((in.s_param - 0.50) / 0.055));
+        smooth_area = clamp(smooth_area * (1.0 + 0.24 * knee_flex_leg * patella - 0.08 * knee_flex_leg * side_hollow), 0.72, 2.8);
+    }
     let stretch = clamp(select(in.stretch, strain.w, measured), 0.75, 2.8);
     let is_backface = ext.shadow_params.w > 0.5;
     let n_geo = normalize(in.normal) * select(1.0, -1.0, is_backface);
@@ -1198,7 +1328,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
 
     if (!is_stocking) {
-        let skin_col = eval_studio_skin(n_geo, v_dir, in.world_pos, skin_lin, style, rig, body_welt_shadow);
+        let skin_col = eval_studio_skin(n_geo, v_dir, in.world_pos, in.rest_pos, in.s_param, skin_lin, style, rig, body_welt_shadow);
         return finish_output(skin_col, 1.0, encode_srgb);
     }
 
@@ -1341,16 +1471,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             let f = clamp((sqrt(strain.w) - 0.75) * 4.0, 0.0, 8.0);
             let i = u32(f);
             twist = mix(u.winding[i], u.winding[min(i + 1u, 8u)], fract(f));
-            let cover_stretch = mix(stretch, smooth_area, silk);
+            let cover_stretch = mix(mix(stretch, smooth_area, silk), min(in.stretch, 1.08), 1.0 - smoothstep(0.030, 0.072, in.s_param));
             cover_scale = (1.0 - exp(-twist.x / cover_stretch)) / mean_cover;
             winding_roughness = 0.12 * twist.w;
         }
         let base_cover = saturate(mean_cover * cover_scale);
-        let oblique_cover = 1.0 - safe_pow(max(1.0 - base_cover, 1e-4), 1.0 / safe_pow(max(ndotv_geo, 0.14), 0.85));
-        let loop_side_cover = mix(base_cover, 1.0, safe_pow(1.0 - clamp(ndotv_geo, 0.0, 1.0), 1.65) * 0.65);
+        let oblique_cover = 1.0 - safe_pow(max(1.0 - base_cover, 1e-4), 1.0 / safe_pow(max(ndotv_geo, 0.09), 1.05));
+        let loop_side_cover = mix(base_cover, 1.0, safe_pow(1.0 - clamp(ndotv_geo, 0.0, 1.0), 1.25) * 0.88);
         let projected_cover = mix(base_cover, max(oblique_cover, loop_side_cover), silk);
         weave_alpha = projected_cover;
-        strand_mass = 1.0 / max(0.01, projected_cover);
+        strand_mass = 1.0 / max(0.01, base_cover);
         if (detail > 0.0) {
             let lod = log2(max(1.0, 128.0 * footprint));
             let slip = eval_tension_slippage(in.uv, stretch, bias, u.motif_dye.w, macro_weight);
@@ -1455,18 +1585,31 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let fx = sin(in.uv.x * floor(v_freq.x + 0.5) * TAU);
         let fy = sin(in.uv.y * floor(v_freq.y + 0.5) * TAU);
         n_pert = vec2<f32>(fx * 0.10, fy * 0.10) * aa_fade;
+        silk = 1.0 - macro_weight * 0.35;
+        var vel_tau = 0.048 * denier;
         if (measured && u.winding[0].x > 0.0) {
             let f = clamp((sqrt(strain.w) - 0.75) * 4.0, 0.0, 8.0);
             let i = u32(f);
             let twist = mix(u.winding[i], u.winding[min(i + 1u, 8u)], fract(f));
             winding_roughness = 0.12 * twist.w;
             coherence *= 1.0 - twist.y;
+            vel_tau = max(twist.x, 0.042 * denier);
         }
-        weave_alpha = 0.99;
+        let cover_stretch = mix(mix(stretch, smooth_area, silk), min(in.stretch, 1.08), 1.0 - smoothstep(0.030, 0.072, in.s_param));
+        let base_cover = clamp(1.0 - exp(-vel_tau / max(cover_stretch, 0.72)), 0.58, 0.992);
+        let oblique_cover = 1.0 - safe_pow(max(1.0 - base_cover, 1e-4), 1.0 / safe_pow(max(ndotv_geo, 0.09), 1.05));
+        let loop_side_cover = mix(base_cover, 1.0, safe_pow(1.0 - clamp(ndotv_geo, 0.0, 1.0), 1.25) * 0.88);
+        let projected_cover = mix(base_cover, max(oblique_cover, loop_side_cover), silk);
+        weave_alpha = projected_cover;
+        strand_mass = 1.0 / max(0.01, base_cover);
     }
 
     // Procedural patterns & structural knit layers (stripes, dots, argyle, hearts, jacquard, eyelet lace).
+    let pose_wr = eval_pose_wrinkles(in.uv, in.s_param, knee_flex_leg, ankle_dorsi_leg, ankle_plantar_leg, uv_fw);
     n_pert *= u.top_dye.w * (1.0 + 0.24 * grain);
+    n_pert.y += pose_wr.x;
+    n_pert.x += pose_wr.y;
+    denier *= 1.0 + pose_wr.z * 0.45;
     var pat = 0.0;
     if (pattern_type == 5u) {
         let jac = eval_diamond_jacquard(in.uv, uv_fw, pattern_scale);
@@ -1628,15 +1771,19 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // Attenuate only transmitted skin, leaving yarn reflection and baked AO alone.
     let air = max(0.0, in.gap);
     let penumbra = 1.0 - 0.14 * smoothstep(0.0, 0.003, air) * (1.0 - ndotv_geo);
-    let skin_lit = penumbra * eval_studio_skin(n_geo, v_dir, in.world_pos - air * n_geo, skin_lin, style, rig, under_welt_shadow);
+    let skin_lit = penumbra * eval_studio_skin(n_geo, v_dir, in.world_pos - air * n_geo, in.rest_pos, in.s_param, skin_lin, style, rig, under_welt_shadow);
 
     // 2. Beer-Lambert attenuation uses the garment angle, not the shading normal.
     // Blend toward smooth anatomical rest area ratio at far distance to keep real
     // ankle -> calf -> thigh tonal separation without flat-triangle dpdx/dpdy faceting.
-    let eff_stretch = mix(stretch, smooth_area, silk);
+    // On the horizontal forefoot/toe-box cap, blend out foreshortened cylindrical UV strain.
+    let foot_blend = 1.0 - smoothstep(0.030, 0.072, in.s_param);
+    let eff_stretch = mix(mix(stretch, smooth_area, silk), min(in.stretch, 1.08), foot_blend);
     let k = max(u.pbr_ext.y, 0.015);
     let beta = max(u.pbr_ext.z, 0.5);
-    let eff_thick = (k * denier) / (safe_pow(eff_stretch, stretch_power) * safe_pow(max(ndotv_geo, 0.18), beta));
+    let eff_beta = mix(beta, beta * 1.48, silk);
+    let silk_density = mix(1.0, 1.28, silk * (1.0 - select(max(pat, reinf_mask_max), 1.0, in_solid_region || in_lace_region)));
+    let eff_thick = (k * denier * silk_density) / (safe_pow(eff_stretch, stretch_power) * safe_pow(max(ndotv_geo, 0.09), eff_beta));
     // Dense overlays bridge holes and do not inherit the empty yarn path.
     let overlay = select(max(pat, reinf_mask_max), 1.0, in_solid_region || in_lace_region);
     let path = mix(strand_mass, 1.0, overlay);
@@ -1668,7 +1815,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let tint = mix(0.86, 0.86 * tint_fraction, select(0.0, 1.0, plain));
     let dye_tint = mix(vec3<f32>(1.0), yarn, tint);
     let legacy_transmission = mix(dye_tint, vec3<f32>(1.0), transmittance) * transmittance;
-    let dyed = mix(vec3<f32>(1.0), yarn, 0.86 * (1.0 - transmittance));
+    let yarn_luma_pre = dot(yarn, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let warm_shift = mix(vec3<f32>(1.06, 0.96, 0.88), vec3<f32>(1.0), smoothstep(0.05, 0.25, yarn_luma_pre));
+    let spectral_t = safe_pow3(max(yarn, vec3<f32>(0.015)), vec3<f32>(0.52 * (1.0 - transmittance)));
+    let dyed = saturate(mix(vec3<f32>(1.0), yarn * warm_shift, 0.78 * (1.0 - transmittance)) * mix(vec3<f32>(1.0), spectral_t, 0.32));
     let use_scene_bg = ext.shadow_params.z > 0.5;
     let bg_dims = vec2<i32>(textureDimensions(scene_bg));
     let bg_px = clamp(vec2<i32>(in.clip_pos.xy), vec2<i32>(0), bg_dims - vec2<i32>(1));
@@ -1731,14 +1881,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let surface_cover = select(weave_alpha, 1.0, weave_type == 2u || in_lace_region || in_eyelet_lace);
     let yarn_cover = clamp(1.0 - transmittance - budget.z * filament_weight, 0.0, 1.0);
     let yarn_luma = dot(yarn, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let inter_ao = eval_inter_leg_ao(in.world_pos, n_geo);
+    let inter_ao = eval_inter_leg_ao(in.world_pos, in.rest_pos, n_geo);
     let dark_rim_scale = mix(0.38, 1.0, smoothstep(0.04, 0.42, yarn_luma));
     var lit_composite = vec3<f32>(0.0);
 
     if (style == 0u) {
         // Photoreal PBR (OpenPBR 1.0): Oren-Nayar diffuse + Aniso GGX + strip softbox + coat + Charlie fuzz.
-        // Relaxed low-oil yarns scatter powder-matte; tension & oiliness restore sleek specular luster.
-        let tension_luster = mix(0.24 + 0.76 * oiliness, 1.0, smoothstep(0.10, 0.78, tension));
+        // Respect matte low-oil yarns even under tension so high-stretch thighs stay velvety.
+        let matte_floor = mix(0.12, 0.58, oiliness) + 0.24 * sheen;
+        let max_luster = mix(0.26 + 0.44 * sheen, 1.0, smoothstep(0.06, 0.65, oiliness));
+        let tension_luster = clamp(mix(matte_floor, max_luster, smoothstep(0.12, 0.80, tension)), 0.10, 1.0);
         var spec_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0) * tension_luster;
         var spec_f = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_fill, spec_rough, spec_aniso, spec_f0) * tension_luster;
         if (filament_weight > 0.0) {
@@ -1757,19 +1909,30 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let sb_rough = mix(spec_rough, coat_rough, coat_weight * 0.65);
         // Unresolved fiber orientations spread the softbox into a wide,
         // low-intensity lobe. Stretch gathers the lobe along the leg.
+        // Restrained because the studio IBL already bakes both softbox strips.
         let satin = silk * (1.0 - overlay) * sheen * (1.0 - 0.25 * tension);
         let sb_w = mix(0.16, 0.095, tension) + 0.14 * satin + 0.65 * fiber_variance;
         let sb_l = eval_strip_softbox(r_dir, n, v_dir, rig.sb_left_dir, sb_w, sb_rough);
         let sb_r = eval_strip_softbox(r_dir, n, v_dir, rig.sb_right_dir, sb_w * 0.85, sb_rough);
+        let strip_gain = mix(0.015, 0.16, coat_weight * 0.70 + oiliness * 0.30)
+            + 0.22 * satin * (0.30 + 0.70 * oiliness);
         let strip_energy = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r)
-            * (mix(0.08, 0.30, coat_weight * 0.7 + sheen * 0.3) + 0.56 * satin)
+            * strip_gain
             * mix(0.28, 1.0, yarn_cover)
             * tension_luster;
 
-        // Top-layer Zeltner/Charlie fuzz sheen.
+        // Top-layer Zeltner/Charlie fuzz sheen (keep deep black grazing edges dark, light velvet powdery).
         let fuzz_k = eval_charlie_fuzz(n, v_dir, rig.l_key, fuzz_rough);
         let fuzz_rim = safe_pow(1.0 - ndotv, 2.8) * mix(0.35, 1.0, fuzz_rough);
-        let fuzz_energy = fuzz_color * fuzz_weight * (rig.c_key * fuzz_k * 0.35 + rig.c_rim * fuzz_rim * 0.22) * yarn_cover;
+        let eff_fuzz_col = mix(coated_yarn * 1.35 + vec3<f32>(0.015), fuzz_color, smoothstep(0.05, 0.32, yarn_luma));
+        let fuzz_energy = eff_fuzz_col * fuzz_weight * (rig.c_key * fuzz_k * 0.35 + rig.c_rim * fuzz_rim * 0.22) * yarn_cover;
+
+        // Kubelka-Munk two-stream skin<->fabric inter-reflection & light matte velvet veil scattering.
+        let r_fabric = clamp(coated_yarn * yarn_cover * 0.55, vec3<f32>(0.0), vec3<f32>(0.68));
+        let inter_refl = trans_source * (r_fabric * 0.36 * transmittance) / max(vec3<f32>(1.0) - r_fabric * 0.55, vec3<f32>(0.25));
+        let velvet_veil_w = smoothstep(0.12, 0.55, yarn_luma) * (1.0 - oiliness) * (0.35 + 0.65 * base_diff_rough);
+        let skin_luma = dot(trans_source, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let veil_scatter = coated_yarn * (vec3<f32>(skin_luma) * 0.26 + trans_source * 0.14) * yarn_cover * velvet_veil_w;
 
         let sss_bleed = skin_lin * vec3<f32>(1.08, 0.48, 0.30) * rig.c_key * sss_term * transmittance * 0.22;
         let light_glow = yarn * skin_lit * sss_term * 0.24 * smoothstep(0.45, 0.85, yarn_luma) * yarn_cover;
@@ -1787,9 +1950,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             * mix(1.0, inter_ao, 0.75) * rig.exposure;
         let ibl_fres = spec_f0 + (max(1.0 - spec_rough, spec_f0) - spec_f0) * safe_pow(1.0 - ndotv, 5.0);
         let ibl_dark_damp = mix(0.45, 1.0, smoothstep(0.05, 0.35, yarn_luma));
-        let ibl_spec = (sample_ibl(r_dir, spec_rough) * ibl_fres * 0.42
-            + sample_ibl(r_dir, coat_rough) * coat_f0 * coat_weight * 0.55)
-            * ext.fx_params.w * mix(0.28, 1.0, yarn_cover) * ibl_dark_damp * tension_luster;
+        let matte_spec_damp = mix(0.24, 1.0, smoothstep(0.0, 0.45, oiliness + sheen * 0.45));
+        let ibl_spec = (sample_ibl(r_dir, spec_rough) * ibl_fres * 0.28
+            + sample_ibl(r_dir, coat_rough) * coat_f0 * coat_weight * 0.45)
+            * ext.fx_params.w * mix(0.28, 1.0, yarn_cover) * ibl_dark_damp * matte_spec_damp * tension_luster;
         let spec_total = (
             rig.c_key * shadow_s * (spec_k * 0.85 + coat_k * 0.72 + extra_spec)
             + rig.c_fill * spec_f * 0.35
@@ -1799,7 +1963,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             + fuzz_energy
         ) * rig.exposure;
 
-        lit_composite = transmitted_light + direct_yarn * yarn_cover + light_glow + (sss_bleed + spec_total) * surface_cover;
+        lit_composite = transmitted_light + inter_refl + veil_scatter + direct_yarn * yarn_cover + light_glow + (sss_bleed + spec_total) * surface_cover;
     } else if (style == 1u) {
         // Stylized PBR (OpenPBR 1.0 + sculpted satin ribbon + boosted rim silhouette).
         let spec_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0);
@@ -1876,6 +2040,12 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var final_alpha = top_feather;
     if ((weave_type == 2u || in_lace_region || in_eyelet_lace) && !in_solid_region) {
         final_alpha *= clamp(cutout_alpha, 0.0, 1.0);
+    }
+    if (use_scene_bg && !is_backface && !in_solid_region && weave_type != 2u) {
+        final_alpha *= smoothstep(0.0, 0.055, ndotv_geo);
+    }
+    if (use_scene_bg && is_backface && in.gap >= 0.0 && weave_type != 2u) {
+        final_alpha *= smoothstep(0.06, 0.22, ndotv_geo);
     }
 
     return finish_output(lit_composite, final_alpha, encode_srgb);
