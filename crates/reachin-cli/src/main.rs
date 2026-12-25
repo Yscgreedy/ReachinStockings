@@ -437,6 +437,17 @@ fn run_dynamic_experiment(args: &[String]) -> Result<(), String> {
             run.return_residual_mean_mm
         );
     }
+    for pair in &report.refinement {
+        println!(
+            "  {} -> {} Hz | marker RMS={:.4} mm | delta slip={:.4} mm | delta wrinkle={:.4} mm | delta residual={:.4} mm",
+            pair.coarse_hz,
+            pair.fine_hz,
+            pair.trajectory_rms_mm,
+            pair.peak_slip_delta_mm,
+            pair.wrinkle_delta_mm,
+            pair.return_residual_delta_mm
+        );
+    }
     println!("Wrote report to {}", out_dir.join("report.json").display());
     Ok(())
 }

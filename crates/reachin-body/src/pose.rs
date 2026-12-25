@@ -52,7 +52,8 @@ pub struct LocalPose {
 /// Evaluate local-space joint pose data for `pose` at `time_sec`.
 pub fn sample_local_pose(skeleton: &Skeleton, pose: &PoseParams, time_sec: f32) -> LocalPose {
     let n = skeleton.joint_count().min(MAX_JOINTS);
-    let (rotations, pelvis_offset, joint_flex, is_pure_apose) = eval_local_pose(n, pose, time_sec);
+    let (rotations, pelvis_offset, joint_flex, is_pure_apose) =
+        eval_local_pose(n, pose, time_sec, 1e-4);
     LocalPose {
         rotations,
         pelvis_offset,
@@ -98,8 +99,20 @@ pub fn solve_local_pose(skeleton: &Skeleton, local: &LocalPose) -> SkinPalette {
         &local.rotations,
         local.pelvis_offset,
         local.joint_flex,
-        local.is_pure_apose,
+        (!local.is_pure_apose).then_some(0.022),
     )
+}
+
+/// Use a single ground plane throughout a simulated motion. Switching from the
+/// unshifted bind pose to the preview floor injects a velocity impulse at rest.
+pub fn evaluate_motion(skeleton: &Skeleton, pose: &PoseParams) -> SkinPalette {
+    let n = skeleton.joint_count().min(MAX_JOINTS);
+    let (rotations, offset, flex, _) = eval_local_pose(n, pose, 0., 0.);
+    let height = [bones::FOOT_L, bones::BALL_L, bones::FOOT_R, bones::BALL_R]
+        .into_iter()
+        .filter_map(|i| skeleton.joints.get(i).map(|joint| joint.world_position.y))
+        .reduce(f32::min);
+    solve_fk(skeleton, &rotations, offset, flex, height)
 }
 
 /// Smoothly blend between two [`PoseParams`] using quintic ease-in-out, per-bone
@@ -131,7 +144,12 @@ fn deg(d: f32) -> f32 {
 
 /// Evaluate local bone rotations, root pelvis offset, normalized joint flexion
 /// `[knee_l, knee_r, hip_l, hip_r]`, and whether the pose is pure identity A-Pose.
-fn eval_local_pose(n: usize, pose: &PoseParams, time_sec: f32) -> (Vec<Quat>, Vec3, [f32; 4], bool) {
+fn eval_local_pose(
+    n: usize,
+    pose: &PoseParams,
+    time_sec: f32,
+    dead_zone: f32,
+) -> (Vec<Quat>, Vec3, [f32; 4], bool) {
     let mut local_rot = vec![Quat::IDENTITY; n];
     let mut pelvis_offset = Vec3::ZERO;
     let mut thigh_l_deg = 0.0f32;
@@ -282,7 +300,7 @@ fn eval_local_pose(n: usize, pose: &PoseParams, time_sec: f32) -> (Vec<Quat>, Ve
 
     // Additive user fine-tuning sliders (no-op in pure A-Pose with zero overrides).
     let kb = pose.knee_bend.clamp(0.0, 1.0);
-    if kb > 1e-4 {
+    if kb > dead_zone {
         thigh_l_deg -= kb * 38.0;
         thigh_r_deg -= kb * 38.0;
         knee_l_deg += kb * 56.0;
@@ -296,7 +314,7 @@ fn eval_local_pose(n: usize, pose: &PoseParams, time_sec: f32) -> (Vec<Quat>, Ve
     }
 
     let hs = pose.hip_shift.clamp(-1.0, 1.0);
-    if hs.abs() > 1e-4 {
+    if hs.abs() > dead_zone {
         pelvis_offset.x += hs * 0.045;
         local_rot[bones::PELVIS] *= Quat::from_rotation_z(deg(-hs * 8.0));
         local_rot[bones::THIGH_L] *= Quat::from_rotation_z(deg(hs * 6.5));
@@ -304,7 +322,7 @@ fn eval_local_pose(n: usize, pose: &PoseParams, time_sec: f32) -> (Vec<Quat>, Ve
     }
 
     let ha = pose.heel_arch.clamp(0.0, 1.0);
-    if ha > 1e-4 {
+    if ha > dead_zone {
         let extra_foot = Quat::from_rotation_x(deg(ha * 34.0));
         let extra_ball = Quat::from_rotation_x(deg(-ha * 30.0));
         local_rot[bones::FOOT_L] *= extra_foot;
@@ -322,9 +340,9 @@ fn eval_local_pose(n: usize, pose: &PoseParams, time_sec: f32) -> (Vec<Quat>, Ve
 
     let is_pure_apose = !pose.animate_walk
         && matches!(pose.preset, PosePreset::APose)
-        && kb <= 1e-4
-        && hs.abs() <= 1e-4
-        && ha <= 1e-4;
+        && kb <= dead_zone
+        && hs.abs() <= dead_zone
+        && ha <= dead_zone;
 
     (local_rot, pelvis_offset, joint_flex, is_pure_apose)
 }
@@ -335,12 +353,17 @@ fn solve_fk(
     local_rot: &[Quat],
     pelvis_offset: Vec3,
     joint_flex: [f32; 4],
-    skip_ground_shift: bool,
+    ground_height: Option<f32>,
 ) -> SkinPalette {
     let n = skeleton.joint_count().min(MAX_JOINTS).min(local_rot.len());
     let mut world = vec![Mat4::IDENTITY; n];
     for (i, j) in skeleton.joints.iter().take(n).enumerate() {
-        let t = j.local_translation + if i == bones::PELVIS { pelvis_offset } else { Vec3::ZERO };
+        let t = j.local_translation
+            + if i == bones::PELVIS {
+                pelvis_offset
+            } else {
+                Vec3::ZERO
+            };
         let local = Mat4::from_rotation_translation(local_rot[i], t);
         world[i] = match j.parent {
             Some(p) if p < i => world[p] * local,
@@ -348,20 +371,18 @@ fn solve_fk(
         };
     }
 
-    let ground_shift = if skip_ground_shift {
-        0.0
-    } else {
+    let ground_shift = ground_height.map_or(0., |height| {
         let foot_ys = [bones::FOOT_L, bones::BALL_L, bones::FOOT_R, bones::BALL_R]
             .into_iter()
             .filter(|&i| i < n)
             .map(|i| world[i].w_axis.y);
         let min_y = foot_ys.fold(f32::INFINITY, f32::min);
         if min_y.is_finite() {
-            0.022 - min_y
+            height - min_y
         } else {
             0.0
         }
-    };
+    });
 
     let mut matrices = [Mat4::IDENTITY.to_cols_array_2d(); MAX_JOINTS];
     if ground_shift.abs() > 1e-6 {
@@ -402,6 +423,25 @@ pub fn evaluate_pose(skeleton: &Skeleton, pose: &PoseParams, time_sec: f32) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_keeps_bind_floor_through_rest() {
+        let skeleton = Skeleton::ue5_lower_body_reference();
+        let mut pose = PoseParams {
+            preset: PosePreset::APose,
+            ..Default::default()
+        };
+        let rest = evaluate_motion(&skeleton, &pose);
+        for knee in [0.000099, 0.000101] {
+            pose.knee_bend = knee;
+            let moved = evaluate_motion(&skeleton, &pose);
+            for (a, b) in rest.matrices.iter().zip(moved.matrices) {
+                assert!(
+                    Mat4::from_cols_array_2d(a).abs_diff_eq(Mat4::from_cols_array_2d(&b), 0.0002)
+                );
+            }
+        }
+    }
 
     #[test]
     fn apose_produces_exact_identity_matrices() {

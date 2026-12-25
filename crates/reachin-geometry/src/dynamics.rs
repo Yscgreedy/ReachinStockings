@@ -1,9 +1,9 @@
-//! Local knee/ankle XPBD dynamic cloth solver and validation suite (#24).
+//! Local knee/ankle VBD dynamic cloth solver and validation suite (#24).
 //!
 //! Combines:
 //! - #20 reference UV chart for directional anisotropic stretch rest lengths
 //! - #19/#28 sliding-spring hysteresis from `reachin_core::tension::Profile`
-//! - Opposite-vertex XPBD bending constraints for compression-zone buckling/wrinkles
+//! - Opposite-vertex VBD bending constraints for compression-zone buckling/wrinkles
 //! - #23 unilateral skin non-penetration + Coulomb friction against a moving skinned body
 //! - Explicit numerical velocity damping (distinct from friction and material hysteresis)
 //!
@@ -13,13 +13,16 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use glam::{Mat4, Vec2, Vec3};
-use reachin_body::{Skeleton, pose::evaluate_pose};
+use glam::{Mat3, Mat4, Vec2, Vec3};
+use reachin_body::{
+    Skeleton,
+    pose::{SkinPalette, evaluate_motion},
+};
 use reachin_core::{
     PoseParams, PosePreset, Recipe,
     dynamics::{
         DynamicConfig, DynamicExperimentReport, DynamicRegion, DynamicRunMetrics, KeyframeSummary,
-        MarkerSample, MotionPhase,
+        MarkerSample, MotionPhase, RefinementMetrics,
     },
     strain::Reference,
     tension::{Profile, Tension},
@@ -111,8 +114,7 @@ fn skin_point(p: Vec3, joints: &[u16; 4], weights: &[f32; 4], mats: &[Mat4; 16])
     if sum > 1e-6 { out / sum } else { p }
 }
 
-fn palette_mat4s(skeleton: &Skeleton, pose: &PoseParams) -> [Mat4; 16] {
-    let pal = evaluate_pose(skeleton, pose, 0.0);
+fn palette_mat4s(pal: &SkinPalette) -> [Mat4; 16] {
     std::array::from_fn(|i| Mat4::from_cols_array_2d(&pal.matrices[i]))
 }
 
@@ -131,6 +133,7 @@ struct Node {
     vel: Vec3,
     /// Kinematic LBS-skinned reference position for the current substep.
     kin_pos: Vec3,
+    predicted: Vec3,
     /// Initial skin anchor in the collider's barycentric frame (for slip tracking).
     ref_tri: Option<(usize, Vec3)>,
     initial_tangent: Vec2,
@@ -155,7 +158,6 @@ struct StretchEdge {
     weights: Vec2,
     width: f32,
     history: Option<[Tension; 2]>,
-    lambda: f32,
 }
 
 impl StretchEdge {
@@ -165,7 +167,6 @@ impl StretchEdge {
     }
 
     fn reset(&mut self, profile: Option<&Profile>, history: bool) {
-        self.lambda = 0.;
         self.history = profile.map(|p| {
             let mut axes = std::array::from_fn(|j| {
                 let axis = [&p.hoop, &p.axial][j];
@@ -212,7 +213,6 @@ struct BendEdge {
     c: usize,
     d: usize,
     rest_len: f32,
-    lambda: f32,
 }
 
 #[derive(Clone)]
@@ -303,7 +303,37 @@ fn cell_coord(p: Vec3) -> [i32; 3] {
     ]
 }
 
-/// Deterministic local XPBD solver for a stocking's knee or ankle region.
+#[derive(Clone, Default)]
+struct Neighborhood {
+    stretch: Vec<(usize, usize)>,
+    bend: Vec<(f32, usize)>,
+}
+
+fn outer(u: Vec3) -> Mat3 {
+    Mat3::from_cols(u * u.x, u * u.y, u * u.z)
+}
+
+// Frictionless and sticking steps satisfy the same normal gap. Interpolate
+// their reactions to the dynamic Coulomb cone, including normal/tangent coupling.
+fn contact_step(h: Mat3, inv: Mat3, free: Vec3, stick: Vec3, normal: Vec3, mu: f32) -> Vec3 {
+    let reaction = h * (stick - free);
+    let load = reaction.dot(normal);
+    let shear = (reaction - load * normal).length();
+    if shear <= mu * load {
+        return stick;
+    }
+    let response = inv * normal;
+    let pressure = (stick - free).dot(normal) / normal.dot(response);
+    let slide = free + response * pressure;
+    if mu == 0. {
+        return slide;
+    }
+    let kinetic = 0.85 * mu;
+    let fraction = kinetic * pressure / (shear + kinetic * (pressure - load));
+    slide.lerp(stick, fraction.clamp(0., 1.))
+}
+
+/// Deterministic local vertex block descent solver for a stocking's knee or ankle region.
 pub struct LocalDynamicSolver {
     config: DynamicConfig,
     skeleton: Skeleton,
@@ -314,7 +344,8 @@ pub struct LocalDynamicSolver {
     step_penetration: f32,
     total_substeps: u32,
     stretch_edges: Vec<StretchEdge>,
-    bend_edges: Vec<BendEdge>,
+    bend_count: usize,
+    neighborhoods: Vec<Neighborhood>,
     markers: Vec<MarkerDef>,
     body_verts: Vec<BodyVertex>,
     body_tris: Vec<BodyTri>,
@@ -322,7 +353,7 @@ pub struct LocalDynamicSolver {
     spatial_hash: HashMap<[i32; 3], Vec<usize>>,
     time_sec: f64,
     last_pose: PoseParams,
-    last_mats: [Mat4; 16],
+    last_palette: SkinPalette,
     active_free_count: usize,
 }
 
@@ -369,6 +400,7 @@ impl LocalDynamicSolver {
                     prev_pos: p,
                     vel: Vec3::ZERO,
                     kin_pos: p,
+                    predicted: p,
                     ref_tri: None,
                     initial_tangent: Vec2::ZERO,
                     skin_pos: p,
@@ -513,7 +545,6 @@ impl LocalDynamicSolver {
                     weights,
                     width: info.area_sum / (3. * geom_len),
                     history: None,
-                    lambda: 0.0,
                 });
             }
             if let [Some(c), Some(d)] = info.opp
@@ -521,12 +552,7 @@ impl LocalDynamicSolver {
                 && (nodes[c].free || nodes[d].free)
             {
                 let rest_len = nodes[c].rest_pos.distance(nodes[d].rest_pos).max(1e-5);
-                bend_edges.push(BendEdge {
-                    c,
-                    d,
-                    rest_len,
-                    lambda: 0.0,
-                });
+                bend_edges.push(BendEdge { c, d, rest_len });
             }
         }
 
@@ -573,8 +599,17 @@ impl LocalDynamicSolver {
 
         let base_pose = recipe.pose.clone();
         let (init_pose, _) = sequence_pose(&base_pose, config.region, 0.0);
-        let init_mats = palette_mat4s(skeleton, &init_pose);
+        let last_palette = evaluate_motion(skeleton, &init_pose);
 
+        let mut neighborhoods = vec![Neighborhood::default(); nodes.len()];
+        for (index, edge) in stretch_edges.iter().enumerate() {
+            neighborhoods[edge.a].stretch.push((index, edge.b));
+            neighborhoods[edge.b].stretch.push((index, edge.a));
+        }
+        for edge in &bend_edges {
+            neighborhoods[edge.c].bend.push((edge.rest_len, edge.d));
+            neighborhoods[edge.d].bend.push((edge.rest_len, edge.c));
+        }
         let mut solver = Self {
             config,
             skeleton: skeleton.clone(),
@@ -585,7 +620,8 @@ impl LocalDynamicSolver {
             step_penetration: 0.,
             total_substeps: 0,
             stretch_edges,
-            bend_edges,
+            bend_count: bend_edges.len(),
+            neighborhoods,
             markers,
             body_verts,
             body_tris,
@@ -593,7 +629,7 @@ impl LocalDynamicSolver {
             spatial_hash: HashMap::new(),
             time_sec: 0.0,
             last_pose: init_pose,
-            last_mats: init_mats,
+            last_palette,
             active_free_count,
         };
         solver.reset();
@@ -606,6 +642,10 @@ impl LocalDynamicSolver {
 
     pub fn time_sec(&self) -> f32 {
         self.time_sec as f32
+    }
+
+    pub fn current_palette(&self) -> SkinPalette {
+        self.last_palette
     }
 
     pub fn current_pose(&self) -> &PoseParams {
@@ -621,7 +661,7 @@ impl LocalDynamicSolver {
     }
 
     pub fn bending_edge_count(&self) -> usize {
-        self.bend_edges.len()
+        self.bend_count
     }
 
     pub fn collider_triangle_count(&self) -> usize {
@@ -633,9 +673,9 @@ impl LocalDynamicSolver {
         self.time_sec = 0.0;
         self.total_substeps = 0;
         let (pose, _) = sequence_pose(&self.base_pose, self.config.region, 0.0);
-        let mats = palette_mat4s(&self.skeleton, &pose);
+        self.last_palette = evaluate_motion(&self.skeleton, &pose);
+        let mats = palette_mat4s(&self.last_palette);
         self.last_pose = pose;
-        self.last_mats = mats;
 
         for bv in &mut self.body_verts {
             let p = skin_point(bv.rest_pos, &bv.joints, &bv.weights, &mats);
@@ -647,10 +687,6 @@ impl LocalDynamicSolver {
         for e in &mut self.stretch_edges {
             e.reset(self.profile.as_ref(), self.config.hysteresis);
         }
-        for b in &mut self.bend_edges {
-            b.lambda = 0.0;
-        }
-
         for i in 0..self.nodes.len() {
             let p = skin_point(
                 self.nodes[i].rest_pos,
@@ -726,6 +762,64 @@ impl LocalDynamicSolver {
         }
     }
 
+    // One backward-Euler vertex block with all neighbors held at their latest positions.
+    // The trial force is tensile only. Transport the *balancing* preload with the
+    // kinematic edge so that rotating a worn edge retains transverse stiffness.
+    fn vertex_step(&self, i: usize, inv_dt2: f32) -> Vec3 {
+        let node = &self.nodes[i];
+        let neighborhood = &self.neighborhoods[i];
+        let inertia = inv_dt2 / node.inv_mass;
+        let p = node.pos;
+        let mut grad = inertia * (p - node.predicted);
+        let mut h = Mat3::IDENTITY * inertia;
+        for &(k, j) in &neighborhood.stretch {
+            let edge = &self.stretch_edges[k];
+            let d = p - self.nodes[j].pos;
+            let len = d.length();
+            if len < 1e-7 {
+                continue;
+            }
+            let axis = (node.kin_pos - self.nodes[j].kin_pos).normalize_or_zero();
+            let u = d / len;
+            let force = edge.force(self.profile.as_ref(), len, self.config.hysteresis);
+            // One-sided secant across 10 micrometres handles loading-branch corners.
+            let next = edge.force(self.profile.as_ref(), len + 1e-5, self.config.hysteresis);
+            let stiffness = ((next - force) / 1e-5).max(0.);
+            grad += force * u - edge.preload * axis;
+            let transverse = force / len;
+            h += outer(u) * (stiffness - transverse) + Mat3::IDENTITY * transverse;
+        }
+        let bend = self.config.bending_stiffness * 100.;
+        for &(rest, j) in &neighborhood.bend {
+            let d = p - self.nodes[j].pos;
+            let len = d.length().max(1e-7);
+            let u = d / len;
+            grad += bend * (len - rest) * u;
+            // Gauss-Newton curvature remains positive even on compressed diagonals.
+            h += outer(u) * bend;
+        }
+        let inv = h.inverse();
+        let free = -(inv * grad);
+        if !free.is_finite() {
+            return Vec3::ZERO;
+        }
+        let Some(hit) = self.find_closest_skin(p) else {
+            return free;
+        };
+        let gap = (p - hit.point).dot(hit.normal) - SKIN_OFFSET_M;
+        let depth = -gap - free.dot(hit.normal);
+        if depth <= 0. {
+            return free;
+        }
+        let tri = &self.body_tris[hit.tri];
+        let prev = self.body_verts[tri.v[0]].prev_pos * hit.bary.x
+            + self.body_verts[tri.v[1]].prev_pos * hit.bary.y
+            + self.body_verts[tri.v[2]].prev_pos * hit.bary.z;
+        let relative = p - node.prev_pos - (hit.point - prev);
+        let stick = -relative + hit.normal * (relative.dot(hit.normal) - gap);
+        contact_step(h, inv, free, stick, hit.normal, self.config.friction)
+    }
+
     /// Advance the simulation from `self.time_sec` by `dt_sec` along the sequence.
     pub fn step(&mut self, dt_sec: f32) -> MotionPhase {
         self.step_penetration = 0.;
@@ -733,7 +827,7 @@ impl LocalDynamicSolver {
         if remaining <= 0. {
             return MotionPhase::Return;
         }
-        let requested = f64::from(dt_sec.clamp(1.0 / 480.0, 1.0 / 15.0));
+        let requested = f64::from(dt_sec.clamp(1.0 / 960.0, 1.0 / 15.0));
         let dt = if remaining <= requested + 1e-7 {
             remaining
         } else {
@@ -746,15 +840,13 @@ impl LocalDynamicSolver {
         let t_start = self.time_sec;
         let mut last_phase = MotionPhase::Extend;
 
-        let mut pen_accum = vec![0.0_f32; self.nodes.len()];
-        let mut contact_normal = vec![Vec3::ZERO; self.nodes.len()];
-        let mut contact_skin_disp = vec![Vec3::ZERO; self.nodes.len()];
         for step_idx in 0..substeps {
             let t_curr = (t_start + dt * f64::from(step_idx + 1) / f64::from(substeps))
                 .min(f64::from(SEQUENCE_DURATION_SEC));
             let (pose, phase) = sequence_pose(&self.base_pose, self.config.region, t_curr as f32);
             last_phase = phase;
-            let mats = palette_mat4s(&self.skeleton, &pose);
+            self.last_palette = evaluate_motion(&self.skeleton, &pose);
+            let mats = palette_mat4s(&self.last_palette);
 
             // Update moving body collider positions & spatial hash.
             for bv in &mut self.body_verts {
@@ -770,6 +862,7 @@ impl LocalDynamicSolver {
                 if n.free && self.config.enabled {
                     n.prev_pos = n.pos;
                     n.pos += n.vel * sub_dt;
+                    n.predicted = n.pos;
                 } else {
                     n.prev_pos = n.pos;
                     n.pos = kin;
@@ -777,126 +870,16 @@ impl LocalDynamicSolver {
                 }
             }
 
-            // Reset XPBD Lagrange multipliers for this substep.
-            for e in &mut self.stretch_edges {
-                e.lambda = 0.0;
-            }
-            for b in &mut self.bend_edges {
-                b.lambda = 0.0;
-            }
-
-            let inv_dt2 = 1.0 / (sub_dt * sub_dt);
-            let iterations = if self.config.enabled {
-                self.config.iterations.clamp(1, 32)
-            } else {
-                0
-            };
             let hysteresis = self.config.hysteresis;
-            let bend_k = self.config.bending_stiffness;
-            let mu_s = self.config.friction;
-            let mu_d = self.config.friction * 0.85;
-            // A positive accumulated depth initializes both associated vectors.
-            pen_accum.fill(0.);
-
-            for _ in 0..iterations {
-                // 1. Directional tension-only stretch constraints with sliding hysteresis.
-                for e in &mut self.stretch_edges {
-                    let w_a = self.nodes[e.a].inv_mass;
-                    let w_b = self.nodes[e.b].inv_mass;
-                    let w_sum = w_a + w_b;
-                    if w_sum <= 0.0 {
-                        continue;
-                    }
-                    let d = self.nodes[e.b].pos - self.nodes[e.a].pos;
-                    let len = d.length();
-                    if len <= 1e-6 {
-                        continue;
-                    }
-                    let c = len - e.worn_len;
-                    if c <= 0. {
-                        continue;
-                    }
-                    let force = e.force(self.profile.as_ref(), len, hysteresis) - e.preload;
-                    if force <= 0. {
-                        continue;
-                    }
-                    let alpha = c / force * inv_dt2;
-                    let dl = (-c - alpha * e.lambda) / (w_sum + alpha);
-                    e.lambda += dl;
-                    let corr = (d / len) * dl;
-                    self.nodes[e.a].pos -= corr * w_a;
-                    self.nodes[e.b].pos += corr * w_b;
-                }
-
-                // 2. Opposite-vertex XPBD bending resistance.
-                if bend_k > 0.0 {
-                    let alpha_bend = (1.0 / (bend_k * 100.0).max(1e-4)) * inv_dt2;
-                    for b in &mut self.bend_edges {
-                        let w_c = self.nodes[b.c].inv_mass;
-                        let w_d = self.nodes[b.d].inv_mass;
-                        let w_sum = w_c + w_d;
-                        if w_sum <= 0.0 {
-                            continue;
+            if self.config.enabled {
+                let inv_dt2 = 1. / (sub_dt * sub_dt);
+                for _ in 0..self.config.iterations.clamp(1, 32) {
+                    for i in 0..self.nodes.len() {
+                        if self.nodes[i].free {
+                            let step = self.vertex_step(i, inv_dt2);
+                            // Limit each local linearization to within the skin envelope.
+                            self.nodes[i].pos += 0.8 * step.clamp_length_max(0.001);
                         }
-                        let d = self.nodes[b.d].pos - self.nodes[b.c].pos;
-                        let len = d.length();
-                        if len <= 1e-6 {
-                            continue;
-                        }
-                        let c = len - b.rest_len;
-                        let dl = (-c - alpha_bend * b.lambda) / (w_sum + alpha_bend);
-                        b.lambda += dl;
-                        let corr = (d / len) * dl;
-                        self.nodes[b.c].pos -= corr * w_c;
-                        self.nodes[b.d].pos += corr * w_d;
-                    }
-                }
-
-                // 3. Unilateral skin contact projection (accumulate normal impulse for friction).
-                for i in 0..self.nodes.len() {
-                    if !self.nodes[i].free {
-                        continue;
-                    }
-                    let p = self.nodes[i].pos;
-                    let Some(hit) = self.find_closest_skin(p) else {
-                        continue;
-                    };
-                    let sd = (p - hit.point).dot(hit.normal) - SKIN_OFFSET_M;
-                    if sd < 0.0 {
-                        let pen = -sd;
-                        self.nodes[i].pos = p + hit.normal * pen;
-                        let tri = &self.body_tris[hit.tri];
-                        let q_prev = self.body_verts[tri.v[0]].prev_pos * hit.bary.x
-                            + self.body_verts[tri.v[1]].prev_pos * hit.bary.y
-                            + self.body_verts[tri.v[2]].prev_pos * hit.bary.z;
-                        pen_accum[i] += pen;
-                        contact_normal[i] = hit.normal;
-                        contact_skin_disp[i] = hit.point - q_prev;
-                    }
-                }
-            }
-
-            // Apply Coulomb static/dynamic friction once per substep using total accumulated normal impulse.
-            if self.config.enabled && mu_s > 0.0 {
-                for i in 0..self.nodes.len() {
-                    if !self.nodes[i].free {
-                        continue;
-                    }
-                    let pen_total = pen_accum[i];
-                    if pen_total <= 0.0 {
-                        continue;
-                    }
-                    let normal = contact_normal[i];
-                    let rel = (self.nodes[i].pos - self.nodes[i].prev_pos) - contact_skin_disp[i];
-                    let rel_t = rel - normal * rel.dot(normal);
-                    let dist_t = rel_t.length();
-                    if dist_t > 1e-7 {
-                        let scale = if dist_t <= mu_s * pen_total {
-                            1.0
-                        } else {
-                            (mu_d * pen_total / dist_t).min(1.0)
-                        };
-                        self.nodes[i].pos -= rel_t * scale;
                     }
                 }
             }
@@ -935,7 +918,6 @@ impl LocalDynamicSolver {
             }
 
             self.last_pose = pose;
-            self.last_mats = mats;
             self.time_sec = t_curr;
         }
 
@@ -1344,6 +1326,49 @@ pub fn run_sequence(
     }
 }
 
+// Compare the same marker at the same 120 Hz observation times on every grid.
+// Changing output frequency without halving the actual integration step is not refinement.
+fn compare_refinement(
+    coarse: &SequenceRunOutput,
+    fine: &SequenceRunOutput,
+) -> Option<RefinementMetrics> {
+    let a = &coarse.metrics;
+    let b = &fine.metrics;
+    if b.total_substeps != 2 * a.total_substeps || a.frames < 240 || b.frames != 2 * a.frames {
+        return None;
+    }
+    let count = coarse.markers.len() / a.frames;
+    if count == 0 || fine.markers.len() != count * b.frames {
+        return None;
+    }
+    let mut squared = 0_f64;
+    let mut samples = 0;
+    for frame in 1..=240 {
+        let i = (frame * a.frames / 240 - 1) * count;
+        let j = (frame * b.frames / 240 - 1) * count;
+        for (x, y) in coarse.markers[i..i + count]
+            .iter()
+            .zip(&fine.markers[j..j + count])
+        {
+            if x.name != y.name || (x.time_sec - y.time_sec).abs() > 1e-6 {
+                return None;
+            }
+            let delta = Vec3::from_array(x.fabric_pos) - Vec3::from_array(y.fabric_pos);
+            squared += f64::from(delta.length_squared());
+            samples += 1;
+        }
+    }
+    Some(RefinementMetrics {
+        coarse_hz: a.total_substeps / 2,
+        fine_hz: b.total_substeps / 2,
+        marker_samples: samples,
+        trajectory_rms_mm: 1000. * (squared / samples as f64).sqrt() as f32,
+        peak_slip_delta_mm: (a.peak_max_slip_mm - b.peak_max_slip_mm).abs(),
+        wrinkle_delta_mm: (a.peak_compression_wrinkle_mm - b.peak_compression_wrinkle_mm).abs(),
+        return_residual_delta_mm: (a.return_residual_mean_mm - b.return_residual_mean_mm).abs(),
+    })
+}
+
 /// Run the full baseline + ablation + timestep sweep report for Issue #24.
 pub fn run_experiment_suite(
     assets: &StockingAssetSet,
@@ -1354,14 +1379,11 @@ pub fn run_experiment_suite(
     base_dt_sec: f32,
     run_ablation: bool,
 ) -> (DynamicExperimentReport, SequenceRunOutput) {
-    let base_cfg = recipe
-        .industrial
-        .dynamics
-        .unwrap_or(DynamicConfig {
-            enabled: true,
-            region,
-            ..DynamicConfig::default()
-        });
+    let base_cfg = recipe.industrial.dynamics.unwrap_or(DynamicConfig {
+        enabled: true,
+        region,
+        ..DynamicConfig::default()
+    });
 
     let mut baseline_cfg = base_cfg;
     baseline_cfg.enabled = false;
@@ -1392,6 +1414,7 @@ pub fn run_experiment_suite(
 
     let mut ablations = Vec::new();
     let mut timestep_sweep = Vec::new();
+    let mut refinement = Vec::new();
     if run_ablation {
         for (label, friction, hysteresis, damping) in [
             ("low_friction", 0.05, true, 0.02),
@@ -1407,15 +1430,26 @@ pub fn run_experiment_suite(
                 run_sequence(assets, skeleton, recipe, cfg, label, base_dt_sec, false).metrics,
             );
         }
+        let mut previous = None;
         for (label, dt) in [
             ("dt_1_60s", 1.0 / 60.0),
             ("dt_1_120s", 1.0 / 120.0),
             ("dt_1_240s", 1.0 / 240.0),
             ("dt_1_480s", 1.0 / 480.0),
+            ("dt_1_960s", 1.0 / 960.0),
         ] {
-            timestep_sweep.push(
-                run_sequence(assets, skeleton, recipe, primary_cfg, label, dt, false).metrics,
-            );
+            let run = run_sequence(assets, skeleton, recipe, primary_cfg, label, dt, false);
+            if let Some(coarse) = previous.as_ref()
+                && let Some(delta) = compare_refinement(coarse, &run)
+            {
+                refinement.push(delta);
+            }
+            if let Some(coarse) = previous.replace(run) {
+                timestep_sweep.push(coarse.metrics);
+            }
+        }
+        if let Some(last) = previous {
+            timestep_sweep.push(last.metrics);
         }
     }
 
@@ -1432,7 +1466,9 @@ pub fn run_experiment_suite(
         primary: primary_out.metrics.clone(),
         ablations,
         timestep_sweep,
+        refinement,
         limits: vec![
+            "Implicit vertex block descent. Refinement compares matched marker positions at 120 Hz.".into(),
             "Local knee/ankle band only; rest of garment is kinematically pinned to LBS.".into(),
             "Uses nominal friction, bending, and damping defaults until #19 target-hosiery dynamic calibration.".into(),
             "Single-sided contact offset (1.4 mm) without fabric-to-fabric self-collision.".into(),
@@ -1447,6 +1483,61 @@ pub fn run_experiment_suite(
 mod tests {
     use super::*;
     use reachin_core::{find_preset, industrial::IndustrialSpec};
+
+    #[test]
+    fn contact_reactions_obey_the_coulomb_cone() {
+        let h = Mat3::from_cols(Vec3::new(3., 1., 0.), Vec3::new(1., 2., 0.), Vec3::Z);
+        let normal = Vec3::Y;
+        let free = Vec3::new(0., -0.002, 0.);
+        for mu in [0., 0.35, 1.] {
+            let step = contact_step(h, h.inverse(), free, Vec3::ZERO, normal, mu);
+            let reaction = h * (step - free);
+            assert!(step.y.abs() < 1e-8 && reaction.y > 0.);
+            if mu == 1. {
+                assert_eq!(step, Vec3::ZERO);
+            } else {
+                assert!((reaction.x.abs() / reaction.y - 0.85 * mu).abs() < 1e-5);
+            }
+        }
+    }
+
+    // Sixteen full sequences are expensive without optimization. Exercise all
+    // four region/body combinations in the release validation suite.
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "run in release mode for the full refinement sweep"
+    )]
+    fn trajectory_converges_under_step_halving() {
+        for region in [DynamicRegion::Knee, DynamicRegion::Ankle] {
+            let (assets, skeleton, recipe) = test_fixture(region);
+            let bundled = reachin_body::BodySource::BundledCc0.load().unwrap();
+            let imported = crate::generate_stocking_assets_for_body(&recipe, bundled.as_ref());
+            for (mesh, rig) in [(&assets, &skeleton), (&imported, bundled.skeleton())] {
+                let cfg = recipe.industrial.dynamics.unwrap();
+                let run =
+                    |hz: f32| run_sequence(mesh, rig, &recipe, cfg, "refinement", 1. / hz, false);
+                let mut coarse = run(120.);
+                let mut previous = f32::INFINITY;
+                for hz in [240., 480., 960.] {
+                    let fine = run(hz);
+                    let pair = compare_refinement(&coarse, &fine).unwrap();
+                    assert_eq!(pair.fine_hz, hz as u32);
+                    assert!(pair.marker_samples > 0);
+                    assert!(pair.trajectory_rms_mm < previous, "{region:?}: {pair:?}");
+                    assert!(fine.metrics.worst_penetration_mm < 0.05);
+                    if hz == 960. {
+                        assert!(pair.trajectory_rms_mm < 0.1, "{pair:?}");
+                        assert!(pair.peak_slip_delta_mm < 0.1, "{pair:?}");
+                        assert!(pair.wrinkle_delta_mm < 0.05, "{pair:?}");
+                        assert!(pair.return_residual_delta_mm < 0.05, "{pair:?}");
+                    }
+                    previous = pair.trajectory_rms_mm;
+                    coarse = fine;
+                }
+            }
+        }
+    }
 
     fn test_fixture(region: DynamicRegion) -> (StockingAssetSet, Skeleton, Recipe) {
         let mut recipe = find_preset("sheer_20d_black").unwrap();
@@ -1602,15 +1693,21 @@ mod tests {
         let (assets, skeleton, recipe) = test_fixture(DynamicRegion::Knee);
         let cfg = recipe.industrial.dynamics.unwrap();
         let dt60 = run_sequence(&assets, &skeleton, &recipe, cfg, "60", 1.0 / 60.0, false).metrics;
-        let dt120 =
-            run_sequence(&assets, &skeleton, &recipe, cfg, "120", 1.0 / 120.0, false).metrics;
-        let dt240 =
-            run_sequence(&assets, &skeleton, &recipe, cfg, "240", 1.0 / 240.0, false).metrics;
+        let out120 = run_sequence(&assets, &skeleton, &recipe, cfg, "120", 1.0 / 120.0, false);
+        let out240 = run_sequence(&assets, &skeleton, &recipe, cfg, "240", 1.0 / 240.0, false);
+        let pair = compare_refinement(&out120, &out240).unwrap();
+        assert_eq!(pair.marker_samples, 240 * 6);
+        assert!(pair.trajectory_rms_mm < 1.);
+        let dt120 = out120.metrics;
+        let dt240 = out240.metrics;
         assert_eq!(dt60.total_substeps, 240);
         assert_eq!(dt120.total_substeps, 240);
         assert_eq!(dt240.total_substeps, 480);
         let mut fine = LocalDynamicSolver::new(
-            &assets, &skeleton, &recipe, DynamicConfig { substeps: 8, ..cfg },
+            &assets,
+            &skeleton,
+            &recipe,
+            DynamicConfig { substeps: 8, ..cfg },
         );
         fine.step(1. / 15.);
         assert_eq!(fine.total_substeps, 32);

@@ -941,9 +941,9 @@ impl StockingRenderer {
         }
         self.uploaded_recipe_rev = rev;
 
-        // Opt-in local knee/ankle XPBD dynamic solver (#24).
+        // Opt-in local knee/ankle VBD dynamic solver (#24).
         let active_dyn_cfg = crate::dynamic_config(&recipe);
-        let mut dynamic_pre_posed = false;
+        let mut dynamic_palette = None;
         let mut dynamic_override_pose: Option<reachin_core::PoseParams> = None;
         if let Some(cfg) = active_dyn_cfg {
             let need_init = self.dynamic_solver.is_none()
@@ -1020,7 +1020,7 @@ impl StockingRenderer {
                     summary.compression_wrinkle_max_mm,
                 );
                 dynamic_override_pose = Some(solver.current_pose().clone());
-                dynamic_pre_posed = true;
+                dynamic_palette = Some(solver.current_palette());
             }
         } else if self.dynamic_solver.is_some() {
             self.dynamic_solver = None;
@@ -1058,6 +1058,7 @@ impl StockingRenderer {
         } else {
             sample_local_pose(&self.skeleton, &recipe.pose, time_sec)
         };
+        let dynamic_pre_posed = dynamic_palette.is_some();
         let current_local = if !dynamic_pre_posed && blend_t < 1.0 {
             let from_local = self
                 .transition_from_local
@@ -1070,7 +1071,7 @@ impl StockingRenderer {
             self.transition_from_local = None;
             to_local
         };
-        let palette = solve_local_pose(&self.skeleton, &current_local);
+        let palette = dynamic_palette.unwrap_or_else(|| solve_local_pose(&self.skeleton, &current_local));
         self.last_local_pose = Some(current_local);
         let skin_u = SkinUniforms {
             joints: palette.matrices,
