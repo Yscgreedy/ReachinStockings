@@ -2697,7 +2697,7 @@ impl StockingRenderer {
                         hpass.set_pipeline(&pipes.flyaway_hdr);
                         hpass.set_bind_group(0, stock_hdr_bg, &[]);
                         hpass.set_bind_group(1, ext_bg, &[]);
-                        hpass.draw_indexed(0..stocking.index_count, 0, 0..2);
+                        hpass.draw_indexed(0..stocking.index_count, 0, 0..4);
                     }
                 }
                 if !self.accessory_batches.is_empty() {
@@ -4969,5 +4969,79 @@ mod tests {
             }
         }
         assert!(changed_inside > 0, "turning off SSS should change the same scene");
+    }
+
+    #[test]
+    fn wrinkle_shading_and_flyaway_have_independent_render_controls() {
+        let Some((device, queue)) = request_test_device() else {
+            assert!(
+                std::env::var_os("REACHIN_REQUIRE_GPU_TESTS").is_none(),
+                "No GPU adapter available for the requested wrinkle & flyaway test"
+            );
+            eprintln!("No GPU adapter available; skipping wrinkle & flyaway test");
+            return;
+        };
+
+        let mut recipe = find_preset("velvet_120d_matte").unwrap();
+        recipe.silhouette.cut_type = reachin_core::CutType::Pantyhose;
+        recipe.silhouette.s_end = recipe.default_s_end_for_cut(reachin_core::CutType::Pantyhose);
+        recipe.pose.preset = PosePreset::APose;
+        recipe.pose.transition_duration = 0.0;
+        recipe.pose.knee_bend = 0.0;
+        recipe.pose.hip_shift = 0.0;
+        recipe.pose.heel_arch = 0.0;
+        recipe.pose.animate_walk = false;
+        recipe.style.profile = reachin_core::StyleProfile::PhotorealPbr;
+        recipe.style.flyaway_fuzz = 0.0;
+        recipe.style.bloom_strength = 0.0;
+        recipe.style.macro_dof = 0.0;
+
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        let mut flat_folds = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+        flat_folds.prepare(&device, &queue);
+        let source = include_str!("shaders/stocking.wgsl");
+        let fold = "let fold_ao = select(pose_wr.w, 1.0, pre_posed);";
+        assert_eq!(source.matches(fold).count(), 1);
+        flat_folds.shader = Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("wrinkle_ambient_occlusion_ablation"),
+            source: wgpu::ShaderSource::Wgsl(source.replace(fold, "let fold_ao = 1.0;").into()),
+        }));
+        {
+            let mut state = shared.lock().unwrap();
+            state.camera.target = Vec3::new(0.0, 0.42, 0.0);
+            state.camera.distance = 1.25;
+            state.camera.yaw = std::f32::consts::PI - 0.40;
+            state.camera.pitch = 0.06;
+            state.snap_pose();
+        }
+        let neutral = render_offscreen(&device, &queue, &mut renderer, 256);
+        let neutral_control = render_offscreen(&device, &queue, &mut flat_folds, 256);
+        assert_frames_match(&neutral, &neutral_control, 1, 256, "A-pose has no fold AO");
+
+        recipe.pose.preset = PosePreset::Squat;
+        {
+            let mut state = shared.lock().unwrap();
+            state.set_recipe(recipe.clone());
+            state.snap_pose();
+        }
+        let flexed = render_offscreen(&device, &queue, &mut renderer, 256);
+        let flexed_control = render_offscreen(&device, &queue, &mut flat_folds, 256);
+        let changes = |a: &[u8], b: &[u8]| {
+            a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 1).count()
+        };
+        assert!(
+            changes(&flexed, &flexed_control) > 0,
+            "fold AO should be visible independently of the pose change"
+        );
+
+        recipe.style.flyaway_fuzz = 0.65;
+        shared.lock().unwrap().set_recipe(recipe);
+        let with_fuzz = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert!(
+            changes(&flexed, &with_fuzz) > 0,
+            "flyaway shells should be visible with pose and lighting held fixed"
+        );
     }
 }

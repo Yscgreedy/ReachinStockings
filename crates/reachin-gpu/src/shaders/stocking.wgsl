@@ -1001,16 +1001,26 @@ fn eval_vertex(in: VertexIn) -> VertexOut {
 @vertex
 fn vs_flyaway(in: VertexIn, @builtin(instance_index) inst: u32) -> VertexOut {
     var out = eval_vertex(in);
-    let offset = (f32(inst) + 1.0) * 0.00035;
+    let offset = 0.00025 + f32(inst) * 0.00028;
     out.world_pos += out.normal * offset;
     out.clip_pos = u.view_proj * vec4<f32>(out.world_pos, 1.0);
-    // Pack layer index into gap for fragment attenuation.
-    out.gap = f32(inst);
+    // Pack normalized shell depth [0, 1] into gap for smooth layer attenuation.
+    out.gap = f32(inst) / 3.0;
     return out;
+}
+
+fn flyaway_wisp(uv: vec2<f32>, freq: vec2<f32>, layer: f32) -> f32 {
+    let u_wrap = fract(uv.x);
+    let phase = vec2<f32>(u_wrap, uv.y) * freq + vec2<f32>(layer * 7.3, layer * 13.1);
+    let warp = sin(u_wrap * 18.0 * TAU + layer * 3.0);
+    let wisp = 0.5 + 0.5 * sin(fract(phase.x) * TAU + sin(phase.y * 0.5) * 1.4);
+    let wisp2 = 0.5 + 0.5 * cos(fract(phase.y * 0.7) * TAU - warp * 1.2);
+    return smoothstep(0.32, 0.90, wisp * wisp2);
 }
 
 @fragment
 fn fs_flyaway(in: VertexOut) -> @location(0) vec4<f32> {
+    let uv_fw = abs(fwidth(in.uv));
     if (in.s_param < u.params_c.w || in.s_param > u.params_a.w) {
         discard;
     }
@@ -1019,18 +1029,24 @@ fn fs_flyaway(in: VertexOut) -> @location(0) vec4<f32> {
     let n = normalize(in.normal);
     let v_dir = normalize(u.camera_pos.xyz - in.world_pos);
     let ndotv = abs(dot(n, v_dir));
-    let rim = safe_pow(1.0 - ndotv, 3.0);
-    let layer = in.gap;
-    let fiber_freq = vec2<f32>(160.0, 260.0) * (1.0 + 0.65 * layer);
-    let p = in.uv * fiber_freq;
-    let h = hash11(floor(p.x) * 127.1 + floor(p.y) * 311.7);
-    let h2 = hash11(floor(p.y) * 269.5 + floor(p.x) * 183.3);
-    let strand = smoothstep(0.76, 0.96, h) * smoothstep(0.35, 0.85, h2);
-    let alpha = saturate(rim * strand * ext.fx_params.z * mix(0.18, 0.08, layer));
-    if (alpha < 0.006) {
-        discard;
-    }
-    let fuzz_col = u.pbr_fuzz.rgb * (rig.c_rim * 0.85 + rig.c_key * 0.35 + rig.ambient_sky * 0.45) * rig.exposure;
+    let rim = safe_pow(1.0 - ndotv, 2.8);
+    let layer = clamp(in.gap, 0.0, 1.0);
+
+    // Integer circumferential frequency keeps the duplicated UV seam continuous.
+    let scale = 1.0 + 0.35 * layer;
+    let freq = vec2<f32>(round(140.0 * scale), 220.0 * scale);
+    let footprint = max(uv_fw.x * freq.x, uv_fw.y * freq.y);
+    let resolved = 1.0 - smoothstep(0.16, 0.50, footprint);
+    // Mean of smoothstep(0.32, 0.90, wisp * wisp2) for two uniform phases.
+    let strand = mix(0.153, flyaway_wisp(in.uv, freq, layer), resolved);
+
+    // Powdery matte velvet yarns get a soft backlit halo; glossy oiled nylon stays sleek.
+    let fuzz_scale = mix(0.28, 1.0, clamp(u.pbr_fuzz.w * 2.2, 0.0, 1.0)) * (1.0 - 0.55 * u.params_a.y);
+    let alpha = saturate(rim * strand * ext.fx_params.z * fuzz_scale * mix(0.22, 0.04, layer));
+    let yarn_luma = dot(u.base_color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let eff_fuzz_rgb = mix(u.base_color.rgb * 1.45 + vec3<f32>(0.025), u.pbr_fuzz.rgb, smoothstep(0.06, 0.35, yarn_luma));
+    let backlight = rig.c_rim * 0.85 + rig.c_key * (0.30 + 0.25 * rim) + rig.ambient_sky * 0.45;
+    let fuzz_col = eff_fuzz_rgb * backlight * rig.exposure;
     return finish_output(fuzz_col, alpha, encode_srgb);
 }
 
@@ -1313,7 +1329,7 @@ fn fabric_strain(x: vec3<f32>, y: vec3<f32>, a: vec2<f32>, b: vec2<f32>) -> vec4
 }
 
 // Pose-driven local compression micro-wrinkles at ankle dorsiflexion, Achilles, and popliteal fossa.
-// Returns vec3(ny_bump, nx_bump, fold_gather); strictly zero in pure A-Pose.
+// Returns vec4(ny_bump, nx_bump, fold_gather, fold_ao); strictly neutral (0,0,0,1) in pure A-Pose.
 fn eval_pose_wrinkles(
     uv: vec2<f32>,
     s: f32,
@@ -1321,9 +1337,9 @@ fn eval_pose_wrinkles(
     ankle_dorsi: f32,
     ankle_plantar: f32,
     uv_fw: vec2<f32>,
-) -> vec3<f32> {
+) -> vec4<f32> {
     if (knee_flex <= 0.001 && ankle_dorsi <= 0.001 && ankle_plantar <= 0.001) {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let theta_cos = cos(uv.x * TAU);
     let front = smoothstep(-0.15, 0.72, theta_cos);
@@ -1334,34 +1350,42 @@ fn eval_pose_wrinkles(
     var ny = 0.0;
     var nx = 0.0;
     var gather = 0.0;
+    var valley = 0.0;
 
     // Anterior ankle dorsiflexion micro-wrinkles (e.g. above loafers in Ref 2).
     let d_env = ankle_dorsi * front * exp(-sqr((s - 0.165) / 0.032));
     if (d_env > 0.002) {
         let ph = (s + chevron) * 58.0 * TAU;
+        let v = 0.5 - 0.5 * sin(ph);
         ny += cos(ph) * d_env * 0.36 * fade_y;
         nx += sin(uv.x * 2.0 * TAU) * sin(ph) * d_env * 0.10 * fade_y;
-        gather += (0.5 - 0.5 * sin(ph)) * d_env * 0.24 * fade_y;
+        gather += v * d_env * 0.24 * fade_y;
+        valley += v * d_env * fade_y;
     }
 
     // Posterior Achilles plantarflexion creases.
     let p_env = ankle_plantar * back * exp(-sqr((s - 0.155) / 0.028));
     if (p_env > 0.002) {
         let ph = (s - chevron * 0.6) * 52.0 * TAU;
+        let v = 0.5 - 0.5 * sin(ph);
         ny += cos(ph) * p_env * 0.28 * fade_y;
-        gather += (0.5 - 0.5 * sin(ph)) * p_env * 0.20 * fade_y;
+        gather += v * p_env * 0.20 * fade_y;
+        valley += v * p_env * fade_y;
     }
 
     // Popliteal fossa (back of knee) compression folds.
     let k_env = knee_flex * back * exp(-sqr((s - 0.50) / 0.045));
     if (k_env > 0.002) {
         let ph = (s + chevron * 0.8) * 44.0 * TAU;
+        let v = 0.5 - 0.5 * sin(ph);
         ny += cos(ph) * k_env * 0.38 * fade_y;
         nx += sin(uv.x * 2.0 * TAU) * sin(ph) * k_env * 0.12 * fade_y;
-        gather += (0.5 - 0.5 * sin(ph)) * k_env * 0.26 * fade_y;
+        gather += v * k_env * 0.26 * fade_y;
+        valley += v * k_env * fade_y;
     }
 
-    return vec3<f32>(ny, nx, gather);
+    let fold_ao = clamp(1.0 - valley * 0.28, 0.74, 1.0);
+    return vec4<f32>(ny, nx, gather, fold_ao);
 }
 
 @fragment
@@ -1384,6 +1408,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     let pre_posed = (pf & 256u) != 0u;
     let uv_fw = fwidth(in.uv);
+    let s_fw = abs(fwidth(in.s_param));
     let a = dpdx(in.uv) * u.fabric.xy;
     let b = dpdy(in.uv) * u.fabric.xy;
     let raw = fabric_strain(dpdx(in.world_pos), dpdy(in.world_pos), a, b);
@@ -1792,6 +1817,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let u_wrap = fract(in.uv.x);
 
     // Feathered anatomical shadow-reinforcement zones (toe, teardrop heel, control-top waistband).
+    let craft_fade = 1.0 - smoothstep(0.18, 0.60, max(uv_fw.x, uv_fw.y) * 90.0);
     var reinf_mask_max = 0.0;
     if (reinf_toe) {
         let toe_s = 1.0 - smoothstep(0.020, 0.056, in.s_param);
@@ -1803,6 +1829,14 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             cutout_alpha = max(cutout_alpha, toe_mask);
             reinf_mask_max = max(reinf_mask_max, toe_mask);
         }
+        // Run-guard transition border rib & horizontal toe-linking seam along pillow closure.
+        let toe_border = exp(-sqr((in.s_param - 0.044) / 0.0045)) * toe_front;
+        let toe_seam = 1.0 - smoothstep(0.002, 0.011, in.s_param);
+        if (toe_border > 0.01 || toe_seam > 0.01) {
+            let stitch_fade = 1.0 - smoothstep(0.18, 0.50, s_fw * 280.0);
+            let stitches = sin(in.s_param * 280.0 * TAU) * stitch_fade;
+            n_pert.y += (toe_border * 0.28 + toe_seam * (0.22 + stitches * 0.16)) * craft_fade;
+        }
     }
     if (reinf_heel) {
         let heel_w = mix(0.16, 0.075, clamp((in.s_param - 0.025) / 0.075, 0.0, 1.0));
@@ -1813,6 +1847,12 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             weave_alpha = mix(weave_alpha, max(weave_alpha, 0.86), heel_mask);
             cutout_alpha = max(cutout_alpha, heel_mask);
             reinf_mask_max = max(reinf_mask_max, heel_mask);
+            // Micro-ribbed heel-pocket texture & teardrop gore-line transition.
+            let gore = exp(-sqr((d_heel - 0.80) / 0.11));
+            let rib_fade = 1.0 - smoothstep(0.18, 0.50, uv_fw.x * 120.0);
+            let rib = sin(u_wrap * 120.0 * TAU) * rib_fade * 0.09 * heel_mask;
+            n_pert.x += (rib + select(0.18, -0.18, u_wrap < 0.5) * gore) * craft_fade;
+            n_pert.y += gore * 0.16 * craft_fade;
         }
     }
     if (reinf_gusset) {
@@ -1823,6 +1863,14 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             cutout_alpha = max(cutout_alpha, gusset_mask);
             reinf_mask_max = max(reinf_mask_max, gusset_mask);
         }
+
+        // Studio-only micro-normal detail; the material mask matches the baker.
+        let s_seam = 0.912 + 0.014 * cos(u_wrap * 2.0 * TAU);
+        let seam_rib = smoothstep(s_seam - 0.012, s_seam + 0.030, in.s_param);
+        let border = exp(-sqr((in.s_param - s_seam) / 0.006));
+        let rib_fade = 1.0 - smoothstep(0.18, 0.50, uv_fw.x * 160.0);
+        n_pert.x += sin(u_wrap * 160.0 * TAU) * rib_fade * 0.08 * seam_rib * craft_fade;
+        n_pert.y += (s_seam - in.s_param) * 28.0 * border * craft_fade;
     }
     if (reinf_mask_max > 0.65) {
         in_solid_region = true;
@@ -2096,7 +2144,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             + fuzz_energy
         ) * rig.exposure;
 
-        lit_composite = transmitted_light + inter_refl + veil_scatter + direct_yarn * yarn_cover + light_glow + (sss_bleed + spec_total) * surface_cover;
+        // A shading-only fold must not absorb the separately composited background.
+        let fold_ao = select(pose_wr.w, 1.0, pre_posed);
+        lit_composite = transmitted_light + inter_refl + veil_scatter
+            + direct_yarn * yarn_cover * fold_ao + light_glow
+            + (sss_bleed + spec_total * fold_ao) * surface_cover;
     } else if (style == 1u) {
         // Stylized PBR (OpenPBR 1.0 + sculpted satin ribbon + boosted rim silhouette).
         let spec_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0);
