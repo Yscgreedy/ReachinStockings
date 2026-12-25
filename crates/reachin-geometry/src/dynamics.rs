@@ -312,6 +312,7 @@ pub struct LocalDynamicSolver {
     nodes: Vec<Node>,
     profile: Option<Profile>,
     step_penetration: f32,
+    total_substeps: u32,
     stretch_edges: Vec<StretchEdge>,
     bend_edges: Vec<BendEdge>,
     markers: Vec<MarkerDef>,
@@ -319,7 +320,7 @@ pub struct LocalDynamicSolver {
     body_tris: Vec<BodyTri>,
     body_template: GeneratedMesh,
     spatial_hash: HashMap<[i32; 3], Vec<usize>>,
-    time_sec: f32,
+    time_sec: f64,
     last_pose: PoseParams,
     last_mats: [Mat4; 16],
     active_free_count: usize,
@@ -582,6 +583,7 @@ impl LocalDynamicSolver {
             nodes,
             profile,
             step_penetration: 0.,
+            total_substeps: 0,
             stretch_edges,
             bend_edges,
             markers,
@@ -603,7 +605,7 @@ impl LocalDynamicSolver {
     }
 
     pub fn time_sec(&self) -> f32 {
-        self.time_sec
+        self.time_sec as f32
     }
 
     pub fn current_pose(&self) -> &PoseParams {
@@ -629,6 +631,7 @@ impl LocalDynamicSolver {
     /// Reliably reset simulation state back to the exact straight initial pose.
     pub fn reset(&mut self) {
         self.time_sec = 0.0;
+        self.total_substeps = 0;
         let (pose, _) = sequence_pose(&self.base_pose, self.config.region, 0.0);
         let mats = palette_mat4s(&self.skeleton, &pose);
         self.last_pose = pose;
@@ -726,29 +729,30 @@ impl LocalDynamicSolver {
     /// Advance the simulation from `self.time_sec` by `dt_sec` along the sequence.
     pub fn step(&mut self, dt_sec: f32) -> MotionPhase {
         self.step_penetration = 0.;
-        let remaining = SEQUENCE_DURATION_SEC - self.time_sec;
+        let remaining = f64::from(SEQUENCE_DURATION_SEC) - self.time_sec;
         if remaining <= 0. {
             return MotionPhase::Return;
         }
-        let requested = dt_sec.clamp(1.0 / 480.0, 1.0 / 15.0);
-        let dt = if remaining <= requested + 0.00002 {
+        let requested = f64::from(dt_sec.clamp(1.0 / 480.0, 1.0 / 15.0));
+        let dt = if remaining <= requested + 1e-7 {
             remaining
         } else {
             requested
         };
-        let target_sub_dt = (1.0 / 60.0) / self.config.substeps.clamp(1, 8) as f32;
-        let substeps = ((dt / target_sub_dt - 1e-4).ceil().max(1.0) as u32).clamp(1, 16);
-        let sub_dt = dt / substeps as f32;
+        let target_sub_dt = (1.0 / 60.0) / self.config.substeps.clamp(1, 8) as f64;
+        let substeps = ((dt / target_sub_dt - 1e-4).ceil().max(1.0) as u32).clamp(1, 32);
+        self.total_substeps += substeps;
+        let sub_dt = (dt / f64::from(substeps)) as f32;
         let t_start = self.time_sec;
         let mut last_phase = MotionPhase::Extend;
 
+        let mut pen_accum = vec![0.0_f32; self.nodes.len()];
+        let mut contact_normal = vec![Vec3::ZERO; self.nodes.len()];
+        let mut contact_skin_disp = vec![Vec3::ZERO; self.nodes.len()];
         for step_idx in 0..substeps {
-            let t_curr = if step_idx + 1 == substeps && dt == remaining {
-                SEQUENCE_DURATION_SEC
-            } else {
-                (t_start + (step_idx + 1) as f32 * sub_dt).min(SEQUENCE_DURATION_SEC)
-            };
-            let (pose, phase) = sequence_pose(&self.base_pose, self.config.region, t_curr);
+            let t_curr = (t_start + dt * f64::from(step_idx + 1) / f64::from(substeps))
+                .min(f64::from(SEQUENCE_DURATION_SEC));
+            let (pose, phase) = sequence_pose(&self.base_pose, self.config.region, t_curr as f32);
             last_phase = phase;
             let mats = palette_mat4s(&self.skeleton, &pose);
 
@@ -791,9 +795,8 @@ impl LocalDynamicSolver {
             let bend_k = self.config.bending_stiffness;
             let mu_s = self.config.friction;
             let mu_d = self.config.friction * 0.85;
-            let mut pen_accum = vec![0.0_f32; self.nodes.len()];
-            let mut contact_normal = vec![Vec3::ZERO; self.nodes.len()];
-            let mut contact_skin_disp = vec![Vec3::ZERO; self.nodes.len()];
+            // A positive accumulated depth initializes both associated vectors.
+            pen_accum.fill(0.);
 
             for _ in 0..iterations {
                 // 1. Directional tension-only stretch constraints with sliding hysteresis.
@@ -1139,7 +1142,7 @@ impl LocalDynamicSolver {
         }
         KeyframeSummary {
             label: label.to_owned(),
-            time_sec: self.time_sec,
+            time_sec: self.time_sec(),
             phase,
             mean_slip_mm: if slip_n > 0 {
                 1000.0 * slip_sum / slip_n as f32
@@ -1240,10 +1243,10 @@ pub fn run_sequence(
     let mut flex_peak_kinematic = assets.lod0.clone();
 
     let start = Instant::now();
-    while solver.time_sec < SEQUENCE_DURATION_SEC {
+    while solver.time_sec < f64::from(SEQUENCE_DURATION_SEC) {
         total_frames += 1;
         let phase = solver.step(dt_sec);
-        let sample_markers = solver.sample_markers(solver.time_sec, phase);
+        let sample_markers = solver.sample_markers(solver.time_sec(), phase);
         for m in &sample_markers {
             peak_max_slip_mm = peak_max_slip_mm.max(m.slip_mm);
         }
@@ -1256,7 +1259,7 @@ pub fn run_sequence(
 
         for (i, &(kf_label, kf_t)) in targets.iter().enumerate() {
             if !captured[i]
-                && solver.time_sec
+                && solver.time_sec()
                     >= kf_t
                         - if kf_t == SEQUENCE_DURATION_SEC {
                             0.
@@ -1297,7 +1300,7 @@ pub fn run_sequence(
         return_residual_mean_mm /= free_n as f32;
     }
 
-    let last_markers = solver.sample_markers(solver.time_sec, MotionPhase::Return);
+    let last_markers = solver.sample_markers(solver.time_sec(), MotionPhase::Return);
     let return_marker_slip_mean_mm = if last_markers.is_empty() {
         0.0
     } else {
@@ -1313,6 +1316,7 @@ pub fn run_sequence(
         damping: config.damping,
         dt_sec,
         substeps: config.substeps,
+        total_substeps: solver.total_substeps,
         iterations: config.iterations,
         total_vertices: assets.lod0.vertices.len(),
         active_free_vertices: solver.active_free_vertices(),
@@ -1407,6 +1411,7 @@ pub fn run_experiment_suite(
             ("dt_1_60s", 1.0 / 60.0),
             ("dt_1_120s", 1.0 / 120.0),
             ("dt_1_240s", 1.0 / 240.0),
+            ("dt_1_480s", 1.0 / 480.0),
         ] {
             timestep_sweep.push(
                 run_sequence(assets, skeleton, recipe, primary_cfg, label, dt, false).metrics,
@@ -1601,6 +1606,16 @@ mod tests {
             run_sequence(&assets, &skeleton, &recipe, cfg, "120", 1.0 / 120.0, false).metrics;
         let dt240 =
             run_sequence(&assets, &skeleton, &recipe, cfg, "240", 1.0 / 240.0, false).metrics;
+        assert_eq!(dt60.total_substeps, 240);
+        assert_eq!(dt120.total_substeps, 240);
+        assert_eq!(dt240.total_substeps, 480);
+        let mut fine = LocalDynamicSolver::new(
+            &assets, &skeleton, &recipe, DynamicConfig { substeps: 8, ..cfg },
+        );
+        fine.step(1. / 15.);
+        assert_eq!(fine.total_substeps, 32);
+        fine.reset();
+        assert_eq!(fine.total_substeps, 0);
         assert!(dt60.worst_penetration_mm.is_finite() && dt60.worst_penetration_mm < 1.0);
         assert!(dt120.worst_penetration_mm.is_finite() && dt120.worst_penetration_mm < 1.0);
         assert!(dt240.worst_penetration_mm.is_finite() && dt240.worst_penetration_mm < 1.0);

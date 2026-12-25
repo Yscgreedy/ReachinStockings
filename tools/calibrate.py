@@ -696,7 +696,8 @@ def yarn_level(folder, out, *, fabrics_arg=None, all_fabrics=False, run_replay=T
             },
         }
         profile_path = profiles_dir / f"{name}.industrial.json"
-        if weft_fit["springs"] and warp_fit["springs"]:
+        has_profile = bool(weft_fit["springs"] and warp_fit["springs"])
+        if has_profile:
             profile_path.write_text(
                 json.dumps(candidate_spec, ensure_ascii=False, indent=2, allow_nan=False),
                 encoding="utf-8",
@@ -717,7 +718,7 @@ def yarn_level(folder, out, *, fabrics_arg=None, all_fabrics=False, run_replay=T
             "poisson": poisson,
             "pearloop": pearloop,
             "candidate_profile": str(profile_path.relative_to(out))
-            if profile_path.exists()
+            if has_profile
             else None,
         }
 

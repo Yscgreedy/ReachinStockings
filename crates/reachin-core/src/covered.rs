@@ -96,7 +96,7 @@ impl DcyProcess {
                 return Err(format!("dcy.{name} must be in {lo}..={hi}"));
             }
         }
-        if s.components[1].filaments + s.components[2].filaments > 512
+        if s.components[1].filaments.saturating_add(s.components[2].filaments) > 512
             || s.components
                 .iter()
                 .any(|y| !(0.001..=100000.).contains(&y.denier()))
@@ -686,6 +686,9 @@ mod tests {
         s.validate().unwrap();
         let b = Bundle::from_spec(&s).unwrap();
         assert_eq!(b.layers.len(), 2);
+        let mut excessive = s.clone();
+        excessive.components[2].filaments = u32::MAX;
+        assert!(excessive.validate().is_err());
         assert!(b.finished_denier() > b.core_d / 3.0 + 40.0);
         let m = b.moments(1.0, b.mean_width(512, 1.0));
         // Outer ring sits at larger radius than inner ring, so at equal turns/m
