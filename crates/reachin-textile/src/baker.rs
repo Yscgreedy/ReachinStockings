@@ -954,15 +954,7 @@ mod tests {
     }
 
     fn evaluate_optics(rgb: [f32; 3], ndotv: f32, beta: f32) -> f32 {
-        let [coverage, covered_transmission, static_opacity] = rgb;
-        let dynamic = if coverage > 0.0 {
-            let path = ndotv.abs().clamp(0.09, 1.0).powf(-beta);
-            let transmission = (covered_transmission / coverage).clamp(0.0, 1.0);
-            coverage * (1.0 - transmission.powf(path))
-        } else {
-            0.0
-        };
-        (static_opacity + dynamic).clamp(0.0, 1.0)
+        crate::optics::opacity_v1(Some(rgb), 0.0, ndotv, beta)
     }
 
     fn unpack_optics(rgb: [u8; 3]) -> [f32; 3] {
@@ -987,6 +979,8 @@ mod tests {
         {
             assert!(g <= r);
             assert!(u16::from(*b) + u16::from(*r) <= 255);
+            let opacity = evaluate_optics(unpack_optics([*r, *g, *b]), 1.0, 1.05);
+            assert!((opacity * 255.0 - f32::from(rgba[3])).abs() <= 1.0 + 1e-4);
             assert!(
                 (i32::from(*b) + i32::from(*r) - i32::from(*g) - i32::from(rgba[3])).abs() <= 1
             );
