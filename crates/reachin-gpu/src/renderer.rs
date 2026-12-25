@@ -138,7 +138,6 @@ struct Pipelines {
     flyaway_hdr: wgpu::RenderPipeline,
     accessory_hdr: wgpu::RenderPipeline,
     stocking: wgpu::RenderPipeline,
-    flyaway: wgpu::RenderPipeline,
     accessory: wgpu::RenderPipeline,
     tonemap_blit: wgpu::RenderPipeline,
     post_fx: wgpu::RenderPipeline,
@@ -1045,7 +1044,7 @@ impl StockingRenderer {
             "fs_main",
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             true,
-            None,
+            Some(wgpu::Face::Back),
             stock_bias,
         );
         let stocking_backface_hdr = make_pipe_fmt(
@@ -1088,16 +1087,6 @@ impl StockingRenderer {
             None,
             stock_bias,
         );
-        let flyaway = make_pipe_fmt(
-            "reachin_flyaway_pipe",
-            format,
-            "vs_flyaway",
-            "fs_flyaway",
-            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            false,
-            None,
-            wgpu::DepthBiasState::default(),
-        );
         let accessory = make_pipe_fmt(
             "reachin_accessory_pipe",
             format,
@@ -1122,7 +1111,6 @@ impl StockingRenderer {
             flyaway_hdr,
             accessory_hdr,
             stocking,
-            flyaway,
             accessory,
             tonemap_blit,
             post_fx,
@@ -1865,9 +1853,7 @@ impl StockingRenderer {
 
         let is_shaded = recipe.style.debug_view == reachin_core::DebugViewMode::Shaded;
         let is_hdr_probe = format == HDR_FORMAT;
-        let post_fx_active = (recipe.style.macro_dof > 0.001 || recipe.style.bloom_strength > 0.001)
-            && is_shaded
-            && !is_hdr_probe;
+        let is_hdr_beauty = is_shaded && !is_hdr_probe;
         let lvp = light_view_proj(recipe.style.lighting);
         let w_f = width.max(1) as f32;
         let h_f = height.max(1) as f32;
@@ -1883,7 +1869,7 @@ impl StockingRenderer {
             shadow_params: [0.003, if is_shaded { 0.55 } else { 0.0 }, if is_shaded { 1.0 } else { 0.0 }, 0.0],
         };
         let ext_back = RenderExt {
-            shadow_params: [0.003, 0.55, 0.0, 1.0],
+            shadow_params: [0.003, 0.55, 1.0, 1.0],
             ..ext_front
         };
         if let Some(buf) = &self.ext_uniform {
@@ -1975,7 +1961,7 @@ impl StockingRenderer {
                         0,
                         recipe.style.profile.as_u32(),
                         recipe.style.debug_view.as_u32(),
-                        base_flags | if post_fx_active { HDR_LINEAR_FLAG } else { 0 },
+                        base_flags | if is_hdr_beauty { HDR_LINEAR_FLAG } else { 0 },
                     ],
                     extra_flags: [0, recipe.style.lighting.as_u32(), 0, 0],
                 };
@@ -2113,8 +2099,8 @@ impl StockingRenderer {
             copy_size,
         );
 
-        // Pass 2b: Suspended back-face overlap layer into scene_hdr, then refresh scene_bg.
-        if is_shaded && !is_hdr_probe
+        // Back-facing cloth samples the opaque snapshot; front-facing cloth samples this result.
+        if is_hdr_beauty
             && let Some(stocking) = &self.stocking_mesh
         {
             {
@@ -2155,8 +2141,8 @@ impl StockingRenderer {
             );
         }
 
-        if post_fx_active {
-            // Case B: Draw front stocking + flyaway shell + accessories in HDR, then DoF + Bloom + ACES post pass.
+        if is_hdr_beauty {
+            // Compose all beauty layers in linear HDR before the single output tonemap.
             {
                 let mut hpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("reachin_front_hdr_pass"),
@@ -2228,7 +2214,7 @@ impl StockingRenderer {
             ppass.set_bind_group(0, post_bg_hdr, &[]);
             ppass.draw(0..3, 0..1);
         } else {
-            // Case A: Direct / probe-safe path (tonemap_blit scene_bg -> target, then draw front stocking directly).
+            // Debug overlays and raw diagnostic probes keep their direct path.
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("reachin_viewport_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2267,12 +2253,6 @@ impl StockingRenderer {
                 pass.set_index_buffer(stocking.index.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..stocking.index_count, 0, 0..1);
 
-                if recipe.style.flyaway_fuzz > 0.001 && is_shaded && !is_hdr_probe {
-                    pass.set_pipeline(&pipes.flyaway);
-                    pass.set_bind_group(0, stock_bg, &[]);
-                    pass.set_bind_group(1, ext_bg, &[]);
-                    pass.draw_indexed(0..stocking.index_count, 0, 0..2);
-                }
             }
 
             if !self.accessory_batches.is_empty() && !is_hdr_probe {
@@ -2291,6 +2271,8 @@ impl StockingRenderer {
 
 #[cfg(test)]
 mod filament_tests;
+#[cfg(test)]
+mod transmission_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3963,7 +3945,9 @@ mod tests {
             shared.lock().unwrap().set_recipe(recipe.clone());
             let frame = render_offscreen(&device, &queue, &mut renderer, 256);
             assert!(
-                frame.iter().any(|&b| b > 16),
+                frame.as_chunks::<4>().0.iter().any(|pixel| {
+                    pixel[..3].iter().zip(&frame[..3]).any(|(&a, &b)| a.abs_diff(b) > 16)
+                }),
                 "LightingPreset::{preset:?} rendered blank frame"
             );
         }

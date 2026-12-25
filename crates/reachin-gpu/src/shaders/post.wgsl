@@ -86,8 +86,11 @@ fn fs_post(in: FsOut) -> @location(0) vec4<f32> {
     let inv_dims = 1.0 / max(dims, vec2<f32>(1.0));
     let px = clamp(vec2<i32>(in.clip_pos.xy), vec2<i32>(0), vec2<i32>(dims) - vec2<i32>(1));
     let center_col = textureLoad(scene_hdr, px, 0).rgb;
-    let center_z = linearize_depth(textureLoad(depth_tex, px, 0));
+    if (dof_strength <= 0.001 && bloom_strength <= 0.001) {
+        return finish_post(center_col, encode_srgb);
+    }
 
+    let center_z = linearize_depth(textureLoad(depth_tex, px, 0));
     var hdr = center_col;
 
     // 1. Depth-aware macro bokeh DoF (16-tap golden-angle Vogel disk) with focus deadzone.

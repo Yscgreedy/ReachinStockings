@@ -1658,12 +1658,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let bg_dims = vec2<i32>(textureDimensions(scene_bg));
     let bg_px = clamp(vec2<i32>(in.clip_pos.xy), vec2<i32>(0), bg_dims - vec2<i32>(1));
     let bg_hdr = textureLoad(scene_bg, bg_px, 0).rgb * penumbra;
-    let trans_source = select(skin_lit, bg_hdr, use_scene_bg && !is_backface);
-    let transmitted_skin = select(
-        trans_source * mix(legacy_transmission, vec3<f32>(budget.x) + budget.y * dyed, filament_weight),
-        vec3<f32>(0.0),
-        is_backface,
-    );
+    let trans_source = select(skin_lit, bg_hdr, use_scene_bg);
+    let transmitted_light = trans_source
+        * mix(legacy_transmission, vec3<f32>(budget.x) + budget.y * dyed, filament_weight);
 
     // 3. Unified OpenPBR Surface BRDF Evaluation.
     let base_diff_rough = u.pbr_spec.x;
@@ -1787,7 +1784,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             + fuzz_energy
         ) * rig.exposure;
 
-        lit_composite = transmitted_skin + direct_yarn * yarn_cover + light_glow + (sss_bleed + spec_total) * surface_cover;
+        lit_composite = transmitted_light + direct_yarn * yarn_cover + light_glow + (sss_bleed + spec_total) * surface_cover;
     } else if (style == 1u) {
         // Stylized PBR (OpenPBR 1.0 + sculpted satin ribbon + boosted rim silhouette).
         let spec_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0);
@@ -1806,7 +1803,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let cover_s = smoothstep(0.06, 0.94, yarn_cover);
 
         let direct_yarn = coated_yarn * (ambient + rig.c_key * on_k * 0.76 + rig.c_fill * on_f * 0.36) * rig.exposure;
-        let trans_s = skin_lit * mix(dye_tint, vec3<f32>(1.0), 1.0 - cover_s) * (1.0 - cover_s);
+        let trans_s = trans_source * mix(dye_tint, vec3<f32>(1.0), 1.0 - cover_s) * (1.0 - cover_s);
         let spec_total = (
             rig.c_key * (band * 0.18 + spec_k * 0.65 + coat_k * 0.62 + extra_spec)
             + strip_energy
@@ -1856,16 +1853,14 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             + rig.c_rim * rim * rim_strength * 0.48 * mix(1.0, 0.35, smoothstep(0.35, 0.85, yarn_luma))
         ) * rig.exposure;
 
-        let trans_n = skin_lit * mix(dye_tint, vec3<f32>(1.0), 1.0 - cover_n) * (1.0 - cover_n);
+        let trans_n = trans_source * mix(dye_tint, vec3<f32>(1.0), 1.0 - cover_n) * (1.0 - cover_n);
         lit_composite = trans_n + direct_yarn * cover_n + anime_spec * surface_cover;
     }
 
-    // Use premultiplied alpha transparency at cutout/edge regions, or in backface/scene_bg mode.
+    // The scene snapshot has already been filtered by the yarn; blend only geometric coverage.
     var final_alpha = top_feather;
     if ((weave_type == 2u || in_lace_region || in_eyelet_lace) && !in_solid_region) {
         final_alpha *= clamp(cutout_alpha, 0.0, 1.0);
-    } else if (is_backface) {
-        final_alpha *= saturate(1.0 - transmittance);
     }
 
     return finish_output(lit_composite, final_alpha, encode_srgb);
