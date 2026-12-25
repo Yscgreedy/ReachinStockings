@@ -56,3 +56,4 @@ jobs:
         run: >-
           cargo +stable run --locked -p reachin-gpu --example optical_parity --
           --cpu-only --out "${RUNNER_TEMP}/optical-parity-cpu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+      - run: python3 -m unittest discover -s tools -p test_compare_blender_studio.py
