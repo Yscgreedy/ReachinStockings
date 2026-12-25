@@ -1,0 +1,572 @@
+"""Thin ctypes bridge to the versioned ReachinStockings C ABI (v1.0.0)."""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import platform
+from pathlib import Path
+from typing import Any
+
+EXPECTED_ABI_MAJOR = 1
+EXPECTED_ABI_MINOR = 0
+
+REACHIN_STATUS_OK = 0
+REACHIN_STATUS_INVALID_ARGUMENT = 1
+REACHIN_STATUS_INCOMPATIBLE_VERSION = 2
+REACHIN_STATUS_INVALID_RECIPE = 3
+REACHIN_STATUS_INVALID_BODY = 4
+REACHIN_STATUS_GENERATION_FAILED = 5
+REACHIN_STATUS_OUT_OF_RANGE = 6
+REACHIN_STATUS_NOT_AVAILABLE = 7
+REACHIN_STATUS_INTERNAL_PANIC = 99
+
+REACHIN_BODY_BUNDLED = 0
+REACHIN_BODY_MESH = 1
+
+REACHIN_RESULT_HAS_OPTICS_V1 = 1 << 0
+REACHIN_RESULT_HAS_ALIGNMENT = 1 << 1
+REACHIN_RESULT_HAS_REFERENCE = 1 << 2
+REACHIN_RESULT_HAS_CONTACT = 1 << 3
+REACHIN_RESULT_NORMAL_DX = 1 << 4
+
+REACHIN_LOD_HAS_TANGENTS = 1 << 0
+REACHIN_LOD_TOPOLOGY_MATCHES = 1 << 1
+
+REACHIN_TEXTURE_BASE_COLOR = 0
+REACHIN_TEXTURE_NORMAL = 1
+REACHIN_TEXTURE_ORM = 2
+REACHIN_TEXTURE_DENIER_STRETCH_ALPHA = 3
+REACHIN_TEXTURE_MICRO_DETAIL_NORMAL = 4
+REACHIN_TEXTURE_BODY_OCCLUSION_MASK = 5
+REACHIN_TEXTURE_OPTICS_V1 = 6
+
+REQUIRED_SYMBOLS = (
+    "reachin_abi_version",
+    "reachin_abi_is_compatible",
+    "reachin_last_error_message",
+    "reachin_last_error_len",
+    "reachin_clear_last_error",
+    "reachin_live_handle_count",
+    "reachin_generate_static_assets",
+    "reachin_static_assets_free",
+    "reachin_assets_get_info",
+    "reachin_assets_get_lod_mesh",
+    "reachin_assets_get_alignment",
+    "reachin_assets_get_material",
+    "reachin_assets_get_texture_u8",
+    "reachin_assets_get_topology_warning",
+    "reachin_assets_get_tangent_warning",
+)
+
+
+class ReachinAbiError(RuntimeError):
+    """Typed error raised by the ReachinStockings C ABI adapter."""
+
+    def __init__(self, kind: str, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.status = status
+
+
+class ReachinAbiVersion(ctypes.Structure):
+    _fields_ = [
+        ("abi_major", ctypes.c_uint32),
+        ("abi_minor", ctypes.c_uint32),
+        ("abi_patch", ctypes.c_uint32),
+        ("capabilities", ctypes.c_uint32),
+        ("core_version", ctypes.c_char_p),
+        ("recipe_schema_version", ctypes.c_char_p),
+    ]
+
+
+class ReachinGenerateRequest(ctypes.Structure):
+    _fields_ = [
+        ("abi_major", ctypes.c_uint32),
+        ("abi_minor", ctypes.c_uint32),
+        ("struct_size", ctypes.c_uint32),
+        ("body_kind", ctypes.c_uint32),
+        ("recipe_json", ctypes.POINTER(ctypes.c_uint8)),
+        ("recipe_json_len", ctypes.c_size_t),
+        ("body_positions", ctypes.POINTER(ctypes.c_float)),
+        ("body_position_floats", ctypes.c_size_t),
+        ("body_indices", ctypes.POINTER(ctypes.c_uint32)),
+        ("body_index_count", ctypes.c_size_t),
+    ]
+
+
+class ReachinAssetsInfo(ctypes.Structure):
+    _fields_ = [
+        ("lod_count", ctypes.c_uint32),
+        ("result_flags", ctypes.c_uint32),
+        ("topology_warning_count", ctypes.c_uint32),
+        ("tangent_warning_count", ctypes.c_uint32),
+        ("texture_resolution", ctypes.c_uint32),
+        ("micro_detail_resolution", ctypes.c_uint32),
+        ("optics_v1_width", ctypes.c_uint32),
+        ("optics_v1_height", ctypes.c_uint32),
+        ("displacement_width", ctypes.c_uint32),
+        ("displacement_height", ctypes.c_uint32),
+    ]
+
+
+class ReachinVertex(ctypes.Structure):
+    _fields_ = [
+        ("position", ctypes.c_float * 3),
+        ("normal", ctypes.c_float * 3),
+        ("tangent", ctypes.c_float * 4),
+        ("uv", ctypes.c_float * 2),
+        ("stretch", ctypes.c_float),
+        ("s_param", ctypes.c_float),
+        ("joints", ctypes.c_uint16 * 4),
+        ("weights", ctypes.c_float * 4),
+    ]
+
+
+class ReachinLodMeshView(ctypes.Structure):
+    _fields_ = [
+        ("lod_index", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("vertices", ctypes.POINTER(ReachinVertex)),
+        ("vertex_count", ctypes.c_size_t),
+        ("indices", ctypes.POINTER(ctypes.c_uint32)),
+        ("index_count", ctypes.c_size_t),
+        ("triangle_count", ctypes.c_size_t),
+        ("expected_pieces", ctypes.c_uint32),
+        ("piece_count", ctypes.c_uint32),
+        ("piece_triangles", ctypes.POINTER(ctypes.c_uint32)),
+    ]
+
+
+class ReachinBodyAlignment(ctypes.Structure):
+    _fields_ = [
+        ("canonical_from_positions", ctypes.c_double * 16),
+        ("positions_from_canonical", ctypes.c_double * 16),
+        ("meters_per_position_unit", ctypes.c_float),
+        ("shift_meters", ctypes.c_float * 3),
+        ("rotated_z_up", ctypes.c_uint32),
+    ]
+
+
+class ReachinStockingOpticalExt(ctypes.Structure):
+    _fields_ = [
+        ("denier", ctypes.c_float),
+        ("stretch_power", ctypes.c_float),
+        ("fresnel_beta", ctypes.c_float),
+        ("absorption_k", ctypes.c_float),
+    ]
+
+
+class ReachinOpenPbrSurface(ctypes.Structure):
+    _fields_ = [
+        ("base_weight", ctypes.c_float),
+        ("base_color", ctypes.c_float * 3),
+        ("base_diffuse_roughness", ctypes.c_float),
+        ("base_metalness", ctypes.c_float),
+        ("specular_weight", ctypes.c_float),
+        ("specular_color", ctypes.c_float * 3),
+        ("specular_roughness", ctypes.c_float),
+        ("specular_roughness_anisotropy", ctypes.c_float),
+        ("specular_ior", ctypes.c_float),
+        ("coat_weight", ctypes.c_float),
+        ("coat_color", ctypes.c_float * 3),
+        ("coat_roughness", ctypes.c_float),
+        ("coat_roughness_anisotropy", ctypes.c_float),
+        ("coat_ior", ctypes.c_float),
+        ("coat_darkening", ctypes.c_float),
+        ("fuzz_weight", ctypes.c_float),
+        ("fuzz_color", ctypes.c_float * 3),
+        ("fuzz_roughness", ctypes.c_float),
+        ("geometry_thin_walled", ctypes.c_uint32),
+        ("geometry_opacity", ctypes.c_float),
+        ("stocking_ext", ReachinStockingOpticalExt),
+    ]
+
+
+class ReachinImageView(ctypes.Structure):
+    _fields_ = [
+        ("width", ctypes.c_uint32),
+        ("height", ctypes.c_uint32),
+        ("channels", ctypes.c_uint32),
+        ("color_space", ctypes.c_uint32),
+        ("data", ctypes.POINTER(ctypes.c_uint8)),
+        ("byte_len", ctypes.c_size_t),
+    ]
+
+
+def platform_lib_subpath() -> tuple[str, str]:
+    sysname = platform.system()
+    machine = platform.machine().lower()
+    if sysname == "Darwin":
+        arch = "arm64" if machine in ("arm64", "aarch64") else "x64"
+        return f"macos-{arch}", "libreachin_ffi.dylib"
+    if sysname == "Windows":
+        return "windows-x64", "reachin_ffi.dll"
+    return "linux-x64", "libreachin_ffi.so"
+
+
+def discover_library(preferred_path: str = "") -> Path:
+    """Resolve the shared reachin_ffi library path without silent fallback on explicit override."""
+    if preferred_path and preferred_path.strip():
+        candidate = Path(preferred_path).expanduser()
+        if not candidate.is_file():
+            raise ReachinAbiError(
+                "missing_library",
+                f"Configured ReachinStockings core library was not found: {candidate}",
+            )
+        return candidate
+
+    env_path = os.environ.get("REACHIN_FFI_LIB", "").strip()
+    if env_path:
+        candidate = Path(env_path).expanduser()
+        if not candidate.is_file():
+            raise ReachinAbiError(
+                "missing_library",
+                f"REACHIN_FFI_LIB points to a missing file: {candidate}",
+            )
+        return candidate
+
+    plat_dir, lib_name = platform_lib_subpath()
+    addon_root = Path(__file__).resolve().parent
+    candidates = [addon_root / "lib" / plat_dir / lib_name]
+
+    # Dev checkout fallback: plugins/blender/reachin_stockings -> repo root
+    for parent in addon_root.parents:
+        candidates.append(parent / "target" / "release" / lib_name)
+        candidates.append(parent / "target" / "debug" / lib_name)
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+
+    searched = ", ".join(str(p) for p in candidates[:3])
+    raise ReachinAbiError(
+        "missing_library",
+        f"ReachinStockings core library ({lib_name}) not found. "
+        f"Set Add-on Preferences > Library Path, REACHIN_FFI_LIB, or bundle under lib/{plat_dir}/. "
+        f"Searched: {searched}",
+    )
+
+
+def _bind_symbols(lib: ctypes.CDLL) -> None:
+    missing = [name for name in REQUIRED_SYMBOLS if not hasattr(lib, name)]
+    if missing:
+        raise ReachinAbiError(
+            "incompatible_version",
+            f"Loaded core library is missing required ABI symbols: {', '.join(missing)}",
+        )
+
+    lib.reachin_abi_version.argtypes = []
+    lib.reachin_abi_version.restype = ReachinAbiVersion
+    lib.reachin_abi_is_compatible.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    lib.reachin_abi_is_compatible.restype = ctypes.c_bool
+    lib.reachin_last_error_message.argtypes = []
+    lib.reachin_last_error_message.restype = ctypes.c_char_p
+    lib.reachin_last_error_len.argtypes = []
+    lib.reachin_last_error_len.restype = ctypes.c_size_t
+    lib.reachin_clear_last_error.argtypes = []
+    lib.reachin_clear_last_error.restype = None
+    lib.reachin_live_handle_count.argtypes = []
+    lib.reachin_live_handle_count.restype = ctypes.c_size_t
+
+    lib.reachin_generate_static_assets.argtypes = [
+        ctypes.POINTER(ReachinGenerateRequest),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.reachin_generate_static_assets.restype = ctypes.c_int32
+    lib.reachin_static_assets_free.argtypes = [ctypes.c_void_p]
+    lib.reachin_static_assets_free.restype = None
+
+    lib.reachin_assets_get_info.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ReachinAssetsInfo),
+    ]
+    lib.reachin_assets_get_info.restype = ctypes.c_int32
+    lib.reachin_assets_get_lod_mesh.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ReachinLodMeshView),
+    ]
+    lib.reachin_assets_get_lod_mesh.restype = ctypes.c_int32
+    lib.reachin_assets_get_alignment.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ReachinBodyAlignment),
+    ]
+    lib.reachin_assets_get_alignment.restype = ctypes.c_int32
+    lib.reachin_assets_get_material.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ReachinOpenPbrSurface),
+    ]
+    lib.reachin_assets_get_material.restype = ctypes.c_int32
+    lib.reachin_assets_get_texture_u8.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ReachinImageView),
+    ]
+    lib.reachin_assets_get_texture_u8.restype = ctypes.c_int32
+    lib.reachin_assets_get_topology_warning.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    lib.reachin_assets_get_topology_warning.restype = ctypes.c_int32
+    lib.reachin_assets_get_tangent_warning.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    lib.reachin_assets_get_tangent_warning.restype = ctypes.c_int32
+
+
+def check_abi_compatibility(major: int, minor: int, lib: ctypes.CDLL) -> None:
+    """Validate that the loaded shared library supports the requested ABI version."""
+    ver = lib.reachin_abi_version()
+    if not lib.reachin_abi_is_compatible(major, minor):
+        raise ReachinAbiError(
+            "incompatible_version",
+            f"Incompatible reachin_ffi ABI: addon requires {major}.{minor}.x, "
+            f"library reports {ver.abi_major}.{ver.abi_minor}.{ver.abi_patch}",
+        )
+
+
+def load_library(preferred_path: str = "") -> tuple[ctypes.CDLL, Path, dict[str, Any]]:
+    lib_path = discover_library(preferred_path)
+    try:
+        lib = ctypes.CDLL(str(lib_path))
+    except OSError as exc:
+        raise ReachinAbiError(
+            "missing_library",
+            f"Failed to load ReachinStockings core library at {lib_path}: {exc}",
+        ) from exc
+    _bind_symbols(lib)
+    check_abi_compatibility(EXPECTED_ABI_MAJOR, EXPECTED_ABI_MINOR, lib)
+    ver = lib.reachin_abi_version()
+    info = {
+        "path": str(lib_path),
+        "abi_version": f"{ver.abi_major}.{ver.abi_minor}.{ver.abi_patch}",
+        "core_version": (ver.core_version or b"").decode("utf-8", errors="replace"),
+        "recipe_schema_version": (ver.recipe_schema_version or b"").decode(
+            "utf-8", errors="replace"
+        ),
+        "capabilities": int(ver.capabilities),
+    }
+    return lib, lib_path, info
+
+
+def _last_error(lib: ctypes.CDLL) -> str:
+    msg = lib.reachin_last_error_message()
+    if not msg:
+        return "unknown core error"
+    return msg.decode("utf-8", errors="replace")
+
+
+def _status_kind(status: int) -> str:
+    if status == REACHIN_STATUS_INCOMPATIBLE_VERSION:
+        return "incompatible_version"
+    if status in (
+        REACHIN_STATUS_INVALID_ARGUMENT,
+        REACHIN_STATUS_INVALID_RECIPE,
+        REACHIN_STATUS_INVALID_BODY,
+    ):
+        return "invalid_input"
+    return "generation_failed"
+
+
+class StaticAssetsHandle:
+    """Context-managed owner of an opaque ReachinStaticAssets* handle."""
+
+    def __init__(self, lib: ctypes.CDLL, handle: ctypes.c_void_p) -> None:
+        self._lib = lib
+        self._handle = handle
+
+    def __enter__(self) -> "StaticAssetsHandle":
+        return self
+
+    def __exit__(self, _exc_type, _exc, _tb) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self._handle and self._handle.value:
+            self._lib.reachin_static_assets_free(self._handle)
+            self._handle = ctypes.c_void_p()
+
+    def info(self) -> dict[str, int]:
+        out = ReachinAssetsInfo()
+        status = self._lib.reachin_assets_get_info(self._handle, ctypes.byref(out))
+        if status != REACHIN_STATUS_OK:
+            raise ReachinAbiError(_status_kind(status), _last_error(self._lib), status)
+        return {
+            "lod_count": int(out.lod_count),
+            "result_flags": int(out.result_flags),
+            "topology_warning_count": int(out.topology_warning_count),
+            "tangent_warning_count": int(out.tangent_warning_count),
+            "texture_resolution": int(out.texture_resolution),
+            "micro_detail_resolution": int(out.micro_detail_resolution),
+            "optics_v1_width": int(out.optics_v1_width),
+            "optics_v1_height": int(out.optics_v1_height),
+            "displacement_width": int(out.displacement_width),
+            "displacement_height": int(out.displacement_height),
+        }
+
+    def lod0_mesh(self) -> dict[str, Any]:
+        view = ReachinLodMeshView()
+        status = self._lib.reachin_assets_get_lod_mesh(self._handle, 0, ctypes.byref(view))
+        if status != REACHIN_STATUS_OK:
+            raise ReachinAbiError(_status_kind(status), _last_error(self._lib), status)
+        v_count = int(view.vertex_count)
+        i_count = int(view.index_count)
+        positions = []
+        normals = []
+        tangents = []
+        uvs = []
+        stretches = []
+        s_params = []
+        for idx in range(v_count):
+            v = view.vertices[idx]
+            positions.append((float(v.position[0]), float(v.position[1]), float(v.position[2])))
+            normals.append((float(v.normal[0]), float(v.normal[1]), float(v.normal[2])))
+            tangents.append(
+                (float(v.tangent[0]), float(v.tangent[1]), float(v.tangent[2]), float(v.tangent[3]))
+            )
+            uvs.append((float(v.uv[0]), float(v.uv[1])))
+            stretches.append(float(v.stretch))
+            s_params.append(float(v.s_param))
+        indices = [int(view.indices[i]) for i in range(i_count)]
+        piece_triangles = [int(view.piece_triangles[i]) for i in range(int(view.piece_count))]
+        return {
+            "flags": int(view.flags),
+            "has_tangents": bool(view.flags & REACHIN_LOD_HAS_TANGENTS),
+            "topology_matches": bool(view.flags & REACHIN_LOD_TOPOLOGY_MATCHES),
+            "expected_pieces": int(view.expected_pieces),
+            "piece_triangles": piece_triangles,
+            "positions": positions,
+            "normals": normals,
+            "tangents": tangents,
+            "uvs": uvs,
+            "stretches": stretches,
+            "s_params": s_params,
+            "indices": indices,
+        }
+
+    def alignment(self) -> dict[str, Any] | None:
+        out = ReachinBodyAlignment()
+        status = self._lib.reachin_assets_get_alignment(self._handle, ctypes.byref(out))
+        if status == REACHIN_STATUS_NOT_AVAILABLE:
+            return None
+        if status != REACHIN_STATUS_OK:
+            raise ReachinAbiError(_status_kind(status), _last_error(self._lib), status)
+        return {
+            "canonical_from_positions": [float(x) for x in out.canonical_from_positions],
+            "positions_from_canonical": [float(x) for x in out.positions_from_canonical],
+            "meters_per_position_unit": float(out.meters_per_position_unit),
+            "shift_meters": [float(x) for x in out.shift_meters],
+            "rotated_z_up": bool(out.rotated_z_up),
+        }
+
+    def material(self) -> dict[str, Any]:
+        out = ReachinOpenPbrSurface()
+        status = self._lib.reachin_assets_get_material(self._handle, ctypes.byref(out))
+        if status != REACHIN_STATUS_OK:
+            raise ReachinAbiError(_status_kind(status), _last_error(self._lib), status)
+        return {
+            "base_weight": float(out.base_weight),
+            "base_color": [float(x) for x in out.base_color],
+            "base_diffuse_roughness": float(out.base_diffuse_roughness),
+            "base_metalness": float(out.base_metalness),
+            "specular_weight": float(out.specular_weight),
+            "specular_color": [float(x) for x in out.specular_color],
+            "specular_roughness": float(out.specular_roughness),
+            "specular_roughness_anisotropy": float(out.specular_roughness_anisotropy),
+            "specular_ior": float(out.specular_ior),
+            "coat_weight": float(out.coat_weight),
+            "coat_color": [float(x) for x in out.coat_color],
+            "coat_roughness": float(out.coat_roughness),
+            "coat_roughness_anisotropy": float(out.coat_roughness_anisotropy),
+            "coat_ior": float(out.coat_ior),
+            "coat_darkening": float(out.coat_darkening),
+            "fuzz_weight": float(out.fuzz_weight),
+            "fuzz_color": [float(x) for x in out.fuzz_color],
+            "fuzz_roughness": float(out.fuzz_roughness),
+            "geometry_thin_walled": bool(out.geometry_thin_walled),
+            "geometry_opacity": float(out.geometry_opacity),
+            "stocking_ext": {
+                "denier": float(out.stocking_ext.denier),
+                "stretch_power": float(out.stocking_ext.stretch_power),
+                "fresnel_beta": float(out.stocking_ext.fresnel_beta),
+                "absorption_k": float(out.stocking_ext.absorption_k),
+            },
+        }
+
+    def texture_u8(self, kind: int) -> dict[str, Any] | None:
+        view = ReachinImageView()
+        status = self._lib.reachin_assets_get_texture_u8(self._handle, kind, ctypes.byref(view))
+        if status == REACHIN_STATUS_NOT_AVAILABLE:
+            return None
+        if status != REACHIN_STATUS_OK:
+            raise ReachinAbiError(_status_kind(status), _last_error(self._lib), status)
+        raw = ctypes.string_at(view.data, int(view.byte_len))
+        return {
+            "width": int(view.width),
+            "height": int(view.height),
+            "channels": int(view.channels),
+            "color_space": int(view.color_space),
+            "bytes": raw,
+        }
+
+    def warnings(self) -> list[str]:
+        info = self.info()
+        messages: list[str] = []
+        for fn, count in (
+            (self._lib.reachin_assets_get_topology_warning, info["topology_warning_count"]),
+            (self._lib.reachin_assets_get_tangent_warning, info["tangent_warning_count"]),
+        ):
+            for idx in range(count):
+                msg_ptr = ctypes.c_char_p()
+                msg_len = ctypes.c_size_t()
+                if fn(self._handle, idx, ctypes.byref(msg_ptr), ctypes.byref(msg_len)) == REACHIN_STATUS_OK:
+                    if msg_ptr.value:
+                        messages.append(msg_ptr.value.decode("utf-8", errors="replace"))
+        return messages
+
+
+def generate_static_assets(
+    lib: ctypes.CDLL,
+    recipe_json: str,
+    body_positions: list[float] | None = None,
+    body_indices: list[int] | None = None,
+) -> StaticAssetsHandle:
+    """Invoke reachin_generate_static_assets and return an owned handle."""
+    recipe_bytes = recipe_json.encode("utf-8")
+    if not recipe_bytes:
+        raise ReachinAbiError("invalid_input", "Recipe JSON is empty")
+    recipe_buf = (ctypes.c_uint8 * len(recipe_bytes)).from_buffer_copy(recipe_bytes)
+
+    req = ReachinGenerateRequest()
+    req.abi_major = EXPECTED_ABI_MAJOR
+    req.abi_minor = EXPECTED_ABI_MINOR
+    req.struct_size = ctypes.sizeof(ReachinGenerateRequest)
+    req.recipe_json = ctypes.cast(recipe_buf, ctypes.POINTER(ctypes.c_uint8))
+    req.recipe_json_len = len(recipe_bytes)
+
+    if body_positions is None and body_indices is None:
+        req.body_kind = REACHIN_BODY_BUNDLED
+        pos_buf = None
+        idx_buf = None
+    else:
+        if not body_positions or not body_indices:
+            raise ReachinAbiError("invalid_input", "Explicit body mesh has no vertices or triangles")
+        req.body_kind = REACHIN_BODY_MESH
+        pos_buf = (ctypes.c_float * len(body_positions))(*body_positions)
+        idx_buf = (ctypes.c_uint32 * len(body_indices))(*body_indices)
+        req.body_positions = ctypes.cast(pos_buf, ctypes.POINTER(ctypes.c_float))
+        req.body_position_floats = len(body_positions)
+        req.body_indices = ctypes.cast(idx_buf, ctypes.POINTER(ctypes.c_uint32))
+        req.body_index_count = len(body_indices)
+
+    handle = ctypes.c_void_p()
+    status = lib.reachin_generate_static_assets(ctypes.byref(req), ctypes.byref(handle))
+    if status != REACHIN_STATUS_OK or not handle.value:
+        raise ReachinAbiError(_status_kind(status), _last_error(lib), status)
+    return StaticAssetsHandle(lib, handle)
