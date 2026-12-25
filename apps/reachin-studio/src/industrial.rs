@@ -1,13 +1,141 @@
 use reachin_core::covered::{AcyProcess, DcyProcess, Hand, Process};
 use reachin_core::industrial::{Covering, IndustrialSpec, Source, Unit, Yarn};
 
-pub const MATERIAL_PRESETS: [(&str, f64); 5] = [
+pub const MATERIAL_PRESETS: [(&str, f64); 7] = [
     ("PU", 1200.0),
     ("PA66", 1140.0),
     ("PA6", 1140.0),
     ("PA", 1140.0),
     ("PET", 1380.0),
+    ("Silk", 1340.0),
+    ("Cotton", 1520.0),
 ];
+
+/// Cohesive industrial yarn craft quick-presets for one-click Material tab setup.
+pub struct YarnCraftPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub summary: &'static str,
+}
+
+pub const YARN_CRAFT_PRESETS: [YarnCraftPreset; 5] = [
+    YarnCraftPreset {
+        id: "crystal_10d",
+        label: "10D 水晶单丝",
+        summary: "高透单丝微闪，无包覆 10D/1F PA",
+    },
+    YarnCraftPreset {
+        id: "classic_scy_20d",
+        label: "20D 经典SCY",
+        summary: "日常薄透单包覆纱，PU 18D + PA 15D/10F",
+    },
+    YarnCraftPreset {
+        id: "double_dcy_40d",
+        label: "40D 双包DCY",
+        summary: "高弹抗扭双包覆纱，平衡 S/Z 捻",
+    },
+    YarnCraftPreset {
+        id: "air_velvet_80d",
+        label: "80D 空气包绒",
+        summary: "哑光厚密空气包覆天鹅绒，高单丝数",
+    },
+    YarnCraftPreset {
+        id: "coarse_fishnet",
+        label: "粗纱渔网",
+        summary: "大网眼高强渔网纱线，SCY 40D+70D",
+    },
+];
+
+pub fn build_yarn_craft_preset(
+    id: &str,
+) -> Option<(reachin_core::WeaveType, IndustrialSpec, f32, f32, f32)> {
+    use reachin_core::WeaveType;
+    let yarn = |material: &str, linear_density: f64, unit: Unit, filaments: u32| Yarn {
+        material: material.to_owned(),
+        linear_density,
+        unit,
+        filaments,
+    };
+    let tension = Some(reachin_core::tension::default_nominal_profile());
+    match id {
+        "crystal_10d" => {
+            let spec = IndustrialSpec {
+                version: 1,
+                tension,
+                dynamics: None,
+                fabric_source: Source::Nominal,
+                covering: Covering::Plain,
+                scy: None,
+                dcy: None,
+                acy: None,
+                components: vec![yarn("PA", 10.0, Unit::D, 1)],
+                relaxed_circumference_mm: 240.0,
+                relaxed_length_mm: 600.0,
+                wales_per_cm: 22.0,
+                courses_per_cm: 38.0,
+                loop_length_mm: 1.7,
+                needle_count: Some(400),
+                cylinder_diameter_in: Some(4.0),
+            };
+            Some((WeaveType::PlainSheerNylon, spec, 10.0, 0.55, 0.35))
+        }
+        "classic_scy_20d" => {
+            let mut spec = IndustrialSpec::for_weave_default(WeaveType::PlainSheerNylon);
+            spec.needle_count = Some(400);
+            spec.cylinder_diameter_in = Some(4.0);
+            Some((WeaveType::PlainSheerNylon, spec, 20.0, 0.30, 0.45))
+        }
+        "double_dcy_40d" => {
+            let spec = IndustrialSpec {
+                version: 1,
+                tension,
+                dynamics: None,
+                fabric_source: Source::Nominal,
+                covering: Covering::DCY,
+                scy: None,
+                dcy: Some(DcyProcess {
+                    draft: 3.2,
+                    inner_turns_per_m: 1500.0,
+                    inner_hand: Hand::S,
+                    outer_turns_per_m: 1500.0,
+                    outer_hand: Hand::Z,
+                    reference_mm: 5.0,
+                    core_kg_m3: 1200.0,
+                    inner_kg_m3: 1140.0,
+                    outer_kg_m3: 1140.0,
+                }),
+                acy: None,
+                components: vec![
+                    yarn("PU", 20.0, Unit::D, 1),
+                    yarn("PA66", 15.0, Unit::D, 12),
+                    yarn("PA66", 15.0, Unit::D, 12),
+                ],
+                relaxed_circumference_mm: 240.0,
+                relaxed_length_mm: 620.0,
+                wales_per_cm: 24.0,
+                courses_per_cm: 40.0,
+                loop_length_mm: 1.7,
+                needle_count: Some(400),
+                cylinder_diameter_in: Some(4.0),
+            };
+            let d = spec.estimated_denier().unwrap_or(40.0);
+            Some((WeaveType::PlainSheerNylon, spec, d, 0.22, 0.55))
+        }
+        "air_velvet_80d" => {
+            let mut spec = IndustrialSpec::for_weave_default(WeaveType::OpaqueVelvet);
+            spec.needle_count = Some(320);
+            spec.cylinder_diameter_in = Some(4.0);
+            let d = spec.estimated_denier().unwrap_or(80.0);
+            Some((WeaveType::OpaqueVelvet, spec, d, 0.08, 0.72))
+        }
+        "coarse_fishnet" => {
+            let spec = IndustrialSpec::for_weave_default(WeaveType::Fishnet);
+            let d = spec.estimated_denier().unwrap_or(85.0);
+            Some((WeaveType::Fishnet, spec, d, 0.28, 0.30))
+        }
+        _ => None,
+    }
+}
 
 pub const NEEDLE_PRESETS: [Option<u32>; 5] = [None, Some(200), Some(320), Some(400), Some(480)];
 
@@ -545,5 +673,19 @@ mod tests {
         let back = draft.parse().unwrap();
         assert_eq!(back.components[1].unit, Unit::D);
         assert!((back.components[1].linear_density - 30.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn all_yarn_craft_presets_validate_and_roundtrip() {
+        for preset in YARN_CRAFT_PRESETS {
+            let (_weave, spec, denier, oil, sheen) =
+                build_yarn_craft_preset(preset.id).expect("preset must build");
+            assert!(spec.validate().is_ok(), "{}: invalid spec", preset.id);
+            assert!((5.0..=180.0).contains(&denier));
+            assert!((0.0..=1.0).contains(&oil));
+            assert!((0.0..=1.0).contains(&sheen));
+            let draft = Draft::new(&spec);
+            assert!(draft.parse().is_ok(), "{}: draft parse failed", preset.id);
+        }
     }
 }
