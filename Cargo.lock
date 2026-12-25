@@ -1890,6 +1890,7 @@ dependencies = [
  "reachin-body",
  "reachin-core",
  "reachin-geometry",
+ "reachin-textile",
  "serde",
  "serde_json",
  "wgpu",
