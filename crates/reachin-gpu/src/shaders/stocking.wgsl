@@ -43,6 +43,8 @@ struct RenderExt {
     viewport_size: vec4<f32>,  // xy = w,h; zw = inv_w, inv_h
     fx_params: vec4<f32>,      // x = dof, y = bloom, z = flyaway_fuzz, w = ibl_strength
     shadow_params: vec4<f32>,  // x = shadow_bias, y = shadow_strength, z = use_scene_bg, w = is_backface_pass
+    scene_floor: vec4<f32>,    // x=world y, y=opt-in scene, z=replace foot contacts, w=real podium
+    scene_contacts: array<array<vec4<f32>, 2>, 16>, // xz centre, xz radii, weight
 };
 
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
@@ -850,7 +852,8 @@ fn vs_floor(@builtin(vertex_index) vid: u32) -> FloorOut {
         vec2<f32>(-4.5, 4.5),
     );
     let c = corners[vid];
-    let world = vec3<f32>(c.x, -0.0015, c.y);
+    let floor_y = select(-0.0015, ext.scene_floor.x, ext.scene_floor.y > 0.5);
+    let world = vec3<f32>(c.x, floor_y, c.y);
     var out: FloorOut;
     out.clip_pos = u.view_proj * vec4<f32>(world, 1.0);
     out.world_pos = world;
@@ -875,7 +878,7 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
     let pool = exp(-dot(p - vec2<f32>(0.0, 0.06), p - vec2<f32>(0.0, 0.06)) * 1.45);
     var col = mix(rig.floor_base, rig.floor_pool, pool);
 
-    if (is_cobalt) {
+    if (is_cobalt && ext.scene_floor.w <= 0.5) {
         // Clean matte-white circular studio pedestal disc matching Ref 3 turntable.
         let disc_aa = max(length(fw) * 1.2, 0.004);
         let disc = 1.0 - smoothstep(0.415 - disc_aa, 0.425 + disc_aa, r);
@@ -910,8 +913,23 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
     let cast_shd = exp(-dot(cast_p, cast_p) * 1.45);
 
     let floor_shadow = eval_shadow(in.world_pos, vec3<f32>(0.0, 1.0, 0.0));
+    var contact_darkening = ao_core * 0.60 + max(contact_l, contact_r) * 0.30 + cast_shd * 0.14;
+    if (ext.scene_floor.y > 0.5) {
+        if (ext.scene_floor.z > 0.5) {
+            contact_darkening = 0.0;
+        }
+        for (var i = 0u; i < 16u; i += 1u) {
+            let anchor = ext.scene_contacts[i][0];
+            let strength = ext.scene_contacts[i][1].x;
+            let delta = (p - anchor.xy) / max(anchor.zw, vec2<f32>(0.001));
+            // A local contact is a bounded approximation to missing near-field ambient
+            // occlusion. Actual prop mesh geometry separately casts key-light shadows.
+            let falloff = exp(-dot(delta, delta) * 2.0);
+            contact_darkening = max(contact_darkening, falloff * strength);
+        }
+    }
     let shadow_factor = clamp(
-        (1.0 - (ao_core * 0.60 + max(contact_l, contact_r) * 0.30 + cast_shd * 0.14))
+        (1.0 - contact_darkening)
             * mix(0.68, 1.0, floor_shadow),
         0.18,
         1.0,

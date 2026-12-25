@@ -586,6 +586,7 @@ pub fn export_package_with_camera(
     // 4. Deterministic Recipe IR snapshot & canonical OpenPBR 1.0 material JSON.
     let recipe_path = out_dir.join("recipe.rsk.json");
     let mut package_recipe = recipe.clone();
+    package_recipe.style.studio_props = Default::default();
     if body_source.is_external() {
         package_recipe.body_mesh_path = None;
         package_recipe.body_mesh_required = true;

@@ -42,6 +42,7 @@ pub fn capture_optical_diagnostic_pair(
     recipe.pose.animate_walk = false;
     recipe.industrial.dynamics = None;
     recipe.accessories.clear();
+    recipe.style.studio_props = Default::default();
     recipe.style.lighting = lighting;
     recipe.style.debug_view = DebugViewMode::Shaded;
     recipe.style.macro_dof = 0.0;
@@ -246,4 +247,27 @@ mod tests {
         assert!(changed(&a.bare_rgba, &a.stocking_rgba) > 100);
         assert!(changed(&a.stocking_rgba, &b.stocking_rgba) > 100);
     }
+    #[test]
+    fn optical_diagnostic_excludes_sample_props() {
+        let Some((device, queue)) = request_test_device() else {
+            assert!(std::env::var_os("REACHIN_REQUIRE_GPU_TESTS").is_none());
+            return;
+        };
+        let mut recipe = reachin_core::find_preset("sheer_20d_black").unwrap();
+        recipe.pose.preset = reachin_core::PosePreset::HighHeel;
+        let camera = OrbitCamera::default();
+        let capture = |recipe| capture_optical_diagnostic_pair(
+            &device, &queue, recipe, camera, LightingPreset::HighKey, 128, 128,
+        ).unwrap();
+        let before = capture(recipe.clone());
+        recipe.style.studio_props = reachin_core::StudioProps {
+            shoes: reachin_core::StudioShoes::HighHeels,
+            skirt: true,
+            support: reachin_core::StudioSupport::Podium,
+        };
+        let after = capture(recipe);
+        assert_eq!(before.bare_rgba, after.bare_rgba);
+        assert_eq!(before.stocking_rgba, after.stocking_rgba);
+    }
+
 }

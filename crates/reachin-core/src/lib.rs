@@ -28,7 +28,7 @@ pub use recipe::{
     BodyInputOrientation, BodyInputUnits, BuiltinMannequin, CutType, DebugViewMode,
     ExportFitBasis, ExportProfile, ExternalBodyInput, GarmentClass, LightingPreset,
     MannequinFinish, NormalConvention, PatternType, PoseParams, PosePreset, Recipe, SCHEMA_VERSION,
-    StockingSilhouette, StyleParams, StyleProfile, TextileParams, WeaveType,
+    StockingSilhouette, StudioProps, StudioShoes, StudioSupport, StyleParams, StyleProfile, TextileParams, WeaveType,
 };
 
 /// Abstract parametric surface domain on a human body.

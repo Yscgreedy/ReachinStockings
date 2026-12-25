@@ -87,6 +87,8 @@ pub struct ViewportState {
     pub(crate) local_hdri: Option<Arc<ibl::ExternalHdri>>,
     pub(crate) hdri_revision: u64,
     hdri_selection: u64,
+    /// The optional preview composition could not be fitted to this scene.
+    pub studio_props_error: Option<String>,
     /// Opt-in local knee/ankle dynamic playback state (#24).
     pub dynamic_playing: bool,
     pub dynamic_paused: bool,
@@ -115,6 +117,7 @@ impl ViewportState {
             local_hdri: None,
             hdri_revision: 0,
             hdri_selection: 0,
+            studio_props_error: None,
             dynamic_playing: false,
             dynamic_paused: false,
             dynamic_time_sec: 0.0,
@@ -250,6 +253,7 @@ impl ViewportState {
             self.reset_dynamic_simulation();
         }
         self.record_pose_transition(&old_pose);
+        self.studio_props_error = None;
         self.recipe_revision = self.recipe_revision.wrapping_add(1);
     }
 
@@ -276,6 +280,7 @@ impl ViewportState {
         }
         self.recipe = recipe;
         self.record_pose_transition(&old_pose);
+        self.studio_props_error = None;
         self.recipe_revision = self.recipe_revision.wrapping_add(1);
     }
 
