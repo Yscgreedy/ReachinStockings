@@ -199,12 +199,12 @@ fn filament_preview_repeat_and_fallback() {
     };
     let mut recipe = find_preset("sheer_20d_black").unwrap();
     recipe.industrial =
-        Some(IndustrialSpec::parse(include_str!("../../../../docs/tension-v1.json")).unwrap());
+        IndustrialSpec::parse(include_str!("../../../../docs/tension-v1.json")).unwrap();
     let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
     let mut renderer = StockingRenderer::new(shared.clone());
     renderer.prepare(&device, &queue);
-    let mut render = |on, distance, yaw| {
-        recipe.industrial.as_mut().unwrap().filament_optics = on;
+    let mut render = |style, distance, yaw| {
+        recipe.style.profile = style;
         {
             let mut state = shared.lock().unwrap();
             state.set_recipe(recipe.clone());
@@ -215,15 +215,15 @@ fn filament_preview_repeat_and_fallback() {
         render_offscreen(&device, &queue, &mut renderer, 512)
     };
     for (name, d) in [("near", 0.11), ("mid", 0.35), ("far", 1.52)] {
-        let off = render(false, d, 0.);
-        let on = render(true, d, 0.);
+        let off = render(reachin_core::StyleProfile::StylizedPbr, d, 0.);
+        let on = render(reachin_core::StyleProfile::PhotorealPbr, d, 0.);
         assert!(on.iter().zip(&off).filter(|(a, b)| a != b).count() > 100);
-        assert_frames_match(&on, &render(true, d, 0.), 4, 64, &format!("{name} filament repeat"));
-        assert_frames_match(&off, &render(false, d, 0.), 4, 64, &format!("{name} fallback repeat"));
+        assert_frames_match(&on, &render(reachin_core::StyleProfile::PhotorealPbr, d, 0.), 4, 64, &format!("{name} filament repeat"));
+        assert_frames_match(&off, &render(reachin_core::StyleProfile::StylizedPbr, d, 0.), 4, 64, &format!("{name} stylized repeat"));
         let mut previous = on.clone();
         let mut worst = 0f64;
         for frame in 1..=8 {
-            let image = render(true, d, frame as f32 * 0.0005);
+            let image = render(reachin_core::StyleProfile::PhotorealPbr, d, frame as f32 * 0.0005);
             let delta = image
                 .iter()
                 .zip(&previous)
@@ -272,7 +272,7 @@ fn filament_frame_times() {
     .unwrap();
     let mut recipe = find_preset("sheer_20d_black").unwrap();
     recipe.industrial =
-        Some(IndustrialSpec::parse(include_str!("../../../../docs/tension-v1.json")).unwrap());
+        IndustrialSpec::parse(include_str!("../../../../docs/tension-v1.json")).unwrap();
     let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
     let mut renderer = StockingRenderer::new(shared.clone());
     renderer.prepare(&device, &queue);
@@ -314,8 +314,9 @@ fn filament_frame_times() {
     eprintln!("{} {:?}", info.name, info.backend);
     let mut csv = String::from("gpu,backend,distance_m,enabled,frame,time_ms\n");
     for d in [0.11, 0.35, 1.52] {
-        for enabled in [false, true] {
-            recipe.industrial.as_mut().unwrap().filament_optics = enabled;
+        for style in [reachin_core::StyleProfile::StylizedPbr, reachin_core::StyleProfile::PhotorealPbr] {
+            recipe.style.profile = style;
+            let enabled = style == reachin_core::StyleProfile::PhotorealPbr;
             {
                 let mut state = shared.lock().unwrap();
                 state.set_recipe(recipe.clone());
@@ -382,9 +383,8 @@ fn filament_motion_and_relief() {
         return;
     };
     let mut recipe = find_preset("sheer_20d_black").unwrap();
-    let mut spec = IndustrialSpec::parse(include_str!("../../../../docs/tension-v1.json")).unwrap();
-    spec.filament_optics = true;
-    recipe.industrial = Some(spec);
+    let spec = IndustrialSpec::parse(include_str!("../../../../docs/tension-v1.json")).unwrap();
+    recipe.industrial = spec;
     let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
     let mut renderer = StockingRenderer::new(shared.clone());
     let mut optics = StockingRenderer::new(shared.clone());
@@ -512,21 +512,11 @@ fn filament_motion_and_relief() {
 }
 
 #[test]
-fn fresh_industrial_preset_defaults_to_filament_optics_and_supports_legacy_opt_out() {
-    use reachin_core::{PresetCutDefaults, PresetGeneration, create_design};
-    let industrial = create_design(
-        Some("sheer_20d_black"),
-        PresetCutDefaults::BundledCc0,
-        PresetGeneration::Industrial,
-    )
-    .unwrap();
-    assert!(industrial.industrial.as_ref().unwrap().filament_optics);
-
-    let legacy = create_design(
-        Some("sheer_20d_black"),
-        PresetCutDefaults::BundledCc0,
-        PresetGeneration::Legacy,
-    )
-    .unwrap();
-    assert!(legacy.industrial.is_none());
+fn all_fresh_presets_use_unified_industrial_pipeline() {
+    use reachin_core::{PRESETS, PresetCutDefaults, create_design, strain::Reference};
+    for p in PRESETS {
+        let r = create_design(Some(p.id), PresetCutDefaults::BundledCc0).unwrap();
+        assert!(Reference::from_recipe(&r).is_some(), "{}", p.id);
+        assert!(r.industrial.tension.as_ref().is_some_and(|t| t.contact), "{}", p.id);
+    }
 }

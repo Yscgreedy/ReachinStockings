@@ -718,7 +718,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         });
     }
     if let Some(reference) = reference {
-        if let Some(yarn) = recipe.industrial.as_ref().and_then(reachin_core::covered::Bundle::from_spec) {
+        if let Some(yarn) = reachin_core::covered::Bundle::from_spec(&recipe.industrial) {
             if yarn.covering == reachin_core::industrial::Covering::SCY {
                 manifest["scy"] = serde_json::json!({
                     "version": 1,
@@ -2202,7 +2202,7 @@ mod tests {
         recipe.export.macro_resolution = 256;
         recipe.export.micro_resolution = 64;
         recipe.industrial =
-            Some(IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap());
+            IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
         let mut garter = find_accessory_kit("french_garter").unwrap().accessories;
         garter.extend(find_accessory_kit("tech_harness_chain").unwrap().accessories);
         recipe.accessories = garter;

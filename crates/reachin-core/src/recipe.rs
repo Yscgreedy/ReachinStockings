@@ -144,9 +144,9 @@ impl StyleProfile {
 pub enum DebugViewMode {
     #[default]
     Shaded,
-    StretchHeatmap,
     UvGrid,
     QuadWireframe,
+    #[serde(alias = "stretch_heatmap")]
     HoopStretch,
     AxialStretch,
     Shear,
@@ -156,23 +156,21 @@ pub enum DebugViewMode {
 }
 
 impl DebugViewMode {
-    pub const ALL: [DebugViewMode; 10] = [
+    pub const ALL: [DebugViewMode; 9] = [
         DebugViewMode::Shaded,
-        DebugViewMode::StretchHeatmap,
-        DebugViewMode::UvGrid,
-        DebugViewMode::QuadWireframe,
         DebugViewMode::HoopStretch,
         DebugViewMode::AxialStretch,
         DebugViewMode::Shear,
         DebugViewMode::AreaRatio,
         DebugViewMode::Gap,
         DebugViewMode::Contact,
+        DebugViewMode::UvGrid,
+        DebugViewMode::QuadWireframe,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             DebugViewMode::Shaded => "Shaded",
-            DebugViewMode::StretchHeatmap => "Stretch",
             DebugViewMode::UvGrid => "UV",
             DebugViewMode::QuadWireframe => "Wire",
             DebugViewMode::HoopStretch => "HoopStretch",
@@ -187,7 +185,6 @@ impl DebugViewMode {
     pub fn as_u32(self) -> u32 {
         match self {
             DebugViewMode::Shaded => 0,
-            DebugViewMode::StretchHeatmap => 1,
             DebugViewMode::UvGrid => 2,
             DebugViewMode::QuadWireframe => 3,
             DebugViewMode::HoopStretch => 4,
@@ -421,10 +418,6 @@ fn default_yarn_variation() -> f32 {
     0.25
 }
 
-fn default_stretch_ratio() -> f32 {
-    1.0
-}
-
 fn default_pattern_scale() -> f32 {
     1.0
 }
@@ -459,8 +452,6 @@ pub struct TextileParams {
     /// Reference preview skin tone `[r, g, b]`.
     pub skin_color: [f32; 3],
     pub weave_type: WeaveType,
-    /// Tiling frequency of the procedural micro-weave.
-    pub micro_scale: f32,
     /// Soft micro-fiber grazing sheen intensity `[0, 1]`.
     pub sheen: f32,
     /// Oil-shine / glossy clearcoat specular intensity `[0, 1]`.
@@ -472,9 +463,6 @@ pub struct TextileParams {
         deserialize_with = "deserialize_coat_weight_override"
     )]
     pub coat_weight_override: Option<f32>,
-    /// Multiplier on local garment stretch, with 1.0 preserving the fitted size.
-    #[serde(default = "default_stretch_ratio")]
-    pub stretch_ratio: f32,
     /// Exponent controlling how strongly stretch increases transmittance.
     pub stretch_power: f32,
     pub reinforced_toe: bool,
@@ -531,11 +519,9 @@ impl Default for TextileParams {
             yarn_variation: default_yarn_variation(),
             skin_color: [0.89, 0.72, 0.62],
             weave_type: WeaveType::PlainSheerNylon,
-            micro_scale: 48.0,
             sheen: 0.48,
             oiliness: 0.28,
             coat_weight_override: None,
-            stretch_ratio: default_stretch_ratio(),
             stretch_power: 1.35,
             reinforced_toe: true,
             reinforced_heel: true,
@@ -796,8 +782,7 @@ pub struct Recipe {
     pub garment_class: GarmentClass,
     pub silhouette: StockingSilhouette,
     pub textile: TextileParams,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub industrial: Option<crate::industrial::IndustrialSpec>,
+    pub industrial: crate::industrial::IndustrialSpec,
     pub style: StyleParams,
     pub export: ExportProfile,
     /// Optional path to an external MetaHuman/custom lower-body `.obj` or `.glb` mesh.
@@ -832,7 +817,7 @@ impl Recipe {
             garment_class: GarmentClass::Stocking,
             silhouette: StockingSilhouette::default(),
             textile: TextileParams::default(),
-            industrial: None,
+            industrial: crate::industrial::IndustrialSpec::default(),
             style: StyleParams::default(),
             export: ExportProfile::default(),
             body_mesh_path: None,
@@ -869,16 +854,26 @@ impl Recipe {
     }
 
     pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
-        let recipe: Self = serde_json::from_str(s)?;
+        let recipe: Self = serde_json::from_str(s).or_else(|error| {
+            use crate::industrial::IndustrialSpec;
+            let mut value: serde_json::Value = serde_json::from_str(s)?;
+            if let Some(spec) = value.get_mut("industrial") {
+                if !IndustrialSpec::migrate_optics_flag(spec) {
+                    return Err(error);
+                }
+            } else {
+                // Pre-industrial recipes need the correct chart for their weave.
+                let weave = serde_json::from_value(value["textile"]["weave_type"].clone())?;
+                value["industrial"] = serde_json::to_value(IndustrialSpec::for_weave_default(weave))?;
+            }
+            serde_json::from_value(value)
+        })?;
         recipe.validate_industrial().map_err(serde::de::Error::custom)?;
         Ok(recipe)
     }
 
     pub fn validate_industrial(&self) -> Result<(), String> {
-        if let Some(spec) = &self.industrial {
-            spec.validate()?;
-        }
-        Ok(())
+        self.industrial.validate()
     }
 
     /// Whether a recipe contains any of the original decoration settings.
@@ -897,6 +892,14 @@ impl Recipe {
         self.textile.pattern = PatternType::None;
         self.textile.pattern_color = None;
         self.textile.damage_runs = 0.0;
+    }
+
+    /// Synchronize optical `textile.denier` from the current industrial yarn specification.
+    pub fn sync_denier_from_industrial(&mut self) {
+        if let Some(d) = self.industrial.estimated_denier() {
+            self.textile.denier = d;
+            self.sanitize();
+        }
     }
 
     /// Clamp all numeric sliders to safe engineering ranges.
@@ -929,10 +932,8 @@ impl Recipe {
             .filter(|weight| weight.is_finite())
             .map(|weight| weight.clamp(0.0, 1.0));
         self.textile.denier = self.textile.denier.clamp(5.0, 180.0);
-        self.textile.micro_scale = self.textile.micro_scale.clamp(8.0, 160.0);
         self.textile.sheen = self.textile.sheen.clamp(0.0, 1.0);
         self.textile.oiliness = self.textile.oiliness.clamp(0.0, 1.0);
-        self.textile.stretch_ratio = self.textile.stretch_ratio.clamp(0.65, 1.75);
         self.textile.stretch_power = self.textile.stretch_power.clamp(0.2, 3.0);
         self.textile.pattern_scale = self.textile.pattern_scale.clamp(0.25, 4.0);
         self.textile.pattern_opacity = self.textile.pattern_opacity.clamp(0.0, 1.0);
@@ -1128,7 +1129,6 @@ mod tests {
             "pattern_color",
             "fiber_relief",
             "yarn_variation",
-            "stretch_ratio",
         ] {
             json["textile"].as_object_mut().unwrap().remove(key);
         }
@@ -1188,16 +1188,11 @@ mod tests {
     #[test]
     fn stretch_controls_clamp_and_roundtrip_independently() {
         let mut r = Recipe::default();
-        assert_eq!(r.textile.stretch_ratio, 1.0);
-        for (ratio, power, expected) in [
-            (0.1, 4.0, (0.65, 3.0)),
-            (2.0, 0.0, (1.75, 0.2)),
-            (1.25, 1.65, (1.25, 1.65)),
-        ] {
-            r.textile.stretch_ratio = ratio;
+        assert!(r.industrial.tension.as_ref().unwrap().contact);
+        for (power, expected) in [(4.0, 3.0), (0.0, 0.2), (1.65, 1.65)] {
             r.textile.stretch_power = power;
             r.sanitize();
-            assert_eq!((r.textile.stretch_ratio, r.textile.stretch_power), expected);
+            assert_eq!(r.textile.stretch_power, expected);
             assert_eq!(Recipe::from_json(&r.to_json_pretty().unwrap()).unwrap(), r);
         }
     }
@@ -1224,5 +1219,38 @@ mod tests {
         let json = recipe.to_json_pretty().expect("serialize recipe");
         let decoded = Recipe::from_json(&json).expect("deserialize recipe");
         assert_eq!(recipe, decoded);
+    }
+
+    #[test]
+    fn old_recipes_import_into_the_unified_model() {
+        use crate::industrial::IndustrialSpec;
+        let mut v = serde_json::to_value(crate::find_preset("fishnet_thigh_high").unwrap()).unwrap();
+        v["industrial"]["filament_optics"] = true.into();
+        v["style"]["debug_view"] = "stretch_heatmap".into();
+        let imported = Recipe::from_json(&v.to_string()).unwrap();
+        assert!(!imported.to_json_pretty().unwrap().contains("filament_optics"));
+        assert_eq!(IndustrialSpec::parse(&v["industrial"].to_string()).unwrap(), imported.industrial);
+        v["industrial"]["unexpected"] = true.into();
+        assert!(Recipe::from_json(&v.to_string()).is_err());
+        v.as_object_mut().unwrap().remove("industrial");
+        let imported = Recipe::from_json(&v.to_string()).unwrap();
+        assert_eq!(imported.industrial, IndustrialSpec::for_weave_default(WeaveType::Fishnet));
+    }
+
+    #[test]
+    fn sync_denier_from_industrial_tracks_yarn_spec() {
+        for id in [
+            "sheer_20d_black",
+            "anime_jk_overknee",
+            "velvet_120d_matte",
+            "fishnet_thigh_high",
+            "ripped_fishnet_punk",
+        ] {
+            let mut r = crate::find_preset(id).unwrap();
+            let expected = r.industrial.estimated_denier().unwrap();
+            r.textile.denier = 5.0;
+            r.sync_denier_from_industrial();
+            assert!((r.textile.denier - expected).abs() < 1e-4, "{id}");
+        }
     }
 }

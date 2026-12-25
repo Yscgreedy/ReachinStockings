@@ -150,11 +150,7 @@ impl OpenPbrSurface {
 
         // Nominal mid-leg opacity estimate (static fallback for engines without dynamic Fresnel).
         let nominal_opacity = (1.0
-            - (-absorption_k * denier
-                / (1.32 * tex.stretch_ratio)
-                    .clamp(0.75, 2.8)
-                    .powf(tex.stretch_power))
-            .exp())
+            - (-absorption_k * denier / 1.32_f32.powf(tex.stretch_power)).exp())
         .clamp(0.12, 0.99);
 
         Self {

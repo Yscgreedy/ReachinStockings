@@ -335,8 +335,12 @@ impl LocalDynamicSolver {
     ) -> Self {
         let lod0 = &assets.lod0;
         let reference = Reference::from_recipe(recipe);
-        let tension_profile = recipe.industrial.as_ref().and_then(|s| s.tension.as_ref());
-        let profile = tension_profile.filter(|p| p.validate().is_ok()).cloned();
+        let profile = recipe
+            .industrial
+            .tension
+            .as_ref()
+            .filter(|p| p.validate().is_ok())
+            .cloned();
 
         // Weld UV-seam vertices deterministically so seams stay watertight.
         let mut weld_map: HashMap<[i32; 3], usize> = HashMap::new();
@@ -1352,8 +1356,7 @@ pub fn run_experiment_suite(
 ) -> (DynamicExperimentReport, SequenceRunOutput) {
     let base_cfg = recipe
         .industrial
-        .as_ref()
-        .and_then(|s| s.dynamics)
+        .dynamics
         .unwrap_or(DynamicConfig {
             enabled: true,
             region,
@@ -1454,7 +1457,7 @@ mod tests {
             region,
             ..DynamicConfig::default()
         });
-        recipe.industrial = Some(spec);
+        recipe.industrial = spec;
         let body = reachin_body::ReferenceMannequin::new();
         let skeleton = reachin_body::BodyProfile::skeleton(&body).clone();
         let assets = crate::generate_stocking_assets_for_body(&recipe, &body);
@@ -1465,7 +1468,7 @@ mod tests {
     fn shared_edges_keep_material_axes_and_unloading_history() {
         for region in [DynamicRegion::Knee, DynamicRegion::Ankle] {
             let (assets, skeleton, recipe) = test_fixture(region);
-            let cfg = recipe.industrial.as_ref().unwrap().dynamics.unwrap();
+            let cfg = recipe.industrial.dynamics.unwrap();
             let mut solver = LocalDynamicSolver::new(&assets, &skeleton, &recipe, cfg);
             let edges = &mut solver.stretch_edges;
             for axis in [0, 1] {
@@ -1485,7 +1488,7 @@ mod tests {
     #[test]
     fn normal_motion_and_uniform_lift_are_not_slip_or_wrinkles() {
         let (assets, skeleton, recipe) = test_fixture(DynamicRegion::Knee);
-        let cfg = recipe.industrial.as_ref().unwrap().dynamics.unwrap();
+        let cfg = recipe.industrial.dynamics.unwrap();
         let mut solver = LocalDynamicSolver::new(&assets, &skeleton, &recipe, cfg);
         let i = solver.markers[0].node;
         let p = solver.nodes[i].pos;
@@ -1525,7 +1528,7 @@ mod tests {
     #[test]
     fn dynamic_sequence_produces_keyframes_and_marker_slip() {
         let (assets, skeleton, recipe) = test_fixture(DynamicRegion::Knee);
-        let cfg = recipe.industrial.as_ref().unwrap().dynamics.unwrap();
+        let cfg = recipe.industrial.dynamics.unwrap();
         let a = run_sequence(&assets, &skeleton, &recipe, cfg, "a", 1.0 / 60.0, true);
         let b = run_sequence(&assets, &skeleton, &recipe, cfg, "b", 1.0 / 60.0, false);
 
@@ -1562,7 +1565,7 @@ mod tests {
     #[test]
     fn friction_hysteresis_and_damping_have_distinct_effects() {
         let (assets, skeleton, recipe) = test_fixture(DynamicRegion::Knee);
-        let base = recipe.industrial.as_ref().unwrap().dynamics.unwrap();
+        let base = recipe.industrial.dynamics.unwrap();
         let run = |friction, hysteresis, damping| {
             let mut cfg = base;
             cfg.friction = friction;
@@ -1597,7 +1600,7 @@ mod tests {
     #[test]
     fn timestep_stability_and_reset_reliability() {
         let (assets, skeleton, recipe) = test_fixture(DynamicRegion::Knee);
-        let cfg = recipe.industrial.as_ref().unwrap().dynamics.unwrap();
+        let cfg = recipe.industrial.dynamics.unwrap();
         let dt60 = run_sequence(&assets, &skeleton, &recipe, cfg, "60", 1.0 / 60.0, false).metrics;
         let dt120 =
             run_sequence(&assets, &skeleton, &recipe, cfg, "120", 1.0 / 120.0, false).metrics;
@@ -1646,7 +1649,7 @@ mod tests {
     #[test]
     fn ankle_region_sequence_and_disabled_fallback() {
         let (assets, skeleton, recipe) = test_fixture(DynamicRegion::Ankle);
-        let mut cfg = recipe.industrial.as_ref().unwrap().dynamics.unwrap();
+        let mut cfg = recipe.industrial.dynamics.unwrap();
         let out = run_sequence(&assets, &skeleton, &recipe, cfg, "ankle", 1.0 / 60.0, false);
         assert!(out.metrics.active_free_vertices > 20);
         assert!(out.metrics.worst_penetration_mm < 1.0);

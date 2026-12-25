@@ -1,5 +1,5 @@
 //! Material coordinates of one relaxed tube mapped onto the garment UV chart.
-use crate::{Recipe, WeaveType};
+use crate::Recipe;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Reference {
@@ -11,14 +11,8 @@ pub struct Reference {
 
 impl Reference {
     pub fn from_recipe(r: &Recipe) -> Option<Self> {
-        let s = r.industrial.as_ref()?;
+        let s = &r.industrial;
         s.validate().ok()?;
-        if !matches!(
-            r.textile.weave_type,
-            WeaveType::PlainSheerNylon | WeaveType::MicroRib
-        ) {
-            return None;
-        }
         let [lo, hi] = r.silhouette.coverage_bounds();
         let span = hi - lo;
         let metres = [

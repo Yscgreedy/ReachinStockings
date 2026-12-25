@@ -1,4 +1,4 @@
-use crate::covered::{Hand, Process};
+use crate::covered::{AcyProcess, DcyProcess, Hand, Process};
 use crate::industrial::{Covering, IndustrialSpec, Source, Unit, Yarn};
 use crate::recipe::{
     CutType, LightingPreset, Recipe, StockingSilhouette, StyleParams, StyleProfile,
@@ -61,52 +61,34 @@ pub const PRESETS: [PresetDescriptor; 9] = [
     },
 ];
 
-/// Explicit generation policy for a fresh design, never for deserializing a saved recipe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PresetGeneration {
-    Legacy,
-    #[default]
-    Industrial,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresetCutDefaults {
     BundledCc0,
     Nominal,
 }
 
-/// Create a new user-facing design. The original preset factories and Recipe::default
-/// remain the compatibility path for low-level callers and legacy fixtures.
+/// Create a new user-facing design using the unified industrial pipeline.
 pub fn create_design(
     preset: Option<&str>,
     cut_defaults: PresetCutDefaults,
-    generation: PresetGeneration,
 ) -> Option<Recipe> {
-    let mut recipe = match (preset, cut_defaults) {
-        (Some(id), PresetCutDefaults::BundledCc0) => find_preset(id)?,
-        (Some(id), PresetCutDefaults::Nominal) => find_preset_with_nominal_cut(id)?,
-        (None, PresetCutDefaults::BundledCc0) => Recipe::default(),
-        (None, PresetCutDefaults::Nominal) => Recipe::with_nominal_default_cut(),
-    };
-    if generation == PresetGeneration::Industrial {
-        recipe.industrial = nominal_industrial_spec(preset);
+    match (preset, cut_defaults) {
+        (Some(id), PresetCutDefaults::BundledCc0) => find_preset(id),
+        (Some(id), PresetCutDefaults::Nominal) => find_preset_with_nominal_cut(id),
+        (None, PresetCutDefaults::BundledCc0) => Some(Recipe::default()),
+        (None, PresetCutDefaults::Nominal) => Some(Recipe::with_nominal_default_cut()),
     }
-    Some(recipe)
 }
 
 /// Apply a new design on the already selected body, not on a replacement mannequin.
 /// The preset chooses its cut; its relaxed reference dimensions do not scale with the body.
-pub fn create_design_for_body(
-    id: &str,
-    current: &Recipe,
-    generation: PresetGeneration,
-) -> Option<Recipe> {
+pub fn create_design_for_body(id: &str, current: &Recipe) -> Option<Recipe> {
     let cut = if current.uses_bundled_cc0() {
         PresetCutDefaults::BundledCc0
     } else {
         PresetCutDefaults::Nominal
     };
-    let mut recipe = create_design(Some(id), cut, generation)?;
+    let mut recipe = create_design(Some(id), cut)?;
     recipe.body_mesh_path = current.body_mesh_path.clone();
     recipe.body_mesh_required = current.body_mesh_required;
     recipe.body_input = current.body_input;
@@ -126,8 +108,7 @@ fn yarn(material: &str, linear_density: f64, unit: Unit, filaments: u32) -> Yarn
 fn nominal_scy(length: f64, core: Yarn, cover: Yarn, draft: f64, turns_per_m: f64) -> IndustrialSpec {
     IndustrialSpec {
         version: 1,
-        filament_optics: true,
-        tension: None,
+        tension: Some(crate::tension::default_nominal_profile()),
         dynamics: None,
         fabric_source: Source::Nominal,
         covering: Covering::SCY,
@@ -155,8 +136,7 @@ fn nominal_scy(length: f64, core: Yarn, cover: Yarn, draft: f64, turns_per_m: f6
 fn nominal_rib(length: f64, count_dtex: f64, filaments: u32) -> IndustrialSpec {
     IndustrialSpec {
         version: 1,
-        filament_optics: true,
-        tension: None,
+        tension: Some(crate::tension::default_nominal_profile()),
         dynamics: None,
         fabric_source: Source::Nominal,
         covering: Covering::Plain,
@@ -174,27 +154,103 @@ fn nominal_rib(length: f64, count_dtex: f64, filaments: u32) -> IndustrialSpec {
     }
 }
 
-// Authored nominal references, not measurements or conversions from optical denier.
-// Sources and sizing assumptions are listed in docs/INDUSTRIAL.md.
-fn nominal_industrial_spec(preset: Option<&str>) -> Option<IndustrialSpec> {
+fn nominal_fishnet_scy() -> IndustrialSpec {
+    IndustrialSpec {
+        wales_per_cm: 0.65,
+        courses_per_cm: 0.40,
+        loop_length_mm: 14.0,
+        ..nominal_scy(
+            600.0,
+            yarn("PU", 40.0, Unit::D, 1),
+            yarn("PA66", 70.0, Unit::D, 24),
+            3.0,
+            1400.0,
+        )
+    }
+}
+
+fn nominal_fishnet_dcy() -> IndustrialSpec {
+    IndustrialSpec {
+        version: 1,
+        tension: Some(crate::tension::default_nominal_profile()),
+        dynamics: None,
+        fabric_source: Source::Nominal,
+        covering: Covering::DCY,
+        scy: None,
+        dcy: Some(DcyProcess {
+            draft: 3.0,
+            inner_turns_per_m: 1200.0,
+            inner_hand: Hand::S,
+            outer_turns_per_m: 1200.0,
+            outer_hand: Hand::Z,
+            reference_mm: 5.0,
+            core_kg_m3: 1200.0,
+            inner_kg_m3: 1140.0,
+            outer_kg_m3: 1140.0,
+        }),
+        acy: None,
+        components: vec![
+            yarn("PU", 40.0, Unit::D, 1),
+            yarn("PA66", 45.0, Unit::D, 12),
+            yarn("PA66", 45.0, Unit::D, 12),
+        ],
+        relaxed_circumference_mm: 240.0,
+        relaxed_length_mm: 600.0,
+        wales_per_cm: 0.65,
+        courses_per_cm: 0.40,
+        loop_length_mm: 14.0,
+        needle_count: None,
+        cylinder_diameter_in: None,
+    }
+}
+
+fn nominal_velvet_acy() -> IndustrialSpec {
+    IndustrialSpec {
+        version: 1,
+        tension: Some(crate::tension::default_nominal_profile()),
+        dynamics: None,
+        fabric_source: Source::Nominal,
+        covering: Covering::ACY,
+        scy: None,
+        dcy: None,
+        acy: Some(AcyProcess {
+            draft: 2.8,
+            nips_per_m: 120.0,
+            entangle_factor: 0.55,
+            reference_mm: 20.0,
+            core_kg_m3: 1200.0,
+            cover_kg_m3: 1140.0,
+        }),
+        components: vec![yarn("PU", 40.0, Unit::D, 1), yarn("PA66", 70.0, Unit::D, 72)],
+        relaxed_circumference_mm: 240.0,
+        relaxed_length_mm: 800.0,
+        wales_per_cm: 28.0,
+        courses_per_cm: 48.0,
+        loop_length_mm: 1.6,
+        needle_count: None,
+        cylinder_diameter_in: None,
+    }
+}
+
+fn nominal_industrial_spec(preset: &str) -> IndustrialSpec {
     use Unit::{D, Dtex};
-    Some(match preset {
-        None | Some("sheer_20d_black") => {
-            nominal_scy(600.0, yarn("PU", 18.0, D, 1), yarn("PA", 15.0, D, 10), 3.0, 1800.0)
-        }
-        Some("glossy_oil_15d") => {
+    match preset {
+        "glossy_oil_15d" => {
             nominal_scy(800.0, yarn("PU", 20.0, Dtex, 1), yarn("PA6", 13.0, Dtex, 7), 2.9, 2000.0)
         }
-        Some("sheer_nude_10d") => {
+        "sheer_nude_10d" => {
             nominal_scy(800.0, yarn("PU", 20.0, D, 1), yarn("PA6", 7.0, D, 5), 2.9, 2300.0)
         }
-        Some("white_lace_bridal") => {
+        "white_lace_bridal" => {
             nominal_scy(600.0, yarn("PU", 17.0, Dtex, 1), yarn("PA66", 20.0, D, 24), 3.0, 1800.0)
         }
-        Some("anime_jk_overknee") => nominal_rib(540.0, 40.0, 40),
-        Some("jk_striped_overknee") => nominal_rib(560.0, 60.0, 60),
-        _ => return None,
-    })
+        "anime_jk_overknee" => nominal_rib(540.0, 40.0, 40),
+        "jk_striped_overknee" => nominal_rib(560.0, 60.0, 60),
+        "velvet_120d_matte" => nominal_velvet_acy(),
+        "fishnet_thigh_high" => nominal_fishnet_scy(),
+        "ripped_fishnet_punk" => nominal_fishnet_dcy(),
+        _ => nominal_scy(600.0, yarn("PU", 18.0, D, 1), yarn("PA", 15.0, D, 10), 3.0, 1800.0),
+    }
 }
 
 pub fn preset_names() -> Vec<&'static str> {
@@ -225,7 +281,6 @@ pub fn find_preset_with_nominal_cut(id: &str) -> Option<Recipe> {
                 denier: 20.0,
                 base_color: [0.055, 0.05, 0.062],
                 weave_type: WeaveType::PlainSheerNylon,
-                micro_scale: 52.0,
                 sheen: 0.45,
                 oiliness: 0.25,
                 ..Default::default()
@@ -247,7 +302,6 @@ pub fn find_preset_with_nominal_cut(id: &str) -> Option<Recipe> {
                 denier: 15.0,
                 base_color: [0.075, 0.058, 0.052],
                 weave_type: WeaveType::PlainSheerNylon,
-                micro_scale: 64.0,
                 sheen: 0.65,
                 oiliness: 0.88,
                 stretch_power: 1.5,
@@ -272,7 +326,6 @@ pub fn find_preset_with_nominal_cut(id: &str) -> Option<Recipe> {
                 denier: 85.0,
                 base_color: [0.04, 0.038, 0.045],
                 weave_type: WeaveType::Fishnet,
-                micro_scale: 24.0,
                 sheen: 0.35,
                 oiliness: 0.12,
                 stretch_power: 1.0,
@@ -296,7 +349,6 @@ pub fn find_preset_with_nominal_cut(id: &str) -> Option<Recipe> {
                 denier: 48.0,
                 base_color: [0.08, 0.085, 0.14],
                 weave_type: WeaveType::MicroRib,
-                micro_scale: 38.0,
                 sheen: 0.5,
                 oiliness: 0.3,
                 ..Default::default()
@@ -321,7 +373,6 @@ pub fn find_preset_with_nominal_cut(id: &str) -> Option<Recipe> {
                 denier: 120.0,
                 base_color: [0.09, 0.06, 0.07],
                 weave_type: WeaveType::OpaqueVelvet,
-                micro_scale: 72.0,
                 sheen: 0.68,
                 oiliness: 0.04,
                 stretch_power: 1.15,
@@ -346,7 +397,6 @@ pub fn find_preset_with_nominal_cut(id: &str) -> Option<Recipe> {
                 denier: 10.0,
                 base_color: [0.76, 0.56, 0.44],
                 weave_type: WeaveType::PlainSheerNylon,
-                micro_scale: 68.0,
                 sheen: 0.42,
                 oiliness: 0.32,
                 stretch_power: 1.45,
@@ -371,7 +421,6 @@ pub fn find_preset_with_nominal_cut(id: &str) -> Option<Recipe> {
                 denier: 25.0,
                 base_color: [0.88, 0.85, 0.82],
                 weave_type: WeaveType::PlainSheerNylon,
-                micro_scale: 56.0,
                 sheen: 0.52,
                 oiliness: 0.18,
                 stretch_power: 1.3,
@@ -396,7 +445,6 @@ pub fn find_preset_with_nominal_cut(id: &str) -> Option<Recipe> {
                 denier: 65.0,
                 base_color: [0.06, 0.068, 0.11],
                 weave_type: WeaveType::MicroRib,
-                micro_scale: 42.0,
                 sheen: 0.45,
                 oiliness: 0.25,
                 ..Default::default()
@@ -423,7 +471,6 @@ pub fn find_preset_with_nominal_cut(id: &str) -> Option<Recipe> {
                 denier: 95.0,
                 base_color: [0.035, 0.032, 0.04],
                 weave_type: WeaveType::Fishnet,
-                micro_scale: 24.0,
                 sheen: 0.32,
                 oiliness: 0.18,
                 stretch_power: 1.0,
@@ -439,6 +486,7 @@ pub fn find_preset_with_nominal_cut(id: &str) -> Option<Recipe> {
         },
         _ => return None,
     };
+    recipe.industrial = nominal_industrial_spec(id);
     recipe.sanitize();
     Some(recipe)
 }
@@ -514,76 +562,30 @@ mod tests {
     }
 
     #[test]
-    fn fresh_generation_is_explicit_and_keeps_legacy_designs_unchanged() {
+    fn all_presets_use_unified_industrial_pipeline_with_default_contact() {
         use crate::{covered::Bundle, strain::Reference};
-        let cases = [
-            (None, Some((600.0, Covering::SCY, 10))),
-            (Some("sheer_20d_black"), Some((600.0, Covering::SCY, 10))),
-            (Some("glossy_oil_15d"), Some((800.0, Covering::SCY, 7))),
-            (Some("fishnet_thigh_high"), None),
-            (Some("anime_jk_overknee"), Some((540.0, Covering::Plain, 40))),
-            (Some("velvet_120d_matte"), None),
-            (Some("sheer_nude_10d"), Some((800.0, Covering::SCY, 5))),
-            (Some("white_lace_bridal"), Some((600.0, Covering::SCY, 24))),
-            (Some("jk_striped_overknee"), Some((560.0, Covering::Plain, 60))),
-            (Some("ripped_fishnet_punk"), None),
-        ];
-        for (id, expected) in cases {
-            let mut nominal = None;
+        for preset in PRESETS {
+            let id = preset.id;
             for cut in [PresetCutDefaults::BundledCc0, PresetCutDefaults::Nominal] {
-                let mut fresh = create_design(id, cut, PresetGeneration::Industrial).unwrap();
-                let compatible = create_design(id, cut, PresetGeneration::Legacy).unwrap();
-                let base = match (id, cut) {
-                    (Some(id), PresetCutDefaults::BundledCc0) => find_preset(id).unwrap(),
-                    (Some(id), PresetCutDefaults::Nominal) => find_preset_with_nominal_cut(id).unwrap(),
-                    (None, PresetCutDefaults::BundledCc0) => Recipe::default(),
-                    (None, PresetCutDefaults::Nominal) => Recipe::with_nominal_default_cut(),
-                };
-                assert_eq!(compatible, base);
-                assert!(compatible.industrial.is_none());
+                let fresh = create_design(Some(id), cut).unwrap();
+                let spec = &fresh.industrial;
+                assert!(spec.validate().is_ok(), "{id}");
+                assert_eq!(spec.fabric_source, Source::Nominal, "{id}");
+                assert!(spec.tension.as_ref().is_some_and(|t| t.contact), "{id}");
+                assert!(Reference::from_recipe(&fresh).is_some(), "{id}");
                 assert_eq!(
-                    Recipe::from_json(&compatible.to_json_pretty().unwrap()).unwrap(),
-                    compatible
+                    Bundle::from_spec(spec).is_some(),
+                    spec.covering != Covering::Plain,
+                    "{id}"
                 );
-
-                if let Some((length, covering, filaments)) = expected {
-                    let spec = fresh.industrial.as_ref().unwrap();
-                    assert!(spec.validate().is_ok());
-                    assert_eq!(spec.fabric_source, Source::Nominal);
-                    assert_eq!(spec.covering, covering);
-                    assert_eq!(spec.components.last().unwrap().filaments, filaments);
-                    assert_eq!(spec.relaxed_circumference_mm, 240.0);
-                    assert_eq!(spec.relaxed_length_mm, length);
-                    assert_eq!(spec.wales_per_cm, 20.0);
-                    assert!(spec.needle_count.is_none() && spec.cylinder_diameter_in.is_none());
-                    assert!(spec.tension.is_none() && spec.filament_optics);
-                    let reference = Reference::from_recipe(&fresh).unwrap();
-                    assert_eq!(reference.frequency[0], 480.0);
-                    let [lo, hi] = fresh.silhouette.coverage_bounds();
-                    let course_count = (length * spec.courses_per_cm / 10.0).round() as f32;
-                    assert_eq!(reference.frequency[1], course_count / (hi - lo));
-                    assert_eq!(Bundle::from_spec(spec).is_some(), covering == Covering::SCY);
-                    assert_eq!(
-                        Recipe::from_json(&fresh.to_json_pretty().unwrap()).unwrap(),
-                        fresh
-                    );
-                } else {
-                    assert!(fresh.industrial.is_none());
-                    assert!(Reference::from_recipe(&fresh).is_none());
-                }
-
-                let spec = fresh.industrial.take();
-                // Selecting a different body cut does not manufacture a different relaxed fabric.
-                if cut == PresetCutDefaults::BundledCc0 {
-                    nominal = spec;
-                } else {
-                    assert_eq!(spec, nominal);
-                }
-                assert_eq!(fresh, compatible);
-                assert_eq!(fresh.to_json_pretty().unwrap(), compatible.to_json_pretty().unwrap());
+                assert_eq!(
+                    Recipe::from_json(&fresh.to_json_pretty().unwrap()).unwrap(),
+                    fresh,
+                    "{id}"
+                );
             }
         }
-        assert!(create_design(Some("invalid"), PresetCutDefaults::BundledCc0, PresetGeneration::Industrial).is_none());
+        assert!(create_design(Some("invalid"), PresetCutDefaults::BundledCc0).is_none());
     }
 
     #[test]
@@ -599,17 +601,17 @@ mod tests {
             ..Recipe::default()
         };
         current.pose.knee_bend = 0.4;
-        let chosen = create_design_for_body("sheer_20d_black", &current, PresetGeneration::Industrial).unwrap();
+        let chosen = create_design_for_body("sheer_20d_black", &current).unwrap();
         assert_eq!(chosen.body_mesh_path, current.body_mesh_path);
         assert_eq!(chosen.body_mesh_required, current.body_mesh_required);
         assert_eq!(chosen.body_input, current.body_input);
         assert_eq!(chosen.pose, current.pose);
         assert_eq!(chosen.silhouette.s_end, 0.78);
-        let bundled = create_design_for_body("sheer_20d_black", &Recipe::default(), PresetGeneration::Industrial).unwrap();
+        let bundled = create_design_for_body("sheer_20d_black", &Recipe::default()).unwrap();
         assert_eq!(bundled.silhouette.s_end, 0.66);
         assert_eq!(chosen.industrial, bundled.industrial);
         current.body_mesh_path = None;
-        let pending = create_design_for_body("sheer_20d_black", &current, PresetGeneration::Industrial).unwrap();
+        let pending = create_design_for_body("sheer_20d_black", &current).unwrap();
         assert!(pending.body_mesh_path.is_none() && pending.body_mesh_required);
         assert_eq!(pending.body_input, current.body_input);
         assert_eq!(pending.silhouette.s_end, 0.78);
