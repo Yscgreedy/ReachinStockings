@@ -2416,12 +2416,23 @@ mod tests {
         size: u32,
         format: wgpu::TextureFormat,
     ) -> Vec<u8> {
+        render_offscreen_rect(device, queue, renderer, size, size, format)
+    }
+
+    fn render_offscreen_rect(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &mut StockingRenderer,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) -> Vec<u8> {
         let pixel_bytes = format.block_copy_size(None).unwrap();
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("verify_target"),
             size: wgpu::Extent3d {
-                width: size,
-                height: size,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -2433,10 +2444,10 @@ mod tests {
         });
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let bytes_per_row = (size * pixel_bytes).div_ceil(256) * 256;
+        let bytes_per_row = (width * pixel_bytes).div_ceil(256) * 256;
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("verify_readback"),
-            size: (bytes_per_row * size) as u64,
+            size: (bytes_per_row * height) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -2444,7 +2455,7 @@ mod tests {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("verify_encoder"),
         });
-        renderer.render(device, queue, &view, format, size, size, &mut encoder);
+        renderer.render(device, queue, &view, format, width, height, &mut encoder);
         encoder.copy_texture_to_buffer(
             tex.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -2452,12 +2463,12 @@ mod tests {
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(bytes_per_row),
-                    rows_per_image: Some(size),
+                    rows_per_image: Some(height),
                 },
             },
             wgpu::Extent3d {
-                width: size,
-                height: size,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
@@ -2475,10 +2486,10 @@ mod tests {
         rx.recv().unwrap().unwrap();
 
         let mapped = slice.get_mapped_range().expect("map range");
-        let mut pixels = Vec::with_capacity((size * size * pixel_bytes) as usize);
-        for row in 0..size {
+        let mut pixels = Vec::with_capacity((width * height * pixel_bytes) as usize);
+        for row in 0..height {
             let start = (row * bytes_per_row) as usize;
-            let end = start + (size * pixel_bytes) as usize;
+            let end = start + (width * pixel_bytes) as usize;
             pixels.extend_from_slice(&mapped[start..end]);
         }
         drop(mapped);
@@ -3859,35 +3870,68 @@ mod tests {
             max_l - min_l
         );
 
-        // Ref 3: StudioCobalt 46D sheer black pantyhose tight leg framing.
+        // Ref 3: StudioCobalt high-cover multifilament DCY pantyhose.
         let mut ref3 = find_preset("sheer_20d_black").unwrap();
         ref3.silhouette.cut_type = CutType::Pantyhose;
         ref3.silhouette.s_end = ref3.default_s_end_for_cut(CutType::Pantyhose);
         ref3.silhouette.thigh_squish = 0.0;
-        ref3.textile.base_color = [0.018, 0.016, 0.022];
-        ref3.textile.denier = 46.0;
-        ref3.textile.sheen = 0.48;
-        ref3.textile.oiliness = 0.14;
-        ref3.textile.stretch_power = 1.25;
+        ref3.textile.base_color = [0.012, 0.011, 0.015];
+        ref3.textile.skin_color = [0.91, 0.72, 0.63];
+        ref3.textile.denier = 48.0;
+        ref3.textile.sheen = 0.36;
+        ref3.textile.oiliness = 0.05;
+        ref3.textile.stretch_power = 1.15;
+        ref3.textile.yarn_variation = 0.16;
         ref3.textile.pattern = PatternType::None;
         ref3.style.profile = StyleProfile::PhotorealPbr;
         ref3.style.lighting = LightingPreset::StudioCobalt;
-        ref3.style.macro_dof = 0.25;
-        ref3.style.bloom_strength = 0.14;
-        ref3.style.flyaway_fuzz = 0.30;
+        ref3.style.rim_strength = 0.14;
+        ref3.style.macro_dof = 0.08;
+        ref3.style.bloom_strength = 0.08;
+        ref3.style.flyaway_fuzz = 0.18;
         ref3.pose.preset = PosePreset::Relaxed;
-        ref3.pose.knee_bend = 0.28;
-        ref3.pose.hip_shift = 0.22;
-        ref3.pose.heel_arch = 0.35;
+        ref3.pose.heel_arch = 0.45;
+        ref3.pose.knee_bend = 0.10;
+        ref3.pose.hip_shift = 0.16;
         ref3.pose.transition_duration = 0.0;
-        ref3.industrial = make_scy(800.0, 20.0, 22.0, 12, 24.0, 40.0, 1.7);
-        ref3.industrial.relaxed_circumference_mm = 275.0;
+        ref3.industrial = IndustrialSpec {
+            version: 1,
+            tension: Some(reachin_core::tension::default_nominal_profile()),
+            dynamics: None,
+            fabric_source: Source::Nominal,
+            covering: Covering::DCY,
+            scy: None,
+            dcy: Some(reachin_core::covered::DcyProcess {
+                draft: 2.8,
+                inner_turns_per_m: 1400.0,
+                inner_hand: Hand::S,
+                outer_turns_per_m: 1400.0,
+                outer_hand: Hand::Z,
+                reference_mm: 5.0,
+                core_kg_m3: 1200.0,
+                inner_kg_m3: 1140.0,
+                outer_kg_m3: 1140.0,
+            }),
+            acy: None,
+            components: vec![
+                yarn("PU", 20.0, Unit::D, 1),
+                yarn("PA66", 20.0, Unit::D, 24),
+                yarn("PA66", 20.0, Unit::D, 24),
+            ],
+            relaxed_circumference_mm: 250.0,
+            relaxed_length_mm: 800.0,
+            wales_per_cm: 34.0,
+            courses_per_cm: 54.0,
+            loop_length_mm: 2.0,
+            needle_count: Some(600),
+            cylinder_diameter_in: Some(4.0),
+        };
         {
             let mut state = shared.lock().unwrap();
             state.set_recipe(ref3);
-            state.camera.target = Vec3::new(0.0, 0.45, 0.02);
-            state.camera.distance = 1.24;
-            state.camera.yaw = 0.14;
+            state.camera.target = Vec3::new(0.0, 0.43, 0.02);
+            state.camera.distance = 1.28;
+            state.camera.yaw = -0.18;
             state.camera.pitch = 0.04;
             state.snap_pose();
         }
@@ -3952,6 +3996,143 @@ mod tests {
         assert!(
             diff > 500,
             "HDR post-FX + flyaway shell should visibly alter macro render (diff={diff})"
+        );
+    }
+
+    #[test]
+    fn renders_photo3_editorial_replica() {
+        use reachin_core::{
+            CutType, PatternType, StyleProfile, WeaveType,
+            covered::{DcyProcess, Hand},
+            industrial::{Covering, IndustrialSpec, Source, Unit, Yarn},
+        };
+
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("No GPU adapter available; skipping photo3 replica test");
+            return;
+        };
+
+        let yarn = |material: &str, linear_density: f64, unit: Unit, filaments: u32| Yarn {
+            material: material.to_owned(),
+            linear_density,
+            unit,
+            filaments,
+        };
+
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.silhouette.cut_type = CutType::Pantyhose;
+        recipe.silhouette.s_end = recipe.default_s_end_for_cut(CutType::Pantyhose);
+        recipe.silhouette.thigh_squish = 0.0;
+        recipe.textile.weave_type = WeaveType::PlainSheerNylon;
+        recipe.textile.base_color = [0.012, 0.011, 0.015];
+        recipe.textile.skin_color = [0.91, 0.72, 0.63];
+        recipe.textile.denier = 48.0;
+        recipe.textile.sheen = 0.36;
+        recipe.textile.oiliness = 0.05;
+        recipe.textile.stretch_power = 1.15;
+        recipe.textile.yarn_variation = 0.16;
+        recipe.textile.pattern = PatternType::None;
+        recipe.style.profile = StyleProfile::PhotorealPbr;
+        recipe.style.lighting = LightingPreset::StudioCobalt;
+        recipe.style.rim_strength = 0.14;
+        recipe.style.macro_dof = 0.08;
+        recipe.style.bloom_strength = 0.08;
+        recipe.style.flyaway_fuzz = 0.18;
+        recipe.pose.preset = PosePreset::Relaxed;
+        recipe.pose.heel_arch = 0.45;
+        recipe.pose.knee_bend = 0.10;
+        recipe.pose.hip_shift = 0.16;
+        recipe.pose.transition_duration = 0.0;
+        recipe.industrial = IndustrialSpec {
+            version: 1,
+            tension: Some(reachin_core::tension::default_nominal_profile()),
+            dynamics: None,
+            fabric_source: Source::Nominal,
+            covering: Covering::DCY,
+            scy: None,
+            dcy: Some(DcyProcess {
+                draft: 2.8,
+                inner_turns_per_m: 1400.0,
+                inner_hand: Hand::S,
+                outer_turns_per_m: 1400.0,
+                outer_hand: Hand::Z,
+                reference_mm: 5.0,
+                core_kg_m3: 1200.0,
+                inner_kg_m3: 1140.0,
+                outer_kg_m3: 1140.0,
+            }),
+            acy: None,
+            components: vec![
+                yarn("PU", 20.0, Unit::D, 1),
+                yarn("PA66", 20.0, Unit::D, 24),
+                yarn("PA66", 20.0, Unit::D, 24),
+            ],
+            relaxed_circumference_mm: 250.0,
+            relaxed_length_mm: 800.0,
+            wales_per_cm: 34.0,
+            courses_per_cm: 54.0,
+            loop_length_mm: 2.0,
+            needle_count: Some(600),
+            cylinder_diameter_in: Some(4.0),
+        };
+
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe)));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+        {
+            let mut state = shared.lock().unwrap();
+            state.camera.target = Vec3::new(0.0, 0.43, 0.02);
+            state.camera.distance = 1.28;
+            state.camera.yaw = -0.18;
+            state.camera.pitch = 0.04;
+            state.snap_pose();
+        }
+
+        let (w, h) = (640u32, 800u32);
+        let pixels = render_offscreen_rect(
+            &device,
+            &queue,
+            &mut renderer,
+            w,
+            h,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+
+        let out_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../exports/replica_photo3.png");
+        save_rgba_png(&out_path, w, h, &pixels);
+        assert!(out_path.exists(), "replica_photo3.png must be written");
+
+        // Compare stretched front thigh center luminance vs denser lower ankle band.
+        let band_luma = |y0: u32, y1: u32, x0: u32, x1: u32| -> f32 {
+            let mut sum = 0.0f64;
+            let mut count = 0u64;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = ((y * w + x) * 4) as usize;
+                    let r = pixels[i] as f64;
+                    let g = pixels[i + 1] as f64;
+                    let b = pixels[i + 2] as f64;
+                    // Skip blue cyclorama backdrop pixels (strongly blue-dominant).
+                    if b > r + 28.0 && b > g + 22.0 {
+                        continue;
+                    }
+                    sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                0.0
+            } else {
+                (sum / count as f64) as f32
+            }
+        };
+        let thigh = band_luma(112, 208, 180, 460);
+        let ankle = band_luma(544, 624, 180, 460);
+        eprintln!("Photo 3 replica luminance: thigh={thigh:.1}, ankle={ankle:.1}");
+        assert!(
+            ankle < thigh,
+            "Ankle band ({ankle:.1}) should be darker than stretched thigh ({thigh:.1})"
         );
     }
 }

@@ -325,29 +325,29 @@ fn get_studio_rig(lighting: u32) -> StudioRig {
         r.exposure = 0.86;
         r.rim_boost = 1.10;
     } else if (lighting == 5u) {
-        // StudioCobalt (Ref 3): rich royal-cobalt cyclorama, bright white turntable floor,
+        // StudioCobalt (Ref 3): rich royal-cobalt cyclorama, bright matte-white circular pedestal,
         // soft front-side key & restrained rim so dark sheer legs keep velvety black edges.
         r.l_key = normalize(vec3<f32>(0.42, 0.72, 0.78));
         r.c_key = vec3<f32>(1.04, 1.02, 1.04) * 1.18;
         r.l_fill = normalize(vec3<f32>(-0.70, 0.34, 0.56));
-        r.c_fill = vec3<f32>(0.62, 0.68, 0.92) * 0.48;
+        r.c_fill = vec3<f32>(0.62, 0.68, 0.92) * 0.44;
         r.l_rim = normalize(vec3<f32>(-0.18, 0.60, -0.82));
-        r.c_rim = vec3<f32>(0.78, 0.84, 1.06) * 0.68;
+        r.c_rim = vec3<f32>(0.78, 0.84, 1.06) * 0.52;
         r.sb_left_dir = normalize(vec3<f32>(-0.46, 0.14, 0.88));
-        r.sb_left_col = vec3<f32>(1.08, 1.06, 1.16) * 0.96;
+        r.sb_left_col = vec3<f32>(1.08, 1.06, 1.16) * 0.82;
         r.sb_right_dir = normalize(vec3<f32>(0.68, 0.18, -0.71));
-        r.sb_right_col = vec3<f32>(0.88, 0.92, 1.12) * 0.76;
-        r.ambient_sky = vec3<f32>(0.18, 0.21, 0.34);
-        r.ambient_ground = vec3<f32>(0.12, 0.13, 0.18);
-        r.bg_low = vec3<f32>(0.032, 0.048, 0.145);
-        r.bg_mid = vec3<f32>(0.088, 0.128, 0.345);
-        r.bg_top = vec3<f32>(0.048, 0.068, 0.220);
-        r.bg_halo = vec3<f32>(0.085, 0.095, 0.240);
-        r.floor_base = vec3<f32>(0.54, 0.57, 0.64);
+        r.sb_right_col = vec3<f32>(0.88, 0.92, 1.12) * 0.64;
+        r.ambient_sky = vec3<f32>(0.16, 0.19, 0.34);
+        r.ambient_ground = vec3<f32>(0.10, 0.11, 0.16);
+        r.bg_low = vec3<f32>(0.025, 0.036, 0.088);
+        r.bg_mid = vec3<f32>(0.068, 0.098, 0.310);
+        r.bg_top = vec3<f32>(0.042, 0.060, 0.195);
+        r.bg_halo = vec3<f32>(0.095, 0.112, 0.285);
+        r.floor_base = vec3<f32>(0.032, 0.042, 0.068);
         r.floor_pool = vec3<f32>(0.88, 0.89, 0.91);
         r.floor_grid = vec3<f32>(0.64, 0.67, 0.74);
-        r.exposure = 0.92;
-        r.rim_boost = 0.72;
+        r.exposure = 0.90;
+        r.rim_boost = 0.62;
     } else {
         // FashionSoftbox (default): balanced neutral high-fashion studio.
         r.l_key = normalize(vec3<f32>(0.55, 0.80, 0.72));
@@ -683,17 +683,27 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
         discard;
     }
 
+    let is_cobalt = u.extra_flags.y == 5u;
     let pool = exp(-dot(p - vec2<f32>(0.0, 0.06), p - vec2<f32>(0.0, 0.06)) * 1.45);
     var col = mix(rig.floor_base, rig.floor_pool, pool);
 
-    // Subtle anti-aliased studio reference rings & grid lines.
-    let grid_scale = 2.0;
-    let g_uv = abs(fract(p * grid_scale - 0.5) - 0.5) / max(fw * grid_scale, vec2<f32>(0.0005));
-    let g_line = 1.0 - min(min(g_uv.x, g_uv.y), 1.0);
-    let ring_d = abs(fract(r * 2.0 - 0.5) - 0.5) / max(length(fw) * 2.0, 0.0005);
-    let ring_line = 1.0 - min(ring_d, 1.0);
-    let grid_fade = (1.0 - smoothstep(0.6, 2.6, r)) * 0.14;
-    col += rig.floor_grid * max(g_line * 0.7, ring_line * 0.55) * grid_fade;
+    if (is_cobalt) {
+        // Clean matte-white circular studio pedestal disc matching Ref 3 turntable.
+        let disc_aa = max(length(fw) * 1.2, 0.004);
+        let disc = 1.0 - smoothstep(0.415 - disc_aa, 0.425 + disc_aa, r);
+        let slate_floor = vec3<f32>(0.028, 0.036, 0.058);
+        let pedestal_white = vec3<f32>(0.86, 0.87, 0.89) * (0.94 + 0.06 * (1.0 - smoothstep(0.0, 0.42, r)));
+        col = mix(slate_floor, pedestal_white, disc);
+    } else {
+        // Subtle anti-aliased studio reference rings & grid lines.
+        let grid_scale = 2.0;
+        let g_uv = abs(fract(p * grid_scale - 0.5) - 0.5) / max(fw * grid_scale, vec2<f32>(0.0005));
+        let g_line = 1.0 - min(min(g_uv.x, g_uv.y), 1.0);
+        let ring_d = abs(fract(r * 2.0 - 0.5) - 0.5) / max(length(fw) * 2.0, 0.0005);
+        let ring_line = 1.0 - min(ring_d, 1.0);
+        let grid_fade = (1.0 - smoothstep(0.6, 2.6, r)) * 0.14;
+        col += rig.floor_grid * max(g_line * 0.7, ring_line * 0.55) * grid_fade;
+    }
 
     // Dynamic dual-foot soft contact shadow anchored to posed foot XZ positions.
     let fl = skin.feet_xz.xy;
@@ -1315,8 +1325,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             cover_scale = (1.0 - exp(-twist.x / stretch)) / mean_cover;
             winding_roughness = 0.12 * twist.w;
         }
-        let grazing_close = 1.0 - safe_pow(clamp(ndotv_geo, 0.0, 1.0), 1.45);
-        let projected_cover = mix(mean_cover * cover_scale, 1.0, silk * grazing_close);
+        let base_cover = saturate(mean_cover * cover_scale);
+        let oblique_cover = 1.0 - safe_pow(max(1.0 - base_cover, 1e-4), 1.0 / safe_pow(max(ndotv_geo, 0.14), 0.85));
+        let loop_side_cover = mix(base_cover, 1.0, safe_pow(1.0 - clamp(ndotv_geo, 0.0, 1.0), 1.65) * 0.65);
+        let projected_cover = mix(base_cover, max(oblique_cover, loop_side_cover), silk);
         weave_alpha = projected_cover;
         strand_mass = 1.0 / max(0.01, projected_cover);
         if (detail > 0.0) {
@@ -1599,16 +1611,19 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let skin_lit = penumbra * eval_studio_skin(n_geo, v_dir, in.world_pos - air * n_geo, skin_lin, style, rig, under_welt_shadow);
 
     // 2. Beer-Lambert attenuation uses the garment angle, not the shading normal.
+    // Blend toward smoothly vertex-interpolated stretch at far distance to prevent
+    // flat-triangle dpdx/dpdy strain faceting across bent knees and ankles.
+    let eff_stretch = mix(stretch, in.stretch, silk);
     let k = max(u.pbr_ext.y, 0.015);
     let beta = max(u.pbr_ext.z, 0.5);
-    let eff_thick = (k * denier) / (safe_pow(stretch, stretch_power) * safe_pow(max(ndotv_geo, 0.18), beta));
+    let eff_thick = (k * denier) / (safe_pow(eff_stretch, stretch_power) * safe_pow(max(ndotv_geo, 0.18), beta));
     // Dense overlays bridge holes and do not inherit the empty yarn path.
     let overlay = select(max(pat, reinf_mask_max), 1.0, in_solid_region || in_lace_region);
     let path = mix(strand_mass, 1.0, overlay);
     var transmittance = 1.0 - (1.0 - exp(-eff_thick * path)) * weave_alpha;
     let filament_weight = select(0.0, saturate(1.0 - overlay) * (1.0 - saturate(ladder_open)), use_filaments);
     var budget = vec4<f32>(0.0);
-    let tau = k * denier * path / safe_pow(stretch, stretch_power);
+    let tau = k * denier * path / safe_pow(eff_stretch, stretch_power);
     if (filament_weight > 0.0) {
         let eta = max(u.pbr_spec.w, 1.0);
         let mu_t = sqrt(max(1e-6, 1.0 - (1.0 - ndotv_geo * ndotv_geo) / (eta * eta)));
@@ -1749,10 +1764,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
         let direct_yarn = coated_yarn * (ambient + rig.c_key * on_k * 0.76 + rig.c_fill * on_f * 0.34)
             * mix(1.0, inter_ao, 0.75) * rig.exposure;
-        let ibl_fres = spec_f0 + (1.0 - spec_f0) * safe_pow(1.0 - ndotv, 5.0);
+        let ibl_fres = spec_f0 + (max(1.0 - spec_rough, spec_f0) - spec_f0) * safe_pow(1.0 - ndotv, 5.0);
+        let ibl_dark_damp = mix(0.45, 1.0, smoothstep(0.05, 0.35, yarn_luma));
         let ibl_spec = (sample_ibl(r_dir, spec_rough) * ibl_fres * 0.42
             + sample_ibl(r_dir, coat_rough) * coat_f0 * coat_weight * 0.55)
-            * ext.fx_params.w * mix(0.28, 1.0, yarn_cover);
+            * ext.fx_params.w * mix(0.28, 1.0, yarn_cover) * ibl_dark_damp;
         let spec_total = (
             rig.c_key * shadow_s * (spec_k * 0.85 + coat_k * 0.72 + extra_spec)
             + rig.c_fill * spec_f * 0.35
