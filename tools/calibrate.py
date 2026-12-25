@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import h5py
@@ -568,22 +569,6 @@ def _summarize_pearloop(path):
     }
 
 
-def _parse_yarn_spec(name, yarns_meta):
-    meta = yarns_meta.get(name, {})
-    denier = float(meta.get("denier_g_9000m", 0.0))
-    if denier <= 0.0:
-        m = re.search(r"(\d+(?:\.\d+)?)\s*D", name)
-        denier = float(m.group(1)) if m else 20.0
-    fm = re.search(r"/\s*(\d+)\s*F", name)
-    filaments = int(fm.group(1)) if fm else 1
-    return {
-        "material": name,
-        "linear_density": denier,
-        "unit": "D",
-        "filaments": max(filaments, 1),
-    }
-
-
 def _select_ylf_fabrics(fabrics_meta, *, fabrics_arg=None, all_fabrics=False):
     if all_fabrics:
         return sorted(fabrics_meta.keys())
@@ -610,11 +595,7 @@ def yarn_level(folder, out, *, fabrics_arg=None, all_fabrics=False, run_replay=T
     fabrics_path = data_dir / "fabrics.json"
     yarns_path = data_dir / "yarns.json"
     fabrics_meta = json.loads(fabrics_path.read_text(encoding="utf-8"))
-    yarns_meta = json.loads(yarns_path.read_text(encoding="utf-8"))
     selected = _select_ylf_fabrics(fabrics_meta, fabrics_arg=fabrics_arg, all_fabrics=all_fabrics)
-
-    profiles_dir = out / "profiles"
-    profiles_dir.mkdir(parents=True, exist_ok=True)
 
     results = {}
     summary_rows = []
@@ -626,9 +607,6 @@ def yarn_level(folder, out, *, fabrics_arg=None, all_fabrics=False, run_replay=T
     for name in selected:
         info = fabrics_meta[name]
         rep_w, rep_h = [float(x) for x in info["repeat_size_mm"]]
-        wales_per_cm = 10.0 / rep_w
-        courses_per_cm = 10.0 / rep_h
-
         weft_path = data_dir / info["stretch"]["weft"]
         warp_path = data_dir / info["stretch"]["warp"]
         bias_path = data_dir / info["stretch"]["bias"]
@@ -651,75 +629,29 @@ def yarn_level(folder, out, *, fabrics_arg=None, all_fabrics=False, run_replay=T
             file_hashes[str(p.relative_to(data_dir))] = sha256_file(p)
             pearloop[direction] = _summarize_pearloop(p)
 
-        # Build a schema-valid candidate IndustrialSpec (external output only).
-        primary_comp = max(info["composition"], key=lambda c: float(c.get("percentage", 0.0)))
-        poisson_clamped = float(
-            np.clip(
-                np.mean(
-                    [
-                        poisson["weft"]["clamped_poisson"],
-                        poisson["warp"]["clamped_poisson"],
-                    ]
-                ),
-                0.0,
-                0.95,
-            )
-        )
-        candidate_spec = {
-            "version": 1,
-            "fabric_source": "measured",
-            "covering": "Plain",
-            "components": [_parse_yarn_spec(primary_comp["name"], yarns_meta)],
-            "relaxed_circumference_mm": YLF_WIDTH_MM,
-            "relaxed_length_mm": YLF_GAUGE_MM,
-            "wales_per_cm": round(wales_per_cm, 4),
-            "courses_per_cm": round(courses_per_cm, 4),
-            "loop_length_mm": round(2.0 * (rep_w + rep_h), 4),
-            "tension": {
-                "hoop": {
-                    "gauge_mm": YLF_GAUGE_MM,
-                    "width_mm": YLF_WIDTH_MM,
-                    "springs": weft_fit["springs"][:128],
-                },
-                "axial": {
-                    "gauge_mm": YLF_GAUGE_MM,
-                    "width_mm": YLF_WIDTH_MM,
-                    "springs": warp_fit["springs"][:128],
-                },
-                "stiffness_scale": [1.0, 1.0],
-                "previous_peak": [1.0, 1.0],
-                "coupling_n_m": 0.0,
-                "shear_n_m": round(bias_shear["shear_n_m"], 4),
-                "poisson": round(poisson_clamped, 4),
-                "contact": True,
-                "half_response_n_m": 12.0,
-            },
-        }
-        profile_path = profiles_dir / f"{name}.industrial.json"
-        has_profile = bool(weft_fit["springs"] and warp_fit["springs"])
-        if has_profile:
-            profile_path.write_text(
-                json.dumps(candidate_spec, ensure_ascii=False, indent=2, allow_nan=False),
-                encoding="utf-8",
-            )
-
         results[name] = {
             "composition": info["composition"],
             "density_g_m2": float(info["density_g_m2"]),
             "density_kg_m2": float(info["density_g_m2"]) / 1000.0,
             "thickness_mm": float(info["thickness_mm"]),
             "repeat_size_mm": [rep_w, rep_h],
-            "wales_per_cm": wales_per_cm,
-            "courses_per_cm": courses_per_cm,
             "finishes": info.get("finishes", []),
             "weft": weft_fit,
             "warp": warp_fit,
             "bias_shear": bias_shear,
             "poisson": poisson,
             "pearloop": pearloop,
-            "candidate_profile": str(profile_path.relative_to(out))
-            if has_profile
-            else None,
+            "candidate_profile": None,
+            "coupon_fit": {
+                "scope": "flat_specimen_only",
+                "stress_normalization": "reference_specimen_width",
+                "garment_transfer": "not_validated",
+                "axes_with_fit": [
+                    axis
+                    for axis, fit in (("weft", weft_fit), ("warp", warp_fit))
+                    if fit["springs"]
+                ],
+            },
         }
 
         def _holdout_mae(axis_fit, branch, model):
@@ -755,14 +687,17 @@ def yarn_level(folder, out, *, fabrics_arg=None, all_fabrics=False, run_replay=T
             writer.writeheader()
             writer.writerows(summary_rows)
 
+    retained_legacy_profiles = any((out / "profiles").glob("*.industrial.json"))
     return {
+        "report_version": 2,
+        "retained_legacy_profiles": retained_legacy_profiles,
         "source": "https://mslab.es/projects/YarnLevelFabrics/",
         "credit": "Georg Sperl, Rosa M. Sánchez-Banderas, Manwen Li, Chris Wojtan, Miguel A. Otaduy (SIGGRAPH 2022)",
         "license": "MIT",
         "kind": "measured",
         "status": "industrial activewear knit benchmark, not a calibrated sheer hosiery recipe",
         "specimen_dimensions_mm": {"gauge_mm": YLF_GAUGE_MM, "width_mm": YLF_WIDTH_MM},
-        "repeat_orientation_note": "wales_per_cm = 10/repeat_size_mm[0] (weft), courses_per_cm = 10/repeat_size_mm[1] (warp)",
+        "repeat_orientation_note": "Source repeat dimensions; stitch count and relaxed garment dimensions are not inferred.",
         "selected_fabrics": selected,
         "files_sha256": file_hashes,
         "fabrics": results,
@@ -875,6 +810,12 @@ def main():
         report = yarn_level(
             folder, out, fabrics_arg=args.fabrics, all_fabrics=args.all_fabrics
         )
+        if report["retained_legacy_profiles"]:
+            print(
+                "Legacy profiles/*.industrial.json were left untouched; "
+                "they are not measured garment specifications.",
+                file=sys.stderr,
+            )
     else:
         report = rt_pair(folder, out)
     target = out / (args.mode + ".json")
