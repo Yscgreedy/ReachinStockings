@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from array import array
 import os
 import platform
 from pathlib import Path
@@ -55,8 +56,12 @@ REQUIRED_SYMBOLS = (
     "reachin_assets_get_alignment",
     "reachin_assets_get_material",
     "reachin_assets_get_texture_u8",
+    "reachin_assets_get_displacement_u16",
     "reachin_assets_get_topology_warning",
     "reachin_assets_get_tangent_warning",
+    "reachin_eval_opacity_v1",
+    "reachin_filament_from_v1_rgb8",
+    "reachin_sample_filament",
 )
 
 
@@ -194,6 +199,29 @@ class ReachinImageView(ctypes.Structure):
     ]
 
 
+class ReachinFilamentInput(ctypes.Structure):
+    _fields_ = [
+        ("coverage", ctypes.c_float),
+        ("beer_normal", ctypes.c_float),
+        ("ior", ctypes.c_float),
+        ("roughness", ctypes.c_float),
+        ("spread", ctypes.c_float),
+        ("axis_rad", ctypes.c_float),
+        ("has_axis", ctypes.c_uint32),
+    ]
+
+
+class ReachinFilamentResponse(ctypes.Structure):
+    _fields_ = [
+        ("hole", ctypes.c_float),
+        ("yarn", ctypes.c_float),
+        ("reflected", ctypes.c_float),
+        ("residual", ctypes.c_float),
+        ("directional", ctypes.c_float),
+        ("has_directional", ctypes.c_uint32),
+    ]
+
+
 def platform_lib_subpath() -> tuple[str, str]:
     sysname = platform.system()
     machine = platform.machine().lower()
@@ -319,6 +347,39 @@ def _bind_symbols(lib: ctypes.CDLL) -> None:
         ctypes.POINTER(ctypes.c_size_t),
     ]
     lib.reachin_assets_get_tangent_warning.restype = ctypes.c_int32
+    lib.reachin_assets_get_displacement_u16.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.POINTER(ctypes.c_uint16)),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    lib.reachin_assets_get_displacement_u16.restype = ctypes.c_int32
+    lib.reachin_eval_opacity_v1.argtypes = [
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_float,
+        ctypes.c_float,
+        ctypes.c_float,
+        ctypes.POINTER(ctypes.c_float),
+    ]
+    lib.reachin_eval_opacity_v1.restype = ctypes.c_int32
+    lib.reachin_filament_from_v1_rgb8.argtypes = [
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.c_float,
+        ctypes.c_float,
+        ctypes.c_float,
+        ctypes.c_uint32,
+        ctypes.c_float,
+        ctypes.POINTER(ReachinFilamentInput),
+    ]
+    lib.reachin_filament_from_v1_rgb8.restype = ctypes.c_int32
+    lib.reachin_sample_filament.argtypes = [
+        ctypes.POINTER(ReachinFilamentInput),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ReachinFilamentResponse),
+    ]
+    lib.reachin_sample_filament.restype = ctypes.c_int32
 
 
 def check_abi_compatibility(major: int, minor: int, lib: ctypes.CDLL) -> None:
@@ -516,6 +577,35 @@ class StaticAssetsHandle:
             "bytes": raw,
         }
 
+    def displacement_u16(self) -> dict[str, Any] | None:
+        data_ptr = ctypes.POINTER(ctypes.c_uint16)()
+        width = ctypes.c_uint32()
+        height = ctypes.c_uint32()
+        count = ctypes.c_size_t()
+        status = self._lib.reachin_assets_get_displacement_u16(
+            self._handle,
+            ctypes.byref(data_ptr),
+            ctypes.byref(width),
+            ctypes.byref(height),
+            ctypes.byref(count),
+        )
+        if status == REACHIN_STATUS_NOT_AVAILABLE:
+            return None
+        if status != REACHIN_STATUS_OK:
+            raise ReachinAbiError(_status_kind(status), _last_error(self._lib), status)
+        n = int(count.value)
+        if n == 0 or not data_ptr:
+            return None
+        if n != int(width.value) * int(height.value):
+            raise ReachinAbiError("invalid_output", "Invalid ABI displacement length")
+        values = array("H")
+        values.frombytes(ctypes.string_at(data_ptr, n * ctypes.sizeof(ctypes.c_uint16)))
+        return {
+            "width": int(width.value),
+            "height": int(height.value),
+            "values": values,
+        }
+
     def warnings(self) -> list[str]:
         info = self.info()
         messages: list[str] = []
@@ -571,3 +661,76 @@ def generate_static_assets(
     if status != REACHIN_STATUS_OK or not handle.value:
         raise ReachinAbiError(_status_kind(status), _last_error(lib), status)
     return StaticAssetsHandle(lib, handle)
+
+
+def eval_opacity_v1(
+    lib: ctypes.CDLL,
+    optics_rgb: tuple[float, float, float] | None,
+    fallback_alpha: float,
+    ndotv: float,
+    fresnel_beta: float,
+) -> float:
+    """Evaluate the #62 CPU Optics V1 opacity reference via reachin_ffi."""
+    out = ctypes.c_float()
+    if optics_rgb is None:
+        rgb_ptr = ctypes.POINTER(ctypes.c_float)()
+    else:
+        arr = (ctypes.c_float * 3)(float(optics_rgb[0]), float(optics_rgb[1]), float(optics_rgb[2]))
+        rgb_ptr = ctypes.cast(arr, ctypes.POINTER(ctypes.c_float))
+    status = lib.reachin_eval_opacity_v1(
+        rgb_ptr,
+        ctypes.c_float(fallback_alpha),
+        ctypes.c_float(ndotv),
+        ctypes.c_float(fresnel_beta),
+        ctypes.byref(out),
+    )
+    if status != REACHIN_STATUS_OK:
+        raise ReachinAbiError(_status_kind(status), _last_error(lib), status)
+    return float(out.value)
+
+
+def sample_filament_from_v1(
+    lib: ctypes.CDLL,
+    rgb8: tuple[int, int, int],
+    ior: float,
+    roughness: float,
+    spread: float,
+    axis_rad: float | None,
+    view_tbn: tuple[float, float, float],
+    light_tbn: tuple[float, float, float],
+) -> dict[str, Any] | None:
+    """Evaluate the #62 CPU single-filament probe from an unfiltered V1 texel."""
+    rgb_arr = (ctypes.c_uint8 * 3)(int(rgb8[0]), int(rgb8[1]), int(rgb8[2]))
+    fil_in = ReachinFilamentInput()
+    has_axis = 1 if axis_rad is not None else 0
+    status = lib.reachin_filament_from_v1_rgb8(
+        rgb_arr,
+        ctypes.c_float(ior),
+        ctypes.c_float(roughness),
+        ctypes.c_float(spread),
+        ctypes.c_uint32(has_axis),
+        ctypes.c_float(axis_rad if axis_rad is not None else 0.0),
+        ctypes.byref(fil_in),
+    )
+    if status == REACHIN_STATUS_NOT_AVAILABLE:
+        return None
+    if status != REACHIN_STATUS_OK:
+        raise ReachinAbiError(_status_kind(status), _last_error(lib), status)
+    v_arr = (ctypes.c_float * 3)(*view_tbn)
+    l_arr = (ctypes.c_float * 3)(*light_tbn)
+    resp = ReachinFilamentResponse()
+    status = lib.reachin_sample_filament(
+        ctypes.byref(fil_in),
+        v_arr,
+        l_arr,
+        ctypes.byref(resp),
+    )
+    if status != REACHIN_STATUS_OK:
+        raise ReachinAbiError(_status_kind(status), _last_error(lib), status)
+    return {
+        "hole": float(resp.hole),
+        "yarn": float(resp.yarn),
+        "reflected": float(resp.reflected),
+        "residual": float(resp.residual),
+        "directional": float(resp.directional) if resp.has_directional else None,
+    }

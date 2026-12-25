@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import json
+import math
+from ctypes import c_float
 from typing import Any
 
 # Verbatim match with validation/asset-v1/black.rsk.json (schema 0.1.0).
@@ -154,6 +156,74 @@ def effective_body_recipe(recipe: dict[str, Any], body_mode: str) -> dict[str, A
         if "body_mesh_required" in out:
             out["body_mesh_required"] = False
     return out
+
+
+def _f32(value: float) -> float:
+    """Round to the core's f32 geometry/frequency precision."""
+    return float(c_float(value).value)
+
+
+def _positive_round(value: float) -> int:
+    """Rust f64::round for a positive number, avoiding Python ties-to-even."""
+    integer = math.floor(value)
+    return integer + int(value - integer >= 0.5)
+
+
+def compute_micro_normal_scale(
+    recipe: dict[str, Any],
+    macro_resolution: int,
+    *,
+    has_reference: bool = True,
+) -> tuple[float, float, float]:
+    """Match Reference::from_recipe's clamped effective span and legacy tiling.
+
+    The ABI currently reports reference presence but not its frequency. After a
+    successful generation, the four authored dimensions/densities reproduce
+    its count; old plain-sheer recipes without industrial data use the same
+    nominal chart as Recipe::from_json.
+    """
+    legacy = (6.0, 6.0, 1.0)
+    tex = recipe.get("textile") or {}
+    if not has_reference or tex.get("weave_type") != "plain_sheer_nylon":
+        return legacy
+    ind = recipe.get("industrial", DEFAULT_RECIPE["industrial"])
+    sil = recipe.get("silhouette") or {}
+    # The legacy material bridge also checks the authored macro resolution.
+    resolution = (recipe.get("export") or {}).get("macro_resolution", macro_resolution)
+    try:
+        circ_mm = float(ind["relaxed_circumference_mm"])
+        len_mm = float(ind["relaxed_length_mm"])
+        wales_cm = float(ind["wales_per_cm"])
+        courses_cm = float(ind["courses_per_cm"])
+        raw_start = _f32(float(sil["s_start"]))
+        raw_end = _f32(float(sil["s_end"]))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return legacy
+    if not (
+        math.isfinite(raw_start) and math.isfinite(raw_end)
+        and all(math.isfinite(x) and x > 0.0 for x in (circ_mm, len_mm, wales_cm, courses_cm))
+        and type(resolution) is int and 256 <= resolution <= 4096
+    ):
+        return legacy
+    start = min(max(raw_start, 0.0), _f32(0.9))
+    end_floor = min(_f32(raw_start + _f32(0.08)), 1.0)
+    end = min(max(raw_end, end_floor), 1.0)
+    if sil.get("open_toe", False):
+        start = max(start, _f32(0.065))
+    span = _f32(end - start)
+    counts = (circ_mm * wales_cm / 10.0, len_mm * courses_cm / 10.0)
+    if span <= 0.0 or not all(0.0 < x <= 1_000_000.5 for x in counts):
+        return legacy
+    wales = _f32(_positive_round(counts[0]))
+    courses = _f32(_f32(_positive_round(counts[1])) / span)
+    if not (1 <= wales <= 1_000_000 and 1.0 <= courses <= 1_000_000.0):
+        return legacy
+    if max(wales, courses) < resolution:
+        return legacy
+    u_tiles = round(wales / 5.0)
+    if u_tiles < 1 or abs(5 * u_tiles - wales) * 100 > wales:
+        return legacy
+    return (float(u_tiles), float(courses / 12.0), 1.0)
 
 
 def apply_ui_overrides(recipe: dict[str, Any], props: Any) -> dict[str, Any]:

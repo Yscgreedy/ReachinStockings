@@ -14,6 +14,7 @@ from . import abi, geometry, materials
 from .properties import set_syncing
 from .recipe import (
     apply_ui_overrides,
+    compute_micro_normal_scale,
     default_recipe_json,
     effective_body_recipe,
     parse_recipe_json,
@@ -202,12 +203,22 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                 positions_m, indices, scale_abs = None, None, (unit_scale, unit_scale, unit_scale)
 
             # Generate completely in core memory BEFORE touching any Blender data-block.
+            raw_textures = {}
             with abi.generate_static_assets(lib, recipe_json, positions_m, indices) as handle:
                 asset_info = handle.info()
                 lod0 = handle.lod0_mesh()
                 alignment = handle.alignment()
                 material_data = handle.material()
                 warnings = handle.warnings()
+                if settings.rebuild_material:
+                    raw_textures = {
+                        "base_color": handle.texture_u8(abi.REACHIN_TEXTURE_BASE_COLOR),
+                        "normal": handle.texture_u8(abi.REACHIN_TEXTURE_NORMAL),
+                        "orm": handle.texture_u8(abi.REACHIN_TEXTURE_ORM),
+                        "micro_detail_normal": handle.texture_u8(abi.REACHIN_TEXTURE_MICRO_DETAIL_NORMAL),
+                        "optics_v1": handle.texture_u8(abi.REACHIN_TEXTURE_OPTICS_V1),
+                        "displacement_u16": handle.displacement_u16(),
+                    }
         except Exception as exc:
             kind = exc.kind if isinstance(exc, abi.ReachinAbiError) else "error"
             if isinstance(exc, abi.ReachinAbiError) and exc.kind in (
@@ -217,6 +228,42 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                 settings.last_abi_status = f"ERROR ({kind}): {exc}"
             self.report({"ERROR"}, f"ReachinStockings generation failed: {exc}")
             return {"CANCELLED"}
+
+        created_material = None
+        previous_material = None
+        material_summary = "Previous material preserved"
+        previous_index = (
+            existing_obj.data.polygons[0].material_index
+            if existing_obj and existing_obj.data.polygons else 0
+        )
+
+        def prepare_material(staged):
+            nonlocal created_material, previous_material, material_summary
+            if not settings.rebuild_material:
+                if previous_index < len(staged.data.materials):
+                    for polygon in staged.data.polygons:
+                        polygon.material_index = previous_index
+                return
+            previous_material = next(
+                (m for m in staged.data.materials if m and m.get("reachin_managed")), None
+            )
+            material_summary, _ = materials.on_stocking_generated(
+                stocking_obj=staged,
+                material_data=material_data,
+                asset_info=asset_info,
+                textures=raw_textures,
+                has_tangents=bool(lod0["has_tangents"]),
+                normal_is_dx=bool(asset_info["result_flags"] & abi.REACHIN_RESULT_NORMAL_DX),
+                micro_normal_scale=compute_micro_normal_scale(
+                    parse_recipe_json(recipe_json),
+                    asset_info["texture_resolution"],
+                    has_reference=bool(asset_info["result_flags"] & abi.REACHIN_RESULT_HAS_REFERENCE),
+                ),
+            )
+            created_material = next(
+                (m for m in staged.data.materials
+                 if m and m.name == staged.reachin_stockings.material_name), None
+            )
 
         try:
             local_from_canon, target_world = geometry.core_to_blender_transform(
@@ -257,13 +304,20 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                 recipe_json=recipe_json,
                 body_mode=settings.body_mode,
                 summary=summary,
-                prepare=lambda staged: materials.on_stocking_generated(staged, material_data, asset_info),
+                prepare=prepare_material,
             )
 
         except Exception as exc:
+            if created_material is not None:
+                materials.discard_unused_material(created_material)
             self.report({"ERROR"}, f"ReachinStockings scene update failed: {exc}")
             return {"CANCELLED"}
 
+        if created_material is not None:
+            stocking_obj.reachin_stockings.material_name = created_material.name
+        if previous_material is not None:
+            materials.discard_unused_material(previous_material)
+        settings.last_material_summary = material_summary
         settings.last_generation_summary = summary
         settings.last_warnings = "; ".join(warnings)
         if warnings:
