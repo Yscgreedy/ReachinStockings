@@ -53,6 +53,8 @@ GLB 导出在最终三角面上使用 MikkTSpace（纯 Rust 的 `bevy_mikktspace
 
 需要在 Blender 或 UE 中试验随视角变化的织物遮挡时，可在 CLI 导出时加 `--optics-v1`（贴图边长不超过 1024）。常规 GLB 和贴图不变；导出包自带的 Blender 导入脚本会在清单和贴图有效时自动接入该遮挡计算，否则保留原来的静态透明度。详见[Optics V1 材质接线](docs/OPTICS_V1.md)。
 
+Blender 的 `import_blender.py` 只重建材质，保留 GLB 的贴合网格及蒙皮，不自动给袜面加细分。若离线渲染需要细分或真实位移，请在 Blender 中手动设置，并检查人台与袜面在目标姿态下仍然贴合。已导入旧版资产可先关闭袜面 `SubD_Stocking` 的视口和渲染开关，再检查露肤是否消失；无需重烘贴图。
+
 ### 版型拓扑校验
 
 导出会检查 UV 接缝位置合并后的实际面连通片与裁切边界环：独立袜类应为两件、每件一个上口，露趾或非零起点时每件还需一个下口；连裤袜应为一件、一个腰口，露趾或非零起点时需两个下口。普通模式保留所选几何并给出提示；CLI 使用 `--strict-topology`（或配方 `export.require_style_topology = true`，Studio 工程导出面板也可选择严格）时，不符合或焊接存在歧义的资产包在写出前被拒绝；`export-all` 按资产包分别校验，不是整批事务。每份已导出 LOD 的实际连通片、边界环与退化 / 非流形等异常见 `manifest.json` 的 `style_topology`。
