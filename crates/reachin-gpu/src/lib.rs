@@ -2,6 +2,7 @@
 //! Can be mounted inside NSH (`nsh-gpu`), Tauri, egui/winit, or headless tests.
 
 pub mod camera;
+pub mod ibl;
 pub mod renderer;
 
 use std::sync::{Arc, Mutex};

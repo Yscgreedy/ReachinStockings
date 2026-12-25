@@ -188,6 +188,9 @@ pub fn apply_reference_look(id: &str, rc: &mut reachin_core::Recipe) -> bool {
             rc.textile.pattern_color = None;
             rc.style.profile = StyleProfile::PhotorealPbr;
             rc.style.lighting = LightingPreset::FashionSoftbox;
+            rc.style.macro_dof = 0.40;
+            rc.style.bloom_strength = 0.22;
+            rc.style.flyaway_fuzz = 0.45;
             rc.industrial = IndustrialSpec {
                 version: 1,
                 tension,
@@ -235,6 +238,9 @@ pub fn apply_reference_look(id: &str, rc: &mut reachin_core::Recipe) -> bool {
             rc.textile.pattern_color = None;
             rc.style.profile = StyleProfile::PhotorealPbr;
             rc.style.lighting = LightingPreset::DramaticDark;
+            rc.style.macro_dof = 0.45;
+            rc.style.bloom_strength = 0.25;
+            rc.style.flyaway_fuzz = 0.50;
             rc.industrial = IndustrialSpec {
                 version: 1,
                 tension,
@@ -283,6 +289,9 @@ pub fn apply_reference_look(id: &str, rc: &mut reachin_core::Recipe) -> bool {
             rc.textile.pattern_color = None;
             rc.style.profile = StyleProfile::PhotorealPbr;
             rc.style.lighting = LightingPreset::StudioCobalt;
+            rc.style.macro_dof = 0.30;
+            rc.style.bloom_strength = 0.15;
+            rc.style.flyaway_fuzz = 0.32;
             rc.pose.preset = PosePreset::Relaxed;
             rc.pose.knee_bend = 0.28;
             rc.pose.hip_shift = 0.22;

@@ -1838,6 +1838,14 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
         let r_npr = ctx.recipe;
         let c_rim = ctx.clone();
         let r_rim = ctx.recipe;
+        let c_dof = ctx.clone();
+        let r_dof = ctx.recipe;
+        let c_bloom = ctx.clone();
+        let r_bloom = ctx.recipe;
+        let c_fly = ctx.clone();
+        let r_fly = ctx.recipe;
+        let c_fx_on = ctx.clone();
+        let c_fx_off = ctx.clone();
         let c_coat_mode = ctx.clone();
         let c_coat_weight = ctx.clone();
         let r_coat = ctx.recipe;
@@ -1887,6 +1895,68 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                     .child(debug_seg)
                     .child(subtle_label("织物应变 · 蓝 → 红  0.5× 至 2×  ·  剪切 −1 至 +1"))
                     .child(strain_seg),
+            )
+            .child(
+                card()
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(card_title("影棚光学与后处理"))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .gap(px(4.0))
+                                    .child(action_button("开启电影棚效", || false, move || {
+                                        c_fx_on.mutate(|rc| {
+                                            rc.style.macro_dof = 0.40;
+                                            rc.style.bloom_strength = 0.20;
+                                            rc.style.flyaway_fuzz = 0.45;
+                                        });
+                                    }))
+                                    .child(action_button("关闭后处理", || false, move || {
+                                        c_fx_off.mutate(|rc| {
+                                            rc.style.macro_dof = 0.0;
+                                            rc.style.bloom_strength = 0.0;
+                                            rc.style.flyaway_fuzz = 0.0;
+                                        });
+                                    })),
+                            ),
+                    )
+                    .child(components::stepper_slider(
+                        "微距浅景深",
+                        "仅在微距相机距离下生效（16 采样 Vogel 散景与前景防溢色）",
+                        0.0,
+                        1.0,
+                        0.05,
+                        move || r_dof.get().style.macro_dof,
+                        |v| format!("{:.0}%", v * 100.0),
+                        move |v| c_dof.mutate(|rc| rc.style.macro_dof = v),
+                    ))
+                    .child(components::compact_pair_row(
+                        components::stepper_slider(
+                            "高光柔辉",
+                            "线性 HDR 软高光溢出（Bloom）",
+                            0.0,
+                            1.0,
+                            0.05,
+                            move || r_bloom.get().style.bloom_strength,
+                            |v| format!("{:.0}%", v * 100.0),
+                            move |v| c_bloom.mutate(|rc| rc.style.bloom_strength = v),
+                        ),
+                        components::stepper_slider(
+                            "轮廓飞毛",
+                            "双层外扩壳层微纤维剪影绒丝",
+                            0.0,
+                            1.0,
+                            0.05,
+                            move || r_fly.get().style.flyaway_fuzz,
+                            |v| format!("{:.0}%", v * 100.0),
+                            move |v| c_fly.mutate(|rc| rc.style.flyaway_fuzz = v),
+                        ),
+                    ))
+                    .child(subtle_label("HDR 双层透射、1024px PCF 软阴影与影棚 IBL 已默认启用")),
             )
             .child(
                 card()
@@ -2715,11 +2785,14 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
 
 #[component]
 pub fn StudioApp() -> impl IntoElement {
-    let initial = create_design(
+    let mut initial = create_design(
         Some("sheer_20d_black"),
         PresetCutDefaults::BundledCc0,
     )
     .expect("built-in startup preset");
+    initial.style.macro_dof = 0.35;
+    initial.style.bloom_strength = 0.16;
+    initial.style.flyaway_fuzz = 0.35;
     let shared: SharedViewportState = Arc::new(Mutex::new(ViewportState::new(initial.clone())));
     let waker = WakerHandle::default();
 

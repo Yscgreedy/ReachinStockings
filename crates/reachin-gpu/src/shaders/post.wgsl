@@ -1,0 +1,141 @@
+struct PostUniforms {
+    params: vec4<f32>, // x = dof_strength, y = bloom_strength, z = focus_dist, w = camera_dist
+    flags: vec4<u32>,  // x = encode_srgb, y = width, z = height, w = mode
+};
+
+@group(0) @binding(0) var scene_hdr: texture_2d<f32>;
+@group(0) @binding(1) var scene_sampler: sampler;
+@group(0) @binding(2) var depth_tex: texture_depth_2d;
+@group(0) @binding(3) var<uniform> post: PostUniforms;
+
+struct FsOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> FsOut {
+    var positions = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    let p = positions[vid];
+    var out: FsOut;
+    out.clip_pos = vec4<f32>(p, 0.0, 1.0);
+    out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+
+fn aces_filmic(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    let col = max(x, vec3<f32>(0.0));
+    return clamp((col * (a * col + b)) / (col * (c * col + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn linear_to_srgb_vec(c: vec3<f32>) -> vec3<f32> {
+    let cl = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lo = cl * 12.92;
+    let hi = 1.055 * pow(max(cl, vec3<f32>(0.0001)), vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(hi, lo, cl <= vec3<f32>(0.0031308));
+}
+
+fn finish_post(hdr: vec3<f32>, encode_srgb: bool) -> vec4<f32> {
+    var rgb = aces_filmic(hdr);
+    if (encode_srgb) {
+        rgb = linear_to_srgb_vec(rgb);
+    }
+    return vec4<f32>(rgb, 1.0);
+}
+
+fn linearize_depth(d: f32) -> f32 {
+    let near = 0.015;
+    let far = 25.0;
+    return (near * far) / max(far - d * (far - near), 1e-4);
+}
+
+fn vogel_offset(idx: u32, count: u32) -> vec2<f32> {
+    let golden = 2.39996323;
+    let r = sqrt((f32(idx) + 0.5) / f32(count));
+    let theta = f32(idx) * golden;
+    return vec2<f32>(cos(theta), sin(theta)) * r;
+}
+
+@fragment
+fn fs_tonemap_blit(in: FsOut) -> @location(0) vec4<f32> {
+    let encode_srgb = post.flags.x != 0u;
+    let dims = vec2<i32>(textureDimensions(scene_hdr));
+    let px = clamp(vec2<i32>(in.clip_pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+    let hdr = textureLoad(scene_hdr, px, 0).rgb;
+    return finish_post(hdr, encode_srgb);
+}
+
+@fragment
+fn fs_post(in: FsOut) -> @location(0) vec4<f32> {
+    let encode_srgb = post.flags.x != 0u;
+    let dof_strength = post.params.x;
+    let bloom_strength = post.params.y;
+    let focus_dist = post.params.z;
+    let camera_dist = post.params.w;
+
+    let dims = vec2<f32>(textureDimensions(scene_hdr));
+    let inv_dims = 1.0 / max(dims, vec2<f32>(1.0));
+    let px = clamp(vec2<i32>(in.clip_pos.xy), vec2<i32>(0), vec2<i32>(dims) - vec2<i32>(1));
+    let center_col = textureLoad(scene_hdr, px, 0).rgb;
+    let center_z = linearize_depth(textureLoad(depth_tex, px, 0));
+
+    var hdr = center_col;
+
+    // 1. Depth-aware macro bokeh DoF (16-tap golden-angle Vogel disk) with focus deadzone.
+    let macro_gate = 1.0 - smoothstep(0.22, 1.35, camera_dist);
+    let focus_band = max(focus_dist * 0.22, 0.025);
+    let dist_from_band = max(abs(center_z - focus_dist) - focus_band, 0.0);
+    let coc = clamp(
+        dist_from_band / max(focus_dist * 0.55, 0.04) * dof_strength * macro_gate,
+        0.0,
+        1.0,
+    );
+    if (coc > 0.015) {
+        let radius_px = coc * 12.0;
+        var acc = center_col;
+        var w_sum = 1.0;
+        for (var i = 0u; i < 16u; i = i + 1u) {
+            let off = vogel_offset(i, 16u) * radius_px;
+            let suv = clamp(in.uv + off * inv_dims, vec2<f32>(0.0), vec2<f32>(1.0));
+            let spx = clamp(vec2<i32>(suv * dims), vec2<i32>(0), vec2<i32>(dims) - vec2<i32>(1));
+            let s_z = linearize_depth(textureLoad(depth_tex, spx, 0));
+            let s_dist = max(abs(s_z - focus_dist) - focus_band, 0.0);
+            let s_coc = clamp(
+                s_dist / max(focus_dist * 0.55, 0.04) * dof_strength * macro_gate,
+                0.0,
+                1.0,
+            );
+            // Prevent sharp in-focus foreground from bleeding into blurred background.
+            let depth_guard = select(1.0, smoothstep(0.05, 0.25, s_coc), s_z < center_z - 0.01);
+            let w = mix(0.25, 1.0, s_coc) * depth_guard;
+            acc += textureSampleLevel(scene_hdr, scene_sampler, suv, 0.0).rgb * w;
+            w_sum += w;
+        }
+        hdr = acc / max(w_sum, 1e-4);
+    }
+
+    // 2. Soft linear-HDR highlight bloom (12-tap wider Vogel gather).
+    if (bloom_strength > 0.001) {
+        var bloom = vec3<f32>(0.0);
+        for (var i = 0u; i < 12u; i = i + 1u) {
+            let off = vogel_offset(i, 12u) * 18.0;
+            let suv = clamp(in.uv + off * inv_dims, vec2<f32>(0.0), vec2<f32>(1.0));
+            let c = textureSampleLevel(scene_hdr, scene_sampler, suv, 0.0).rgb;
+            let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let excess = max(luma - 0.85, 0.0) / max(luma, 1e-4);
+            bloom += c * excess;
+        }
+        hdr += (bloom / 12.0) * (bloom_strength * 0.35);
+    }
+
+    return finish_post(hdr, encode_srgb);
+}
