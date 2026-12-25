@@ -46,3 +46,4 @@ jobs:
       - run: cargo +stable test --locked -p reachin-gpu --example optical_diagnostic
       - run: cargo +stable test --locked -p reachin-gpu --example optical_parity
       - run: cargo +stable run --locked -p reachin-gpu --example optical_parity -- --cpu-only --out target/optical-parity-cpu
+      - run: python3 -m unittest discover -s tools -p test_compare_blender_studio.py

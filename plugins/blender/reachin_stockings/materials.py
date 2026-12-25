@@ -49,6 +49,7 @@ def _upsert_packed_image(
             float_buffer=float_buffer,
         )
     img.colorspace_settings.name = colorspace
+    img.alpha_mode = "CHANNEL_PACKED"
     img.pixels.foreach_set(rgba_floats_bottom_up)
     img.pack()
     return img
