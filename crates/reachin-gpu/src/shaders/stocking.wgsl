@@ -659,6 +659,25 @@ fn eval_inter_leg_ao(world_pos: vec3<f32>, rest_pos: vec3<f32>, n_geo: vec3<f32>
     return clamp(1.0 - 0.32 * occ, 0.66, 1.0);
 }
 
+fn eval_skin_micro(rest_pos: vec3<f32>) -> vec4<f32> {
+    let fw = max(length(fwidth(rest_pos)), 1e-5);
+    // Pore-scale skin relief (~1.6-3.5mm) faded out cleanly before aliasing at full-leg distance.
+    let pore_fade = 1.0 - smoothstep(0.00055, 0.0022, fw);
+    let p_hi = rest_pos * 410.0;
+    let p_mid = rest_pos * 185.0;
+    let gx = sin(p_hi.x + cos(p_hi.y * 1.3)) * cos(p_hi.z - p_hi.y * 0.7)
+        + 0.45 * sin(p_mid.y * 1.7 + p_mid.x);
+    let gy = cos(p_hi.y - sin(p_hi.z * 1.1)) * sin(p_hi.x + p_hi.z * 0.8)
+        + 0.45 * cos(p_mid.z * 1.5 - p_mid.x);
+    let micro_rough = (0.5 * sin(p_mid.x + p_mid.y * 1.2) * cos(p_mid.z * 1.1)) * pore_fade;
+
+    // Macro subdermal melanin/hemoglobin variation (1.5-5cm wavelengths, alias-free).
+    let m1 = sin(rest_pos.y * 23.0 + rest_pos.x * 29.0) * cos(rest_pos.z * 21.0 - rest_pos.y * 13.0);
+    let m2 = sin(rest_pos.y * 57.0 - rest_pos.z * 43.0) * cos(rest_pos.x * 51.0 + rest_pos.y * 37.0);
+    let subdermal_mottle = clamp(m1 * 0.018 + m2 * 0.010, -0.028, 0.028);
+    return vec4<f32>(gx * pore_fade, gy * pore_fade, micro_rough, subdermal_mottle);
+}
+
 fn eval_studio_skin(
     n_geo: vec3<f32>,
     v_dir: vec3<f32>,
@@ -677,16 +696,32 @@ fn eval_studio_skin(
     let diff_k = max(ndotl, 0.0) * shadow;
     let diff_f = max(dot(n_geo, rig.l_fill), 0.0);
 
-    // Subtle anatomical skin blush around knee front and ankle/heel + gentle natural tone drift.
-    let knee_blush = exp(-sqr((s_param - 0.50) / 0.075));
-    let ankle_blush = exp(-sqr((s_param - 0.14) / 0.065));
-    let blush = saturate(knee_blush * 0.72 + ankle_blush * 0.45);
-    let mottle = 0.015 * sin(rest_pos.y * 19.0 + rest_pos.x * 23.0) * cos(rest_pos.z * 17.0 - rest_pos.y * 11.0);
-    let skin_toned = skin_lin * mix(vec3<f32>(1.0), vec3<f32>(1.06, 0.94, 0.92), blush * 0.65) * (1.0 + mottle);
+    // Local anterior/posterior estimate in bind space for anatomical subdermal color distribution.
+    let leg_cx = select(-0.095, 0.095, rest_pos.x >= 0.0);
+    let rad_xz = vec2<f32>(rest_pos.x - leg_cx, rest_pos.z);
+    let rad_dir_z = rad_xz.y / max(length(rad_xz), 0.01);
+    let front_w = smoothstep(-0.25, 0.55, rad_dir_z);
+    let back_w = smoothstep(-0.25, 0.55, -rad_dir_z);
 
-    // Multi-channel RGB wrap-diffuse approximating pre-integrated skin SSS.
+    let micro = eval_skin_micro(rest_pos);
+    let knee_blush = exp(-sqr((s_param - 0.50) / 0.075)) * mix(0.45, 1.0, front_w);
+    let ankle_blush = exp(-sqr((s_param - 0.13) / 0.062));
+    let foot_blush = (1.0 - smoothstep(0.0, 0.085, s_param)) * 0.35;
+    let blush = saturate(knee_blush * 0.72 + ankle_blush * 0.45 + foot_blush);
+
+    let shin_bone = smoothstep(0.20, 0.28, s_param) * (1.0 - smoothstep(0.40, 0.48, s_param)) * front_w;
+    let venous = (exp(-sqr((s_param - 0.50) / 0.065)) * back_w
+        + exp(-sqr((s_param - 0.18) / 0.08)) * (1.0 - front_w)) * 0.65;
+    let subdermal_tint = mix(vec3<f32>(1.0), vec3<f32>(1.07, 0.93, 0.91), blush * 0.65)
+        * mix(vec3<f32>(1.0), vec3<f32>(0.99, 1.005, 1.022), shin_bone * 0.65)
+        + skin_lin * vec3<f32>(-0.024, 0.004, 0.020) * venous;
+    let skin_toned = max(subdermal_tint * skin_lin * (1.0 + micro.w), vec3<f32>(0.0));
+
+    // Curvature-driven pre-integrated RGB wrap-diffuse + warm shadow-terminator scatter.
+    let curv = clamp(length(fwidth(n_geo)) / max(length(fwidth(world_pos)), 1e-4) * 0.045, 0.25, 1.35);
     let sss_wrap = clamp((vec3<f32>(ndotl) + vec3<f32>(0.42, 0.24, 0.14)) / vec3<f32>(1.42, 1.24, 1.14), vec3<f32>(0.0), vec3<f32>(1.0));
     let sss_rgb = max(sss_wrap - vec3<f32>(max(ndotl, 0.0)), vec3<f32>(0.0)) * mix(0.45, 1.0, shadow);
+    let term_scatter = exp(-sqr((ndotl - 0.03) / 0.24)) * vec3<f32>(1.0, 0.30, 0.12) * (0.18 * curv) * mix(0.45, 1.0, shadow);
 
     let hemi = n_geo.y * 0.5 + 0.5;
     let ibl_diff = sample_ibl_diffuse(n_geo);
@@ -694,12 +729,24 @@ fn eval_studio_skin(
 
     let rim = safe_pow(1.0 - ndotv, 2.8) * max(dot(n_geo, rig.l_rim) * 0.5 + 0.5, 0.0) * rig.rim_boost;
     let h_k = normalize(rig.l_key + v_dir);
-    let spec_k = safe_pow(max(dot(n_geo, h_k), 0.0), 18.0) * 0.055 * (0.45 + 0.55 * safe_pow(1.0 - ndotv, 3.0));
+
+    // Local tangent basis for micro-normal & dual-lobe GGX skin specular (IOR 1.40 -> F0 0.028).
+    let up_ref = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n_geo.y) > 0.92);
+    let t_s = normalize(cross(up_ref, n_geo));
+    let b_s = cross(n_geo, t_s);
+    let n_skin = normalize(n_geo + (t_s * micro.x + b_s * micro.y) * 0.055);
+    let r_epidermal = clamp(0.46 + micro.z * 0.12, 0.30, 0.68);
+    let r_sebum = clamp(0.24 + micro.z * 0.06, 0.16, 0.38);
+    let sebum_w = 0.22 + 0.08 * shin_bone;
+    let spec_epi = eval_ggx_aniso(n_skin, t_s, b_s, v_dir, rig.l_key, r_epidermal, 0.0, 0.028);
+    let spec_seb = eval_ggx_aniso(n_skin, t_s, b_s, v_dir, rig.l_key, r_sebum, 0.0, 0.028);
+    let skin_spec = (spec_epi * 0.78 + spec_seb * sebum_w) * shadow;
+    let peach_fuzz = eval_charlie_fuzz(n_skin, v_dir, rig.l_key, 0.78) * 0.09 * skin_toned;
 
     // Gentle vertical strip reflection on bare skin for cohesive studio presence.
-    let r_dir = reflect(-v_dir, n_geo);
-    let sb_l = eval_strip_softbox(r_dir, n_geo, v_dir, rig.sb_left_dir, 0.20, 0.55);
-    let sb_r = eval_strip_softbox(r_dir, n_geo, v_dir, rig.sb_right_dir, 0.18, 0.60);
+    let r_dir = reflect(-v_dir, n_skin);
+    let sb_l = eval_strip_softbox(r_dir, n_skin, v_dir, rig.sb_left_dir, 0.20, r_epidermal);
+    let sb_r = eval_strip_softbox(r_dir, n_skin, v_dir, rig.sb_right_dir, 0.18, r_epidermal + 0.05);
     let skin_sb = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r) * 0.042;
 
     // Soft studio ambient occlusion near the floor contact.
@@ -712,7 +759,10 @@ fn eval_studio_skin(
         let on_f = eval_oren_nayar_fujii(n_geo, v_dir, rig.l_fill, 0.58);
         let clay_spec = safe_pow(max(dot(n_geo, h_k), 0.0), 18.0) * 0.065;
         let clay_rim = safe_pow(1.0 - ndotv, 2.4) * (0.45 + 0.55 * max(dot(n_geo, rig.l_rim), 0.0)) * rig.rim_boost;
-        let clay_sb = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r) * 0.032;
+        let clay_reflection = reflect(-v_dir, n_geo);
+        let clay_sb_l = eval_strip_softbox(clay_reflection, n_geo, v_dir, rig.sb_left_dir, 0.20, 0.55);
+        let clay_sb_r = eval_strip_softbox(clay_reflection, n_geo, v_dir, rig.sb_right_dir, 0.18, 0.60);
+        let clay_sb = (rig.sb_left_col * clay_sb_l + rig.sb_right_col * clay_sb_r) * 0.032;
         var clay_col = clay_albedo * (ambient * 0.92 + rig.c_key * on_k * 0.78 + rig.c_fill * on_f * 0.40)
             + rig.c_key * clay_spec
             + rig.c_rim * clay_rim * 0.24
@@ -729,8 +779,8 @@ fn eval_studio_skin(
     }
 
     var col = skin_toned * (ambient + rig.c_key * diff_k * 0.72 + rig.c_fill * diff_f * 0.34)
-        + skin_toned * rig.c_key * sss_rgb * 0.34
-        + rig.c_key * spec_k
+        + skin_toned * rig.c_key * (sss_rgb * 0.34 + term_scatter * 0.48)
+        + rig.c_key * (skin_spec + peach_fuzz)
         + rig.c_rim * rim * 0.18
         + skin_sb;
 
@@ -1389,14 +1439,19 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var body_welt_shadow = 1.0;
     if (!is_stocking && has_welt) {
         let d_above = in.s_param - s_end;
-        if (d_above > -0.005 && d_above < 0.032) {
-            body_welt_shadow = mix(0.76, 1.0, smoothstep(-0.002, 0.026, d_above));
+        if (d_above > -0.004 && d_above < 0.028) {
+            body_welt_shadow = mix(0.70, 1.0, smoothstep(-0.002, 0.022, d_above));
         }
     }
 
     if (!is_stocking) {
         let skin_col = eval_studio_skin(n_geo, v_dir, in.world_pos, in.rest_pos, in.s_param, skin_lin, style, rig, body_welt_shadow);
-        return finish_output(skin_col, 1.0, encode_srgb);
+        var shaded_skin = finish_output(skin_col, 1.0, encode_srgb);
+        if ((pf & 1024u) != 0u) {
+            // Private opaque-HDR skin ID; the SSS pass restores alpha before compositing.
+            shaded_skin.a = 2.0;
+        }
+        return shaded_skin;
     }
 
     if (in.s_param < u.params_c.w || in.s_param > s_end) {
@@ -1805,6 +1860,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             weave_alpha = max(weave_alpha, 0.96);
             cutout_alpha = 1.0;
             in_solid_region = true;
+            // Knitted elastic cuff edge bevel normals at upper rim and lower hem.
+            let t_top = (s_end - in.s_param) / max(welt_h, 0.001);
+            let bevel_top = exp(-sqr((t_top - 0.08) / 0.09)) * 0.42;
+            let bevel_bot = -exp(-sqr((t_top - 0.92) / 0.09)) * 0.36;
+            n_pert.y += bevel_top + bevel_bot;
         }
     }
 

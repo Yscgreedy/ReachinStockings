@@ -110,11 +110,18 @@ struct BloomUniforms {
     params: [f32; 4],
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct SssUniforms {
+    params: [f32; 4],
+}
+
 const SHADOW_MAP_SIZE: u32 = 2048;
 const BLOOM_MIPS: usize = 5;
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const HAS_WELT_FLAG: u32 = 2;
 const HDR_LINEAR_FLAG: u32 = 512;
+const SSS_SKIN_MASK_FLAG: u32 = 1024;
 
 fn key_light_dir(lighting: reachin_core::LightingPreset) -> glam::Vec3 {
     use reachin_core::LightingPreset;
@@ -162,6 +169,7 @@ struct Pipelines {
     bloom_prefilter: wgpu::RenderPipeline,
     bloom_down: wgpu::RenderPipeline,
     bloom_up: wgpu::RenderPipeline,
+    skin_sss: wgpu::RenderPipeline,
 }
 
 struct AccessoryDrawBatch {
@@ -227,6 +235,10 @@ pub struct StockingRenderer {
     bloom_views: [Option<wgpu::TextureView>; BLOOM_MIPS],
     bloom_down_bgs: Vec<wgpu::BindGroup>,
     bloom_up_bgs: Vec<wgpu::BindGroup>,
+    sss_shader: Option<wgpu::ShaderModule>,
+    sss_bgl: Option<wgpu::BindGroupLayout>,
+    sss_uniform: Option<wgpu::Buffer>,
+    sss_bg: Option<wgpu::BindGroup>,
     pipelines: Option<Pipelines>,
     depth_texture: Option<wgpu::Texture>,
     depth_view: Option<wgpu::TextureView>,
@@ -299,6 +311,10 @@ impl StockingRenderer {
             bloom_views: [const { None }; BLOOM_MIPS],
             bloom_down_bgs: Vec::new(),
             bloom_up_bgs: Vec::new(),
+            sss_shader: None,
+            sss_bgl: None,
+            sss_uniform: None,
+            sss_bg: None,
             pipelines: None,
             depth_texture: None,
             depth_view: None,
@@ -798,6 +814,60 @@ impl StockingRenderer {
         );
         let bloom_dummy_view = bloom_dummy_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
+        let sss_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("reachin_sss_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/sss.wgsl").into()),
+        });
+        let sss_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("reachin_sss_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let init_sss = SssUniforms {
+            params: [1.0, 1.0, 0.0085, 0.52],
+        };
+        let sss_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("reachin_sss_uniform"),
+            contents: bytemuck::bytes_of(&init_sss),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
         self.shader = Some(shader);
         self.bind_group_layout = Some(bgl);
         self.body_uniform = Some(body_uniform);
@@ -829,6 +899,10 @@ impl StockingRenderer {
         self.bloom_views = [const { None }; BLOOM_MIPS];
         self.bloom_down_bgs.clear();
         self.bloom_up_bgs.clear();
+        self.sss_shader = Some(sss_shader);
+        self.sss_bgl = Some(sss_bgl);
+        self.sss_uniform = Some(sss_uniform);
+        self.sss_bg = None;
         self.depth_size = (0, 0);
         self.scene_hdr_tex = None;
         self.scene_hdr_view = None;
@@ -907,6 +981,10 @@ impl StockingRenderer {
         let Some(bloom_bgl) = &self.bloom_bgl else {
             return;
         };
+        let Some(sss_shader) = &self.sss_shader else {
+            return;
+        };
+        let Some(sss_bgl) = &self.sss_bgl else { return };
 
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("reachin_pipe_layout"),
@@ -921,6 +999,11 @@ impl StockingRenderer {
         let bloom_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("reachin_bloom_layout"),
             bind_group_layouts: &[Some(bloom_bgl)],
+            immediate_size: 0,
+        });
+        let sss_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("reachin_sss_layout"),
+            bind_group_layouts: &[Some(sss_bgl)],
             immediate_size: 0,
         });
 
@@ -1294,6 +1377,36 @@ impl StockingRenderer {
         );
         let bloom_up = make_bloom_pipe("reachin_bloom_up_pipe", "fs_bloom_up", additive);
 
+        let skin_sss = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("reachin_skin_sss_pipe"),
+            layout: Some(&sss_layout),
+            vertex: wgpu::VertexState {
+                module: sss_shader,
+                entry_point: Some("vs_fullscreen"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: sss_shader,
+                entry_point: Some("fs_skin_sss"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         self.pipelines = Some(Pipelines {
             format,
             shadow,
@@ -1311,6 +1424,7 @@ impl StockingRenderer {
             bloom_prefilter,
             bloom_down,
             bloom_up,
+            skin_sss,
         });
     }
 
@@ -1584,6 +1698,33 @@ impl StockingRenderer {
                 dummy_depth,
                 bloom_dummy_view,
             ));
+        }
+
+        if let (Some(sss_bgl), Some(scene_sampler), Some(sss_uniform)) =
+            (&self.sss_bgl, &self.scene_sampler, &self.sss_uniform)
+        {
+            self.sss_bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("reachin_sss_bg"),
+                layout: sss_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&scene_bg_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(scene_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: sss_uniform.as_entire_binding(),
+                    },
+                ],
+            }));
         }
 
         self.depth_texture = Some(tex);
@@ -2182,6 +2323,11 @@ impl StockingRenderer {
         let is_shaded = recipe.style.debug_view == reachin_core::DebugViewMode::Shaded;
         let is_hdr_probe = format == HDR_FORMAT;
         let is_hdr_beauty = is_shaded && !is_hdr_probe;
+        let use_skin_sss = is_hdr_beauty
+            && recipe.pose.mannequin_finish == reachin_core::MannequinFinish::NaturalSkin
+            && recipe.style.profile == reachin_core::StyleProfile::PhotorealPbr
+            && self.body_mesh.is_some()
+            && self.sss_bg.is_some();
         let lvp = light_view_proj(recipe.style.lighting);
         let w_f = width.max(1) as f32;
         let h_f = height.max(1) as f32;
@@ -2218,6 +2364,12 @@ impl StockingRenderer {
         if let Some(buf) = &self.post_uniform {
             queue.write_buffer(buf, 0, bytemuck::bytes_of(&post_u));
         }
+        if let Some(buf) = &self.sss_uniform {
+            let sss_u = SssUniforms {
+                params: [1.0 / w_f, 1.0 / h_f, 0.0085, 0.52],
+            };
+            queue.write_buffer(buf, 0, bytemuck::bytes_of(&sss_u));
+        }
 
         if let Some(buf) = &self.body_uniform {
             let mut bu = make_uniform(false);
@@ -2225,6 +2377,9 @@ impl StockingRenderer {
                 bu.flags[3] &= !HAS_WELT_FLAG;
             }
             bu.flags[3] |= HDR_LINEAR_FLAG;
+            if use_skin_sss {
+                bu.flags[3] |= SSS_SKIN_MASK_FLAG;
+            }
             queue.write_buffer(buf, 0, bytemuck::bytes_of(&bu));
         }
         if let Some(buf) = &self.stocking_uniform {
@@ -2431,6 +2586,36 @@ impl StockingRenderer {
             scene_bg_tex.as_image_copy(),
             copy_size,
         );
+
+        // Pass 2.5: Screen-space RGB subsurface scattering diffusion on NaturalSkin opaque body.
+        if use_skin_sss && let Some(sss_bg) = &self.sss_bg {
+            {
+                let mut sss_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("reachin_skin_sss_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: scene_hdr_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                sss_pass.set_pipeline(&pipes.skin_sss);
+                sss_pass.set_bind_group(0, sss_bg, &[]);
+                sss_pass.draw(0..3, 0..1);
+            }
+            encoder.copy_texture_to_texture(
+                scene_hdr_tex.as_image_copy(),
+                scene_bg_tex.as_image_copy(),
+                copy_size,
+            );
+        }
 
         // Back-facing cloth samples the opaque snapshot; front-facing cloth samples this result.
         if is_hdr_beauty
@@ -2924,6 +3109,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<SkinUniforms>(), 1184);
         assert_eq!(std::mem::size_of::<BloomUniforms>() % 16, 0);
         assert_eq!(std::mem::size_of::<BloomUniforms>(), 16);
+        assert_eq!(std::mem::size_of::<SssUniforms>() % 16, 0);
+        assert_eq!(std::mem::size_of::<SssUniforms>(), 16);
     }
 
     #[test]
@@ -4726,5 +4913,61 @@ mod tests {
         shared.lock().unwrap().set_recipe(recipe);
         let zero_fx_after = render_offscreen(&device, &queue, &mut renderer, 256);
         assert_frames_match(&zero_fx_a, &zero_fx_after, 0, 0, "zero FX after bloom and resize");
+    }
+
+    #[test]
+    fn skin_sss_diffuses_the_same_warm_scene_without_filtering_background() {
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("No GPU adapter available; skipping skin SSS test");
+            return;
+        };
+
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.pose.preset = PosePreset::SeatedCrossed;
+        recipe.pose.mannequin_finish = MannequinFinish::NaturalSkin;
+        recipe.pose.transition_duration = 0.0;
+        recipe.style.lighting = LightingPreset::WarmRim;
+        recipe.style.macro_dof = 0.0;
+        recipe.style.flyaway_fuzz = 0.0;
+        recipe.style.bloom_strength = 0.0;
+
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+        {
+            let mut state = shared.lock().unwrap();
+            state.camera.target = Vec3::new(0.0, 0.36, 0.22);
+            state.camera.distance = 1.48;
+            state.camera.yaw = 0.88;
+            state.camera.pitch = 0.08;
+            state.snap_pose();
+        }
+        let size = 256;
+        let diffused = render_offscreen(&device, &queue, &mut renderer, size);
+
+        let disabled = include_str!("shaders/sss.wgsl").replace(
+            "let strength = sss.params.w;",
+            "let strength = 0.0;",
+        );
+        renderer.sss_shader = Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("skin_sss_no_diffusion_test"),
+            source: wgpu::ShaderSource::Wgsl(disabled.into()),
+        }));
+        renderer.pipelines = None;
+        let control = render_offscreen(&device, &queue, &mut renderer, size);
+        let mut changed_inside = 0;
+        for (i, (a, b)) in diffused
+            .chunks_exact(4)
+            .zip(control.chunks_exact(4))
+            .enumerate()
+        {
+            let x = i % size as usize;
+            if x < 16 || x >= size as usize - 16 {
+                assert_eq!(a, b, "background/floor at pixel {i} should not diffuse");
+            } else if a != b {
+                changed_inside += 1;
+            }
+        }
+        assert!(changed_inside > 0, "turning off SSS should change the same scene");
     }
 }
