@@ -39,7 +39,7 @@ cargo run --release -p reachin-cli -- export --preset sheer_20d_black --body bod
 
 导出包不包含外部人台或其本地路径。回烘这类配方时，CLI 须重新传入 `--body <mesh.obj|mesh.glb>`，Studio 须重新导入对应人台。Studio 会缓存已加载的外部网格供预览；若原文件在其他程序中被修改，请在导出前重新选择该文件。
 
-导出的 `stocking_subd.obj` 保留生成网格的四边面和其余三角面（例如闭合袜尖）。从内置 CC0 或外部人台生成的贴合网格裁自人物三角表面，不转成四边面；目前这类网格的三个 LOD 只改变表面偏移，不减少面数。程序化人台的 LOD 会降低采样密度。实际 OBJ 面数见 `manifest.json` 的 `obj_topology`。
+导出的 `stocking_subd.obj` 保留生成网格的四边面和其余三角面（例如闭合袜尖）。从内置 CC0 或外部人台生成的贴合网格裁自人物三角表面，不转成四边面；低阶 LOD 会尝试减少三角面，同时保留裁切边缘、UV 接缝及与未勒紧人台表面的间隙。无法安全折叠时保留更多面，不强求目标面数。实际面数见 `manifest.json` 的 `lod_budgets`（GLB）和 `obj_topology`（OBJ）。这个静态减面检查不消除原始贴合网格的穿插，也不保证勒紧、蒙皮或动画后的间隙。
 
 贴合网格按人台归一化高度裁切，低端（露趾时至少为 `0.065`）和高端都落实到实际网格边缘，并与预览和贴图覆盖范围一致。裁切不补建外部网格中缺失的面，不保证任意姿态下无穿插；外部人台没有面落入选定范围时，导出会报错。
 
@@ -49,7 +49,7 @@ GLB 导出在最终三角面上使用 MikkTSpace（纯 Rust 的 `bevy_mikktspace
 
 需要让直接导入 GLB 的支持 `KHR_materials_sheen` 的工具响应配方丝光权重时，可在 Studio「工程资产导出」启用「GLB 绒光按权重」，或传入 CLI `--gltf-sheen weighted`（配方 `export.gltf_weighted_sheen = true`）。它近似以线性绒光颜色乘独立绒光权重来表示 glTF 的单一颜色强度；此扩展仍是可选的。只改变 GLB 绒光颜色因子和配方/清单的显式映射记录；几何、贴图、Optics V1、MaterialX、OpenPBR JSON 和 Blender 配套导入脚本的独立权重/颜色设置不变。未开启时沿用旧版 GLB；`--gltf-sheen legacy` 可明确恢复旧映射。不保证 UE 或其他导入器支持该扩展，也不声称两种材质模型的渲染完全等价。
 
-当前 GLB 输出为 14 骨下半身参考骨架、每顶点最多 4 个权重，可独立导入 Blender/UE5；不会继承外部角色的原骨架或权重。各 LOD 是独立文件，需在下游配置；贴合人台的 LOD 目前不减面。Unity/Godot/UE 的 HLSL 或模板是材质构建参考，尚未验收直接 Wardrobe、Chaos Cloth 或 UE 实时透肤效果。详见[下游导入与重绑定](docs/METAHUMAN_IMPORT.md)。
+当前 GLB 输出为 14 骨下半身参考骨架、每顶点最多 4 个权重，可独立导入 Blender/UE5；不会继承外部角色的原骨架或权重。各 LOD 是独立文件，需在下游配置。Unity/Godot/UE 的 HLSL 或模板是材质构建参考，尚未验收直接 Wardrobe、Chaos Cloth 或 UE 实时透肤效果。详见[下游导入与重绑定](docs/METAHUMAN_IMPORT.md)。
 
 需要在 Blender 或 UE 中试验随视角变化的织物遮挡时，可在 CLI 导出时加 `--optics-v1`（贴图边长不超过 1024）。常规 GLB 和贴图不变；导出包自带的 Blender 导入脚本会在清单和贴图有效时自动接入该遮挡计算，否则保留原来的静态透明度。详见[Optics V1 材质接线](docs/OPTICS_V1.md)。
 

@@ -2,6 +2,7 @@
 //! multi-LOD generator, physical stretch attribute writer, and squish morph builder.
 
 pub mod accessories;
+mod conformal_clearance;
 mod conformal_cut;
 pub mod contact;
 pub mod dynamics;

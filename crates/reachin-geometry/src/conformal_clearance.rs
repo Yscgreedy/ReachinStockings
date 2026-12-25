@@ -1,0 +1,209 @@
+use glam::DVec3;
+
+use crate::GeneratedMesh;
+
+const CLEARANCE_EPSILON_M: f64 = 1e-7;
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    min: DVec3,
+    max: DVec3,
+}
+
+impl Bounds {
+    fn of(points: &[DVec3]) -> Self {
+        let mut bounds = Self {
+            min: points[0],
+            max: points[0],
+        };
+        for &point in &points[1..] {
+            bounds.min = bounds.min.min(point);
+            bounds.max = bounds.max.max(point);
+        }
+        bounds
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            min: self.min.min(other.min),
+            max: self.max.max(other.max),
+        }
+    }
+
+    fn overlaps(self, other: Self) -> bool {
+        let epsilon = DVec3::splat(CLEARANCE_EPSILON_M);
+        (self.min.cmple(other.max + epsilon) & other.min.cmple(self.max + epsilon)).all()
+    }
+}
+
+struct Triangle {
+    points: [DVec3; 3],
+    bounds: Bounds,
+}
+
+enum Node {
+    Leaf(Bounds, Box<[Triangle]>),
+    Branch(Bounds, Box<Node>, Box<Node>),
+}
+
+impl Node {
+    fn build(mut triangles: Vec<Triangle>) -> Self {
+        let bounds = triangles
+            .iter()
+            .map(|triangle| triangle.bounds)
+            .reduce(Bounds::union)
+            .unwrap();
+        if triangles.len() <= 8 {
+            return Self::Leaf(bounds, triangles.into_boxed_slice());
+        }
+        let span = bounds.max - bounds.min;
+        let axis = (0..3).max_by(|&a, &b| span[a].total_cmp(&span[b])).unwrap();
+        triangles.sort_unstable_by(|a, b| {
+            (a.bounds.min[axis] + a.bounds.max[axis])
+                .total_cmp(&(b.bounds.min[axis] + b.bounds.max[axis]))
+        });
+        let right = triangles.split_off(triangles.len() / 2);
+        Self::Branch(bounds, Box::new(Self::build(triangles)), Box::new(Self::build(right)))
+    }
+
+    fn overlaps(&self, sweep: &[DVec3; 4], bounds: Bounds) -> bool {
+        match self {
+            Self::Leaf(node, triangles) => {
+                bounds.overlaps(*node)
+                    && triangles.iter().any(|triangle| {
+                        bounds.overlaps(triangle.bounds)
+                            && intersects(sweep, &triangle.points)
+                    })
+            }
+            Self::Branch(node, left, right) => {
+                bounds.overlaps(*node)
+                    && (left.overlaps(sweep, bounds) || right.overlaps(sweep, bounds))
+            }
+        }
+    }
+}
+
+pub(crate) struct BodySurface(Option<Node>);
+
+impl BodySurface {
+    pub(crate) fn new(body: &GeneratedMesh) -> Self {
+        let triangles: Vec<_> = body
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|triangle| {
+                let points = triangle.map(|index| {
+                    DVec3::from(body.vertices[index as usize].position.map(f64::from))
+                });
+                Triangle {
+                    bounds: Bounds::of(&points),
+                    points,
+                }
+            })
+            .collect();
+        Self((!triangles.is_empty()).then(|| Node::build(triangles)))
+    }
+
+    /// A moved triangle sweeps the convex hull of its three old corners plus
+    /// the retained vertex. Reject touching as well as crossing the body.
+    pub(crate) fn blocks_collapse(
+        &self,
+        triangle: [glam::Vec3; 3],
+        retained: glam::Vec3,
+    ) -> bool {
+        let [a, b, c] = triangle.map(|point| point.as_dvec3());
+        let sweep = [a, b, c, retained.as_dvec3()];
+        self.0
+            .as_ref()
+            .is_none_or(|root| root.overlaps(&sweep, Bounds::of(&sweep)))
+    }
+}
+
+fn intersects(sweep: &[DVec3; 4], triangle: &[DVec3; 3]) -> bool {
+    let separated = |axis: DVec3| {
+        let length = axis.length();
+        if length <= 1e-30 {
+            return false;
+        }
+        let project = |points: &[DVec3]| {
+            let mut min = f64::INFINITY;
+            let mut max = f64::NEG_INFINITY;
+            for &point in points {
+                let distance = (point - sweep[0]).dot(axis);
+                min = min.min(distance);
+                max = max.max(distance);
+            }
+            (min, max)
+        };
+        let (a_min, a_max) = project(sweep);
+        let (b_min, b_max) = project(triangle);
+        let epsilon = length * CLEARANCE_EPSILON_M;
+        a_max + epsilon < b_min || b_max + epsilon < a_min
+    };
+    let [a, b, c, d] = *sweep;
+    let [u, v, w] = *triangle;
+    let swept_edges = [b - a, c - a, d - a, c - b, d - b, d - c];
+    let triangle_edges = [v - u, w - v, u - w];
+    let swept_faces = [
+        (b - a).cross(c - a),
+        (b - a).cross(d - a),
+        (c - a).cross(d - a),
+        (c - b).cross(d - b),
+    ];
+    let triangle_normal = (v - u).cross(w - u);
+
+    if separated(triangle_normal) || swept_faces.into_iter().any(separated) {
+        return false;
+    }
+    if swept_edges
+        .into_iter()
+        .any(|edge| triangle_edges.into_iter().any(|other| separated(edge.cross(other))))
+    {
+        return false;
+    }
+
+    // A planar sweep can be disjoint from a coplanar body triangle even when
+    // face normals and edge crosses are all parallel to their shared plane.
+    !swept_faces.into_iter().any(|normal| {
+        swept_edges
+            .into_iter()
+            .any(|edge| separated(normal.cross(edge)))
+    }) && !triangle_edges
+        .into_iter()
+        .any(|edge| separated(triangle_normal.cross(edge)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweep_rejects_hidden_intersection_clear_at_both_ends() {
+        let a = DVec3::new(-1., 0., 0.);
+        let b = DVec3::new(1., 0., 0.);
+        let c = DVec3::new(0., 1., 1.);
+        let d = DVec3::new(0., 1., -1.);
+        let skin = [
+            DVec3::new(-0.1, 0.4, 0.),
+            DVec3::new(0.1, 0.4, 0.),
+            DVec3::new(0., 0.6, 0.),
+        ];
+        assert!(!intersects(&[a, b, c, c], &skin));
+        assert!(!intersects(&[a, b, d, d], &skin));
+        assert!(intersects(&[a, b, c, d], &skin));
+    }
+
+    #[test]
+    fn sweep_handles_coplanar_separation_and_touching() {
+        let sweep = [DVec3::ZERO, DVec3::X, DVec3::Y, DVec3::Y];
+        let separated = [
+            DVec3::new(0.8, 0.8, 0.),
+            DVec3::new(1., 0.8, 0.),
+            DVec3::new(0.8, 1., 0.),
+        ];
+        let touching = [DVec3::X, 2. * DVec3::X, DVec3::X + DVec3::Y];
+        assert!(!intersects(&sweep, &separated));
+        assert!(intersects(&sweep, &touching));
+    }
+}
