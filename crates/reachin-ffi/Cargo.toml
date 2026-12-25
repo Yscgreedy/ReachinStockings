@@ -1,0 +1,20 @@
+[package]
+name = "reachin-ffi"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+name = "reachin_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+reachin-body = { path = "../reachin-body" }
+reachin-core = { path = "../reachin-core" }
+reachin-export = { path = "../reachin-export" }
+reachin-geometry = { path = "../reachin-geometry" }
+reachin-textile = { path = "../reachin-textile" }
+
+[dev-dependencies]
+crc32fast = "1"
+serde_json.workspace = true

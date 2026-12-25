@@ -219,6 +219,10 @@ pub struct AccessoryGlbPart<'a> {
 }
 
 impl PreparedGlb {
+    pub(crate) fn mesh(&self) -> &GeneratedMesh {
+        &self.mesh
+    }
+
     pub(crate) fn new(
         basis: &GeneratedMesh,
         released: Option<&GeneratedMesh>,

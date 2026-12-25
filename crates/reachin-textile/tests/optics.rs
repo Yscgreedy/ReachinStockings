@@ -99,6 +99,21 @@ fn v1_replay_does_not_apply_stretch_again() {
 }
 
 #[test]
+fn mixed_opacity_footprint_is_normalized() {
+    // Valid linear blend between dynamic yarn and a static-only texel.
+    let mixed = [0.6, 0.3, 0.4];
+    assert!((opacity_v1(Some(mixed), 0.42, 1., 1.) - 0.70).abs() < 1e-6);
+    // Accepted at the boundary despite roundoff in a filtered footprint.
+    let rounded = [0.5, 0.25, 0.5 + f32::EPSILON];
+    assert!((opacity_v1(Some(rounded), 0.42, 1., 1.) - 0.75).abs() < 1e-6);
+    // Invalid partition must use static alpha, never saturate to opaque.
+    let invalid = [0.9, 0.6, 0.8];
+    for cos in [0., 0.5, 1.] {
+        assert_eq!(opacity_v1(Some(invalid), 0.42, cos, 1.), 0.42);
+    }
+}
+
+#[test]
 fn invalid_input_and_missing_axis() {
     for invalid in [[f32::NAN, 0., 0.], [0.2, 0.5, 0.], [1., 1., -1.]] {
         assert_eq!(opacity_v1(Some(invalid), 0.45, 1., 1.), 0.45);
