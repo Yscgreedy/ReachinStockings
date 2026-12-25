@@ -657,17 +657,19 @@ pub enum PosePreset {
     HighHeel,
     WalkStride,
     Seated,
+    SeatedCrossed,
     Squat,
     APose,
 }
 
 impl PosePreset {
-    pub const ALL: [PosePreset; 7] = [
+    pub const ALL: [PosePreset; 8] = [
         PosePreset::Relaxed,
         PosePreset::Contrapposto,
         PosePreset::HighHeel,
         PosePreset::WalkStride,
         PosePreset::Seated,
+        PosePreset::SeatedCrossed,
         PosePreset::Squat,
         PosePreset::APose,
     ];
@@ -679,6 +681,7 @@ impl PosePreset {
             PosePreset::HighHeel => "High-Heel",
             PosePreset::WalkStride => "Walk",
             PosePreset::Seated => "Seated",
+            PosePreset::SeatedCrossed => "Crossed",
             PosePreset::Squat => "Squat",
             PosePreset::APose => "A-Pose",
         }

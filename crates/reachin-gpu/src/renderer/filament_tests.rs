@@ -395,7 +395,7 @@ fn filament_motion_and_relief() {
     assert_eq!(source.matches(output).count(), 1);
     optics.shader=Some(device.create_shader_module(wgpu::ShaderModuleDescriptor{
         label:Some("filament coverage probe"),
-        source:wgpu::ShaderSource::Wgsl(source.replace(output,"if (!in_solid_region && !in_lace_region && overlay < 0.001) { return vec4<f32>(weave_alpha, transmittance, 1.0, 1.0); } return vec4<f32>(0.0);").into()),
+        source:wgpu::ShaderSource::Wgsl(source.replace(output,"if (!in_solid_region && !in_lace_region && overlay < 0.001) { return vec4<f32>(weave_alpha, transmittance, 100.0, 1.0); } return vec4<f32>(0.0);").into()),
     }));
     let mut csv = String::from(
         "distance,blocks,max_patch_step,mean_drift,p95_patch_alias,mean_resolution_bias\n",

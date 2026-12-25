@@ -21,6 +21,12 @@ pub struct SkinPalette {
     /// Normalized joint flexion driving dynamic stocking stretch:
     /// `[knee_l, knee_r, hip_l, hip_r]`, each in `[0.0, 1.0]`.
     pub joint_flex: [f32; 4],
+    /// Normalized ankle flexion driving anterior/posterior micro-wrinkles:
+    /// `[dorsi_l, dorsi_r, plantar_l, plantar_r]`, each in `[0.0, 1.0]`.
+    pub ankle_flex: [f32; 4],
+    /// World-space leg capsule joints `[l_hip, l_knee, l_ankle, r_hip, r_knee, r_ankle]`.
+    /// `xyz` = world position, `w` = reference capsule radius (metres).
+    pub leg_joints: [[f32; 4]; 6],
 }
 
 impl Default for SkinPalette {
@@ -30,6 +36,15 @@ impl Default for SkinPalette {
             foot_l_xz: [0.092, 0.088],
             foot_r_xz: [-0.092, 0.088],
             joint_flex: [0.0; 4],
+            ankle_flex: [0.0; 4],
+            leg_joints: [
+                [0.092, 0.88, 0.0, 0.078],
+                [0.092, 0.48, 0.0, 0.052],
+                [0.092, 0.08, 0.0, 0.036],
+                [-0.092, 0.88, 0.0, 0.078],
+                [-0.092, 0.48, 0.0, 0.052],
+                [-0.092, 0.08, 0.0, 0.036],
+            ],
         }
     }
 }
@@ -46,18 +61,20 @@ pub struct LocalPose {
     pub rotations: Vec<Quat>,
     pub pelvis_offset: Vec3,
     pub joint_flex: [f32; 4],
+    pub ankle_flex: [f32; 4],
     pub is_pure_apose: bool,
 }
 
 /// Evaluate local-space joint pose data for `pose` at `time_sec`.
 pub fn sample_local_pose(skeleton: &Skeleton, pose: &PoseParams, time_sec: f32) -> LocalPose {
     let n = skeleton.joint_count().min(MAX_JOINTS);
-    let (rotations, pelvis_offset, joint_flex, is_pure_apose) =
+    let (rotations, pelvis_offset, joint_flex, ankle_flex, is_pure_apose) =
         eval_local_pose(n, pose, time_sec, 1e-4);
     LocalPose {
         rotations,
         pelvis_offset,
         joint_flex,
+        ankle_flex,
         is_pure_apose,
     }
 }
@@ -84,10 +101,17 @@ pub fn blend_local_poses(from: &LocalPose, to: &LocalPose, blend_t: f32) -> Loca
         from.joint_flex[2] + (to.joint_flex[2] - from.joint_flex[2]) * alpha,
         from.joint_flex[3] + (to.joint_flex[3] - from.joint_flex[3]) * alpha,
     ];
+    let ankle_flex = [
+        from.ankle_flex[0] + (to.ankle_flex[0] - from.ankle_flex[0]) * alpha,
+        from.ankle_flex[1] + (to.ankle_flex[1] - from.ankle_flex[1]) * alpha,
+        from.ankle_flex[2] + (to.ankle_flex[2] - from.ankle_flex[2]) * alpha,
+        from.ankle_flex[3] + (to.ankle_flex[3] - from.ankle_flex[3]) * alpha,
+    ];
     LocalPose {
         rotations,
         pelvis_offset,
         joint_flex,
+        ankle_flex,
         is_pure_apose: from.is_pure_apose && to.is_pure_apose,
     }
 }
@@ -99,6 +123,7 @@ pub fn solve_local_pose(skeleton: &Skeleton, local: &LocalPose) -> SkinPalette {
         &local.rotations,
         local.pelvis_offset,
         local.joint_flex,
+        local.ankle_flex,
         (!local.is_pure_apose).then_some(0.022),
     )
 }
@@ -107,12 +132,12 @@ pub fn solve_local_pose(skeleton: &Skeleton, local: &LocalPose) -> SkinPalette {
 /// unshifted bind pose to the preview floor injects a velocity impulse at rest.
 pub fn evaluate_motion(skeleton: &Skeleton, pose: &PoseParams) -> SkinPalette {
     let n = skeleton.joint_count().min(MAX_JOINTS);
-    let (rotations, offset, flex, _) = eval_local_pose(n, pose, 0., 0.);
+    let (rotations, offset, flex, ankle_flex, _) = eval_local_pose(n, pose, 0., 0.);
     let height = [bones::FOOT_L, bones::BALL_L, bones::FOOT_R, bones::BALL_R]
         .into_iter()
         .filter_map(|i| skeleton.joints.get(i).map(|joint| joint.world_position.y))
         .reduce(f32::min);
-    solve_fk(skeleton, &rotations, offset, flex, height)
+    solve_fk(skeleton, &rotations, offset, flex, ankle_flex, height)
 }
 
 /// Smoothly blend between two [`PoseParams`] using quintic ease-in-out, per-bone
@@ -143,13 +168,14 @@ fn deg(d: f32) -> f32 {
 }
 
 /// Evaluate local bone rotations, root pelvis offset, normalized joint flexion
-/// `[knee_l, knee_r, hip_l, hip_r]`, and whether the pose is pure identity A-Pose.
+/// `[knee_l, knee_r, hip_l, hip_r]`, ankle flexion `[dorsi_l, dorsi_r, plantar_l, plantar_r]`,
+/// and whether the pose is pure identity A-Pose.
 fn eval_local_pose(
     n: usize,
     pose: &PoseParams,
     time_sec: f32,
     dead_zone: f32,
-) -> (Vec<Quat>, Vec3, [f32; 4], bool) {
+) -> (Vec<Quat>, Vec3, [f32; 4], [f32; 4], bool) {
     let mut local_rot = vec![Quat::IDENTITY; n];
     let mut pelvis_offset = Vec3::ZERO;
     let mut thigh_l_deg = 0.0f32;
@@ -279,6 +305,22 @@ fn eval_local_pose(
                 set_rot(&mut local_rot, bones::CALF_R, deg(knee_r_deg), 0.0, deg(-2.5));
                 set_rot(&mut local_rot, bones::FOOT_R, deg(-6.5), deg(-3.0), 0.0);
             }
+            PosePreset::SeatedCrossed => {
+                // High-stool seated crossed posture (Ref 2): slightly tilted pelvis,
+                // trailing right leg extended diagonally, forward left leg raised and crossed cleanly in front.
+                set_rot(&mut local_rot, bones::PELVIS, deg(4.0), deg(-10.0), deg(-3.0));
+                thigh_l_deg = -80.0;
+                knee_l_deg = 94.0;
+                set_rot(&mut local_rot, bones::THIGH_L, deg(thigh_l_deg), deg(4.0), deg(-6.0));
+                set_rot(&mut local_rot, bones::CALF_L, deg(knee_l_deg), deg(-3.0), deg(4.0));
+                set_rot(&mut local_rot, bones::FOOT_L, deg(-12.0), deg(4.0), 0.0);
+
+                thigh_r_deg = -58.0;
+                knee_r_deg = 62.0;
+                set_rot(&mut local_rot, bones::THIGH_R, deg(thigh_r_deg), deg(-4.0), deg(6.0));
+                set_rot(&mut local_rot, bones::CALF_R, deg(knee_r_deg), deg(2.0), deg(-3.0));
+                set_rot(&mut local_rot, bones::FOOT_R, deg(-14.0), deg(-5.0), 0.0);
+            }
             PosePreset::Squat => {
                 set_rot(&mut local_rot, bones::PELVIS, deg(16.0), 0.0, 0.0);
                 thigh_l_deg = -102.0;
@@ -338,13 +380,35 @@ fn eval_local_pose(
         (-thigh_r_deg / 100.0).clamp(0.0, 1.0),
     ];
 
+    let ankle_x_deg = |idx: usize| -> f32 {
+        if idx < local_rot.len() {
+            local_rot[idx].to_euler(EulerRot::XYZ).0.to_degrees()
+        } else {
+            0.0
+        }
+    };
+    let foot_l_deg = ankle_x_deg(bones::FOOT_L);
+    let foot_r_deg = ankle_x_deg(bones::FOOT_R);
+    let ankle_flex = [
+        ((-foot_l_deg) / 22.0).clamp(0.0, 1.0),
+        ((-foot_r_deg) / 22.0).clamp(0.0, 1.0),
+        (foot_l_deg / 36.0).clamp(0.0, 1.0),
+        (foot_r_deg / 36.0).clamp(0.0, 1.0),
+    ];
+
     let is_pure_apose = !pose.animate_walk
         && matches!(pose.preset, PosePreset::APose)
         && kb <= dead_zone
         && hs.abs() <= dead_zone
         && ha <= dead_zone;
 
-    (local_rot, pelvis_offset, joint_flex, is_pure_apose)
+    (
+        local_rot,
+        pelvis_offset,
+        joint_flex,
+        if is_pure_apose { [0.0; 4] } else { ankle_flex },
+        is_pure_apose,
+    )
 }
 
 /// Evaluate Forward Kinematics, auto floor-grounding, and GPU skinning matrices.
@@ -353,6 +417,7 @@ fn solve_fk(
     local_rot: &[Quat],
     pelvis_offset: Vec3,
     joint_flex: [f32; 4],
+    ankle_flex: [f32; 4],
     ground_height: Option<f32>,
 ) -> SkinPalette {
     let n = skeleton.joint_count().min(MAX_JOINTS).min(local_rot.len());
@@ -406,11 +471,30 @@ fn solve_fk(
         }
     };
 
+    let joint_pt = |idx: usize, radius: f32, fallback: [f32; 3]| -> [f32; 4] {
+        if idx < n {
+            let p = world[idx].w_axis;
+            [p.x, p.y, p.z, radius]
+        } else {
+            [fallback[0], fallback[1], fallback[2], radius]
+        }
+    };
+    let leg_joints = [
+        joint_pt(bones::THIGH_L, 0.078, [0.092, 0.88, 0.0]),
+        joint_pt(bones::CALF_L, 0.052, [0.092, 0.48, 0.0]),
+        joint_pt(bones::FOOT_L, 0.036, [0.092, 0.08, 0.0]),
+        joint_pt(bones::THIGH_R, 0.078, [-0.092, 0.88, 0.0]),
+        joint_pt(bones::CALF_R, 0.052, [-0.092, 0.48, 0.0]),
+        joint_pt(bones::FOOT_R, 0.036, [-0.092, 0.08, 0.0]),
+    ];
+
     SkinPalette {
         matrices,
         foot_l_xz: foot_pos(bones::FOOT_L, bones::BALL_L),
         foot_r_xz: foot_pos(bones::FOOT_R, bones::BALL_R),
         joint_flex,
+        ankle_flex,
+        leg_joints,
     }
 }
 
