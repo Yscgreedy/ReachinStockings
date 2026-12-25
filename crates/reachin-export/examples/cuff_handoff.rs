@@ -5,7 +5,7 @@ use reachin_core::{ExportFitBasis, Recipe};
 use reachin_export::{StaticBody, generate_static_assets};
 
 mod cuff_handoff_report;
-use cuff_handoff_report::{Pair, report};
+use cuff_handoff_report::{BodyKind, Pair, report};
 
 const USAGE: &str = "Usage: cuff_handoff <recipe.rsk.json> \
 [--mesh <source-mesh.json>] [--compare-neutral]\n\
@@ -61,6 +61,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::error::E
         Some((positions, indices)) => StaticBody::Mesh { positions, indices },
         None => StaticBody::Bundled,
     };
+    let kind = if mesh.is_some() { BodyKind::CallerMesh } else { BodyKind::Bundled };
     let actual = generate_static_assets(&recipe, body())?;
     let opposite = if args.compare && recipe.accessories.is_empty() {
         let mut r = recipe.clone();
@@ -81,7 +82,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::error::E
         None if args.compare => Pair::GenerationFailed,
         None => Pair::NotRequested,
     };
-    let result = report(&recipe, &actual, pair)?;
+    let result = report(&recipe, &actual, kind, pair)?;
     let mut stdout = io::stdout().lock();
     serde_json::to_writer(&mut stdout, &result)?;
     writeln!(stdout)?;

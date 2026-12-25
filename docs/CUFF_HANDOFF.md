@@ -18,8 +18,9 @@ a body path from the recipe; only the explicitly supplied mesh file is read.
 
 - Coordinate space is the static bind mesh, right-handed, +Y up, +Z forward,
   +X character-left, meters. For explicit input, the report includes the
-  column-major source-to-canonical matrix. The optional file's path is never
-  written. UVs are bottom-left, **not** the flipped GLB texture coordinates.
+  column-major source-to-canonical matrix. Bundled alignment can be present,
+  independently of selected body kind, and identifies the embedded basis.
+  The optional file's path is never written. UVs are bottom-left, **not** the flipped GLB texture coordinates.
 - triangle_indices and vertices are in the prepared static LOD0 render
   domain. Raw source indices come from exact positional, UV, chart, normal,
   stretch and skin checks on the preserved prefix and each triangle corner.
@@ -31,6 +32,7 @@ a body path from the recipe; only the explicitly supplied mesh file is read.
   when the cut has a welt and the width is positive. s is the generator's
   longitudinal chart parameter, not distance in meters. The mask exists even
   when contact is disabled; no-welt cuts have null interval and false mask.
+  A valid interval with no sampled vertices reports no_cuff_samples.
 - The solver displacement is read from the LOD0 solver result at each cuff
   source vertex, in meters **above the existing mesher envelope**. It is
   neither the normal offset already built into the mesh nor the true gap to

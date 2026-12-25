@@ -68,7 +68,18 @@ pub enum Pair<'a> {
     Opposite(&'a StaticAssets),
 }
 
-pub fn report(recipe: &Recipe, result: &StaticAssets, pair: Pair<'_>) -> Result<Value, String> {
+#[derive(Clone, Copy)]
+pub enum BodyKind {
+    Bundled,
+    CallerMesh,
+}
+
+pub fn report(
+    recipe: &Recipe,
+    result: &StaticAssets,
+    body: BodyKind,
+    pair: Pair<'_>,
+) -> Result<Value, String> {
     let raw = &result.assets.lod0;
     let lod = result.lods.first().ok_or("missing prepared LOD0")?;
     let mesh = lod.mesh();
@@ -86,6 +97,8 @@ pub fn report(recipe: &Recipe, result: &StaticAssets, pair: Pair<'_>) -> Result<
     }
     let band =
         (silhouette.has_welt() && width > 0.0).then(|| [(s_end - width).max(s_start), s_end]);
+    let in_cuff = |s| band.is_some_and(|[lo, hi]| (lo..=hi).contains(&s));
+    let cuff_vertex_count = mesh.vertices.iter().filter(|v| in_cuff(v.s_param)).count();
     let contact = result.assets.contact.as_ref();
     if contact.is_some_and(|c| {
         c.gap.len() != raw.vertices.len()
@@ -98,12 +111,14 @@ pub fn report(recipe: &Recipe, result: &StaticAssets, pair: Pair<'_>) -> Result<
     let contact_requested = recipe.industrial.tension.as_ref().is_some_and(|p| p.contact);
     let contact_status = match (band, contact, contact_requested) {
         (None, _, _) => "no_cuff",
+        _ if cuff_vertex_count == 0 => "no_cuff_samples",
         (_, Some(_), _) => "available",
         (_, None, true) => "solver_unavailable",
         (_, None, false) => "disabled",
     };
     let (endpoint_status, opposite) = match pair {
         _ if band.is_none() => ("no_cuff", None),
+        _ if cuff_vertex_count == 0 => ("no_cuff_samples", None),
         Pair::NotRequested => ("not_requested", None),
         _ if !recipe.accessories.is_empty() => ("accessories_present", None),
         Pair::GenerationFailed => ("generation_failed", None),
@@ -118,7 +133,7 @@ pub fn report(recipe: &Recipe, result: &StaticAssets, pair: Pair<'_>) -> Result<
         .zip(&sources)
         .map(|(v, &source)| {
             let i = source as usize;
-            let in_cuff = band.is_some_and(|[lo, hi]| (lo..=hi).contains(&v.s_param));
+            let in_cuff = in_cuff(v.s_param);
             let delta = opposite.filter(|_| in_cuff).map(|other| {
                 let (preview, neutral) = match recipe.export.fit_basis {
                     ExportFitBasis::PreviewShape => (&raw.vertices[i], &other.vertices[i]),
@@ -144,10 +159,13 @@ pub fn report(recipe: &Recipe, result: &StaticAssets, pair: Pair<'_>) -> Result<
     let alignment = result.alignment.map(|a| {
         let n = a.normalization;
         json!({
-            "space": "caller_raw_positions",
+            "space": match body {
+                BodyKind::Bundled => "embedded_source_positions",
+                BodyKind::CallerMesh => "caller_raw_positions",
+            },
             "explicit_input": n.explicit_input,
             "meters_per_position_unit": n.meters_per_position_unit,
-            "canonical_from_raw_positions_column_major":
+            "canonical_from_source_positions_column_major":
                 n.canonical_from_positions().to_cols_array().to_vec(),
         })
     });
@@ -165,16 +183,20 @@ pub fn report(recipe: &Recipe, result: &StaticAssets, pair: Pair<'_>) -> Result<
             "pose": "bind",
         },
         "body": {
-            "source": if alignment.is_some() { "caller_mesh" } else { "bundled" },
-            "bundled_mannequin": alignment.is_none().then_some(recipe.pose.mannequin),
+            "source": match body {
+                BodyKind::Bundled => "bundled",
+                BodyKind::CallerMesh => "caller_mesh",
+            },
+            "bundled_mannequin": matches!(body, BodyKind::Bundled).then_some(recipe.pose.mannequin),
             "source_alignment": alignment,
         },
         "cuff_interval_s": band,
+        "cuff_vertex_count": cuff_vertex_count,
         "contact": {
             "status": contact_status,
             "mesher_envelope_offset_m": null,
-            "iterations": contact.filter(|_| band.is_some()).map(|c| c.iterations),
-            "residual_m": contact.filter(|_| band.is_some()).map(|c| c.residual_m),
+            "iterations": contact.filter(|_| contact_status == "available").map(|c| c.iterations),
+            "residual_m": contact.filter(|_| contact_status == "available").map(|c| c.residual_m),
         },
         "endpoint_status": endpoint_status,
         "raw_vertex_count": raw.vertices.len(),
