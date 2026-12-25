@@ -8,13 +8,15 @@ use reachin_core::{
 use reachin_core::industrial::IndustrialSpec;
 use reachin_export::{DisplayCamera, export_package_with_camera};
 
+mod mechanics;
+
 fn print_usage() {
     eprintln!("ReachinStockings CLI 0.1.0");
     eprintln!("Usage:");
     eprintln!("  reachin-cli list-presets");
     eprintln!("  reachin-cli list-accessory-kits");
     eprintln!("  reachin-cli yarn-sample --spec <spec.json> --out <dir> [--stretch <0.75..2.75>]");
-    eprintln!("  reachin-cli validate-industrial (--spec <spec.json> | --recipe <path.rsk.json>)");
+    eprintln!("  reachin-cli validate-industrial (--spec <spec.json> | --recipe <path.rsk.json>) [--coupon-json]");
     eprintln!(
         "  reachin-cli dynamic-experiment (--spec <spec.json> [--preset <id>] | --recipe <path.rsk.json>) --out <dir> [--region <knee|ankle>] [--dt <sec>] [--ablation]"
     );
@@ -526,8 +528,12 @@ fn run_dynamic_experiment(args: &[String]) -> Result<(), String> {
 }
 
 fn validate_industrial(args: &[String]) -> Result<(), String> {
+    let (args, coupon_json) = match args.split_last() {
+        Some((option, prefix)) if option == "--coupon-json" => (prefix, true),
+        _ => (args, false),
+    };
     let [flag, path] = args else {
-        return Err("Expected --spec <file> or --recipe <file>".into());
+        return Err("Expected --spec <file> or --recipe <file>, with optional --coupon-json".into());
     };
     let spec = match flag.as_str() {
         "--spec" => load_industrial(path)?,
@@ -539,6 +545,11 @@ fn validate_industrial(args: &[String]) -> Result<(), String> {
         }
         _ => return Err("Expected --spec or --recipe".into()),
     };
+    if coupon_json {
+        let report = mechanics::coupon_report(&spec)?;
+        println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
+        return Ok(());
+    }
     println!("Industrial V1 · {:?} · {:?}", spec.covering, spec.fabric_source);
     for (i, yarn) in spec.components.iter().enumerate() {
         println!("Component {} ({}F) {}", i + 1, yarn.filaments, yarn.summary());
@@ -550,10 +561,10 @@ fn validate_industrial(args: &[String]) -> Result<(), String> {
         println!("SCY {:?}, draft {:.2}, {:.1} turns/m, pitch {:.4} mm, estimated finished {:.2} D",
             b.process.hand, b.process.draft, b.process.turns_per_m, b.pitch(1.), b.finished_denier());
     }
-    if let Some(t) = &spec.tension {
+    if let Some(t) = spec.effective_tension_profile() {
         let table = t.table().ok_or("Invalid tension model")?;
         let [u, v] = table.loads([1.5; 2]);
-        println!("Tension at 1.5x biaxial stretch: hoop {u:.2} N/m, axial {v:.2} N/m, prior peaks {:?}",t.previous_peak);
+        println!("Tension at 1.5x biaxial stretch: hoop {u:.2} N/m, axial {v:.2} N/m, prior peaks {:?}", t.previous_peak);
     }
     if let Some(gauge) = spec.machine_gauge() {
         println!("Machine gauge {gauge:.2} needles/in");

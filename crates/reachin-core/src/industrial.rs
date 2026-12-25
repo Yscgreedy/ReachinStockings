@@ -381,13 +381,16 @@ impl IndustrialSpec {
     }
 
     /// Return the tension profile with nominal industrial stiffness coupling applied.
+    /// Auto-tuning cannot extend an explicit value farther outside its nominal band.
     /// Leaves `Source::Measured` profiles bit-exact.
     pub fn effective_tension_profile(&self) -> Option<crate::tension::Profile> {
         let mut profile = self.tension.clone()?;
         let scale = self.mechanical_stiffness_scale();
         if (scale - 1.0).abs() > 1e-6 {
-            profile.stiffness_scale[0] = (profile.stiffness_scale[0] * scale).clamp(0.05, 20.0);
-            profile.stiffness_scale[1] = (profile.stiffness_scale[1] * scale).clamp(0.05, 20.0);
+            for stiffness in &mut profile.stiffness_scale {
+                let authored = *stiffness;
+                *stiffness = (authored * scale).clamp(authored.min(0.05), authored.max(20.0));
+            }
         }
         Some(profile)
     }
@@ -631,4 +634,41 @@ mod tests {
         assert!(with_machine.sync_wales_from_machine());
         assert!((with_machine.wales_per_cm - 400.0 / 24.0).abs() < 1e-6);
     }
+    #[test]
+    fn nominal_stiffness_is_continuous_across_unity_for_authored_extremes() {
+        let mut spec = IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
+        spec.components[0].linear_density = 18.0;
+        spec.components[0].unit = Unit::D;
+        spec.wales_per_cm = 20.0;
+        spec.tension.as_mut().unwrap().stiffness_scale = [0.01, 75.0];
+        assert_eq!(spec.mechanical_stiffness_scale(), 1.);
+        let baseline = spec.effective_tension_profile().unwrap();
+        assert_eq!(baseline.stiffness_scale, [0.01, 75.0]);
+
+        for ratio in [0.999, 1.001] {
+            let mut nearby = spec.clone();
+            nearby.wales_per_cm *= ratio;
+            assert!(nearby.validate().is_ok());
+            let multiplier = nearby.mechanical_stiffness_scale();
+            let effective = nearby.effective_tension_profile().unwrap();
+            assert!(effective.validate().is_ok());
+            let [soft, stiff] = effective.stiffness_scale;
+            assert_eq!(soft, 0.01 * multiplier.max(1.));
+            assert_eq!(stiff, 75. * multiplier.min(1.));
+            assert!((soft - 0.01).abs() < 0.00001 && (stiff - 75.).abs() < 0.03);
+            for (a, b) in effective.table().unwrap().loads([1.5; 2])
+                .into_iter().zip(baseline.table().unwrap().loads([1.5; 2])) {
+                assert!((a - b).abs() < 2.);
+            }
+
+            nearby.fabric_source = Source::Measured;
+            assert_eq!(nearby.effective_tension_profile(), nearby.tension);
+        }
+
+        spec.tension.as_mut().unwrap().stiffness_scale = [0.05, 20.];
+        spec.wales_per_cm *= 2.;
+        let effective = spec.effective_tension_profile().unwrap();
+        assert_eq!(effective.stiffness_scale, [0.05 * spec.mechanical_stiffness_scale(), 20.]);
+    }
+
 }
