@@ -13,9 +13,9 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use glam::{Mat3, Mat4, Vec2, Vec3};
+use glam::{DVec3, Mat3, Mat4, Vec2, Vec3};
 use reachin_body::{
-    Skeleton,
+    BodySource, Skeleton,
     pose::{SkinPalette, evaluate_motion},
 };
 use reachin_core::{
@@ -333,6 +333,123 @@ fn contact_step(h: Mat3, inv: Mat3, free: Vec3, stick: Vec3, normal: Vec3, mu: f
     slide.lerp(stick, fraction.clamp(0., 1.))
 }
 
+fn supports_primitive_contacts(recipe: &Recipe, body: &GeneratedMesh) -> bool {
+    matches!(BodySource::from_recipe(recipe), Ok(BodySource::Bundled(_)))
+        && is_closed_outward_body(body)
+}
+
+fn is_closed_outward_body(body: &GeneratedMesh) -> bool {
+    let (faces, remainder) = body.indices.as_chunks::<3>();
+    if faces.is_empty() || !remainder.is_empty() {
+        return false;
+    }
+    let Some(origin) = body
+        .vertices
+        .first()
+        .map(|v| DVec3::from_array(v.position.map(f64::from)))
+    else {
+        return false;
+    };
+    let mut volume6 = 0_f64;
+    let mut edges = HashMap::<(u32, u32), (usize, bool, Option<usize>)>::new();
+    for (face, &[a, b, c]) in faces.iter().enumerate() {
+        let [Some(p), Some(q), Some(r)] = [a, b, c].map(|i| {
+            body.vertices
+                .get(i as usize)
+                .map(|v| DVec3::from_array(v.position.map(f64::from)) - origin)
+        }) else {
+            return false;
+        };
+        if !p.is_finite()
+            || !q.is_finite()
+            || !r.is_finite()
+            || (q - p).cross(r - p).length_squared() == 0.
+        {
+            return false;
+        }
+        volume6 += p.dot(q.cross(r));
+        for (i, j) in [(a, b), (b, c), (c, a)] {
+            let forward = i < j;
+            let first = edges
+                .entry((i.min(j), i.max(j)))
+                .or_insert((face, forward, None));
+            if first.0 == face {
+                continue;
+            }
+            if first.1 == forward || first.2.replace(face).is_some() {
+                return false;
+            }
+        }
+    }
+    if !volume6.is_finite() || volume6 <= 0. {
+        return false;
+    }
+    let mut adjacent = vec![Vec::with_capacity(3); faces.len()];
+    for (a, _, b) in edges.into_values() {
+        let Some(b) = b else { return false };
+        adjacent[a].push(b);
+        adjacent[b].push(a);
+    }
+    let mut visited = vec![false; faces.len()];
+    let mut stack = vec![0];
+    visited[0] = true;
+    let mut count = 0;
+    while let Some(face) = stack.pop() {
+        count += 1;
+        for &neighbor in &adjacent[face] {
+            if !visited[neighbor] {
+                visited[neighbor] = true;
+                stack.push(neighbor);
+            }
+        }
+    }
+    count == faces.len()
+}
+
+// Clip the garment face to the body triangle's infinite prism, retaining
+// garment barycentric coordinates. Its deepest point supplies a unilateral
+// primitive contact only when the clipped polygon crosses the body plane.
+fn face_contact_witness(garment: [Vec3; 3], skin: [Vec3; 3]) -> Option<(f32, Vec3, Vec3)> {
+    let garment = garment.map(|p| p.as_dvec3());
+    let skin = skin.map(|p| p.as_dvec3());
+    let [a, b, c] = skin;
+    let normal = (b - a).cross(c - a).try_normalize()?;
+    let gaps = DVec3::from_array(garment.map(|p| (p - a).dot(normal)));
+    if gaps.min_element() >= 0. || gaps.max_element() < 0. {
+        return None;
+    }
+    let mut polygon = vec![DVec3::X, DVec3::Y, DVec3::Z];
+    let mut scratch = Vec::with_capacity(6);
+    for (p, q) in [(a, b), (b, c), (c, a)] {
+        let side = normal.cross(q - p);
+        let signs = DVec3::from_array(garment.map(|g| (g - p).dot(side)));
+        let mut previous = *polygon.last()?;
+        let mut prev_signed = signs.dot(previous);
+        scratch.clear();
+        for &current in &polygon {
+            let signed = signs.dot(current);
+            if (prev_signed >= 0.) != (signed >= 0.) {
+                scratch.push(previous.lerp(current, prev_signed / (prev_signed - signed)));
+            }
+            if signed >= 0. {
+                scratch.push(current);
+            }
+            previous = current;
+            prev_signed = signed;
+        }
+        std::mem::swap(&mut polygon, &mut scratch);
+    }
+    let worst = *polygon
+        .iter()
+        .min_by(|x, y| x.dot(gaps).total_cmp(&y.dot(gaps)))?;
+    let gap = worst.dot(gaps);
+    // Numerical contact tolerance only; do not add any garment thickness.
+    if gap >= -1e-7 || polygon.iter().all(|p| p.dot(gaps) < -1e-7) {
+        return None;
+    }
+    Some((-gap as f32, normal.as_vec3(), worst.as_vec3()))
+}
+
 /// Deterministic local vertex block descent solver for a stocking's knee or ankle region.
 pub struct LocalDynamicSolver {
     config: DynamicConfig,
@@ -347,6 +464,7 @@ pub struct LocalDynamicSolver {
     bend_count: usize,
     bend_scale: f32,
     neighborhoods: Vec<Neighborhood>,
+    movable_faces: Vec<[usize; 3]>,
     markers: Vec<MarkerDef>,
     body_verts: Vec<BodyVertex>,
     body_tris: Vec<BodyTri>,
@@ -525,6 +643,26 @@ impl LocalDynamicSolver {
             }
         }
 
+        let movable_faces = if supports_primitive_contacts(recipe, &assets.body_preview) {
+            lod0.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|triangle| triangle.map(|i| vert_to_node[i as usize]))
+                .filter(|&triangle| {
+                    let [a, b, c] = triangle;
+                    if a == b || b == c || c == a {
+                        return false;
+                    }
+                    let [p, q, r] = triangle.map(|i| nodes[i].rest_pos);
+                    triangle.iter().any(|&i| nodes[i].free)
+                        && (q - p).cross(r - p).length_squared() > 0.
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         // Build directional anisotropic stretch edges and opposite-vertex bend edges.
         let mut stretch_edges = Vec::new();
         let mut bend_edges = Vec::new();
@@ -626,6 +764,7 @@ impl LocalDynamicSolver {
             bend_count: bend_edges.len(),
             bend_scale,
             neighborhoods,
+            movable_faces,
             markers,
             body_verts,
             body_tris,
@@ -824,6 +963,56 @@ impl LocalDynamicSolver {
         contact_step(h, inv, free, stick, hit.normal, self.config.friction)
     }
 
+    fn project_face_contacts(&mut self) {
+        let mut candidates = Vec::new();
+        for &face in &self.movable_faces {
+            let garment = face.map(|i| self.nodes[i].pos);
+            let lo = cell_coord(garment[0].min(garment[1]).min(garment[2]));
+            let hi = cell_coord(garment[0].max(garment[1]).max(garment[2]));
+            candidates.clear();
+            for z in lo[2]..=hi[2] {
+                for y in lo[1]..=hi[1] {
+                    for x in lo[0]..=hi[0] {
+                        if let Some(list) = self.spatial_hash.get(&[x, y, z]) {
+                            candidates.extend_from_slice(list);
+                        }
+                    }
+                }
+            }
+            candidates.sort_unstable();
+            candidates.dedup();
+            let mut best = None;
+            for &index in &candidates {
+                let vertices = self.body_tris[index].v.map(|i| &self.body_verts[i]);
+                let skin = vertices.map(|vertex| vertex.curr_pos);
+                let facet = (skin[1] - skin[0]).cross(skin[2] - skin[0]);
+                let direction = vertices.iter().map(|v| v.normal).sum::<Vec3>();
+                if facet.dot(direction) <= 0. {
+                    continue;
+                }
+                let Some((depth, normal, bary)) = face_contact_witness(garment, skin) else {
+                    continue;
+                };
+                if best.is_none_or(|(old, _, _)| depth > old) {
+                    best = Some((depth, normal, bary));
+                }
+            }
+            if let Some((depth, normal, bary)) = best {
+                let inv_mass = Vec3::from_array(face.map(|i| self.nodes[i].inv_mass));
+                let weights = inv_mass * bary;
+                let effective = weights.dot(bary);
+                if effective <= 0. {
+                    continue;
+                }
+                for (i, weight) in face.into_iter().zip(weights.to_array()) {
+                    if weight > 0. {
+                        self.nodes[i].pos += normal * (depth * weight / effective).min(0.001);
+                    }
+                }
+            }
+        }
+    }
+
     /// Advance the simulation from `self.time_sec` by `dt_sec` along the sequence.
     pub fn step(&mut self, dt_sec: f32) -> MotionPhase {
         self.step_penetration = 0.;
@@ -886,6 +1075,7 @@ impl LocalDynamicSolver {
                         }
                     }
                 }
+                self.project_face_contacts();
             }
 
             // Final collision clamp & timestep-invariant exponential velocity damping.
@@ -1513,6 +1703,7 @@ pub fn run_experiment_suite(
             "Implicit vertex block descent. Refinement compares matched marker positions at 120 Hz.".into(),
             "Local knee/ankle band only; rest of garment is kinematically pinned to LBS.".into(),
             "Uses nominal friction, bending, and damping defaults until #19 target-hosiery dynamic calibration.".into(),
+            "Primitive contact is limited to bundled outward closed body meshes. Other body inputs use vertex contact only.".into(),
             "Reported penetration depth uses free vertices and the 1.4 mm contact envelope.".into(),
             "Keyframe surface contacts count triangles touching or crossing the posed body; this does not measure depth, enclosed triangles, between-frame tunneling, or cloth self-collision.".into(),
             "Static exports remain unchanged when dynamics are disabled.".into(),
@@ -1526,6 +1717,67 @@ pub fn run_experiment_suite(
 mod tests {
     use super::*;
     use reachin_core::{find_preset, industrial::IndustrialSpec};
+
+    #[test]
+    fn primitive_contacts_reject_untrusted_body_and_degenerate_welded_faces() {
+        let (mut assets, skeleton, recipe) = test_fixture(DynamicRegion::Knee);
+        let cfg = recipe.industrial.dynamics.unwrap();
+        let supported = LocalDynamicSolver::new(&assets, &skeleton, &recipe, cfg);
+        assert!(supports_primitive_contacts(&recipe, &assets.body_preview));
+        let &[a, b, _] = assets
+            .lod0
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .find(|face| {
+                face.iter().all(|&i| supported.nodes[supported.vert_to_node[i as usize]].free)
+            })
+            .expect("reference knee has active faces");
+        let duplicate = assets.lod0.vertices.len() as u32;
+        assets.lod0.vertices.push(assets.lod0.vertices[a as usize]);
+        assets.lod0.indices.extend_from_slice(&[a, duplicate, b]);
+        let with_duplicate = LocalDynamicSolver::new(&assets, &skeleton, &recipe, cfg);
+        assert!(!supported.movable_faces.is_empty());
+        assert_eq!(with_duplicate.movable_faces, supported.movable_faces);
+
+        let mut external = recipe.clone();
+        external.body_mesh_path = Some("external.obj".into());
+        assert!(!supports_primitive_contacts(&external, &assets.body_preview));
+        let fallback = LocalDynamicSolver::new(&assets, &skeleton, &external, cfg);
+        assert!(fallback.movable_faces.is_empty());
+
+        let mut reversed = assets.body_preview.clone();
+        for triangle in reversed.indices.as_chunks_mut::<3>().0 {
+            triangle.swap(0, 1);
+        }
+        assert!(!supports_primitive_contacts(&recipe, &reversed));
+        assets.body_preview.indices.truncate(assets.body_preview.indices.len() - 3);
+        assert!(!supports_primitive_contacts(&recipe, &assets.body_preview));
+        let fallback = LocalDynamicSolver::new(&assets, &skeleton, &recipe, cfg);
+        assert!(fallback.movable_faces.is_empty());
+    }
+
+    #[test]
+    fn primitive_witness_finds_crossings_between_projected_corners() {
+        let skin = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        let garment = [
+            Vec3::new(-0.4, 0.3, -0.2),
+            Vec3::new(1.5, 0.3, 0.3),
+            Vec3::new(0.4, 1.4, 0.2),
+        ];
+        let (depth, normal, bary) = face_contact_witness(garment, skin).unwrap();
+        assert!(depth > 0.09);
+        assert_eq!(normal, Vec3::Z);
+        assert!(bary.min_element() >= 0.);
+        assert!((bary.element_sum() - 1.).abs() < 1e-6);
+        let point = garment[0] * bary.x + garment[1] * bary.y + garment[2] * bary.z;
+        assert!(point.x >= -1e-6 && point.y >= -1e-6 && point.x + point.y <= 1. + 1e-6);
+        assert!((point.z + depth).abs() < 1e-6);
+        for translation in [3. * Vec3::X, Vec3::Z, -Vec3::Z] {
+            assert!(face_contact_witness(garment.map(|p| p + translation), skin).is_none());
+        }
+    }
 
     #[test]
     fn contact_reactions_obey_the_coulomb_cone() {
