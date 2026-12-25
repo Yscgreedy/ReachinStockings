@@ -54,11 +54,29 @@ fn pixel(optics: &BakedOpticsV1, [x, y]: [u32; 2]) -> [u8; 3] {
 
 fn assert_bad_metadata(bytes: &[u8]) {
     type Mutation = fn(&mut Value);
-    let cases: [(&str, Mutation); 10] = [
+    let cases: [(&str, Mutation); 16] = [
         ("no ReachinStockings", |d| {
             d["materials"][0].as_object_mut().unwrap().remove("extras");
         }),
         ("unsupported", |d| d["materials"][0]["extras"][KEY]["schema_version"] = json!(2)),
+        ("parameter range", |d| {
+            d["materials"][0]["extras"][KEY]["openpbr_surface"]["coat_weight"] = json!(-1);
+        }),
+        ("invalid industrial material", |d| {
+            d["materials"][0]["extras"][KEY]["industrial"]["derived"] = json!({});
+        }),
+        ("unexpected or missing", |d| {
+            d["materials"][0]["extras"][KEY]["URI"] = json!("unknown");
+        }),
+        ("explicit tangent accessor", |d| {
+            let value = &d["meshes"][0]["primitives"][0]["attributes"]["TANGENT"];
+            let index = value.as_u64().unwrap() as usize;
+            d["accessors"][index]["count"] = json!(1);
+        }),
+        ("material PNG", |d| {
+            let index = d["images"][3]["bufferView"].as_u64().unwrap() as usize;
+            d["bufferViews"][index]["byteLength"] = json!(8);
+        }),
         ("invalid Optics V1 metadata", |d| {
             d["materials"][0]["extras"][KEY]["stocking_optics"]["stretch"] = json!("unbaked");
         }),
@@ -81,6 +99,9 @@ fn assert_bad_metadata(bytes: &[u8]) {
         ("invalid micro normal sampling", |d| {
             d["materials"][0]["extras"][KEY]["texture_bindings"]["micro_normal"]["texture"] =
                 d["materials"][0]["extras"][KEY]["texture_bindings"]["optics"]["texture"].clone();
+        }),
+        ("reuse incompatible image roles", |d| {
+            d["images"][4]["bufferView"] = d["images"][3]["bufferView"].clone();
         }),
         ("texture binding does not match", |d| {
             d["materials"][0]["extras"][KEY]["texture_bindings"]["base_color"]["texture"] = json!(2);
@@ -107,9 +128,21 @@ fn assert_bad_metadata(bytes: &[u8]) {
         .unwrap() as usize;
     let offset = doc["bufferViews"][view]["byteOffset"].as_u64().unwrap() as usize;
     invalid[offset] = 0;
-    let bad_png = pack_glb(doc, invalid);
+    let bad_png = pack_glb(doc.clone(), invalid);
     assert!(
         fallback_reason(&read_glb_materials(&bad_png).unwrap()[0]).contains("missing PNG signature")
+    );
+
+    let mut mismatched = doc;
+    let mut mismatched_bin = bin[..offset].to_vec();
+    let different_size = crate::encode_png8(1, 1, png::ColorType::Rgb, &[140, 80, 40]).unwrap();
+    mismatched["bufferViews"][view]["byteLength"] = json!(different_size.len());
+    mismatched_bin.extend(different_size);
+    mismatched["buffers"][0]["byteLength"] = json!(mismatched_bin.len());
+    let wrong_size = pack_glb(mismatched, mismatched_bin);
+    assert!(
+        fallback_reason(&read_glb_materials(&wrong_size).unwrap()[0])
+            .contains("size does not match base color")
     );
 }
 
@@ -304,6 +337,10 @@ fn disabled_optics_and_distinct_accessories_keep_their_material_slots() {
             let index = garment + j;
             let material = payload(&materials[index]);
             assert_eq!(material.metadata["role"], "accessory");
+            assert_eq!(
+                material.metadata["direction_basis"]["basis"],
+                "explicit_procedural_core_uv"
+            );
             assert_eq!(material.metadata["stocking_optics"]["mode"], "not_applicable");
             assert!(material.optics.is_none() && material.base_color_png.is_none());
             assert_eq!(&material.surface, expected);

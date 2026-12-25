@@ -12,7 +12,7 @@
 | `industrial` | 袜身的工业来源（nominal 或 measured）、包覆类别、松弛周长/长度和线圈长度（mm）、横列与纵行密度（每 cm）及与 manifest 共用的衍生指标。未知衍生值为 null。这不是完整配方或力学标定。 |
 | `texture_bindings` | `texture` 是同一 GLB 的 glTF texture 索引。数据来自同一 BIN 的 PNG bufferView，`tex_coord=0`。BaseColor 的 RGB 按 sRGB、alpha 线性；Normal、ORM、微法线和 Optics 全是数据纹理。标准三张图复用已有资源；微法线与 Optics 直接嵌入配套 PNG，不再烘焙。 |
 | `normals` | 标准法线 +Y；微法线保留导出配方约定。微法线 UV 伸缩沿用旧 Blender 导入脚本的平针物理尺度与 `6×6` 旧模式回退；该尺度只用于微法线。 |
-| `direction_basis` | `explicit_mikktspace_core_uv` 表示保留核心 Mikk 切线和符号，副切线为 `w × cross(N,T)`；文件 V 为 `1−Vcore`。外部退化 UV 省略切线时标记 `unavailable`。不记录真实单丝方向、散布或方向纹理，不能把现有 KHR 各向异性角当作单丝模型。 |
+| `direction_basis` | `explicit_mikktspace_core_uv` 表示保留核心 Mikk 切线和符号，副切线为 `w × cross(N,T)`；文件 V 为 `1−Vcore`。附件保留原来生成的切线，标记为 `explicit_procedural_core_uv`，不是 MikkTSpace。外部退化 UV 省略切线时标记 `unavailable`。不记录真实单丝方向、散布或方向纹理，不能把现有 KHR 各向异性角当作单丝模型。 |
 
 Optics 纹理采样为线性、U 循环、V 钳位；原纹素左上为零。运行时用几何法线求夹角而非扰动后的微法线。Optics V1 替换 baked alpha，不与之相乘；不得再计算一次拉伸或再乘单丝透射。微法线双向循环，与光学图独立。配套 JSON、MaterialX 和旧 Blender 导入仍可按原流程使用，不从 extras 静默覆盖。
 

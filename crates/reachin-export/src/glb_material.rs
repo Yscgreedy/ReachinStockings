@@ -51,9 +51,14 @@ fn binding(texture: usize, transfer: &str) -> Value {
     json!({"texture": texture, "tex_coord": 0, "transfer": transfer})
 }
 
-fn tangent_space(explicit: bool) -> Value {
+fn tangent_space(stocking: bool, explicit: bool) -> Value {
+    let basis = match (stocking, explicit) {
+        (true, true) => "explicit_mikktspace_core_uv",
+        (false, true) => "explicit_procedural_core_uv",
+        (_, false) => "unavailable",
+    };
     json!({
-        "basis": if explicit { "explicit_mikktspace_core_uv" } else { "unavailable" },
+        "basis": basis,
         "filament_azimuth": "not_recorded",
         "file_v_from_core": "one_minus_v",
     })
@@ -147,7 +152,7 @@ pub(crate) fn stocking(
             },
             "micro_uv_scale": micro_uv_scale(recipe, reference),
         },
-        "direction_basis": tangent_space(explicit_tangents),
+        "direction_basis": tangent_space(true, explicit_tangents),
     });
 }
 
@@ -158,7 +163,7 @@ pub(crate) fn accessory(material: &mut Value, pbr: &OpenPbrSurface) {
         "openpbr_surface": pbr,
         "stocking_optics": {"mode": "not_applicable"},
         "texture_bindings": {},
-        "direction_basis": tangent_space(true),
+        "direction_basis": tangent_space(false, true),
     });
 }
 
@@ -317,6 +322,31 @@ fn standard_texture(info: &Value, index: usize) -> bool {
         && info.get("extensions").is_none()
 }
 
+fn rgba_size(
+    png: &[u8],
+    sizes: std::ops::RangeInclusive<u32>,
+    linear: bool,
+) -> Result<[u32; 2], String> {
+    let error = |e| format!("material PNG: {e}");
+    let mut reader = png::Decoder::new(Cursor::new(png))
+        .read_info()
+        .map_err(error)?;
+    let info = reader.info();
+    let size = [info.width, info.height];
+    if size[0] != size[1]
+        || !sizes.contains(&size[0])
+        || info.color_type != png::ColorType::Rgba
+        || info.bit_depth != png::BitDepth::Eight
+        || info.animation_control.is_some()
+        || (linear && (info.srgb.is_some() || info.source_gamma.is_some() || info.icc_profile.is_some()))
+    {
+        return Err("material image must be a bounded RGBA8 PNG with the specified transfer".into());
+    }
+    while reader.next_row().map_err(error)?.is_some() {}
+    reader.finish().map_err(error)?;
+    Ok(size)
+}
+
 fn decode_optics(png: &[u8]) -> Result<BakedOpticsV1, String> {
     let mut reader = png::Decoder::new(Cursor::new(png))
         .read_info()
@@ -331,6 +361,8 @@ fn decode_optics(png: &[u8]) -> Result<BakedOpticsV1, String> {
         || info.srgb.is_some()
         || info.source_gamma.is_some()
         || info.icc_profile.is_some()
+        || info.trns.is_some()
+        || info.animation_control.is_some()
     {
         return Err("Optics V1 must be bounded, untagged linear RGB8".into());
     }
@@ -338,6 +370,7 @@ fn decode_optics(png: &[u8]) -> Result<BakedOpticsV1, String> {
     let output = reader
         .next_frame(&mut pixels_rgb)
         .map_err(|e| format!("Optics V1 PNG: {e}"))?;
+    reader.finish().map_err(|e| format!("Optics V1 PNG: {e}"))?;
     pixels_rgb.truncate(output.buffer_size());
     if pixels_rgb.len() != (output.width * output.height * 3) as usize
         || pixels_rgb
@@ -353,13 +386,89 @@ fn decode_optics(png: &[u8]) -> Result<BakedOpticsV1, String> {
     })
 }
 
-fn no_null(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Array(values) => values.iter().all(no_null),
-        Value::Object(values) => values.values().all(no_null),
-        _ => true,
+fn keys_match(data: &Value, keys: &[&str]) -> bool {
+    data.as_object()
+        .is_some_and(|map| map.len() == keys.len() && keys.iter().all(|&key| map.contains_key(key)))
+}
+
+fn same_fields(data: &Value, canonical: &Value) -> bool {
+    match (data, canonical) {
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && b.iter()
+                    .all(|(k, v)| a.get(k).is_some_and(|other| same_fields(other, v)))
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_fields(a, b))
+        }
+        (Value::Number(_), Value::Number(_)) | (Value::Bool(_), Value::Bool(_)) => true,
+        _ => false,
     }
+}
+
+fn valid_surface(pbr: &OpenPbrSurface) -> bool {
+    let unit_values = [
+        pbr.base_weight,
+        pbr.base_diffuse_roughness,
+        pbr.base_metalness,
+        pbr.specular_weight,
+        pbr.specular_roughness,
+        pbr.specular_roughness_anisotropy,
+        pbr.coat_weight,
+        pbr.coat_roughness,
+        pbr.coat_roughness_anisotropy,
+        pbr.coat_darkening,
+        pbr.fuzz_weight,
+        pbr.fuzz_roughness,
+        pbr.geometry_opacity,
+    ];
+    let ext = pbr.stocking_ext;
+    [pbr.base_color, pbr.specular_color, pbr.coat_color, pbr.fuzz_color]
+        .into_iter()
+        .flatten()
+        .chain(unit_values)
+        .all(|v| (0.0..=1.0).contains(&v))
+        && [pbr.specular_ior, pbr.coat_ior]
+            .into_iter()
+            .all(|v| v.is_finite() && v >= 1.0)
+        && [ext.denier, ext.stretch_power].into_iter().all(|v| v.is_finite() && v > 0.0)
+        && [ext.fresnel_beta, ext.absorption_k]
+            .into_iter()
+            .all(|v| v.is_finite() && v >= 0.0)
+}
+
+fn valid_industrial(industrial: &Value, pbr: &OpenPbrSurface) -> bool {
+    const GEOMETRY: [&str; 5] = [
+        "wales_per_cm",
+        "courses_per_cm",
+        "loop_length_mm",
+        "relaxed_circumference_mm",
+        "relaxed_length_mm",
+    ];
+    const DERIVED: [&str; 6] = [
+        "estimated_denier",
+        "outer_dpf",
+        "machine_gauge",
+        "areal_density_gsm",
+        "cover_factor",
+        "specular_ior",
+    ];
+    let derived = &industrial["derived"];
+    let mut fields = GEOMETRY.to_vec();
+    fields.extend(["version", "fabric_source", "covering", "derived"]);
+    keys_match(industrial, &fields)
+        && industrial["version"] == 1
+        && matches!(industrial["fabric_source"].as_str(), Some("nominal" | "measured"))
+        && matches!(industrial["covering"].as_str(), Some("Plain" | "SCY" | "DCY" | "ACY"))
+        && GEOMETRY.iter().all(|&field| industrial[field].as_f64().is_some_and(|v| v > 0.0))
+        && keys_match(derived, &DERIVED)
+        && DERIVED[..3].iter().all(|&field| {
+            derived[field].is_null() || derived[field].as_f64().is_some_and(|v| v > 0.0)
+        })
+        && DERIVED[3..5].iter().all(|&field| derived[field].as_f64().is_some_and(|v| v >= 0.0))
+        && derived["specular_ior"]
+            .as_f64()
+            .is_some_and(|v| (v - f64::from(pbr.specular_ior)).abs() <= 1e-6)
 }
 
 fn explicit_tangent_basis(
@@ -376,13 +485,27 @@ fn explicit_tangent_basis(
             }
             used = true;
             let attributes = &primitive["attributes"];
-            let accessor_exists = |name| {
-                uint(&attributes[name]).is_some_and(|n| doc["accessors"][n].is_object())
+            let count = uint(&attributes["POSITION"])
+                .and_then(|n| uint(&doc["accessors"][n]["count"]))
+                .filter(|&n| n > 0)
+                .ok_or("missing material primitive positions")?;
+            let accessor_matches = |name, shape| {
+                uint(&attributes[name]).is_some_and(|n| {
+                    let accessor = &doc["accessors"][n];
+                    accessor["type"] == shape
+                        && accessor["componentType"] == 5126
+                        && uint(&accessor["count"]) == Some(count)
+                })
             };
-            if stocking && !accessor_exists("TEXCOORD_0") {
-                return Err("Optics V1 binding needs TEXCOORD_0");
+            if stocking && !accessor_matches("TEXCOORD_0", "VEC2") {
+                return Err("Optics V1 binding needs floating-point TEXCOORD_0");
             }
-            tangents &= accessor_exists("NORMAL") && accessor_exists("TANGENT");
+            let has_tangent =
+                accessor_matches("NORMAL", "VEC3") && accessor_matches("TANGENT", "VEC4");
+            if !has_tangent && attributes.get("TANGENT").is_some() {
+                return Err("invalid explicit tangent accessor");
+            }
+            tangents &= has_tangent;
         }
     }
     Ok(used && tangents)
@@ -402,8 +525,9 @@ fn read_material<'a>(
     }
     let surface: OpenPbrSurface = serde_json::from_value(data["openpbr_surface"].clone())
         .map_err(|e| format!("invalid OpenPBR surface: {e}"))?;
-    if !no_null(&serde_json::to_value(&surface).map_err(|e| e.to_string())?) {
-        return Err("non-finite OpenPBR surface".into());
+    let canonical = serde_json::to_value(&surface).map_err(|e| e.to_string())?;
+    if !same_fields(&data["openpbr_surface"], &canonical) || !valid_surface(&surface) {
+        return Err("invalid OpenPBR fields or parameter range".into());
     }
 
     let role = data["role"].as_str();
@@ -412,8 +536,22 @@ fn read_material<'a>(
         Some("accessory") => false,
         _ => return Err("invalid material role".into()),
     };
+    let mut fields = vec![
+        "schema_version",
+        "role",
+        "direction_basis",
+        "openpbr_surface",
+        "stocking_optics",
+        "texture_bindings",
+    ];
+    if stocking {
+        fields.extend(["industrial", "normals"]);
+    }
+    if !keys_match(data, &fields) {
+        return Err("unexpected or missing ReachinStockings material field".into());
+    }
     if data["direction_basis"]
-        != tangent_space(explicit_tangent_basis(doc, material_index, stocking)?)
+        != tangent_space(stocking, explicit_tangent_basis(doc, material_index, stocking)?)
     {
         return Err("material tangent basis does not match its primitives".into());
     }
@@ -435,25 +573,12 @@ fn read_material<'a>(
         return Ok(payload);
     }
 
-    let industrial = &data["industrial"];
-    if industrial["version"] != 1
-        || !matches!(industrial["fabric_source"].as_str(), Some("nominal" | "measured"))
-        || !matches!(industrial["covering"].as_str(), Some("Plain" | "SCY" | "DCY" | "ACY"))
-        || ![
-            "wales_per_cm",
-            "courses_per_cm",
-            "loop_length_mm",
-            "relaxed_circumference_mm",
-            "relaxed_length_mm",
-        ]
-        .iter()
-        .all(|&field| industrial[field].as_f64().is_some_and(|v| v > 0.0))
-        || !industrial["derived"].is_object()
-    {
+    if !valid_industrial(&data["industrial"], &payload.surface) {
         return Err("invalid industrial material metadata".into());
     }
     let normals = &data["normals"];
-    if normals["macro_y"] != "positive"
+    if !keys_match(normals, &["macro_y", "micro_y", "micro_uv_scale"])
+        || normals["macro_y"] != "positive"
         || !matches!(normals["micro_y"].as_str(), Some("positive" | "negative"))
         || !normals["micro_uv_scale"].as_array().is_some_and(|scale| {
             scale.len() == 2
@@ -466,10 +591,11 @@ fn read_material<'a>(
     }
     let texture = |name: &str, transfer: &str| {
         let item = &bindings[name];
-        if item["transfer"] != transfer || item["tex_coord"] != 0 {
+        let index = uint(&item["texture"]).ok_or("invalid texture index")?;
+        if item != &binding(index, transfer) {
             return Err("invalid texture transfer or UV channel");
         }
-        uint(&item["texture"]).ok_or("invalid texture index")
+        Ok(index)
     };
     let base = texture("base_color", "srgb_rgb_linear_alpha")?;
     let normal = texture("normal", "linear")?;
@@ -491,6 +617,7 @@ fn read_material<'a>(
         return Err("invalid micro normal sampling".into());
     }
     let mut texture_ids = vec![base, normal, orm, micro];
+    let mut binding_keys = vec!["base_color", "normal", "orm", "micro_normal"];
     if optics["static_alpha"] != "base_color.a" {
         return Err("missing baked alpha fallback".into());
     }
@@ -499,7 +626,7 @@ fn read_material<'a>(
             let mut expected = optics_descriptor();
             expected["mode"] = json!("v1");
             expected["static_alpha"] = json!("base_color.a");
-            if optics != &expected || payload.surface.stocking_ext.fresnel_beta < 0.0 {
+            if optics != &expected {
                 return Err("invalid Optics V1 metadata".into());
             }
             let index = texture("optics", "linear")?;
@@ -507,6 +634,7 @@ fn read_material<'a>(
                 return Err("invalid Optics V1 sampling".into());
             }
             texture_ids.push(index);
+            binding_keys.push("optics");
         }
         Some("static_alpha_only")
             if bindings.get("optics").is_none()
@@ -514,21 +642,41 @@ fn read_material<'a>(
         {}
         _ => return Err("unknown stocking opacity mode".into()),
     }
-    let mut images = Vec::with_capacity(texture_ids.len());
-    for &index in &texture_ids {
-        images.push(uint(&doc["textures"][index]["source"]).ok_or("missing embedded image")?);
+    if !keys_match(bindings, &binding_keys) {
+        return Err("unexpected texture binding".into());
     }
-    images.sort_unstable();
-    if images.windows(2).any(|pair| pair[0] == pair[1]) {
+    let mut views = Vec::with_capacity(texture_ids.len());
+    for &index in &texture_ids {
+        let source = uint(&doc["textures"][index]["source"]).ok_or("missing embedded image")?;
+        let image = doc["images"].get(source).ok_or("missing embedded image")?;
+        views.push(uint(&image["bufferView"]).ok_or("missing image bufferView")?);
+    }
+    views.sort_unstable();
+    if views.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err("material texture bindings reuse incompatible image roles".into());
     }
 
-    payload.base_color_png = Some(png_bytes(doc, bin, base)?);
-    payload.normal_png = Some(png_bytes(doc, bin, normal)?);
-    payload.orm_png = Some(png_bytes(doc, bin, orm)?);
-    payload.micro_normal_png = Some(png_bytes(doc, bin, micro)?);
+    let base_png = png_bytes(doc, bin, base)?;
+    let normal_png = png_bytes(doc, bin, normal)?;
+    let orm_png = png_bytes(doc, bin, orm)?;
+    let micro_png = png_bytes(doc, bin, micro)?;
+    let macro_size = rgba_size(base_png, 256..=4096, false)?;
+    if rgba_size(normal_png, 256..=4096, true)? != macro_size
+        || rgba_size(orm_png, 256..=4096, true)? != macro_size
+    {
+        return Err("macro material image sizes do not match base color".into());
+    }
+    rgba_size(micro_png, 64..=1024, true)?;
+    payload.base_color_png = Some(base_png);
+    payload.normal_png = Some(normal_png);
+    payload.orm_png = Some(orm_png);
+    payload.micro_normal_png = Some(micro_png);
     if let Some(&index) = texture_ids.get(4) {
-        payload.optics = Some(decode_optics(png_bytes(doc, bin, index)?)?);
+        let optics = decode_optics(png_bytes(doc, bin, index)?)?;
+        if [optics.width, optics.height] != macro_size {
+            return Err("Optics V1 size does not match base color".into());
+        }
+        payload.optics = Some(optics);
     }
     Ok(payload)
 }
