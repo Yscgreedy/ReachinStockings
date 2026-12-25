@@ -153,3 +153,85 @@ fn all_presets_export_and_replay_with_unified_industrial_model() {
     assert!(!missing.exists());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn industrial_coupon_matches_effective_profile_and_preserves_measured_controls() {
+    use reachin_core::industrial::Source;
+
+    let root = std::env::temp_dir().join(format!(
+        "reachin-coupon-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let path = root.join("coupon.json");
+    let original = IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
+    let mut dense = original.clone();
+    dense.wales_per_cm *= 2.;
+    let mut measured = dense.clone();
+    measured.fabric_source = Source::Measured;
+
+    let inspect = |spec: &IndustrialSpec| {
+        let json = serde_json::to_vec(spec).unwrap();
+        fs::write(&path, &json).unwrap();
+        let mut command = cli();
+        command.args(["validate-industrial", "--spec"]).arg(&path);
+        let text = command.output().unwrap();
+        assert!(text.status.success());
+        let profile = spec.effective_tension_profile().unwrap();
+        let [u, v] = profile.table().unwrap().loads([1.5; 2]);
+        assert!(String::from_utf8_lossy(&text.stdout).contains(&format!("hoop {u:.2} N/m, axial {v:.2} N/m")));
+        let out = command.arg("--coupon-json").output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, command.output().unwrap().stdout);
+        assert_eq!(fs::read(&path).unwrap(), json);
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let nominal = inspect(&original);
+    let denser = inspect(&dense);
+    let measured = inspect(&measured);
+    assert_eq!(nominal["kind"], "synthetic_constitutive_diagnostic");
+    assert_eq!(measured["fabric_source_label"], "measured");
+    assert_eq!(measured["effective_stiffness_scale"], measured["authored_stiffness_scale"]);
+    let hoop_biaxial = |report: &serde_json::Value| {
+        report["tabulated_cases"][3]["resultants_n_per_m"][0].as_f64().unwrap()
+    };
+    assert!(hoop_biaxial(&denser) > hoop_biaxial(&nominal));
+    assert!(hoop_biaxial(&denser) > hoop_biaxial(&measured));
+    let cases = measured["tabulated_cases"].as_array().unwrap();
+    assert_eq!(cases[0]["resultants_n_per_m"], serde_json::json!([0., 0., 0.]));
+    assert_eq!(cases[4]["resultants_n_per_m"], serde_json::json!([0., 0., 1.]));
+    assert_eq!(cases[5]["resultants_n_per_m"], serde_json::json!([0., 0., -1.]));
+
+    for (axis, factor) in [("hoop", 1.), ("axial", 1.5)] {
+        let samples = measured["coupon_history"][axis]["samples"].as_array().unwrap();
+        let force = |i: usize| samples[i]["force_n"].as_f64().unwrap();
+        assert!((force(2) - 2.25 * factor).abs() < 1e-9);
+        assert_eq!(force(3), force(2));
+        assert!(force(4) < force(1));
+        assert_eq!(force(5), 0.);
+        assert_eq!(force(6), force(1));
+        assert!((samples[2]["resultant_n_per_m"].as_f64().unwrap() - 45. * factor).abs() < 1e-9);
+    }
+
+    let mut recipe = Recipe::default();
+    recipe.industrial = original;
+    let recipe_path = root.join("test.rsk.json");
+    fs::write(&recipe_path, recipe.to_json_pretty().unwrap()).unwrap();
+    let out = cli().args(["validate-industrial", "--recipe"])
+        .arg(&recipe_path).arg("--coupon-json").output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(), nominal);
+
+    recipe.industrial.tension = None;
+    fs::write(&recipe_path, recipe.to_json_pretty().unwrap()).unwrap();
+    let invalid = cli().args(["validate-industrial", "--recipe"])
+        .arg(&recipe_path).arg("--coupon-json").output().unwrap();
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("no tension profile"));
+    fs::remove_dir_all(root).unwrap();
+}

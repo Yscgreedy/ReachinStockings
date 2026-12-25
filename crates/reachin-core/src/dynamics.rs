@@ -155,6 +155,22 @@ pub struct MarkerSample {
     pub normal_lift_mm: f32,
 }
 
+/// Contact counts for one group of garment triangles at a saved pose.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurfaceTriangleCounts {
+    pub triangles: usize,
+    /// Triangles intersecting or touching the posed body surface, counted once each.
+    pub body_surface_contacts: usize,
+}
+
+/// Static surface contacts at a keyframe, split by the solver's vertex membership.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurfaceContactSummary {
+    pub active_band: SurfaceTriangleCounts,
+    pub transition: SurfaceTriangleCounts,
+    pub pinned: SurfaceTriangleCounts,
+}
+
 /// Aggregated quantitative metrics captured at a sequence keyframe.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeyframeSummary {
@@ -165,8 +181,11 @@ pub struct KeyframeSummary {
     pub max_slip_mm: f32,
     pub compression_wrinkle_rms_mm: f32,
     pub compression_wrinkle_max_mm: f32,
+    /// Maximum free-vertex penetration into the configured contact envelope.
     pub max_penetration_mm: f32,
     pub residual_deformation_mm: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_contact: Option<SurfaceContactSummary>,
 }
 
 /// Metrics produced by a single dynamic (or kinematic baseline) sequence run.
@@ -193,6 +212,7 @@ pub struct DynamicRunMetrics {
     pub frames: usize,
     pub wall_time_ms: f64,
     pub ms_per_frame: f64,
+    /// Peak slip among the named markers, not all free vertices.
     pub peak_max_slip_mm: f32,
     pub peak_compression_wrinkle_mm: f32,
     pub worst_penetration_mm: f32,

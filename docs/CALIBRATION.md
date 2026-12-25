@@ -55,11 +55,10 @@ uv run --python 3.14 tools/calibrate.py optics ../measurements/optics --out ../r
 - 泊松收缩（`poisson-{weft,warp}.csv`）：零截距线性拟合原始收缩斜率 `raw_poisson`，同时给出限幅至 `[0, 0.95]` 的兼容值。
 - 45° 斜向剪切估算（`stretch-bias.csv`）：在舒适拉伸区间 `5%–30%` 估算等效面内剪切刚度 `shear_n_m`（N/m）。
 - 梨形环弯曲统计（`pearloop-{weft,warp,bias}.csv`）：汇总参考夹距（最近 `0.06 m`）下的高宽比 `h/p` 与面密度，供 `#24` 弯曲刚度参考。
-- 在仓库外输出目录生成通过 schema 校验的候选 `profiles/<FABRIC>.industrial.json`。
+- `yarn-level.json` 按试样、方向保留拟合弹簧和测试尺寸。试条宽度和标距不能代替整件袜子的松弛周长和长度；组织重复尺寸也不等同于单针线圈长度。本流程不再生成可直接导入的 `.industrial.json`，`candidate_profile` 固定为 null。报告格式版本为 2；沿用旧目录时，报告的 `retained_legacy_profiles` 和命令行警告会指出历史文件仍在。这些文件不会被删除，但不能当成实测袜料配方。
 
 ```sh
 uv run --python 3.14 tools/calibrate.py yarn-level ../measurements/yarn-level-fabrics/dataset --out ../reports/yarn-level
-cargo run --locked --release -p reachin-cli -- validate-industrial --spec ../reports/yarn-level/profiles/SJ1.industrial.json
 ```
 
 本机实测汇总（macOS ARM64 / Apple M4；`history` 相比纯弹性 `elastic` 在全部 11 款面料、双轴向与加/卸载留出区间均大幅降误差，Rust 回放最大绝对误差均 ≤ `1.81e-13 N`）：
@@ -78,7 +77,7 @@ cargo run --locked --release -p reachin-cli -- validate-industrial --spec ../rep
 | `SJ10` | 144 | 2.239 / 0.024 | 2.230 / 0.067 | 1.240 / 0.087 | 1.340 / 0.030 | **0.613 / 0.799** | 31.19 | 1.67 / 1.56 |
 | `SJ12` | 182 | 1.542 / 0.039 | 1.589 / 0.039 | 1.566 / 0.062 | 1.645 / 0.039 | 0.297 / 0.352 | 14.80 | 1.69 / 1.70 |
 
-局限：`YarnLevelFabrics` 属于运动服/成衣单面平针（140–250 g/m²），不含超薄丝袜透光与光学测量；结合 `SJ10` 实测结果，`Profile::validate()` 的二维针织泊松比上限已放宽至 `0..=0.95`，可直接表达 `0.613 / 0.799` 而无需截断。
+局限：`YarnLevelFabrics` 属于运动服/成衣单面平针（140–250 g/m²），不含超薄丝袜透光与光学测量；结合 `SJ10` 实测结果，`Profile::validate()` 的二维针织泊松比上限已放宽至 `0..=0.95`，可以分别用 `0.613` 或 `0.799` 做方向对照；一个泊松比参数不能同时表达这两个实测值。
 
 ## Studio 光学外观对照（合成）
 

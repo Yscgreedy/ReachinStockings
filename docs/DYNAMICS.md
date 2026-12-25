@@ -29,10 +29,14 @@ cargo run --locked --release -p reachin-cli -- dynamic-experiment \
   --out exports/dynamics-knee
 ```
 
+复验某个已保存的项目配方时，将 `--spec … --preset …` 替换为 `--recipe <path.rsk.json>`。这条路径使用配方原有的人台、裁剪和工业参数；不传 `--region` 时沿用配方内区域（未设置时为膝部）。若选区不包含自由顶点，命令明确拒绝，不输出一份全零报告。
+
 输出目录包含：
-- `report.json`：运动学基线、主实验（primary）、消融实验、时间步扫描、相邻积分频率对比（refinement）及硬件和网格信息。
+- `report.json`：运动学基线、主实验（primary）、消融实验、时间步扫描、相邻积分频率对比（refinement）及硬件和网格信息。每个报告关键帧的 `surface_contact` 分别统计活动带（3 个自由顶点）、过渡面（部分自由顶点）和固定区（无自由顶点）的总三角形数与接触人体表面的三角形数。运动学基线也用相同分组，方便与动态解对照。
 - `markers.csv`：左腿解剖标记点（膝部 6 个、脚踝 4 个）逐帧相对皮肤滑移与法向抬升。
 - `keyframes/`：`extend`、`flex_peak`、`hold_end`、`return_end` 的织物 OBJ，以及 `flex_peak` 时刻的人体与纯运动学对比 OBJ。
+
+`peak_max_slip_mm` 指命名标记点的峰值滑移；`worst_penetration_mm` 指自由顶点进入 1.4 mm 接触包络的最大深度，不是面穿插深度。关键帧表面检测直接比较该时刻衣物与人体的三角形，触碰也计入；不检测完全埋在人体内但未与表面相交的面、帧间穿透或自碰撞。零接触数不等于任意姿态无穿插。动态实验的报告计时包含关键帧检测开销。
 
 ## Studio 实时预览
 

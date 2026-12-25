@@ -22,13 +22,13 @@ use reachin_core::{
     PoseParams, PosePreset, Recipe,
     dynamics::{
         DynamicConfig, DynamicExperimentReport, DynamicRegion, DynamicRunMetrics, KeyframeSummary,
-        MarkerSample, MotionPhase, RefinementMetrics,
+        MarkerSample, MotionPhase, RefinementMetrics, SurfaceContactSummary,
     },
     strain::Reference,
     tension::{Profile, Tension},
 };
 
-use crate::{GeneratedMesh, StockingAssetSet};
+use crate::{GeneratedMesh, StockingAssetSet, conformal_clearance::BodySurface};
 
 /// Duration of the fixed `extend -> flex -> hold -> return` validation sequence (seconds).
 pub const SEQUENCE_DURATION_SEC: f32 = 2.0;
@@ -1148,7 +1148,29 @@ impl LocalDynamicSolver {
             } else {
                 0.0
             },
+            surface_contact: None,
         }
+    }
+
+    fn surface_contact(&self, garment: &GeneratedMesh) -> Option<SurfaceContactSummary> {
+        let body = self.posed_body_mesh();
+        if body.indices.is_empty() {
+            return None;
+        }
+        let surface = BodySurface::new(&body);
+        let mut summary = SurfaceContactSummary::default();
+        for &triangle in garment.indices.as_chunks::<3>().0 {
+            let nodes = triangle.map(|i| &self.nodes[self.vert_to_node[i as usize]]);
+            let group = match nodes.iter().filter(|node| node.free).count() {
+                0 => &mut summary.pinned,
+                3 => &mut summary.active_band,
+                _ => &mut summary.transition,
+            };
+            group.triangles += 1;
+            group.body_surface_contacts +=
+                usize::from(surface.intersects_triangle(nodes.map(|node| node.pos)));
+        }
+        Some(summary)
     }
 }
 
@@ -1208,7 +1230,18 @@ pub fn run_sequence(
     dt_sec: f32,
     capture_meshes: bool,
 ) -> SequenceRunOutput {
-    let mut solver = LocalDynamicSolver::new(assets, skeleton, recipe, config);
+    let solver = LocalDynamicSolver::new(assets, skeleton, recipe, config);
+    run_prepared_sequence(assets, solver, label, dt_sec, capture_meshes)
+}
+
+fn run_prepared_sequence(
+    assets: &StockingAssetSet,
+    mut solver: LocalDynamicSolver,
+    label: &str,
+    dt_sec: f32,
+    capture_meshes: bool,
+) -> SequenceRunOutput {
+    let config = solver.config;
     let mut total_frames = 0;
     let mut markers = Vec::new();
     let mut keyframes = Vec::new();
@@ -1254,7 +1287,9 @@ pub fn run_sequence(
                         }
             {
                 captured[i] = true;
-                keyframes.push(solver.summarize(kf_label, phase));
+                let mut keyframe = solver.summarize(kf_label, phase);
+                keyframe.surface_contact = solver.surface_contact(&assets.lod0);
+                keyframes.push(keyframe);
                 if capture_meshes {
                     let mut mesh = assets.lod0.clone();
                     solver.write_posed_mesh(&mut mesh);
@@ -1382,12 +1417,25 @@ pub fn run_experiment_suite(
     region: DynamicRegion,
     base_dt_sec: f32,
     run_ablation: bool,
-) -> (DynamicExperimentReport, SequenceRunOutput) {
+) -> Result<(DynamicExperimentReport, SequenceRunOutput), String> {
     let base_cfg = recipe.industrial.dynamics.unwrap_or(DynamicConfig {
         enabled: true,
         region,
         ..DynamicConfig::default()
     });
+
+    let primary_cfg = DynamicConfig {
+        enabled: true,
+        region,
+        ..base_cfg
+    };
+    let solver = LocalDynamicSolver::new(assets, skeleton, recipe, primary_cfg);
+    if solver.active_free_vertices() == 0 {
+        return Err(format!(
+            "The {} region has no free garment vertices; choose a covered region or a longer cut",
+            region.label()
+        ));
+    }
 
     let mut baseline_cfg = base_cfg;
     baseline_cfg.enabled = false;
@@ -1403,18 +1451,8 @@ pub fn run_experiment_suite(
     )
     .metrics;
 
-    let mut primary_cfg = base_cfg;
-    primary_cfg.enabled = true;
-    primary_cfg.region = region;
-    let primary_out = run_sequence(
-        assets,
-        skeleton,
-        recipe,
-        primary_cfg,
-        "default_dynamic",
-        base_dt_sec,
-        true,
-    );
+    let primary_out =
+        run_prepared_sequence(assets, solver, "default_dynamic", base_dt_sec, true);
 
     let mut ablations = Vec::new();
     let mut timestep_sweep = Vec::new();
@@ -1475,12 +1513,13 @@ pub fn run_experiment_suite(
             "Implicit vertex block descent. Refinement compares matched marker positions at 120 Hz.".into(),
             "Local knee/ankle band only; rest of garment is kinematically pinned to LBS.".into(),
             "Uses nominal friction, bending, and damping defaults until #19 target-hosiery dynamic calibration.".into(),
-            "Single-sided contact offset (1.4 mm) without fabric-to-fabric self-collision.".into(),
+            "Reported penetration depth uses free vertices and the 1.4 mm contact envelope.".into(),
+            "Keyframe surface contacts count triangles touching or crossing the posed body; this does not measure depth, enclosed triangles, between-frame tunneling, or cloth self-collision.".into(),
             "Static exports remain unchanged when dynamics are disabled.".into(),
         ],
     };
 
-    (report, primary_out)
+    Ok((report, primary_out))
 }
 
 #[cfg(test)]

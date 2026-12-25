@@ -1,5 +1,4 @@
 import json
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -168,33 +167,26 @@ class CalibrationTests(unittest.TestCase):
         self.assertAlmostEqual(rep_nu["fabrics"]["SJ_TEST"]["poisson"]["weft"]["clamped_poisson"], 0.75, places=6)
         self.assertAlmostEqual(rep_nu["fabrics"]["SJ_TEST"]["poisson"]["warp"]["clamped_poisson"], 0.95, places=6)
 
-        # Validate generated candidate IndustrialSpec via reachin-cli.
-        profile_path = out_dir / "profiles" / "SJ_TEST.industrial.json"
-        self.assertTrue(profile_path.is_file())
-        proc = subprocess.run(
-            [
-                "cargo",
-                "run",
-                "--locked",
-                "--quiet",
-                "--release",
-                "-p",
-                "reachin-cli",
-                "--",
-                "validate-industrial",
-                "--spec",
-                str(profile_path),
-            ],
-            cwd=calibrate.ROOT,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+        # Measured coupon dimensions and fit parameters are not a measured garment.
+        self.assertEqual(rep1["report_version"], 2)
+        self.assertFalse(rep1["retained_legacy_profiles"])
+        self.assertIsNone(sj1["candidate_profile"])
+        self.assertEqual(sj1["coupon_fit"]["scope"], "flat_specimen_only")
+        self.assertEqual(sj1["coupon_fit"]["garment_transfer"], "not_validated")
+        self.assertEqual(sj1["coupon_fit"]["axes_with_fit"], ["weft", "warp"])
+        self.assertFalse((out_dir / "profiles").exists())
 
-        # Reusing an output directory must not expose a stale profile as this fit.
+        # A new run does not overwrite or advertise an old external candidate.
+        old_profile = out_dir / "profiles" / "SJ_TEST.industrial.json"
+        old_profile.parent.mkdir()
+        old_profile.write_text("old profile", encoding="utf-8")
         write_stretch("stretch-weft.csv", 0.0, 0.0)
         empty = calibrate.yarn_level(self.folder, out_dir, run_replay=False)
-        self.assertIsNone(empty["fabrics"]["SJ_TEST"]["candidate_profile"])
+        report = empty["fabrics"]["SJ_TEST"]
+        self.assertTrue(empty["retained_legacy_profiles"])
+        self.assertIsNone(report["candidate_profile"])
+        self.assertEqual(report["coupon_fit"]["axes_with_fit"], ["warp"])
+        self.assertEqual(old_profile.read_text(encoding="utf-8"), "old profile")
 
     def test_rt_pair_linear_ratio(self):
         try:
