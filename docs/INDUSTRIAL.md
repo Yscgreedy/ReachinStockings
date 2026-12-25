@@ -2,6 +2,29 @@
 
 Studio 在「材质 → 工业规格」提供草稿。可先点「填入示例」，再修改数值。点击「应用」后保存配方或导出。撤销草稿会恢复已应用值，移除规格会清空当前配方里的工业数据。切换预设或重新载入配方会重建草稿。
 
+## 新建预设与旧配方
+
+Studio 启动及选择内置预设、CLI 不指定 `--recipe` 时共用新建工厂。平纹与微罗纹的六个预设及默认设计使用下表**标称、未标定**的工业规格；网眼和绒面（`fishnet_thigh_high`、`ripped_fishnet_punk`、`velvet_120d_matte`）明确保留旧版路径。预设 ID 不变，版型、染色、光学等效旦数和其余旧材质控制不改。SCY 的成纱旦数不是旧光学等效旦数；不从旧的 `denier`、`micro_scale` 或人台尺寸推断组分线密度、单丝数或实测松弛织物数据。
+
+| 预设（光学等效 D） | 标称组分（芯丝 → 包覆丝，或单一主纱） | 包覆预牵伸 / 圈每米 | 松弛长度 mm |
+| --- | --- | --- | ---: |
+| 默认及 `sheer_20d_black`（20） | PU 18 D/1F + PA 15 D/10F | 3 / 1800 | 600 |
+| `glossy_oil_15d`（15） | PU 20 dtex/1F + PA6 13 dtex/7F | 2.9 / 2000 | 800 |
+| `sheer_nude_10d`（10） | PU 20 D/1F + PA6 7 D/5F | 2.9 / 2300 | 800 |
+| `white_lace_bridal`（25） | PU 17 dtex/1F + PA66 20 D/24F | 3 / 1800 | 600 |
+| `anime_jk_overknee`（48） | PA 40 dtex/40F（无包覆） | — | 540 |
+| `jk_striped_overknee`（65） | PA 60 dtex/60F（无包覆） | — | 560 |
+
+这些是新设计规格，不是对历史预设或某件实物的反演。20D 组分借鉴 [EP0748400A1](https://patents.google.com/patent/EP0748400A1/en) 示例 1；该例未给出包覆工艺参数，使用本项目已有的标称 3 倍 / 1800 圈参数。15D 借鉴 [JP2004003061A](https://patents.google.com/patent/JP2004003061A/en) 示例 1；10D 借鉴 [EP0729713B1](https://patents.google.com/patent/EP0729713B1/en) 示例 3 的 No.11。实际文献中的交替 S/Z、添加剂、织法组合或其他制造工艺不在本模型内，芯丝单丝数和统一 Z 向是此处模型选择。25D 组分沿用本仓库原 SCY 标称示例。罗纹的 PA 40/40 和 60/60 主纱规格参考 [Lozo 等 2021](https://journals.sagepub.com/doi/full/10.1177/15589250211060406) 的管状织物；此处只采用单一主纱近似，不复现其添纱织法、试样压缩参数或医疗压力。SCY 材料密度 1200/1140 kg/m³、直纱样片参考长度 5 mm 仍是原示例中的设计假设，非实测。
+
+各新规格均选 240 mm 松弛周长、20 纵行/cm；平纹选 36 横列/cm、1.8 mm 线圈长度，罗纹选 30 横列/cm、2.5 mm 线圈长度。平纹名义格距约 0.5 × 0.278 mm，罗纹约 0.5 × 0.333 mm；所选线圈长度与格距量级相容，但未测量真实弯曲线圈。参考实际内置 CC0 去掉压力形变时的原始高度约 1090 mm、每腿 `.66` 袜口周长约 544 mm，选取上述标称尺寸意在避免较小松弛周长造成全腿过强的面积钳制。它们不是人台的实测袜料尺寸。连裤袜的裆腰和局部 UV 仍受单筒参考近似限制；不保证局部应变不越界、贴合、压力、动态碰撞或实测光学匹配。机台参数未知，保持省略。新预设不自动开启实验单丝光学、双向张力或接触求解。
+
+实际参考重复数按松弛长度 × 每厘米密度计算，未强行匹配旧程序化 UV 重复。新工业路径有效区的织纹与光学厚度可以改变，老 `micro_scale` 与拉伸倍率仅作回退；不把其数值当作每厘米密度。改变人台、版型或穿着姿态不会自动修改标称纱线和松弛尺寸。Studio 选预设时保留当前人台与姿态，按该人台选择版型默认值，已有独立配饰按原保留选项处理。加载旧 JSON 不会自动补造任何工业规格；已有显式工业规格也保持原样。若改到暂不支持的织法，规格仍保存在配方中，但使用旧版织纹。
+
+- 新建预设或无预设的新设计，使用 `--preset-generation legacy` 可恢复既有外观路径；`--preset-generation industrial` 为新建默认。`export-all` 同样适用。已有配方请直接 `--recipe` 重放，不使用该新建参数。
+- 旧设计需要主动迁移时，在 Studio 工业规格面板填写或选择标称示例并应用，或以 `--recipe old.rsk.json --industrial spec.json` 明确指定纺织规格。这是对新导出副本的有意改变，原旧 JSON 不被修改。Studio 的「移除规格」可恢复旧版路径。
+- `--industrial <spec.json>` 覆盖新建的标称规格；不得与 `--preset-generation legacy` 同时指定。网格、配饰、独立基础涂层、光学等效旦数等参数仍独立可编辑。
+
 ## 数据和单位
 
 [双组分示例](industrial-v1.json) 是演示用的标称值，未经过实测。独立规格文件与配方的可选 `industrial` 对象使用相同结构。版本号为整数 1。缺省或移除时，配方不写该对象。
@@ -17,6 +40,8 @@ Studio 在「材质 → 工业规格」提供草稿。可先点「填入示例�
 在仓库根目录运行以下命令。导出时显式指定的 `--industrial` 会整体替换输入配方中的工业规格。
 
 ```sh
+cargo run --release -p reachin-cli -- export --preset sheer_20d_black --resolution 256 --out exports/nominal
+cargo run --release -p reachin-cli -- export --preset sheer_20d_black --preset-generation legacy --resolution 256 --out exports/legacy
 cargo run --release -p reachin-cli -- validate-industrial --spec docs/industrial-v1.json
 cargo run --release -p reachin-cli -- export --preset sheer_20d_black --industrial docs/industrial-v1.json --resolution 256 --out exports/industrial-demo
 cargo run --release -p reachin-cli -- validate-industrial --recipe exports/industrial-demo/recipe.rsk.json
@@ -24,7 +49,7 @@ cargo run --release -p reachin-cli -- validate-industrial --recipe exports/indus
 
 ## 单丝光学实验
 
-Studio 选择写实模式，在工业规格草稿中启用「单丝光学 → 方向散射与微闪光」并应用。配方字段 `industrial.filament_optics` 默认为关闭。平纹和罗纹具有有效应变时启用，其他路径使用原着色。开关独立于双向张力。关闭可恢复 GGX/Fuzz 预览。
+Studio 选择写实模式，在工业规格草稿中启用「单丝光学 → 方向散射与微闪光」并应用。新建的工业平纹与罗纹预设默认启用 `industrial.filament_optics: true`；旧配方回读、手动反序列化与 `--preset-generation legacy` 仍保持关闭并沿用 GGX/Fuzz 路径。平纹和罗纹具有有效应变时启用，其他路径（含 `AnimeNpr`）使用原着色。开关独立于双向张力。关闭可恢复 GGX/Fuzz 预览。
 
 纱线轴取自线圈图集和局部变形，单包覆纱的平均倾角与方向离散度参与轴向和高光宽度计算。周期性倾角扰动固定在针织坐标上，随像素覆盖范围增大而衰减。高光随视线和光源方向变化。该扰动近似单丝方向变化，未逐根跟踪。
 
@@ -86,7 +111,7 @@ CPU 烘焙与 GPU 预览使用同一组 65 个采样点，每隔 1/32 倍线性�
 
 ### 双轴响应与剪切
 
-在两条独立曲线上叠加弹性底层。`shear_n_m` 表示剪切刚度 G（N/m），`poisson` 表示自由收缩系数 ν（0 到 0.49）。缺省均为零。令 a、b 为两向带符号工程应变，q 为两方向夹角余弦。附加单位参考面积能量为 G(a² + b² + 2νab)/(1−ν) + Gq²/2。导数给出两向附加膜力和剪切广义力。G 为正且单轴拉伸时，自由侧向伸长比为 1−νb。已知人体几何时使用实际应变，不叠加一次自由收缩。折皱区不传递负轴向张力。分支功用于数值检查，不等同于滑移后的可恢复能量。
+在两条独立曲线上叠加弹性底层。`shear_n_m` 表示剪切刚度 G（N/m），`poisson` 表示自由收缩系数 ν（0 到 0.95）。缺省均为零。令 a、b 为两向带符号工程应变，q 为两方向夹角余弦。附加单位参考面积能量为 G(a² + b² + 2νab)/(1−ν) + Gq²/2。导数给出两向附加膜力和剪切广义力。G 为正且单轴拉伸时，自由侧向伸长比为 1−νb。已知人体几何时使用实际应变，不叠加一次自由收缩。折皱区不传递负轴向张力。分支功用于数值检查，不等同于滑移后的可恢复能量。
 
 ### 静态接触
 
@@ -133,9 +158,14 @@ cargo run --release -p reachin-cli -- yarn-sample --spec docs/tension-v1.json --
 
 运行 cargo test --release -p reachin-geometry -p reachin-textile -p reachin-gpu strain_ 检查解析样片、接缝、CPU 烘焙与 GPU 读回。在有 GPU 的设备上将输出 exports/strain_views.png，从左到右为着色、环向、轴向、剪切与面积。
 
-## 单包覆纱 SCY
+## 包覆纱模型（SCY / DCY / ACY，#21）
 
-在 Studio 的「材质 → 工业规格」下选择 SCY，开启「模拟单包覆纱」，或直接填入示例并应用。单独的 scy 对象可省略，省略后只使用织物应变。开启后仅平纹、微罗纹的有效应变区域启用包覆统计。DCY、ACY 尚未模拟。材料名称是标识，密度须明确输入。示例数值用于演示。
+在 Studio 的「材质 → 工业规格」下选择 `SCY`、`DCY` 或 `ACY`，开启对应包覆纱开关并应用。开启后仅平纹、微罗纹的有效应变区域启用包覆统计。材料名称是标识，密度须明确输入。示例数值用于演示。
+
+- **`SCY`（单包覆纱，`scy` 对象）**：芯丝 + 一层螺旋外包丝，参数含 `draft`、`turns_per_m`、`hand`（`S`/`Z`）、`reference_mm`、`core_kg_m3`、`cover_kg_m3`。
+- **`DCY`（双包覆纱，`dcy` 对象）**：芯丝 + 内/外两层同心螺旋外包丝（支持独立 `inner_turns_per_m`/`inner_hand` 与 `outer_turns_per_m`/`outer_hand`，外层按内层包络外径 × 1.05 排布），对绕（`S+Z`）可显著抵消净捻向倾角；样片导出的内层与外层分别以蓝色和紫蓝色着色。
+- **`ACY`（空气包覆纱，`acy` 对象）**：无捻度网络点缠结模型，参数含 `draft`、`nips_per_m`、`entangle_factor`、`reference_mm`、`core_kg_m3`、`cover_kg_m3`。净倾角恒为零，平均倾角分散度与网络密度正相关。
+- 三种过程对象互斥，`IndustrialSpec::validate()` 会拒绝与 `covering` 不一致或同时出现的配置。导出清单保留 `manifest.scy`（SCY 兼容）并新增 `manifest.covered_yarn`。
 
 ```sh
 cargo run --locked --release -p reachin-cli -- yarn-sample --spec docs/industrial-v1.json --out exports/yarn

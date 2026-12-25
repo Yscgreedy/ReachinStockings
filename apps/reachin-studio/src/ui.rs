@@ -10,8 +10,8 @@ use nsh_gpu::GpuViewExt;
 use reachin_core::{
     AccessoryKit, BodyInputOrientation, BodyInputUnits, CutType, DebugViewMode, ExportFitBasis,
     ExportProfile, ExternalBodyInput, GarmentCutTemplate, LightingPreset, MannequinFinish,
-    NormalConvention, OpenPbrSurface, PRESETS, PosePreset, Recipe, StyleProfile, WeaveType,
-    find_preset,
+    NormalConvention, OpenPbrSurface, PRESETS, PosePreset, PresetCutDefaults, PresetGeneration,
+    Recipe, StyleProfile, WeaveType, create_design, create_design_for_body,
 };
 use reachin_export::{export_package, validate_optics_v1_resolution};
 use reachin_gpu::{SharedViewportState, ViewportState};
@@ -400,9 +400,10 @@ impl StudioCtx {
     }
 
     fn apply_preset(&self, id: &'static str) {
-        if let Some(mut r) = find_preset(id) {
+        let current = self.recipe.get();
+        if let Some(mut r) = create_design_for_body(id, &current, PresetGeneration::Industrial) {
             if self.keep_accessories_on_preset.get() {
-                r.accessories = self.recipe.get().accessories;
+                r.accessories = current.accessories;
             } else {
                 self.select_accessory(None);
             }
@@ -1490,6 +1491,14 @@ fn build_material_tab(ctx: StudioCtx, openpbr_open: Signal<bool>) -> impl IntoEl
                 move || reachin_core::strain::Reference::from_recipe(&r_d.get()).is_some(),
                 || subtle_label("工业规格已启用 · 拉伸倍率与织纹密度仅作回退"),
             ))
+            .child(when(
+                move || {
+                    let recipe = r_d.get();
+                    recipe.industrial.is_some()
+                        && reachin_core::strain::Reference::from_recipe(&recipe).is_none()
+                },
+                || subtle_label("规格已保存 · 当前织法或参考不可用，使用旧版织纹"),
+            ))
             .child(studio_slider(
                 "光学等效旦数",
                 5.0,
@@ -2374,7 +2383,12 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
 
 #[component]
 pub fn StudioApp() -> impl IntoElement {
-    let initial = find_preset("sheer_20d_black").unwrap_or_default();
+    let initial = create_design(
+        Some("sheer_20d_black"),
+        PresetCutDefaults::BundledCc0,
+        PresetGeneration::Industrial,
+    )
+    .expect("built-in startup preset");
     let shared: SharedViewportState = Arc::new(Mutex::new(ViewportState::new(initial.clone())));
     let waker = WakerHandle::default();
 

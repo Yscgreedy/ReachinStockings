@@ -1,4 +1,4 @@
-use reachin_core::covered::{Hand, Process};
+use reachin_core::covered::{AcyProcess, DcyProcess, Hand, Process};
 use reachin_core::industrial::{Covering, IndustrialSpec, Source, Unit, Yarn};
 
 #[derive(Clone, PartialEq)]
@@ -52,6 +52,11 @@ pub struct Draft {
     pub scy_enabled: bool,
     pub winding: [String; 5],
     pub hand: Hand,
+    pub dcy_enabled: bool,
+    pub dcy_fields: [String; 7],
+    pub dcy_hands: [Hand; 2],
+    pub acy_enabled: bool,
+    pub acy_fields: [String; 6],
     pub filament_optics: bool,
     pub tension_enabled: bool,
     pub profile: Option<reachin_core::tension::Profile>,
@@ -63,6 +68,25 @@ pub struct Draft {
 pub const WINDING: [&str; 5] = [
     "芯丝预牵伸倍数",
     "包覆圈数 / m",
+    "参考长度 mm",
+    "芯丝密度 kg/m³",
+    "外包丝密度 kg/m³",
+];
+
+pub const DCY_FIELDS: [&str; 7] = [
+    "芯丝预牵伸倍数",
+    "内层圈数 / m",
+    "外层圈数 / m",
+    "参考长度 mm",
+    "芯丝密度 kg/m³",
+    "内包丝密度 kg/m³",
+    "外包丝密度 kg/m³",
+];
+
+pub const ACY_FIELDS: [&str; 6] = [
+    "芯丝预牵伸倍数",
+    "网络点 / m",
+    "缠结系数",
     "参考长度 mm",
     "芯丝密度 kg/m³",
     "外包丝密度 kg/m³",
@@ -98,6 +122,11 @@ impl Draft {
             scy_enabled: false,
             winding: ["3", "1800", "5", "1200", "1140"].map(String::from),
             hand: Hand::Z,
+            dcy_enabled: false,
+            dcy_fields: ["3", "1200", "1200", "5", "1200", "1140", "1140"].map(String::from),
+            dcy_hands: [Hand::S, Hand::Z],
+            acy_enabled: false,
+            acy_fields: ["2.8", "120", "0.6", "20", "1200", "1140"].map(String::from),
             filament_optics: spec.is_some_and(|s| s.filament_optics),
             tension_enabled: spec.is_some_and(|s| s.tension.is_some()),
             profile: spec.and_then(|s| s.tension.clone()),
@@ -129,6 +158,32 @@ impl Draft {
                 draft.winding = [
                     p.draft,
                     p.turns_per_m,
+                    p.reference_mm,
+                    p.core_kg_m3,
+                    p.cover_kg_m3,
+                ]
+                .map(|x| x.to_string());
+            }
+            if let Some(p) = s.dcy {
+                draft.dcy_enabled = true;
+                draft.dcy_hands = [p.inner_hand, p.outer_hand];
+                draft.dcy_fields = [
+                    p.draft,
+                    p.inner_turns_per_m,
+                    p.outer_turns_per_m,
+                    p.reference_mm,
+                    p.core_kg_m3,
+                    p.inner_kg_m3,
+                    p.outer_kg_m3,
+                ]
+                .map(|x| x.to_string());
+            }
+            if let Some(p) = s.acy {
+                draft.acy_enabled = true;
+                draft.acy_fields = [
+                    p.draft,
+                    p.nips_per_m,
+                    p.entangle_factor,
                     p.reference_mm,
                     p.core_kg_m3,
                     p.cover_kg_m3,
@@ -183,6 +238,35 @@ impl Draft {
         } else {
             None
         };
+        let dcy_f = &self.dcy_fields;
+        let dcy = if self.dcy_enabled && self.covering == Covering::DCY {
+            Some(DcyProcess {
+                draft: number(&dcy_f[0], DCY_FIELDS[0])?,
+                inner_turns_per_m: number(&dcy_f[1], DCY_FIELDS[1])?,
+                inner_hand: self.dcy_hands[0],
+                outer_turns_per_m: number(&dcy_f[2], DCY_FIELDS[2])?,
+                outer_hand: self.dcy_hands[1],
+                reference_mm: number(&dcy_f[3], DCY_FIELDS[3])?,
+                core_kg_m3: number(&dcy_f[4], DCY_FIELDS[4])?,
+                inner_kg_m3: number(&dcy_f[5], DCY_FIELDS[5])?,
+                outer_kg_m3: number(&dcy_f[6], DCY_FIELDS[6])?,
+            })
+        } else {
+            None
+        };
+        let acy_f = &self.acy_fields;
+        let acy = if self.acy_enabled && self.covering == Covering::ACY {
+            Some(AcyProcess {
+                draft: number(&acy_f[0], ACY_FIELDS[0])?,
+                nips_per_m: number(&acy_f[1], ACY_FIELDS[1])?,
+                entangle_factor: number(&acy_f[2], ACY_FIELDS[2])?,
+                reference_mm: number(&acy_f[3], ACY_FIELDS[3])?,
+                core_kg_m3: number(&acy_f[4], ACY_FIELDS[4])?,
+                cover_kg_m3: number(&acy_f[5], ACY_FIELDS[5])?,
+            })
+        } else {
+            None
+        };
         let mut tension = if self.tension_enabled {
             self.profile.clone()
         } else {
@@ -212,6 +296,8 @@ impl Draft {
             tension,
             dynamics,
             scy,
+            dcy,
+            acy,
             version: 1,
             covering: self.covering,
             fabric_source: self.source,
@@ -253,6 +339,41 @@ mod tests {
         assert_eq!(t.hoop, s.tension.unwrap().hoop);
         draft.response[2] = "NaN".into();
         assert!(draft.parse().is_err());
+    }
+
+    #[test]
+    fn dcy_and_acy_draft_roundtrip() {
+        let mut s =
+            IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
+        s.scy = None;
+        s.covering = Covering::DCY;
+        s.components.push(s.components[1].clone());
+        s.dcy = Some(DcyProcess {
+            draft: 3.0,
+            inner_turns_per_m: 1200.0,
+            inner_hand: Hand::S,
+            outer_turns_per_m: 1400.0,
+            outer_hand: Hand::Z,
+            reference_mm: 5.0,
+            core_kg_m3: 1200.0,
+            inner_kg_m3: 1140.0,
+            outer_kg_m3: 1140.0,
+        });
+        assert_eq!(Draft::new(Some(&s)).parse().unwrap(), s);
+
+        let mut a =
+            IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
+        a.scy = None;
+        a.covering = Covering::ACY;
+        a.acy = Some(AcyProcess {
+            draft: 2.8,
+            nips_per_m: 120.0,
+            entangle_factor: 0.6,
+            reference_mm: 20.0,
+            core_kg_m3: 1200.0,
+            cover_kg_m3: 1140.0,
+        });
+        assert_eq!(Draft::new(Some(&a)).parse().unwrap(), a);
     }
 
     #[test]

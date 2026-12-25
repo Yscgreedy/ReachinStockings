@@ -166,6 +166,85 @@ pub(super) fn build(ctx: StudioCtx) -> impl IntoElement {
                     }))
                     .child(subtle_label("材料密度为输入假设，成纱估算不覆盖光学旦数"))
             },
+        ))
+        .child(when(
+            move || d.get().covering == Covering::DCY,
+            move || {
+                switch_row(
+                    "模拟双包覆纱",
+                    move || d.get().dcy_enabled,
+                    move || {
+                        let mut draft = d.get();
+                        draft.dcy_enabled = !draft.dcy_enabled;
+                        d.set(draft);
+                    },
+                )
+            },
+        ))
+        .child(when(
+            move || d.get().covering == Covering::DCY && d.get().dcy_enabled,
+            move || {
+                use reachin_core::covered::{Bundle, Hand};
+                let mut panel = view().flex_col().gap(px(6.));
+                for (i, label) in crate::industrial::DCY_FIELDS.into_iter().enumerate() {
+                    panel = panel.child(field(d, label, move |s| &mut s.dcy_fields[i]));
+                }
+                for (idx, title) in [(0, "内层捻向"), (1, "外层捻向")] {
+                    let mut hands = segmented_well();
+                    for (label, hand) in [("S 捻", Hand::S), ("Z 捻", Hand::Z)] {
+                        hands = hands.child(seg_item(
+                            label,
+                            move || d.get().dcy_hands[idx] == hand,
+                            move || {
+                                let mut draft = d.get();
+                                draft.dcy_hands[idx] = hand;
+                                d.set(draft);
+                            },
+                        ));
+                    }
+                    panel = panel.child(subtle_label(title)).child(hands);
+                }
+                panel.child(openpbr_row("成纱估算 / 内层螺距", move || {
+                    d.get()
+                        .parse()
+                        .ok()
+                        .and_then(|s| Bundle::from_spec(&s))
+                        .map(|b| format!("{:.2} D · {:.3} mm", b.finished_denier(), b.pitch(1.)))
+                        .unwrap_or_else(|| "—".into())
+                }))
+            },
+        ))
+        .child(when(
+            move || d.get().covering == Covering::ACY,
+            move || {
+                switch_row(
+                    "模拟空气包覆纱",
+                    move || d.get().acy_enabled,
+                    move || {
+                        let mut draft = d.get();
+                        draft.acy_enabled = !draft.acy_enabled;
+                        d.set(draft);
+                    },
+                )
+            },
+        ))
+        .child(when(
+            move || d.get().covering == Covering::ACY && d.get().acy_enabled,
+            move || {
+                use reachin_core::covered::Bundle;
+                let mut panel = view().flex_col().gap(px(6.));
+                for (i, label) in crate::industrial::ACY_FIELDS.into_iter().enumerate() {
+                    panel = panel.child(field(d, label, move |s| &mut s.acy_fields[i]));
+                }
+                panel.child(openpbr_row("成纱估算 / 网络节距", move || {
+                    d.get()
+                        .parse()
+                        .ok()
+                        .and_then(|s| Bundle::from_spec(&s))
+                        .map(|b| format!("{:.2} D · {:.3} mm", b.finished_denier(), b.pitch(1.)))
+                        .unwrap_or_else(|| "—".into())
+                }))
+            },
         ));
     body = body.child(card_title("松弛态织物")).child(source);
     for (i, label) in FIELDS.into_iter().enumerate() {
@@ -221,7 +300,7 @@ pub(super) fn build(ctx: StudioCtx) -> impl IntoElement {
                     "耦合 N/m",
                     "半响应张力 N/m",
                     "剪切刚度 N/m",
-                    "泊松比 0–0.49",
+                    "泊松比 0–0.95",
                 ]
                 .into_iter()
                 .enumerate()
@@ -362,13 +441,27 @@ pub(super) fn build(ctx: StudioCtx) -> impl IntoElement {
     }))
     .child(
         text(move || {
-            let saved = r.get().industrial;
+            let recipe = r.get();
+            let saved = recipe.industrial.as_ref();
             let draft = d.get();
-            if draft == Draft::new(saved.as_ref()) {
-                if saved.is_some() {
-                    "已应用".to_owned()
-                } else {
-                    "未启用".to_owned()
+            if draft == Draft::new(saved) {
+                match saved {
+                    Some(spec) => {
+                        let provenance = match spec.fabric_source {
+                            Source::Nominal => "标称规格 · 未标定",
+                            Source::Measured => "松弛态数据标为实测",
+                        };
+                        if reachin_core::strain::Reference::from_recipe(&recipe).is_some() {
+                            format!("已应用 · {provenance}")
+                        } else {
+                            format!("已保存 · {provenance} · 旧版织纹回退")
+                        }
+                    }
+                    None if matches!(
+                        recipe.textile.weave_type,
+                        reachin_core::WeaveType::PlainSheerNylon | reachin_core::WeaveType::MicroRib
+                    ) => "未启用 · 旧版兼容".to_owned(),
+                    None => "当前织法未工业化 · 旧版织纹".to_owned(),
                 }
             } else {
                 match draft.parse() {

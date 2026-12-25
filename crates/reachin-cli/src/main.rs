@@ -2,8 +2,8 @@ use std::{env, fs, path::PathBuf, process::ExitCode};
 
 use reachin_core::{
     ACCESSORY_KITS, AccessoryKit, BodyInputOrientation, BodyInputUnits, ExportFitBasis,
-    ExternalBodyInput, NormalConvention, PRESETS, Recipe, StyleProfile, find_accessory_kit,
-    find_preset, find_preset_with_nominal_cut,
+    ExternalBodyInput, NormalConvention, PRESETS, PresetCutDefaults, PresetGeneration, Recipe,
+    StyleProfile, create_design, find_accessory_kit, find_preset,
 };
 use reachin_core::industrial::IndustrialSpec;
 use reachin_export::export_package;
@@ -19,12 +19,13 @@ fn print_usage() {
         "  reachin-cli dynamic-experiment --spec <spec.json> --out <dir> [--preset <id>] [--region <knee|ankle>] [--dt <sec>] [--ablation]"
     );
     eprintln!(
-        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology]"
+        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology] [--preset-generation <legacy|industrial>]"
     );
     eprintln!(
-        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology]"
+        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology] [--preset-generation <legacy|industrial>]"
     );
     eprintln!("  --body-axes: y_up_positive_z | y_up_negative_z | z_up_positive_y | z_up_negative_y (pair with --body-units), or auto alone");
+    eprintln!("  --preset-generation: industrial (default for fresh plain/rib designs) or legacy; saved recipes replay as authored.");
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -50,16 +51,17 @@ struct ExportOverrides {
     optics_v1: bool,
     gltf_weighted_sheen: Option<bool>,
     strict_topology: bool,
+    preset_generation: Option<PresetGeneration>,
 }
 
 impl ExportOverrides {
     fn new_recipe(&self, preset: Option<&str>) -> Option<Recipe> {
-        match (preset, self.body.is_some()) {
-            (Some(id), false) => find_preset(id),
-            (Some(id), true) => find_preset_with_nominal_cut(id),
-            (None, false) => Some(Recipe::default()),
-            (None, true) => Some(Recipe::with_nominal_default_cut()),
-        }
+        let cut = if self.body.is_some() {
+            PresetCutDefaults::Nominal
+        } else {
+            PresetCutDefaults::BundledCc0
+        };
+        create_design(preset, cut, self.preset_generation.unwrap_or_default())
     }
 
     fn apply(&self, recipe: &mut Recipe) -> Result<(), String> {
@@ -190,12 +192,41 @@ fn parse_coat_weight(value: &str) -> Result<Option<f32>, String> {
     Ok(Some(weight as f32))
 }
 
+fn parse_preset_generation(value: &str) -> Result<PresetGeneration, String> {
+    match value {
+        "industrial" => Ok(PresetGeneration::Industrial),
+        "legacy" => Ok(PresetGeneration::Legacy),
+        _ => Err(format!("Invalid --preset-generation value '{value}' (expected 'legacy' or 'industrial')")),
+    }
+}
+
+fn explain_industrial_path(recipe: &Recipe, fresh_industrial: bool) {
+    if reachin_core::strain::Reference::from_recipe(recipe).is_none() {
+        if recipe.industrial.is_some() {
+            eprintln!("Industrial specification retained, but this weave/reference uses the legacy textile path.");
+        } else if fresh_industrial {
+            eprintln!("Industrial generation is not yet supported for {:?}; using legacy textile path.", recipe.textile.weave_type);
+        }
+    }
+}
+
 fn parse_common_flag(
     args: &[String],
     i: &mut usize,
     overrides: &mut ExportOverrides,
 ) -> Result<bool, String> {
     match args[*i].as_str() {
+        "--preset-generation" => {
+            if overrides.preset_generation.is_some() {
+                return Err("Duplicate --preset-generation".into());
+            }
+            let value = args
+                .get(*i + 1)
+                .ok_or_else(|| "Missing value for --preset-generation".to_string())?;
+            overrides.preset_generation = Some(parse_preset_generation(value)?);
+            *i += 2;
+            Ok(true)
+        }
         "--resolution" => {
             let val = args
                 .get(*i + 1)
@@ -579,6 +610,17 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             };
 
+            if recipe_path.is_some() && overrides.preset_generation.is_some() {
+                eprintln!("--preset-generation applies only to a fresh design, not --recipe replay");
+                return ExitCode::FAILURE;
+            }
+            if industrial_path.is_some() && overrides.preset_generation == Some(PresetGeneration::Legacy) {
+                eprintln!("--industrial conflicts with --preset-generation legacy");
+                return ExitCode::FAILURE;
+            }
+            let fresh_industrial = recipe_path.is_none()
+                && overrides.preset_generation.unwrap_or_default() == PresetGeneration::Industrial;
+
             let mut recipe = if let Some(path) = recipe_path {
                 match fs::read_to_string(&path).and_then(|s| {
                     Recipe::from_json(&s)
@@ -616,6 +658,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
 
+            explain_industrial_path(&recipe, fresh_industrial);
             match export_package(&recipe, &out_dir) {
                 Ok(report) => {
                     println!(
@@ -687,6 +730,10 @@ fn main() -> ExitCode {
                     eprintln!("{err}");
                     return ExitCode::FAILURE;
                 }
+                explain_industrial_path(
+                    &recipe,
+                    overrides.preset_generation.unwrap_or_default() == PresetGeneration::Industrial,
+                );
                 let preset_dir = out_dir.join(preset.id);
                 match export_package(&recipe, &preset_dir) {
                     Ok(report) => {
@@ -727,14 +774,19 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reachin_core::{find_preset, find_preset_with_nominal_cut};
 
     #[test]
     fn external_body_override_keeps_nominal_cuts_for_new_presets_and_default() {
         let external = ExportOverrides {
             body: Some("custom.obj".into()),
+            preset_generation: Some(PresetGeneration::Legacy),
             ..Default::default()
         };
-        let bundled = ExportOverrides::default();
+        let bundled = ExportOverrides {
+            preset_generation: Some(PresetGeneration::Legacy),
+            ..Default::default()
+        };
         for descriptor in PRESETS {
             let custom = external.new_recipe(Some(descriptor.id)).unwrap();
             assert_eq!(custom, find_preset_with_nominal_cut(descriptor.id).unwrap());
@@ -763,6 +815,9 @@ mod tests {
             ..Default::default()
         };
         let mut fresh = explicit.new_recipe(Some("sheer_20d_black")).unwrap();
+        let bundled_fresh = ExportOverrides::default().new_recipe(Some("sheer_20d_black")).unwrap();
+        assert!(fresh.industrial.is_some());
+        assert_eq!(fresh.industrial, bundled_fresh.industrial);
         explicit.apply(&mut fresh).unwrap();
         assert_eq!(fresh.silhouette.s_end, 0.78);
         assert_eq!(fresh.body_input, Some(ExternalBodyInput {

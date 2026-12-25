@@ -46,6 +46,10 @@ const MAX_COLLIDER_DIST_M: f32 = 0.045;
 /// Maximum allowed particle speed (m/s) for unconditional explicit damping stability.
 const MAX_SPEED_M_S: f32 = 2.5;
 
+/// Reference substep duration (s) for timestep-invariant exponential damping
+/// (matches default `dt = 1/60s, substeps = 2`).
+const REF_SUB_DT_SEC: f32 = 1.0 / 120.0;
+
 #[inline]
 fn smoothstep(t: f32) -> f32 {
     let x = t.clamp(0.0, 1.0);
@@ -308,6 +312,7 @@ pub struct LocalDynamicSolver {
     nodes: Vec<Node>,
     profile: Option<Profile>,
     step_penetration: f32,
+    total_substeps: u32,
     stretch_edges: Vec<StretchEdge>,
     bend_edges: Vec<BendEdge>,
     markers: Vec<MarkerDef>,
@@ -315,7 +320,7 @@ pub struct LocalDynamicSolver {
     body_tris: Vec<BodyTri>,
     body_template: GeneratedMesh,
     spatial_hash: HashMap<[i32; 3], Vec<usize>>,
-    time_sec: f32,
+    time_sec: f64,
     last_pose: PoseParams,
     last_mats: [Mat4; 16],
     active_free_count: usize,
@@ -574,6 +579,7 @@ impl LocalDynamicSolver {
             nodes,
             profile,
             step_penetration: 0.,
+            total_substeps: 0,
             stretch_edges,
             bend_edges,
             markers,
@@ -595,7 +601,7 @@ impl LocalDynamicSolver {
     }
 
     pub fn time_sec(&self) -> f32 {
-        self.time_sec
+        self.time_sec as f32
     }
 
     pub fn current_pose(&self) -> &PoseParams {
@@ -621,6 +627,7 @@ impl LocalDynamicSolver {
     /// Reliably reset simulation state back to the exact straight initial pose.
     pub fn reset(&mut self) {
         self.time_sec = 0.0;
+        self.total_substeps = 0;
         let (pose, _) = sequence_pose(&self.base_pose, self.config.region, 0.0);
         let mats = palette_mat4s(&self.skeleton, &pose);
         self.last_pose = pose;
@@ -718,28 +725,30 @@ impl LocalDynamicSolver {
     /// Advance the simulation from `self.time_sec` by `dt_sec` along the sequence.
     pub fn step(&mut self, dt_sec: f32) -> MotionPhase {
         self.step_penetration = 0.;
-        let remaining = SEQUENCE_DURATION_SEC - self.time_sec;
+        let remaining = f64::from(SEQUENCE_DURATION_SEC) - self.time_sec;
         if remaining <= 0. {
             return MotionPhase::Return;
         }
-        let requested = dt_sec.clamp(1.0 / 480.0, 1.0 / 15.0);
-        let dt = if remaining <= requested + 0.00002 {
+        let requested = f64::from(dt_sec.clamp(1.0 / 480.0, 1.0 / 15.0));
+        let dt = if remaining <= requested + 1e-7 {
             remaining
         } else {
             requested
         };
-        let substeps = self.config.substeps.clamp(1, 8);
-        let sub_dt = dt / substeps as f32;
+        let target_sub_dt = (1.0 / 60.0) / self.config.substeps.clamp(1, 8) as f64;
+        let substeps = ((dt / target_sub_dt - 1e-4).ceil().max(1.0) as u32).clamp(1, 32);
+        self.total_substeps += substeps;
+        let sub_dt = (dt / f64::from(substeps)) as f32;
         let t_start = self.time_sec;
         let mut last_phase = MotionPhase::Extend;
 
+        let mut pen_accum = vec![0.0_f32; self.nodes.len()];
+        let mut contact_normal = vec![Vec3::ZERO; self.nodes.len()];
+        let mut contact_skin_disp = vec![Vec3::ZERO; self.nodes.len()];
         for step_idx in 0..substeps {
-            let t_curr = if step_idx + 1 == substeps && dt == remaining {
-                SEQUENCE_DURATION_SEC
-            } else {
-                (t_start + (step_idx + 1) as f32 * sub_dt).min(SEQUENCE_DURATION_SEC)
-            };
-            let (pose, phase) = sequence_pose(&self.base_pose, self.config.region, t_curr);
+            let t_curr = (t_start + dt * f64::from(step_idx + 1) / f64::from(substeps))
+                .min(f64::from(SEQUENCE_DURATION_SEC));
+            let (pose, phase) = sequence_pose(&self.base_pose, self.config.region, t_curr as f32);
             last_phase = phase;
             let mats = palette_mat4s(&self.skeleton, &pose);
 
@@ -782,6 +791,8 @@ impl LocalDynamicSolver {
             let bend_k = self.config.bending_stiffness;
             let mu_s = self.config.friction;
             let mu_d = self.config.friction * 0.85;
+            // A positive accumulated depth initializes both associated vectors.
+            pen_accum.fill(0.);
 
             for _ in 0..iterations {
                 // 1. Directional tension-only stretch constraints with sliding hysteresis.
@@ -837,7 +848,7 @@ impl LocalDynamicSolver {
                     }
                 }
 
-                // 3. Unilateral skin contact projection + Coulomb friction.
+                // 3. Unilateral skin contact projection (accumulate normal impulse for friction).
                 for i in 0..self.nodes.len() {
                     if !self.nodes[i].free {
                         continue;
@@ -849,31 +860,50 @@ impl LocalDynamicSolver {
                     let sd = (p - hit.point).dot(hit.normal) - SKIN_OFFSET_M;
                     if sd < 0.0 {
                         let pen = -sd;
-                        let mut p_corr = p + hit.normal * pen;
-                        // Relative tangential motion against moving skin surface.
+                        self.nodes[i].pos = p + hit.normal * pen;
                         let tri = &self.body_tris[hit.tri];
                         let q_prev = self.body_verts[tri.v[0]].prev_pos * hit.bary.x
                             + self.body_verts[tri.v[1]].prev_pos * hit.bary.y
                             + self.body_verts[tri.v[2]].prev_pos * hit.bary.z;
-                        let skin_disp = hit.point - q_prev;
-                        let rel = (p_corr - self.nodes[i].prev_pos) - skin_disp;
-                        let rel_t = rel - hit.normal * rel.dot(hit.normal);
-                        let dist_t = rel_t.length();
-                        if dist_t > 1e-7 && mu_s > 0.0 {
-                            let scale = if dist_t <= mu_s * pen {
-                                1.0
-                            } else {
-                                (mu_d * pen / dist_t).min(1.0)
-                            };
-                            p_corr -= rel_t * scale;
-                        }
-                        self.nodes[i].pos = p_corr;
+                        pen_accum[i] += pen;
+                        contact_normal[i] = hit.normal;
+                        contact_skin_disp[i] = hit.point - q_prev;
                     }
                 }
             }
 
-            // Final collision clamp & explicit velocity damping.
-            let damp = (1.0 - self.config.damping).clamp(0.0, 1.0);
+            // Apply Coulomb static/dynamic friction once per substep using total accumulated normal impulse.
+            if self.config.enabled && mu_s > 0.0 {
+                for i in 0..self.nodes.len() {
+                    if !self.nodes[i].free {
+                        continue;
+                    }
+                    let pen_total = pen_accum[i];
+                    if pen_total <= 0.0 {
+                        continue;
+                    }
+                    let normal = contact_normal[i];
+                    let rel = (self.nodes[i].pos - self.nodes[i].prev_pos) - contact_skin_disp[i];
+                    let rel_t = rel - normal * rel.dot(normal);
+                    let dist_t = rel_t.length();
+                    if dist_t > 1e-7 {
+                        let scale = if dist_t <= mu_s * pen_total {
+                            1.0
+                        } else {
+                            (mu_d * pen_total / dist_t).min(1.0)
+                        };
+                        self.nodes[i].pos -= rel_t * scale;
+                    }
+                }
+            }
+
+            // Final collision clamp & timestep-invariant exponential velocity damping.
+            let base_damp = (1.0 - self.config.damping).clamp(0.0, 1.0);
+            let damp = if base_damp <= 0.0 {
+                0.0
+            } else {
+                base_damp.powf(sub_dt / REF_SUB_DT_SEC)
+            };
             for i in 0..self.nodes.len() {
                 if !self.nodes[i].free {
                     continue;
@@ -1108,7 +1138,7 @@ impl LocalDynamicSolver {
         }
         KeyframeSummary {
             label: label.to_owned(),
-            time_sec: self.time_sec,
+            time_sec: self.time_sec(),
             phase,
             mean_slip_mm: if slip_n > 0 {
                 1000.0 * slip_sum / slip_n as f32
@@ -1209,10 +1239,10 @@ pub fn run_sequence(
     let mut flex_peak_kinematic = assets.lod0.clone();
 
     let start = Instant::now();
-    while solver.time_sec < SEQUENCE_DURATION_SEC {
+    while solver.time_sec < f64::from(SEQUENCE_DURATION_SEC) {
         total_frames += 1;
         let phase = solver.step(dt_sec);
-        let sample_markers = solver.sample_markers(solver.time_sec, phase);
+        let sample_markers = solver.sample_markers(solver.time_sec(), phase);
         for m in &sample_markers {
             peak_max_slip_mm = peak_max_slip_mm.max(m.slip_mm);
         }
@@ -1225,7 +1255,7 @@ pub fn run_sequence(
 
         for (i, &(kf_label, kf_t)) in targets.iter().enumerate() {
             if !captured[i]
-                && solver.time_sec
+                && solver.time_sec()
                     >= kf_t
                         - if kf_t == SEQUENCE_DURATION_SEC {
                             0.
@@ -1266,7 +1296,7 @@ pub fn run_sequence(
         return_residual_mean_mm /= free_n as f32;
     }
 
-    let last_markers = solver.sample_markers(solver.time_sec, MotionPhase::Return);
+    let last_markers = solver.sample_markers(solver.time_sec(), MotionPhase::Return);
     let return_marker_slip_mean_mm = if last_markers.is_empty() {
         0.0
     } else {
@@ -1282,6 +1312,7 @@ pub fn run_sequence(
         damping: config.damping,
         dt_sec,
         substeps: config.substeps,
+        total_substeps: solver.total_substeps,
         iterations: config.iterations,
         total_vertices: assets.lod0.vertices.len(),
         active_free_vertices: solver.active_free_vertices(),
@@ -1377,6 +1408,7 @@ pub fn run_experiment_suite(
             ("dt_1_60s", 1.0 / 60.0),
             ("dt_1_120s", 1.0 / 120.0),
             ("dt_1_240s", 1.0 / 240.0),
+            ("dt_1_480s", 1.0 / 480.0),
         ] {
             timestep_sweep.push(
                 run_sequence(assets, skeleton, recipe, primary_cfg, label, dt, false).metrics,
@@ -1569,8 +1601,33 @@ mod tests {
         let dt60 = run_sequence(&assets, &skeleton, &recipe, cfg, "60", 1.0 / 60.0, false).metrics;
         let dt120 =
             run_sequence(&assets, &skeleton, &recipe, cfg, "120", 1.0 / 120.0, false).metrics;
+        let dt240 =
+            run_sequence(&assets, &skeleton, &recipe, cfg, "240", 1.0 / 240.0, false).metrics;
+        assert_eq!(dt60.total_substeps, 240);
+        assert_eq!(dt120.total_substeps, 240);
+        assert_eq!(dt240.total_substeps, 480);
+        let mut fine = LocalDynamicSolver::new(
+            &assets, &skeleton, &recipe, DynamicConfig { substeps: 8, ..cfg },
+        );
+        fine.step(1. / 15.);
+        assert_eq!(fine.total_substeps, 32);
+        fine.reset();
+        assert_eq!(fine.total_substeps, 0);
         assert!(dt60.worst_penetration_mm.is_finite() && dt60.worst_penetration_mm < 1.0);
         assert!(dt120.worst_penetration_mm.is_finite() && dt120.worst_penetration_mm < 1.0);
+        assert!(dt240.worst_penetration_mm.is_finite() && dt240.worst_penetration_mm < 1.0);
+        assert!(
+            (dt60.peak_max_slip_mm - dt120.peak_max_slip_mm).abs() < 1.0,
+            "dt60={} vs dt120={}",
+            dt60.peak_max_slip_mm,
+            dt120.peak_max_slip_mm
+        );
+        assert!(
+            (dt60.peak_max_slip_mm - dt240.peak_max_slip_mm).abs() < 2.0,
+            "dt60={} vs dt240={}",
+            dt60.peak_max_slip_mm,
+            dt240.peak_max_slip_mm
+        );
 
         let mut solver = LocalDynamicSolver::new(&assets, &skeleton, &recipe, cfg);
         for _ in 0..30 {

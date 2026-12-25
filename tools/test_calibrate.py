@@ -1,9 +1,11 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 import calibrate
+import filament_reference
 import numpy as np
 
 
@@ -79,3 +81,159 @@ class CalibrationTests(unittest.TestCase):
             np.save(path, image)
             with self.assertRaises(ValueError):
                 calibrate.luminance(path)
+
+    def test_yarn_level_holdout_and_rust_replay(self):
+        data_dir = self.folder / "data"
+        out_dir = self.folder / "out"
+        fab_dir = data_dir / "SJ_TEST"
+        fab_dir.mkdir(parents=True)
+        out_dir.mkdir(parents=True)
+
+        yarns = {
+            "75D/72F Polyester": {"denier_g_9000m": 75, "stiffness": 10.0},
+            "20D Spandex": {"denier_g_9000m": 20, "stiffness": 0.02},
+        }
+        fabrics = {
+            "SJ_TEST": {
+                "composition": [
+                    {"name": "75D/72F Polyester", "percentage": 0.9, "count": 1},
+                    {"name": "20D Spandex", "percentage": 0.1, "count": 1},
+                ],
+                "density_g_m2": 159.0,
+                "thickness_mm": 0.43,
+                "repeat_size_mm": [0.4, 0.5],
+                "finishes": [],
+                "stretch": {
+                    "weft": "SJ_TEST/stretch-weft.csv",
+                    "warp": "SJ_TEST/stretch-warp.csv",
+                    "bias": "SJ_TEST/stretch-bias.csv",
+                },
+                "poisson": {
+                    "weft": "SJ_TEST/poisson-weft.csv",
+                    "warp": "SJ_TEST/poisson-warp.csv",
+                    "bias": "SJ_TEST/poisson-bias.csv",
+                },
+                "pearloop": {
+                    "weft": "SJ_TEST/pearloop-weft.csv",
+                    "warp": "SJ_TEST/pearloop-warp.csv",
+                    "bias": "SJ_TEST/pearloop-bias.csv",
+                },
+            }
+        }
+        (data_dir / "yarns.json").write_text(json.dumps(yarns), encoding="utf-8")
+        (data_dir / "fabrics.json").write_text(json.dumps(fabrics), encoding="utf-8")
+
+        def write_stretch(fname, k_load, k_unload, mutate_holdout=0.0):
+            up = np.linspace(0.0, 1.0, 51)
+            dn = np.linspace(1.0, 0.0, 51)[1:]
+            rows = ["elongation,force,tag"]
+            for e in up:
+                f = k_load * e + (mutate_holdout if 0.4 < e < 0.6 else 0.0)
+                rows.append(f"{e:.6f},{f:.6f},loading")
+            for e in dn:
+                f = max(k_unload * e, 0.0) + (mutate_holdout if 0.4 < e < 0.6 else 0.0)
+                rows.append(f"{e:.6f},{f:.6f},unloading")
+            (fab_dir / fname).write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+        write_stretch("stretch-weft.csv", 4.0, 3.0)
+        write_stretch("stretch-warp.csv", 8.0, 6.0)
+        write_stretch("stretch-bias.csv", 5.0, 4.0)
+
+        for d in ("weft", "warp", "bias"):
+            p_rows = ["elongation,compression"] + [f"{e:.3f},{0.35 * e:.6f}" for e in np.linspace(0.0, 0.8, 5)]
+            (fab_dir / f"poisson-{d}.csv").write_text("\n".join(p_rows) + "\n", encoding="utf-8")
+            l_rows = ["distance,loop_height,loop_width,loop_polyline"] + [
+                f"{dist:.3f},{0.05:.6f},{0.025:.6f},[]" for dist in [0.04, 0.06, 0.08]
+            ]
+            (fab_dir / f"pearloop-{d}.csv").write_text("\n".join(l_rows) + "\n", encoding="utf-8")
+
+        rep1 = calibrate.yarn_level(self.folder, out_dir, run_replay=True)
+        sj1 = rep1["fabrics"]["SJ_TEST"]
+        self.assertAlmostEqual(sj1["poisson"]["weft"]["raw_poisson"], 0.35, places=6)
+        self.assertAlmostEqual(sj1["bias_shear"]["shear_n_m"], 0.25 * (5.0 / 0.06), places=3)
+        self.assertAlmostEqual(sj1["pearloop"]["weft"]["ref_aspect_ratio"], 2.0, places=6)
+        self.assertLessEqual(sj1["weft"]["rust_max_abs_error_N"], 1e-9)
+        self.assertLessEqual(sj1["warp"]["rust_max_abs_error_N"], 1e-9)
+
+        # Mutate forces strictly inside holdout (0.4, 0.6): fitted springs MUST remain identical.
+        write_stretch("stretch-weft.csv", 4.0, 3.0, mutate_holdout=100.0)
+        rep2 = calibrate.yarn_level(self.folder, out_dir, run_replay=False)
+        self.assertEqual(sj1["weft"]["springs"], rep2["fabrics"]["SJ_TEST"]["weft"]["springs"])
+
+        # High measured knit Poisson ratio (e.g. SJ10) must stay unclamped within [0, 0.95]; >0.95 clamps to 0.95.
+        for d, nu in (("weft", 0.75), ("warp", 1.10), ("bias", 0.35)):
+            p_rows = ["elongation,compression"] + [f"{e:.3f},{nu * e:.6f}" for e in np.linspace(0.0, 0.8, 5)]
+            (fab_dir / f"poisson-{d}.csv").write_text("\n".join(p_rows) + "\n", encoding="utf-8")
+        rep_nu = calibrate.yarn_level(self.folder, out_dir, run_replay=False)
+        self.assertAlmostEqual(rep_nu["fabrics"]["SJ_TEST"]["poisson"]["weft"]["clamped_poisson"], 0.75, places=6)
+        self.assertAlmostEqual(rep_nu["fabrics"]["SJ_TEST"]["poisson"]["warp"]["clamped_poisson"], 0.95, places=6)
+
+        # Validate generated candidate IndustrialSpec via reachin-cli.
+        profile_path = out_dir / "profiles" / "SJ_TEST.industrial.json"
+        self.assertTrue(profile_path.is_file())
+        proc = subprocess.run(
+            [
+                "cargo",
+                "run",
+                "--locked",
+                "--quiet",
+                "--release",
+                "-p",
+                "reachin-cli",
+                "--",
+                "validate-industrial",
+                "--spec",
+                str(profile_path),
+            ],
+            cwd=calibrate.ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+
+        # Reusing an output directory must not expose a stale profile as this fit.
+        write_stretch("stretch-weft.csv", 0.0, 0.0)
+        empty = calibrate.yarn_level(self.folder, out_dir, run_replay=False)
+        self.assertIsNone(empty["fabrics"]["SJ_TEST"]["candidate_profile"])
+
+    def test_rt_pair_linear_ratio(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow not installed")
+        in_dir = self.folder / "rt_in"
+        out_dir = self.folder / "rt_out"
+        in_dir.mkdir()
+        out_dir.mkdir()
+        # sRGB 128 ~ 0.21586 linear, sRGB 188 ~ 0.50289 linear
+        Image.fromarray(np.full((8, 8, 3), 128, dtype=np.uint8)).save(in_dir / "s_R.png")
+        Image.fromarray(np.full((8, 8, 3), 188, dtype=np.uint8)).save(in_dir / "s_T.png")
+        rep = calibrate.rt_pair(in_dir, out_dir)
+        self.assertEqual(rep["kind"], "proxy_uncalibrated_srgb_rt_pair")
+        self.assertFalse(rep["radiometric_calibration"])
+        pair = rep["pairs"][0]
+        r_lin = ((128.0 / 255.0 + 0.055) / 1.055) ** 2.4
+        t_lin = ((188.0 / 255.0 + 0.055) / 1.055) ** 2.4
+        self.assertAlmostEqual(pair["t_over_r_ratio"], t_lin / r_lin, places=5)
+
+    def test_filament_reference_roi_and_no_leakage(self):
+        self.assertEqual(filament_reference.center_roi(423, 1221), (195, 228, 594, 627))
+        rng = np.random.default_rng(0)
+        training = np.array([True] * 20 + [False] * 20)
+        x_good = rng.uniform(0.1, 1.0, size=40)
+        x_bad = rng.uniform(0.1, 1.0, size=40)
+        observed = 2.0 * x_good + 0.05
+        # Make x_bad look great on holdout by overriding holdout only; training still favors config 0.
+        observed_mut = observed.copy()
+        observed_mut[~training] = 2.0 * x_bad[~training] + 0.05
+        pred_grid = np.stack(
+            [
+                np.column_stack([x_good, x_good]),
+                np.column_stack([x_bad, x_bad]),
+            ],
+            axis=0,
+        )
+        configs = [(0.0, 0.32), (90.0, 0.60)]
+        best = filament_reference.select_best_config(observed_mut, pred_grid, training, configs)
+        self.assertEqual(best["ggx_fuzz"]["phi_deg"], 0.0)
+        self.assertEqual(best["filament_fuzz"]["phi_deg"], 0.0)

@@ -13,6 +13,8 @@ fn obj(path: &Path, strands: &[Strand]) -> std::io::Result<()> {
     for (i, strand) in strands.iter().enumerate() {
         if i == 0 {
             writeln!(out, "o core")?;
+        } else if strand.layer >= 2 {
+            writeln!(out, "o outer_filament_{i}")?;
         } else {
             writeln!(out, "o filament_{i}")?;
         }
@@ -48,12 +50,12 @@ fn preview(strands: &[Strand], w: usize, h: usize) -> Result<Vec<u8>, String> {
     let zoom = 0.94 * (w as f64 / (hi[0] - lo[0])).min(h as f64 / (hi[1] - lo[1]));
     let mut depth = vec![f64::NEG_INFINITY; w * h];
     let mut rgb = [17, 23, 34].repeat(w * h);
-    for (id, s) in strands.iter().enumerate() {
+    for s in strands.iter() {
         let r = s.radius * zoom;
-        let color = if id == 0 {
-            [255., 174., 64.]
-        } else {
-            [115., 193., 234.]
+        let color = match s.layer {
+            0 => [255., 174., 64.],
+            1 => [115., 193., 234.],
+            _ => [186., 148., 255.],
         };
         let project = |[x, y, z]: [f64; 3]| {
             [
@@ -102,8 +104,8 @@ fn preview(strands: &[Strand], w: usize, h: usize) -> Result<Vec<u8>, String> {
 }
 
 pub fn export_sample(s: &IndustrialSpec, stretch: f64, out: &Path) -> Result<(), String> {
-    let b =
-        Bundle::from_spec(s).ok_or("Expected a valid SCY specification with scy process data")?;
+    let b = Bundle::from_spec(s)
+        .ok_or("Expected a valid SCY/DCY/ACY specification with covering process data")?;
     let straight = swatch(&b, None, stretch)?;
     let path = s.tension.as_ref().and_then(|t| t.table()).map(|table| {
         let [load, bias] = table.response([stretch as f32; 2]);
@@ -133,14 +135,31 @@ pub fn export_sample(s: &IndustrialSpec, stretch: f64, out: &Path) -> Result<(),
         .iter()
         .map(|&f| b.angle(f, stretch).to_degrees() * b.process.sign())
         .collect();
-    let tpm = b.process.turns_per_m;
-    let length = b.process.reference_mm;
+    let length = b.reference_mm;
+    let layers_report: Vec<_> = b
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            serde_json::json!({
+                "layer": i + 1,
+                "air_covered": l.is_air_covered(),
+                "cover_input_D": l.cover_d,
+                "pitch_mm": l.pitch(stretch),
+                "feed_mm": length * l.feed_ratio(),
+                "filament_radii_mm": l.fibers.iter().map(|&f| l.radius_at(f, stretch)).collect::<Vec<_>>(),
+                "cover_angles_deg": l.fibers.iter().map(|&f| l.angle(f, stretch).to_degrees() * l.sign).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
     let report = serde_json::json!({
+        "covering": s.covering,
         "loop_section_aspect":stitch[0].aspect,
-        "spec":s,"stretch":stretch,"pitch_mm":b.pitch(stretch),"turns":length*tpm/1000.,
+        "spec":s,"stretch":stretch,"pitch_mm":b.pitch(stretch),"turns":length / b.pitch(1.),
         "core_radius_mm":b.core_radius/stretch.sqrt(),"filament_radii_mm":b.fibers.iter().map(|&f|b.radius_at(f,stretch)).collect::<Vec<_>>(),
-        "cover_angles_deg":angles,"core_feed_mm":length/b.process.draft,"cover_mean_feed_mm":length*b.cover_feed_ratio(),
+        "cover_angles_deg":angles,"core_feed_mm":length/b.draft,"cover_mean_feed_mm":length*b.cover_feed_ratio(),
         "core_input_D":b.core_d,"cover_input_D":b.cover_d,"finished_reference_D":b.finished_denier(),
+        "layers": layers_report,
         "mass_micrograms":b.finished_denier()*length/9.,
         "mean_projected_width_mm":width,
         "estimated_coverage_isotropic":1.-(-b.moments(stretch,width)[0] as f64/(stretch*stretch)).exp(),
@@ -160,6 +179,6 @@ pub fn export_sample(s: &IndustrialSpec, stretch: f64, out: &Path) -> Result<(),
         serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    println!("SCY table 9 x 4 f32 built in {elapsed:?}, max abs errors {error:?}");
+    println!("{:?} table 9 x 4 f32 built in {elapsed:?}, max abs errors {error:?}", s.covering);
     Ok(())
 }

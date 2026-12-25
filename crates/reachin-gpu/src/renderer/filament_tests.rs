@@ -48,13 +48,19 @@ fn filament_angular_sweep() {
     let directions = measured
         .as_ref()
         .map_or_else(|| vec![0u8; 32], |path| std::fs::read(path).unwrap());
-    assert!(directions.len() == 32 || directions.len() == 388 * 32);
+    assert!(directions.len() >= 32 && directions.len().is_multiple_of(32));
+    let ray_count = directions.len() / 32;
+    let total_rows = if measured.is_some() {
+        9 + ray_count.div_ceil(COUNT)
+    } else {
+        9
+    };
     let inputs = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
         contents: &directions,
         usage: wgpu::BufferUsages::STORAGE,
     });
-    let size = (11 * COUNT * 32) as u64;
+    let size = (total_rows * COUNT * 32) as u64;
     let buffer = |usage| {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -84,7 +90,7 @@ fn filament_angular_sweep() {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &bg, &[]);
-        pass.dispatch_workgroups(6, if measured.is_some() { 11 } else { 9 }, 1);
+        pass.dispatch_workgroups(6, total_rows as u32, 1);
     }
     encoder.copy_buffer_to_buffer(&output, 0, &read, 0, size);
     queue.submit(Some(encoder.finish()));
@@ -104,7 +110,7 @@ fn filament_angular_sweep() {
         let dir = report_dir().expect("reference run needs a report directory");
         std::fs::write(
             dir.join("predicted.bin"),
-            bytemuck::cast_slice(&rows[9 * COUNT..9 * COUNT + 388]),
+            bytemuck::cast_slice(&rows[9 * COUNT..9 * COUNT + ray_count]),
         )
         .unwrap();
     }
@@ -503,4 +509,24 @@ fn filament_motion_and_relief() {
     if let Some(dir) = report_dir() {
         std::fs::write(dir.join("motion.csv"), csv).unwrap();
     }
+}
+
+#[test]
+fn fresh_industrial_preset_defaults_to_filament_optics_and_supports_legacy_opt_out() {
+    use reachin_core::{PresetCutDefaults, PresetGeneration, create_design};
+    let industrial = create_design(
+        Some("sheer_20d_black"),
+        PresetCutDefaults::BundledCc0,
+        PresetGeneration::Industrial,
+    )
+    .unwrap();
+    assert!(industrial.industrial.as_ref().unwrap().filament_optics);
+
+    let legacy = create_design(
+        Some("sheer_20d_black"),
+        PresetCutDefaults::BundledCc0,
+        PresetGeneration::Legacy,
+    )
+    .unwrap();
+    assert!(legacy.industrial.is_none());
 }

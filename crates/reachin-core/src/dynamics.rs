@@ -179,7 +179,11 @@ pub struct DynamicRunMetrics {
     pub hysteresis: bool,
     pub damping: f32,
     pub dt_sec: f32,
+    /// Configured target per 60 Hz frame.
     pub substeps: u32,
+    /// Actual substeps across the whole sequence, including the partial last frame.
+    #[serde(default)]
+    pub total_substeps: u32,
     pub iterations: u32,
     pub total_vertices: usize,
     pub active_free_vertices: usize,

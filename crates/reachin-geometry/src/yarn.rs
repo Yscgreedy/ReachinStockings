@@ -4,6 +4,7 @@ use reachin_core::{covered::Bundle, knit};
 use std::f64::consts::TAU;
 
 pub struct Strand {
+    pub layer: usize,
     pub points: Vec<[f64; 3]>,
     pub radius: f64,
     pub aspect: f64,
@@ -20,13 +21,18 @@ pub fn swatch_with_path(
     path: Option<&knit::LoopPath>,
 ) -> Result<Vec<Strand>, String> {
     let aspect = path.map_or(1., |p| f64::from(p.aspect));
-    let length = loop_mm.unwrap_or(bundle.process.reference_mm);
-    let turns = length / bundle.pitch(1.);
-    let n = ((turns * 64.).ceil() as usize).max(if loop_mm.is_some() { 384 } else { 16 });
+    let length = loop_mm.unwrap_or(bundle.reference_mm);
+    let max_cycles = bundle
+        .layers
+        .iter()
+        .map(|l| length / l.pitch(1.))
+        .fold(0.0_f64, f64::max);
+    let total_fibers: usize = bundle.layers.iter().map(|l| l.fibers.len()).sum();
+    let n = ((max_cycles * 64.).ceil() as usize).max(if loop_mm.is_some() { 384 } else { 16 });
     if !(0.75..=2.75).contains(&stretch)
         || !length.is_finite()
         || length <= 0.
-        || n > 500000 / (1 + bundle.fibers.len())
+        || n > 500000 / (1 + total_fibers)
     {
         return Err(
             "Swatch needs positive length, 0.75..2.75 stretch and <= 500000 strand segments".into(),
@@ -52,31 +58,35 @@ pub fn swatch_with_path(
         *p *= scale * stretch;
     }
     let mut strands = vec![Strand {
+        layer: 0,
         points: spine.iter().map(|p| p.to_array()).collect(),
         radius: bundle.core_radius / (stretch * aspect).sqrt(),
         aspect,
     }];
-    for &f in &bundle.fibers {
-        let mut points = Vec::with_capacity(n + 1);
-        for i in 0..=n {
-            let tangent = if path.is_some() && (i == 0 || i == n) {
-                ((spine[1] - spine[0]) + (spine[n] - spine[n - 1])).normalize()
-            } else {
-                (spine[(i + 1).min(n)] - spine[i.saturating_sub(1)]).normalize()
-            };
-            let normal = DVec3::Z.cross(tangent).normalize();
-            let binormal = tangent.cross(normal);
-            let [y, z] = f.offset(bundle.phase(arc[i] * scale));
-            points.push(
-                (spine[i] + (normal * y + binormal * (z * aspect)) / (stretch * aspect).sqrt())
-                    .to_array(),
-            );
+    for (layer_idx, layer) in bundle.layers.iter().enumerate() {
+        for (fib_idx, &f) in layer.fibers.iter().enumerate() {
+            let mut points = Vec::with_capacity(n + 1);
+            for i in 0..=n {
+                let tangent = if path.is_some() && (i == 0 || i == n) {
+                    ((spine[1] - spine[0]) + (spine[n] - spine[n - 1])).normalize()
+                } else {
+                    (spine[(i + 1).min(n)] - spine[i.saturating_sub(1)]).normalize()
+                };
+                let normal = DVec3::Z.cross(tangent).normalize();
+                let binormal = tangent.cross(normal);
+                let [y, z] = layer.filament_offset_at(fib_idx, f, arc[i] * scale);
+                points.push(
+                    (spine[i] + (normal * y + binormal * (z * aspect)) / (stretch * aspect).sqrt())
+                        .to_array(),
+                );
+            }
+            strands.push(Strand {
+                layer: layer_idx + 1,
+                points,
+                radius: layer.radius_at(f, stretch) / aspect.sqrt(),
+                aspect,
+            });
         }
-        strands.push(Strand {
-            points,
-            radius: bundle.radius_at(f, stretch) / aspect.sqrt(),
-            aspect,
-        });
     }
     Ok(strands)
 }
@@ -110,7 +120,10 @@ impl Strand {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reachin_core::{covered::Hand, industrial::IndustrialSpec};
+    use reachin_core::{
+        covered::{AcyProcess, DcyProcess, Hand},
+        industrial::{Covering, IndustrialSpec},
+    };
     #[test]
     fn tension_loop_section_and_feed() {
         let s = IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
@@ -134,6 +147,7 @@ mod tests {
         let mut b = Bundle::from_spec(&s).unwrap();
         for hand in [Hand::S, Hand::Z] {
             b.process.hand = hand;
+            b.layers[0].sign = hand.sign();
             for stretch in [1., 1.5] {
                 let strands = swatch(&b, None, stretch).unwrap();
                 assert_eq!(strands.len(), 25);
@@ -158,5 +172,53 @@ mod tests {
                 assert!((arc - s.loop_length_mm * stretch).abs() < 1e-8);
             }
         }
+    }
+
+    #[test]
+    fn dcy_and_acy_swatches_produce_valid_finite_geometry() {
+        let mut dcy =
+            IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
+        dcy.scy = None;
+        dcy.covering = Covering::DCY;
+        dcy.components[1].filaments = 7;
+        let mut outer = dcy.components[1].clone();
+        outer.filaments = 7;
+        dcy.components.push(outer);
+        dcy.dcy = Some(DcyProcess {
+            draft: 3.0,
+            inner_turns_per_m: 1200.0,
+            inner_hand: Hand::S,
+            outer_turns_per_m: 1200.0,
+            outer_hand: Hand::Z,
+            reference_mm: 5.0,
+            core_kg_m3: 1200.0,
+            inner_kg_m3: 1140.0,
+            outer_kg_m3: 1140.0,
+        });
+        let b_dcy = Bundle::from_spec(&dcy).unwrap();
+        let strands = swatch(&b_dcy, None, 1.3).unwrap();
+        assert_eq!(strands.len(), 1 + 7 + 7);
+        assert_eq!(strands[0].layer, 0);
+        assert_eq!(strands[1].layer, 1);
+        assert_eq!(strands[8].layer, 2);
+        assert!(strands.iter().all(|st| st.rings().flatten().flatten().all(f64::is_finite)));
+
+        let mut acy =
+            IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
+        acy.scy = None;
+        acy.covering = Covering::ACY;
+        acy.components[1].filaments = 10;
+        acy.acy = Some(AcyProcess {
+            draft: 2.8,
+            nips_per_m: 120.0,
+            entangle_factor: 0.6,
+            reference_mm: 20.0,
+            core_kg_m3: 1200.0,
+            cover_kg_m3: 1140.0,
+        });
+        let b_acy = Bundle::from_spec(&acy).unwrap();
+        let strands_acy = swatch(&b_acy, Some(acy.loop_length_mm), 1.5).unwrap();
+        assert_eq!(strands_acy.len(), 1 + 10);
+        assert!(strands_acy.iter().all(|st| st.rings().flatten().flatten().all(f64::is_finite)));
     }
 }

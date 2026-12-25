@@ -8,8 +8,9 @@ fn direction(deg: f32) -> vec3<f32> {
 fn sweep(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= 357u) { return; }
     let n = vec3<f32>(0,0,1);
-    let b = select(vec3<f32>(1,0,0),vec3<f32>(0,1,0), id.y < 8u && (id.y & 2u) != 0u);
-    let t = cross(b,n);
+    var b = select(vec3<f32>(1,0,0),vec3<f32>(0,1,0), id.y < 8u && (id.y & 2u) != 0u);
+    var t = cross(b,n);
+    var rough = 0.32;
     let moving = direction(f32(id.x) * 0.5 - 89.0);
     let fixed_dir = direction(30.0);
     var v = select(moving, fixed_dir, (id.y & 1u) != 0u);
@@ -19,6 +20,13 @@ fn sweep(@builtin(global_invocation_id) id: vec3<u32>) {
         if (i+1u >= arrayLength(&measured_rays)) { return; }
         v = measured_rays[i].xyz;
         l = measured_rays[i+1u].xyz;
+        let phi = measured_rays[i].w;
+        b = vec3<f32>(cos(phi), sin(phi), 0.0);
+        t = cross(b, n);
+        let rough_override = measured_rays[i + 1u].w;
+        if (rough_override > 0.0) {
+            rough = rough_override;
+        }
     }
     if (id.y == 8u) {
         if (id.x < 4u) {
@@ -52,7 +60,6 @@ fn sweep(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let cover = select(0.6, 0.0, id.y >= 4u && id.y < 8u);
     let ior = 1.53;
-    let rough = 0.32;
     let tau0 = 0.45;
     let old_t = 1.0 - cover * (1.0 - exp(-tau0 / v.z));
     let energy = filament_budget(cover, tau0, v.z, ior);

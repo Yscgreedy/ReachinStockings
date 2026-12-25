@@ -87,6 +87,10 @@ pub struct IndustrialSpec {
     pub covering: Covering,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scy: Option<crate::covered::Process>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dcy: Option<crate::covered::DcyProcess>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acy: Option<crate::covered::AcyProcess>,
     /// Plain yarn, or core followed by covers from inside out.
     pub components: Vec<Yarn>,
     pub relaxed_circumference_mm: f64,
@@ -150,6 +154,12 @@ impl IndustrialSpec {
             positive("DPF", yarn.dpf())?;
         }
         if let Some(process) = self.scy {
+            process.validate(self)?;
+        }
+        if let Some(process) = self.dcy {
+            process.validate(self)?;
+        }
+        if let Some(process) = self.acy {
             process.validate(self)?;
         }
         positive("relaxed_circumference_mm", self.relaxed_circumference_mm)?;
