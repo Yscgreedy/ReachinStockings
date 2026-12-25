@@ -547,6 +547,10 @@ impl Default for TextileParams {
     }
 }
 
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
 /// Style compiler & viewport visualization parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StyleParams {
@@ -559,6 +563,15 @@ pub struct StyleParams {
     pub debug_view: DebugViewMode,
     #[serde(default)]
     pub lighting: LightingPreset,
+    /// Macro depth-of-field strength `[0, 1]`, omitted from JSON when zero.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub macro_dof: f32,
+    /// Soft linear-HDR highlight bloom strength `[0, 1]`, omitted from JSON when zero.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub bloom_strength: f32,
+    /// Grazing silhouette flyaway micro-fiber shell strength `[0, 1]`, omitted from JSON when zero.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub flyaway_fuzz: f32,
 }
 
 impl Default for StyleParams {
@@ -570,6 +583,9 @@ impl Default for StyleParams {
             rim_strength: 0.35,
             debug_view: DebugViewMode::Shaded,
             lighting: LightingPreset::FashionSoftbox,
+            macro_dof: 0.0,
+            bloom_strength: 0.0,
+            flyaway_fuzz: 0.0,
         }
     }
 }

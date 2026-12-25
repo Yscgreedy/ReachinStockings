@@ -188,6 +188,9 @@ pub fn apply_reference_look(id: &str, rc: &mut reachin_core::Recipe) -> bool {
             rc.textile.pattern_color = None;
             rc.style.profile = StyleProfile::PhotorealPbr;
             rc.style.lighting = LightingPreset::FashionSoftbox;
+            rc.style.macro_dof = 0.40;
+            rc.style.bloom_strength = 0.22;
+            rc.style.flyaway_fuzz = 0.45;
             rc.industrial = IndustrialSpec {
                 version: 1,
                 tension,
@@ -235,6 +238,9 @@ pub fn apply_reference_look(id: &str, rc: &mut reachin_core::Recipe) -> bool {
             rc.textile.pattern_color = None;
             rc.style.profile = StyleProfile::PhotorealPbr;
             rc.style.lighting = LightingPreset::DramaticDark;
+            rc.style.macro_dof = 0.45;
+            rc.style.bloom_strength = 0.25;
+            rc.style.flyaway_fuzz = 0.50;
             rc.industrial = IndustrialSpec {
                 version: 1,
                 tension,
@@ -270,49 +276,58 @@ pub fn apply_reference_look(id: &str, rc: &mut reachin_core::Recipe) -> bool {
             rc.silhouette.s_end = rc.default_s_end_for_cut(CutType::Pantyhose);
             rc.silhouette.thigh_squish = 0.0;
             rc.textile.weave_type = WeaveType::PlainSheerNylon;
-            rc.textile.base_color = [0.018, 0.016, 0.022];
+            rc.textile.base_color = [0.028, 0.026, 0.031];
+            rc.textile.skin_color = [0.93, 0.76, 0.69];
             rc.textile.top_color = None;
-            rc.textile.denier = 46.0;
-            rc.textile.sheen = 0.48;
-            rc.textile.oiliness = 0.14;
-            rc.textile.stretch_power = 1.25;
+            rc.textile.denier = 38.0;
+            rc.textile.sheen = 0.30;
+            rc.textile.oiliness = 0.02;
+            rc.textile.stretch_power = 1.65;
             rc.textile.fiber_relief = 1.0;
-            rc.textile.yarn_variation = 0.20;
+            rc.textile.yarn_variation = 0.16;
             rc.textile.pattern = PatternType::None;
             rc.textile.pattern_opacity = 0.85;
             rc.textile.pattern_color = None;
             rc.style.profile = StyleProfile::PhotorealPbr;
             rc.style.lighting = LightingPreset::StudioCobalt;
+            rc.style.rim_strength = 0.10;
+            rc.style.macro_dof = 0.08;
+            rc.style.bloom_strength = 0.08;
+            rc.style.flyaway_fuzz = 0.18;
             rc.pose.preset = PosePreset::Relaxed;
-            rc.pose.knee_bend = 0.28;
-            rc.pose.hip_shift = 0.22;
-            rc.pose.heel_arch = 0.35;
+            rc.pose.heel_arch = 0.45;
+            rc.pose.knee_bend = 0.10;
+            rc.pose.hip_shift = 0.16;
             rc.industrial = IndustrialSpec {
                 version: 1,
                 tension,
                 dynamics: None,
                 fabric_source: Source::Nominal,
-                covering: Covering::SCY,
-                scy: Some(Process {
-                    draft: 3.0,
-                    turns_per_m: 1900.0,
-                    hand: Hand::Z,
+                covering: Covering::DCY,
+                scy: None,
+                dcy: Some(DcyProcess {
+                    draft: 2.8,
+                    inner_turns_per_m: 1400.0,
+                    inner_hand: Hand::S,
+                    outer_turns_per_m: 1400.0,
+                    outer_hand: Hand::Z,
                     reference_mm: 5.0,
                     core_kg_m3: 1200.0,
-                    cover_kg_m3: 1140.0,
+                    inner_kg_m3: 1140.0,
+                    outer_kg_m3: 1140.0,
                 }),
-                dcy: None,
                 acy: None,
                 components: vec![
                     yarn("PU", 20.0, Unit::D, 1),
-                    yarn("PA6", 22.0, Unit::D, 12),
+                    yarn("PA66", 20.0, Unit::D, 24),
+                    yarn("PA66", 20.0, Unit::D, 24),
                 ],
-                relaxed_circumference_mm: 275.0,
+                relaxed_circumference_mm: 245.0,
                 relaxed_length_mm: 800.0,
-                wales_per_cm: 24.0,
-                courses_per_cm: 40.0,
-                loop_length_mm: 1.7,
-                needle_count: Some(400),
+                wales_per_cm: 30.0,
+                courses_per_cm: 48.0,
+                loop_length_mm: 1.9,
+                needle_count: Some(600),
                 cylinder_diameter_in: Some(4.0),
             };
             true

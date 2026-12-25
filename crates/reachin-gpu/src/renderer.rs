@@ -79,6 +79,48 @@ struct Uniforms {
     loads: [[f32;4];65],
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct RenderExt {
+    light_view_proj: [[f32; 4]; 4],
+    viewport_size: [f32; 4],
+    fx_params: [f32; 4],
+    shadow_params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct PostUniforms {
+    params: [f32; 4],
+    flags: [u32; 4],
+}
+
+const SHADOW_MAP_SIZE: u32 = 1024;
+const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const HDR_LINEAR_FLAG: u32 = 512;
+
+fn key_light_dir(lighting: reachin_core::LightingPreset) -> glam::Vec3 {
+    use reachin_core::LightingPreset;
+    match lighting {
+        LightingPreset::WarmRim => glam::Vec3::new(0.48, 0.72, 0.64),
+        LightingPreset::HighKey => glam::Vec3::new(0.50, 0.82, 0.70),
+        LightingPreset::DramaticDark => glam::Vec3::new(0.74, 0.60, 0.48),
+        LightingPreset::AnimeKey => glam::Vec3::new(0.45, 0.80, 0.72),
+        LightingPreset::StudioCobalt => glam::Vec3::new(0.42, 0.72, 0.78),
+        LightingPreset::FashionSoftbox => glam::Vec3::new(0.55, 0.80, 0.72),
+    }
+    .normalize()
+}
+
+fn light_view_proj(lighting: reachin_core::LightingPreset) -> [[f32; 4]; 4] {
+    let dir = key_light_dir(lighting);
+    let target = glam::Vec3::new(0.0, 0.50, 0.0);
+    let eye = target + dir * 2.0;
+    let view = Mat4::look_at_rh(eye, target, glam::Vec3::Y);
+    let proj = Mat4::orthographic_rh(-0.85, 0.85, -0.85, 0.85, 0.1, 3.5);
+    (proj * view).to_cols_array_2d()
+}
+
 struct MeshBuffers {
     vertex: wgpu::Buffer,
     index: wgpu::Buffer,
@@ -87,11 +129,18 @@ struct MeshBuffers {
 
 struct Pipelines {
     format: wgpu::TextureFormat,
-    backdrop: wgpu::RenderPipeline,
-    floor: wgpu::RenderPipeline,
-    body: wgpu::RenderPipeline,
+    shadow: wgpu::RenderPipeline,
+    backdrop_hdr: wgpu::RenderPipeline,
+    floor_hdr: wgpu::RenderPipeline,
+    body_hdr: wgpu::RenderPipeline,
+    stocking_hdr: wgpu::RenderPipeline,
+    stocking_backface_hdr: wgpu::RenderPipeline,
+    flyaway_hdr: wgpu::RenderPipeline,
+    accessory_hdr: wgpu::RenderPipeline,
     stocking: wgpu::RenderPipeline,
     accessory: wgpu::RenderPipeline,
+    tonemap_blit: wgpu::RenderPipeline,
+    post_fx: wgpu::RenderPipeline,
 }
 
 struct AccessoryDrawBatch {
@@ -120,9 +169,35 @@ pub struct StockingRenderer {
     bind_group_layout: Option<wgpu::BindGroupLayout>,
     body_uniform: Option<wgpu::Buffer>,
     stocking_uniform: Option<wgpu::Buffer>,
+    stocking_hdr_uniform: Option<wgpu::Buffer>,
     skin_uniform: Option<wgpu::Buffer>,
     body_bg: Option<wgpu::BindGroup>,
     stocking_bg: Option<wgpu::BindGroup>,
+    stocking_hdr_bg: Option<wgpu::BindGroup>,
+    ext_bgl: Option<wgpu::BindGroupLayout>,
+    ext_uniform: Option<wgpu::Buffer>,
+    ext_uniform_back: Option<wgpu::Buffer>,
+    ext_bg: Option<wgpu::BindGroup>,
+    ext_bg_back: Option<wgpu::BindGroup>,
+    ext_bg_shadow: Option<wgpu::BindGroup>,
+    shadow_dummy_view: Option<wgpu::TextureView>,
+    shadow_texture: Option<wgpu::Texture>,
+    shadow_view: Option<wgpu::TextureView>,
+    shadow_sampler: Option<wgpu::Sampler>,
+    scene_hdr_tex: Option<wgpu::Texture>,
+    scene_hdr_view: Option<wgpu::TextureView>,
+    scene_bg_tex: Option<wgpu::Texture>,
+    scene_bg_view: Option<wgpu::TextureView>,
+    scene_sampler: Option<wgpu::Sampler>,
+    env_texture: Option<wgpu::Texture>,
+    env_view: Option<wgpu::TextureView>,
+    env_sampler: Option<wgpu::Sampler>,
+    uploaded_ibl_lighting: Option<reachin_core::LightingPreset>,
+    post_shader: Option<wgpu::ShaderModule>,
+    post_bgl: Option<wgpu::BindGroupLayout>,
+    post_uniform: Option<wgpu::Buffer>,
+    post_bg_hdr: Option<wgpu::BindGroup>,
+    post_bg_bg: Option<wgpu::BindGroup>,
     pipelines: Option<Pipelines>,
     depth_texture: Option<wgpu::Texture>,
     depth_view: Option<wgpu::TextureView>,
@@ -158,9 +233,35 @@ impl StockingRenderer {
             bind_group_layout: None,
             body_uniform: None,
             stocking_uniform: None,
+            stocking_hdr_uniform: None,
             skin_uniform: None,
             body_bg: None,
             stocking_bg: None,
+            stocking_hdr_bg: None,
+            ext_bgl: None,
+            ext_uniform: None,
+            ext_uniform_back: None,
+            ext_bg: None,
+            ext_bg_back: None,
+            ext_bg_shadow: None,
+            shadow_dummy_view: None,
+            shadow_texture: None,
+            shadow_view: None,
+            shadow_sampler: None,
+            scene_hdr_tex: None,
+            scene_hdr_view: None,
+            scene_bg_tex: None,
+            scene_bg_view: None,
+            scene_sampler: None,
+            env_texture: None,
+            env_view: None,
+            env_sampler: None,
+            uploaded_ibl_lighting: None,
+            post_shader: None,
+            post_bgl: None,
+            post_uniform: None,
+            post_bg_hdr: None,
+            post_bg_bg: None,
             pipelines: None,
             depth_texture: None,
             depth_view: None,
@@ -325,6 +426,11 @@ impl StockingRenderer {
             contents: bytemuck::bytes_of(&init_u),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        let stocking_hdr_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("reachin_stocking_hdr_uniform"),
+            contents: bytemuck::bytes_of(&init_u),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
         let skin_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("reachin_skin_uniform"),
             contents: bytemuck::bytes_of(&init_skin),
@@ -367,20 +473,288 @@ impl StockingRenderer {
         };
         let body_bg = make_group("reachin_body_bg", &body_uniform);
         let stocking_bg = make_group("reachin_stocking_bg", &stocking_uniform);
+        let stocking_hdr_bg = make_group("reachin_stocking_hdr_bg", &stocking_hdr_uniform);
+
+        let ext_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("reachin_ext_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let init_ext = RenderExt {
+            light_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
+            viewport_size: [1.0, 1.0, 1.0, 1.0],
+            fx_params: [0.0, 0.0, 0.0, 1.0],
+            shadow_params: [0.003, 0.55, 0.0, 0.0],
+        };
+        let ext_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("reachin_ext_uniform"),
+            contents: bytemuck::bytes_of(&init_ext),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let ext_uniform_back = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("reachin_ext_uniform_back"),
+            contents: bytemuck::bytes_of(&init_ext),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        let shadow_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("reachin_shadow_map"),
+            size: wgpu::Extent3d {
+                width: SHADOW_MAP_SIZE,
+                height: SHADOW_MAP_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_view = shadow_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_dummy_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("reachin_shadow_dummy"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_dummy_view = shadow_dummy_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("reachin_shadow_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+
+        let scene_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("reachin_scene_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let env_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("reachin_env_ibl"),
+            size: wgpu::Extent3d {
+                width: crate::ibl::ENV_WIDTH,
+                height: crate::ibl::ENV_HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: crate::ibl::ENV_MIPS,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let env_view = env_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let env_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("reachin_env_sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+
+        let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("reachin_post_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/post.wgsl").into()),
+        });
+        let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("reachin_post_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let init_post = PostUniforms {
+            params: [0.0, 0.0, 1.5, 1.5],
+            flags: [0, 1, 1, 0],
+        };
+        let post_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("reachin_post_uniform"),
+            contents: bytemuck::bytes_of(&init_post),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
 
         self.shader = Some(shader);
         self.bind_group_layout = Some(bgl);
         self.body_uniform = Some(body_uniform);
         self.stocking_uniform = Some(stocking_uniform);
+        self.stocking_hdr_uniform = Some(stocking_hdr_uniform);
         self.skin_uniform = Some(skin_uniform);
         self.body_bg = Some(body_bg);
         self.stocking_bg = Some(stocking_bg);
+        self.stocking_hdr_bg = Some(stocking_hdr_bg);
+        self.ext_bgl = Some(ext_bgl);
+        self.ext_uniform = Some(ext_uniform);
+        self.ext_uniform_back = Some(ext_uniform_back);
+        self.shadow_texture = Some(shadow_texture);
+        self.shadow_view = Some(shadow_view);
+        self.shadow_dummy_view = Some(shadow_dummy_view);
+        self.shadow_sampler = Some(shadow_sampler);
+        self.scene_sampler = Some(scene_sampler);
+        self.env_texture = Some(env_texture);
+        self.env_view = Some(env_view);
+        self.env_sampler = Some(env_sampler);
+        self.uploaded_ibl_lighting = None;
+        self.post_shader = Some(post_shader);
+        self.post_bgl = Some(post_bgl);
+        self.post_uniform = Some(post_uniform);
+        self.depth_size = (0, 0);
+        self.scene_hdr_tex = None;
+        self.scene_hdr_view = None;
+        self.scene_bg_tex = None;
+        self.scene_bg_view = None;
+        self.ext_bg = None;
+        self.ext_bg_back = None;
+        self.ext_bg_shadow = None;
+        self.post_bg_hdr = None;
+        self.post_bg_bg = None;
         self.knit_view = Some(knit_view);
         self.knit_sampler = Some(knit_sampler);
         self.accessory_batches.clear();
         self.pipelines = None;
         self.uploaded_recipe_rev = 0;
         self.uploaded_mesh_key = None;
+
+        self.upload_ibl(queue, reachin_core::LightingPreset::FashionSoftbox);
+    }
+
+    fn upload_ibl(&mut self, queue: &wgpu::Queue, lighting: reachin_core::LightingPreset) {
+        if self.uploaded_ibl_lighting == Some(lighting) {
+            return;
+        }
+        let Some(tex) = &self.env_texture else {
+            return;
+        };
+        let mips = crate::ibl::build_studio_ibl_mips(lighting);
+        for (mip, bytes) in mips.iter().enumerate() {
+            let w = (crate::ibl::ENV_WIDTH >> mip).max(1);
+            let h = (crate::ibl::ENV_HEIGHT >> mip).max(1);
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: tex,
+                    mip_level: mip as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 8),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        self.uploaded_ibl_lighting = Some(lighting);
     }
 
     fn ensure_pipelines(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
@@ -395,10 +769,20 @@ impl StockingRenderer {
         let Some(bgl) = &self.bind_group_layout else {
             return;
         };
+        let Some(ext_bgl) = &self.ext_bgl else { return };
+        let Some(post_shader) = &self.post_shader else {
+            return;
+        };
+        let Some(post_bgl) = &self.post_bgl else { return };
 
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("reachin_pipe_layout"),
-            bind_group_layouts: &[Some(bgl)],
+            bind_group_layouts: &[Some(bgl), Some(ext_bgl)],
+            immediate_size: 0,
+        });
+        let post_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("reachin_post_layout"),
+            bind_group_layouts: &[Some(post_bgl)],
             immediate_size: 0,
         });
 
@@ -459,24 +843,28 @@ impl StockingRenderer {
             ],
         })];
 
-        let make_pipe = |label: &str,
-                         blend: Option<wgpu::BlendState>,
-                         depth_write: bool,
-                         bias: wgpu::DepthBiasState| {
+        let make_pipe_fmt = |label: &str,
+                             target_fmt: wgpu::TextureFormat,
+                             vs_entry: &str,
+                             fs_entry: &str,
+                             blend: Option<wgpu::BlendState>,
+                             depth_write: bool,
+                             cull_mode: Option<wgpu::Face>,
+                             bias: wgpu::DepthBiasState| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: shader,
-                    entry_point: Some("vs_main"),
+                    entry_point: Some(vs_entry),
                     buffers: &vertex_buffers,
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(fs_entry),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format,
+                        format: target_fmt,
                         blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -484,7 +872,7 @@ impl StockingRenderer {
                 }),
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
-                    cull_mode: None,
+                    cull_mode,
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
@@ -500,11 +888,12 @@ impl StockingRenderer {
             })
         };
 
-        let make_studio_pipe = |label: &str,
-                                vs_entry: &str,
-                                fs_entry: &str,
-                                blend: Option<wgpu::BlendState>,
-                                depth_compare: wgpu::CompareFunction| {
+        let make_studio_pipe_fmt = |label: &str,
+                                    target_fmt: wgpu::TextureFormat,
+                                    vs_entry: &str,
+                                    fs_entry: &str,
+                                    blend: Option<wgpu::BlendState>,
+                                    depth_compare: wgpu::CompareFunction| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -518,7 +907,7 @@ impl StockingRenderer {
                     module: shader,
                     entry_point: Some(fs_entry),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format,
+                        format: target_fmt,
                         blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -542,55 +931,54 @@ impl StockingRenderer {
             })
         };
 
-        let backdrop = make_studio_pipe(
-            "reachin_backdrop_pipe",
-            "vs_backdrop",
-            "fs_backdrop",
-            Some(wgpu::BlendState::REPLACE),
-            wgpu::CompareFunction::Always,
-        );
-        let floor = make_studio_pipe(
-            "reachin_floor_pipe",
-            "vs_floor",
-            "fs_floor",
-            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            wgpu::CompareFunction::LessEqual,
-        );
-        let body = make_pipe(
-            "reachin_body_pipe",
-            Some(wgpu::BlendState::REPLACE),
-            true,
-            wgpu::DepthBiasState::default(),
-        );
-        let stocking = make_pipe(
-            "reachin_stocking_pipe",
-            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            true,
-            wgpu::DepthBiasState {
-                constant: -2,
-                slope_scale: -1.5,
-                clamp: 0.0,
-            },
-        );
-        let accessory = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("reachin_accessory_pipe"),
+        let make_post_pipe = |label: &str, fs_entry: &str, use_depth: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&post_layout),
+                vertex: wgpu::VertexState {
+                    module: post_shader,
+                    entry_point: Some("vs_fullscreen"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: post_shader,
+                    entry_point: Some(fs_entry),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: use_depth.then_some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
+        let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("reachin_shadow_pipe"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: shader,
-                entry_point: Some("vs_main"),
+                entry_point: Some("vs_shadow"),
                 buffers: &vertex_buffers,
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
-            fragment: Some(wgpu::FragmentState {
-                module: shader,
-                entry_point: Some("fs_accessory"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
+            fragment: None,
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 cull_mode: None,
@@ -602,8 +990,8 @@ impl StockingRenderer {
                 depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState {
-                    constant: -4,
-                    slope_scale: -2.0,
+                    constant: 2,
+                    slope_scale: 2.0,
                     clamp: 0.0,
                 },
             }),
@@ -612,20 +1000,133 @@ impl StockingRenderer {
             cache: None,
         });
 
+        let stock_bias = wgpu::DepthBiasState {
+            constant: -2,
+            slope_scale: -1.5,
+            clamp: 0.0,
+        };
+        let acc_bias = wgpu::DepthBiasState {
+            constant: -4,
+            slope_scale: -2.0,
+            clamp: 0.0,
+        };
+
+        let backdrop_hdr = make_studio_pipe_fmt(
+            "reachin_backdrop_hdr_pipe",
+            HDR_FORMAT,
+            "vs_backdrop",
+            "fs_backdrop",
+            Some(wgpu::BlendState::REPLACE),
+            wgpu::CompareFunction::Always,
+        );
+        let floor_hdr = make_studio_pipe_fmt(
+            "reachin_floor_hdr_pipe",
+            HDR_FORMAT,
+            "vs_floor",
+            "fs_floor",
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            wgpu::CompareFunction::LessEqual,
+        );
+        let body_hdr = make_pipe_fmt(
+            "reachin_body_hdr_pipe",
+            HDR_FORMAT,
+            "vs_main",
+            "fs_main",
+            Some(wgpu::BlendState::REPLACE),
+            true,
+            None,
+            wgpu::DepthBiasState::default(),
+        );
+        let stocking_hdr = make_pipe_fmt(
+            "reachin_stocking_hdr_pipe",
+            HDR_FORMAT,
+            "vs_main",
+            "fs_main",
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            true,
+            Some(wgpu::Face::Back),
+            stock_bias,
+        );
+        let stocking_backface_hdr = make_pipe_fmt(
+            "reachin_stocking_backface_hdr_pipe",
+            HDR_FORMAT,
+            "vs_main",
+            "fs_main",
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            false,
+            Some(wgpu::Face::Front),
+            stock_bias,
+        );
+        let flyaway_hdr = make_pipe_fmt(
+            "reachin_flyaway_hdr_pipe",
+            HDR_FORMAT,
+            "vs_flyaway",
+            "fs_flyaway",
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            false,
+            None,
+            wgpu::DepthBiasState::default(),
+        );
+        let accessory_hdr = make_pipe_fmt(
+            "reachin_accessory_hdr_pipe",
+            HDR_FORMAT,
+            "vs_main",
+            "fs_accessory",
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            true,
+            None,
+            acc_bias,
+        );
+        let stocking = make_pipe_fmt(
+            "reachin_stocking_pipe",
+            format,
+            "vs_main",
+            "fs_main",
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            true,
+            None,
+            stock_bias,
+        );
+        let accessory = make_pipe_fmt(
+            "reachin_accessory_pipe",
+            format,
+            "vs_main",
+            "fs_accessory",
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            true,
+            None,
+            acc_bias,
+        );
+        let tonemap_blit = make_post_pipe("reachin_tonemap_blit_pipe", "fs_tonemap_blit", true);
+        let post_fx = make_post_pipe("reachin_post_fx_pipe", "fs_post", false);
+
         self.pipelines = Some(Pipelines {
             format,
-            backdrop,
-            floor,
-            body,
+            shadow,
+            backdrop_hdr,
+            floor_hdr,
+            body_hdr,
+            stocking_hdr,
+            stocking_backface_hdr,
+            flyaway_hdr,
+            accessory_hdr,
             stocking,
             accessory,
+            tonemap_blit,
+            post_fx,
         });
     }
 
     fn ensure_depth(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         let w = width.max(1);
         let h = height.max(1);
-        if self.depth_size == (w, h) && self.depth_view.is_some() {
+        if self.depth_size == (w, h)
+            && self.depth_view.is_some()
+            && self.scene_hdr_view.is_some()
+            && self.scene_bg_view.is_some()
+            && self.ext_bg.is_some()
+            && self.post_bg_hdr.is_some()
+        {
             return;
         }
         let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -639,12 +1140,146 @@ impl StockingRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let scene_hdr_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("reachin_scene_hdr"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let scene_hdr_view = scene_hdr_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let scene_bg_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("reachin_scene_bg"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let scene_bg_view = scene_bg_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        if let (
+            Some(ext_bgl),
+            Some(shadow_view),
+            Some(shadow_dummy_view),
+            Some(shadow_sampler),
+            Some(env_view),
+            Some(env_sampler),
+            Some(ext_uniform),
+            Some(ext_uniform_back),
+        ) = (
+            &self.ext_bgl,
+            &self.shadow_view,
+            &self.shadow_dummy_view,
+            &self.shadow_sampler,
+            &self.env_view,
+            &self.env_sampler,
+            &self.ext_uniform,
+            &self.ext_uniform_back,
+        ) {
+            let make_ext_bg = |label, sh_view: &wgpu::TextureView, buf: &wgpu::Buffer| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: ext_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(sh_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(shadow_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&scene_bg_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(env_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(env_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: buf.as_entire_binding(),
+                        },
+                    ],
+                })
+            };
+            self.ext_bg = Some(make_ext_bg("reachin_ext_bg", shadow_view, ext_uniform));
+            self.ext_bg_back = Some(make_ext_bg("reachin_ext_bg_back", shadow_view, ext_uniform_back));
+            self.ext_bg_shadow = Some(make_ext_bg("reachin_ext_bg_shadow", shadow_dummy_view, ext_uniform));
+        }
+
+        if let (Some(post_bgl), Some(scene_sampler), Some(post_uniform), Some(dummy_depth)) = (
+            &self.post_bgl,
+            &self.scene_sampler,
+            &self.post_uniform,
+            &self.shadow_dummy_view,
+        ) {
+            let make_post_bg =
+                |label, color_view: &wgpu::TextureView, d_view: &wgpu::TextureView| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some(label),
+                        layout: post_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(color_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(scene_sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::TextureView(d_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: post_uniform.as_entire_binding(),
+                            },
+                        ],
+                    })
+                };
+            self.post_bg_hdr = Some(make_post_bg("reachin_post_bg_hdr", &scene_hdr_view, &view));
+            self.post_bg_bg = Some(make_post_bg(
+                "reachin_post_bg_bg",
+                &scene_bg_view,
+                dummy_depth,
+            ));
+        }
+
         self.depth_texture = Some(tex);
         self.depth_view = Some(view);
+        self.scene_hdr_tex = Some(scene_hdr_tex);
+        self.scene_hdr_view = Some(scene_hdr_view);
+        self.scene_bg_tex = Some(scene_bg_tex);
+        self.scene_bg_view = Some(scene_bg_view);
         self.depth_size = (w, h);
     }
 
@@ -1134,9 +1769,11 @@ impl StockingRenderer {
                 .map_or([[0.; 4]; 65], |t| t.0);
             self.yarn_spec = Some(recipe.industrial.clone());
         }
+        let winding_data = self.winding.0;
+        let loads_data = self.loads;
         let make_uniform = |is_stocking: bool| Uniforms {
-            winding:self.winding.0,
-            loads: self.loads,
+            winding: winding_data,
+            loads: loads_data,
             fabric,
             view_proj,
             camera_pos: [eye.x, eye.y, eye.z, 1.0],
@@ -1212,11 +1849,60 @@ impl StockingRenderer {
             ],
         };
 
+        self.upload_ibl(queue, recipe.style.lighting);
+
+        let is_shaded = recipe.style.debug_view == reachin_core::DebugViewMode::Shaded;
+        let is_hdr_probe = format == HDR_FORMAT;
+        let is_hdr_beauty = is_shaded && !is_hdr_probe;
+        let lvp = light_view_proj(recipe.style.lighting);
+        let w_f = width.max(1) as f32;
+        let h_f = height.max(1) as f32;
+        let ext_front = RenderExt {
+            light_view_proj: lvp,
+            viewport_size: [w_f, h_f, 1.0 / w_f, 1.0 / h_f],
+            fx_params: [
+                recipe.style.macro_dof,
+                recipe.style.bloom_strength,
+                recipe.style.flyaway_fuzz,
+                1.0,
+            ],
+            shadow_params: [0.003, if is_shaded { 0.55 } else { 0.0 }, if is_shaded { 1.0 } else { 0.0 }, 0.0],
+        };
+        let ext_back = RenderExt {
+            shadow_params: [0.003, 0.55, 1.0, 1.0],
+            ..ext_front
+        };
+        if let Some(buf) = &self.ext_uniform {
+            queue.write_buffer(buf, 0, bytemuck::bytes_of(&ext_front));
+        }
+        if let Some(buf) = &self.ext_uniform_back {
+            queue.write_buffer(buf, 0, bytemuck::bytes_of(&ext_back));
+        }
+        let post_u = PostUniforms {
+            params: [
+                recipe.style.macro_dof,
+                recipe.style.bloom_strength,
+                camera.distance,
+                camera.distance,
+            ],
+            flags: [u32::from(encode_srgb), width.max(1), height.max(1), 0],
+        };
+        if let Some(buf) = &self.post_uniform {
+            queue.write_buffer(buf, 0, bytemuck::bytes_of(&post_u));
+        }
+
         if let Some(buf) = &self.body_uniform {
-            queue.write_buffer(buf, 0, bytemuck::bytes_of(&make_uniform(false)));
+            let mut bu = make_uniform(false);
+            bu.flags[3] |= HDR_LINEAR_FLAG;
+            queue.write_buffer(buf, 0, bytemuck::bytes_of(&bu));
         }
         if let Some(buf) = &self.stocking_uniform {
             queue.write_buffer(buf, 0, bytemuck::bytes_of(&make_uniform(true)));
+        }
+        if let Some(buf) = &self.stocking_hdr_uniform {
+            let mut su = make_uniform(true);
+            su.flags[3] |= HDR_LINEAR_FLAG;
+            queue.write_buffer(buf, 0, bytemuck::bytes_of(&su));
         }
 
         // Refresh accessory OpenPBR uniforms every frame (zero mesh rebuild for material tweaks!).
@@ -1275,7 +1961,7 @@ impl StockingRenderer {
                         0,
                         recipe.style.profile.as_u32(),
                         recipe.style.debug_view.as_u32(),
-                        base_flags,
+                        base_flags | if is_hdr_beauty { HDR_LINEAR_FLAG } else { 0 },
                     ],
                     extra_flags: [0, recipe.style.lighting.as_u32(), 0, 0],
                 };
@@ -1283,77 +1969,301 @@ impl StockingRenderer {
             }
         }
 
-        let (Some(pipes), Some(depth_view), Some(body_bg), Some(stock_bg)) = (
+        let (
+            Some(pipes),
+            Some(depth_view),
+            Some(shadow_view),
+            Some(scene_hdr_tex),
+            Some(scene_hdr_view),
+            Some(scene_bg_tex),
+            Some(body_bg),
+            Some(stock_bg),
+            Some(stock_hdr_bg),
+            Some(ext_bg),
+            Some(ext_bg_back),
+            Some(ext_bg_shadow),
+            Some(post_bg_hdr),
+            Some(post_bg_bg),
+        ) = (
             &self.pipelines,
             &self.depth_view,
+            &self.shadow_view,
+            &self.scene_hdr_tex,
+            &self.scene_hdr_view,
+            &self.scene_bg_tex,
             &self.body_bg,
             &self.stocking_bg,
+            &self.stocking_hdr_bg,
+            &self.ext_bg,
+            &self.ext_bg_back,
+            &self.ext_bg_shadow,
+            &self.post_bg_hdr,
+            &self.post_bg_bg,
         ) else {
             return;
         };
 
         let clear_color = wgpu::Color {
-            r: 0.11,
-            g: 0.12,
-            b: 0.145,
+            r: 0.04,
+            g: 0.045,
+            b: 0.055,
             a: 1.0,
         };
 
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("reachin_viewport_pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear_color),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth_view,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
+        // Pass 1: Key-light shadow map (1024x1024 Depth32Float).
+        {
+            let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("reachin_shadow_pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: shadow_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
                 }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        pass.set_pipeline(&pipes.backdrop);
-        pass.set_bind_group(0, body_bg, &[]);
-        pass.draw(0..3, 0..1);
-
-        pass.set_pipeline(&pipes.floor);
-        pass.set_bind_group(0, body_bg, &[]);
-        pass.draw(0..6, 0..1);
-
-        if let Some(body) = &self.body_mesh {
-            pass.set_pipeline(&pipes.body);
-            pass.set_bind_group(0, body_bg, &[]);
-            pass.set_vertex_buffer(0, body.vertex.slice(..));
-            pass.set_index_buffer(body.index.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..body.index_count, 0, 0..1);
-        }
-
-        if let Some(stocking) = &self.stocking_mesh {
-            pass.set_pipeline(&pipes.stocking);
-            pass.set_bind_group(0, stock_bg, &[]);
-            pass.set_vertex_buffer(0, stocking.vertex.slice(..));
-            pass.set_index_buffer(stocking.index.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..stocking.index_count, 0, 0..1);
-        }
-
-        if !self.accessory_batches.is_empty() {
-            pass.set_pipeline(&pipes.accessory);
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            spass.set_pipeline(&pipes.shadow);
+            spass.set_bind_group(1, ext_bg_shadow, &[]);
+            if let Some(body) = &self.body_mesh {
+                spass.set_bind_group(0, body_bg, &[]);
+                spass.set_vertex_buffer(0, body.vertex.slice(..));
+                spass.set_index_buffer(body.index.slice(..), wgpu::IndexFormat::Uint32);
+                spass.draw_indexed(0..body.index_count, 0, 0..1);
+            }
             for batch in &self.accessory_batches {
-                pass.set_bind_group(0, &batch.bind_group, &[]);
-                pass.set_vertex_buffer(0, batch.mesh.vertex.slice(..));
-                pass.set_index_buffer(batch.mesh.index.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..batch.mesh.index_count, 0, 0..1);
+                spass.set_bind_group(0, &batch.bind_group, &[]);
+                spass.set_vertex_buffer(0, batch.mesh.vertex.slice(..));
+                spass.set_index_buffer(batch.mesh.index.slice(..), wgpu::IndexFormat::Uint32);
+                spass.draw_indexed(0..batch.mesh.index_count, 0, 0..1);
+            }
+        }
+
+        // Pass 2: Opaque linear-HDR scene (backdrop + floor + body) into scene_hdr.
+        {
+            let mut opass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("reachin_opaque_hdr_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: scene_hdr_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            opass.set_pipeline(&pipes.backdrop_hdr);
+            opass.set_bind_group(0, body_bg, &[]);
+            opass.set_bind_group(1, ext_bg, &[]);
+            opass.draw(0..3, 0..1);
+
+            opass.set_pipeline(&pipes.floor_hdr);
+            opass.set_bind_group(0, body_bg, &[]);
+            opass.set_bind_group(1, ext_bg, &[]);
+            opass.draw(0..6, 0..1);
+
+            if let Some(body) = &self.body_mesh {
+                opass.set_pipeline(&pipes.body_hdr);
+                opass.set_bind_group(0, body_bg, &[]);
+                opass.set_bind_group(1, ext_bg, &[]);
+                opass.set_vertex_buffer(0, body.vertex.slice(..));
+                opass.set_index_buffer(body.index.slice(..), wgpu::IndexFormat::Uint32);
+                opass.draw_indexed(0..body.index_count, 0, 0..1);
+            }
+        }
+
+        let copy_size = wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        };
+        encoder.copy_texture_to_texture(
+            scene_hdr_tex.as_image_copy(),
+            scene_bg_tex.as_image_copy(),
+            copy_size,
+        );
+
+        // Back-facing cloth samples the opaque snapshot; front-facing cloth samples this result.
+        if is_hdr_beauty
+            && let Some(stocking) = &self.stocking_mesh
+        {
+            {
+                let mut bpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("reachin_backface_hdr_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: scene_hdr_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bpass.set_pipeline(&pipes.stocking_backface_hdr);
+                bpass.set_bind_group(0, stock_hdr_bg, &[]);
+                bpass.set_bind_group(1, ext_bg_back, &[]);
+                bpass.set_vertex_buffer(0, stocking.vertex.slice(..));
+                bpass.set_index_buffer(stocking.index.slice(..), wgpu::IndexFormat::Uint32);
+                bpass.draw_indexed(0..stocking.index_count, 0, 0..1);
+            }
+            encoder.copy_texture_to_texture(
+                scene_hdr_tex.as_image_copy(),
+                scene_bg_tex.as_image_copy(),
+                copy_size,
+            );
+        }
+
+        if is_hdr_beauty {
+            // Compose all beauty layers in linear HDR before the single output tonemap.
+            {
+                let mut hpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("reachin_front_hdr_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: scene_hdr_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                if let Some(stocking) = &self.stocking_mesh {
+                    hpass.set_pipeline(&pipes.stocking_hdr);
+                    hpass.set_bind_group(0, stock_hdr_bg, &[]);
+                    hpass.set_bind_group(1, ext_bg, &[]);
+                    hpass.set_vertex_buffer(0, stocking.vertex.slice(..));
+                    hpass.set_index_buffer(stocking.index.slice(..), wgpu::IndexFormat::Uint32);
+                    hpass.draw_indexed(0..stocking.index_count, 0, 0..1);
+
+                    if recipe.style.flyaway_fuzz > 0.001 {
+                        hpass.set_pipeline(&pipes.flyaway_hdr);
+                        hpass.set_bind_group(0, stock_hdr_bg, &[]);
+                        hpass.set_bind_group(1, ext_bg, &[]);
+                        hpass.draw_indexed(0..stocking.index_count, 0, 0..2);
+                    }
+                }
+                if !self.accessory_batches.is_empty() {
+                    hpass.set_pipeline(&pipes.accessory_hdr);
+                    hpass.set_bind_group(1, ext_bg, &[]);
+                    for batch in &self.accessory_batches {
+                        hpass.set_bind_group(0, &batch.bind_group, &[]);
+                        hpass.set_vertex_buffer(0, batch.mesh.vertex.slice(..));
+                        hpass.set_index_buffer(batch.mesh.index.slice(..), wgpu::IndexFormat::Uint32);
+                        hpass.draw_indexed(0..batch.mesh.index_count, 0, 0..1);
+                    }
+                }
+            }
+
+            let mut ppass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("reachin_post_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            ppass.set_pipeline(&pipes.post_fx);
+            ppass.set_bind_group(0, post_bg_hdr, &[]);
+            ppass.draw(0..3, 0..1);
+        } else {
+            // Debug overlays and raw diagnostic probes keep their direct path.
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("reachin_viewport_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            if !is_hdr_probe {
+                pass.set_pipeline(&pipes.tonemap_blit);
+                pass.set_bind_group(0, post_bg_bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+
+            if let Some(stocking) = &self.stocking_mesh {
+                pass.set_pipeline(&pipes.stocking);
+                pass.set_bind_group(0, stock_bg, &[]);
+                pass.set_bind_group(1, ext_bg, &[]);
+                pass.set_vertex_buffer(0, stocking.vertex.slice(..));
+                pass.set_index_buffer(stocking.index.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..stocking.index_count, 0, 0..1);
+
+            }
+
+            if !self.accessory_batches.is_empty() && !is_hdr_probe {
+                pass.set_pipeline(&pipes.accessory);
+                pass.set_bind_group(1, ext_bg, &[]);
+                for batch in &self.accessory_batches {
+                    pass.set_bind_group(0, &batch.bind_group, &[]);
+                    pass.set_vertex_buffer(0, batch.mesh.vertex.slice(..));
+                    pass.set_index_buffer(batch.mesh.index.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..batch.mesh.index_count, 0, 0..1);
+                }
             }
         }
     }
@@ -1361,6 +2271,8 @@ impl StockingRenderer {
 
 #[cfg(test)]
 mod filament_tests;
+#[cfg(test)]
+mod transmission_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1486,12 +2398,23 @@ mod tests {
         size: u32,
         format: wgpu::TextureFormat,
     ) -> Vec<u8> {
+        render_offscreen_rect(device, queue, renderer, size, size, format)
+    }
+
+    fn render_offscreen_rect(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &mut StockingRenderer,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) -> Vec<u8> {
         let pixel_bytes = format.block_copy_size(None).unwrap();
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("verify_target"),
             size: wgpu::Extent3d {
-                width: size,
-                height: size,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -1503,10 +2426,10 @@ mod tests {
         });
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let bytes_per_row = (size * pixel_bytes).div_ceil(256) * 256;
+        let bytes_per_row = (width * pixel_bytes).div_ceil(256) * 256;
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("verify_readback"),
-            size: (bytes_per_row * size) as u64,
+            size: (bytes_per_row * height) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -1514,7 +2437,7 @@ mod tests {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("verify_encoder"),
         });
-        renderer.render(device, queue, &view, format, size, size, &mut encoder);
+        renderer.render(device, queue, &view, format, width, height, &mut encoder);
         encoder.copy_texture_to_buffer(
             tex.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -1522,12 +2445,12 @@ mod tests {
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(bytes_per_row),
-                    rows_per_image: Some(size),
+                    rows_per_image: Some(height),
                 },
             },
             wgpu::Extent3d {
-                width: size,
-                height: size,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
@@ -1545,10 +2468,10 @@ mod tests {
         rx.recv().unwrap().unwrap();
 
         let mapped = slice.get_mapped_range().expect("map range");
-        let mut pixels = Vec::with_capacity((size * size * pixel_bytes) as usize);
-        for row in 0..size {
+        let mut pixels = Vec::with_capacity((width * height * pixel_bytes) as usize);
+        for row in 0..height {
             let start = (row * bytes_per_row) as usize;
-            let end = start + (size * pixel_bytes) as usize;
+            let end = start + (width * pixel_bytes) as usize;
             pixels.extend_from_slice(&mapped[start..end]);
         }
         drop(mapped);
@@ -2854,6 +3777,9 @@ mod tests {
         ref1.textile.pattern_opacity = 0.88;
         ref1.style.profile = StyleProfile::PhotorealPbr;
         ref1.style.lighting = LightingPreset::FashionSoftbox;
+        ref1.style.macro_dof = 0.35;
+        ref1.style.bloom_strength = 0.20;
+        ref1.style.flyaway_fuzz = 0.42;
         ref1.pose.transition_duration = 0.0;
         ref1.industrial = make_scy(620.0, 18.0, 15.0, 7, 22.0, 36.0, 1.8);
 
@@ -2896,6 +3822,9 @@ mod tests {
         ref2.textile.pattern_scale = 1.35;
         ref2.textile.pattern_opacity = 0.92;
         ref2.style.lighting = LightingPreset::DramaticDark;
+        ref2.style.macro_dof = 0.40;
+        ref2.style.bloom_strength = 0.24;
+        ref2.style.flyaway_fuzz = 0.48;
         ref2.industrial = make_scy(640.0, 20.0, 20.0, 24, 20.0, 34.0, 1.9);
         {
             let mut state = shared.lock().unwrap();
@@ -2923,32 +3852,68 @@ mod tests {
             max_l - min_l
         );
 
-        // Ref 3: StudioCobalt 46D sheer black pantyhose tight leg framing.
+        // Ref 3: StudioCobalt high-cover multifilament DCY pantyhose.
         let mut ref3 = find_preset("sheer_20d_black").unwrap();
         ref3.silhouette.cut_type = CutType::Pantyhose;
         ref3.silhouette.s_end = ref3.default_s_end_for_cut(CutType::Pantyhose);
         ref3.silhouette.thigh_squish = 0.0;
-        ref3.textile.base_color = [0.018, 0.016, 0.022];
-        ref3.textile.denier = 46.0;
-        ref3.textile.sheen = 0.48;
-        ref3.textile.oiliness = 0.14;
-        ref3.textile.stretch_power = 1.25;
+        ref3.textile.base_color = [0.028, 0.026, 0.031];
+        ref3.textile.skin_color = [0.93, 0.76, 0.69];
+        ref3.textile.denier = 38.0;
+        ref3.textile.sheen = 0.30;
+        ref3.textile.oiliness = 0.02;
+        ref3.textile.stretch_power = 1.65;
+        ref3.textile.yarn_variation = 0.16;
         ref3.textile.pattern = PatternType::None;
         ref3.style.profile = StyleProfile::PhotorealPbr;
         ref3.style.lighting = LightingPreset::StudioCobalt;
+        ref3.style.rim_strength = 0.10;
+        ref3.style.macro_dof = 0.08;
+        ref3.style.bloom_strength = 0.08;
+        ref3.style.flyaway_fuzz = 0.18;
         ref3.pose.preset = PosePreset::Relaxed;
-        ref3.pose.knee_bend = 0.28;
-        ref3.pose.hip_shift = 0.22;
-        ref3.pose.heel_arch = 0.35;
+        ref3.pose.heel_arch = 0.45;
+        ref3.pose.knee_bend = 0.10;
+        ref3.pose.hip_shift = 0.16;
         ref3.pose.transition_duration = 0.0;
-        ref3.industrial = make_scy(800.0, 20.0, 22.0, 12, 24.0, 40.0, 1.7);
-        ref3.industrial.relaxed_circumference_mm = 275.0;
+        ref3.industrial = IndustrialSpec {
+            version: 1,
+            tension: Some(reachin_core::tension::default_nominal_profile()),
+            dynamics: None,
+            fabric_source: Source::Nominal,
+            covering: Covering::DCY,
+            scy: None,
+            dcy: Some(reachin_core::covered::DcyProcess {
+                draft: 2.8,
+                inner_turns_per_m: 1400.0,
+                inner_hand: Hand::S,
+                outer_turns_per_m: 1400.0,
+                outer_hand: Hand::Z,
+                reference_mm: 5.0,
+                core_kg_m3: 1200.0,
+                inner_kg_m3: 1140.0,
+                outer_kg_m3: 1140.0,
+            }),
+            acy: None,
+            components: vec![
+                yarn("PU", 20.0, Unit::D, 1),
+                yarn("PA66", 20.0, Unit::D, 24),
+                yarn("PA66", 20.0, Unit::D, 24),
+            ],
+            relaxed_circumference_mm: 245.0,
+            relaxed_length_mm: 800.0,
+            wales_per_cm: 30.0,
+            courses_per_cm: 48.0,
+            loop_length_mm: 1.9,
+            needle_count: Some(600),
+            cylinder_diameter_in: Some(4.0),
+        };
         {
             let mut state = shared.lock().unwrap();
             state.set_recipe(ref3);
-            state.camera.target = Vec3::new(0.0, 0.45, 0.02);
-            state.camera.distance = 1.24;
-            state.camera.yaw = 0.14;
+            state.camera.target = Vec3::new(0.0, 0.43, 0.02);
+            state.camera.distance = 1.28;
+            state.camera.yaw = -0.18;
             state.camera.pitch = 0.04;
             state.snap_pose();
         }
@@ -2959,5 +3924,200 @@ mod tests {
             .join("../../exports/verify_silk_triptych.png");
         save_rgba_png(&out_path, width, tile, &strip);
         assert!(out_path.exists(), "verify_silk_triptych.png must be written");
+    }
+
+    #[test]
+    fn hdr_transmission_shadows_ibl_and_postfx_work() {
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("No GPU adapter available; skipping HDR/IBL/shadow/postfx test");
+            return;
+        };
+
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.pose.transition_duration = 0.0;
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+
+        // 1. All 6 LightingPresets generate valid HDR IBLs and render cleanly.
+        for preset in LightingPreset::ALL {
+            recipe.style.lighting = preset;
+            shared.lock().unwrap().set_recipe(recipe.clone());
+            let frame = render_offscreen(&device, &queue, &mut renderer, 256);
+            assert!(
+                frame.as_chunks::<4>().0.iter().any(|pixel| {
+                    pixel[..3].iter().zip(&frame[..3]).any(|(&a, &b)| a.abs_diff(b) > 16)
+                }),
+                "LightingPreset::{preset:?} rendered blank frame"
+            );
+        }
+
+        // 2. Post-FX (macro DoF + bloom + flyaway fuzz) visibly alters the macro render cleanly.
+        recipe.style.lighting = LightingPreset::FashionSoftbox;
+        recipe.style.macro_dof = 0.0;
+        recipe.style.bloom_strength = 0.0;
+        recipe.style.flyaway_fuzz = 0.0;
+        {
+            let mut state = shared.lock().unwrap();
+            state.set_recipe(recipe.clone());
+            state.camera.set_yarn_closeup(recipe.silhouette.s_start, recipe.silhouette.s_end);
+            state.camera.distance = 0.22;
+            state.snap_pose();
+        }
+        let base = render_offscreen(&device, &queue, &mut renderer, 256);
+
+        recipe.style.macro_dof = 0.55;
+        recipe.style.bloom_strength = 0.35;
+        recipe.style.flyaway_fuzz = 0.65;
+        shared.lock().unwrap().set_recipe(recipe);
+        let fx = render_offscreen(&device, &queue, &mut renderer, 256);
+
+        let diff = base
+            .iter()
+            .zip(&fx)
+            .filter(|(a, b)| a.abs_diff(**b) > 2)
+            .count();
+        assert!(
+            diff > 500,
+            "HDR post-FX + flyaway shell should visibly alter macro render (diff={diff})"
+        );
+    }
+
+    #[test]
+    fn renders_photo3_editorial_replica() {
+        use reachin_core::{
+            CutType, PatternType, StyleProfile, WeaveType,
+            covered::{DcyProcess, Hand},
+            industrial::{Covering, IndustrialSpec, Source, Unit, Yarn},
+        };
+
+        let Some((device, queue)) = request_test_device() else {
+            eprintln!("No GPU adapter available; skipping photo3 replica test");
+            return;
+        };
+
+        let yarn = |material: &str, linear_density: f64, unit: Unit, filaments: u32| Yarn {
+            material: material.to_owned(),
+            linear_density,
+            unit,
+            filaments,
+        };
+
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.silhouette.cut_type = CutType::Pantyhose;
+        recipe.silhouette.s_end = recipe.default_s_end_for_cut(CutType::Pantyhose);
+        recipe.silhouette.thigh_squish = 0.0;
+        recipe.textile.weave_type = WeaveType::PlainSheerNylon;
+        recipe.textile.base_color = [0.028, 0.026, 0.031];
+        recipe.textile.skin_color = [0.93, 0.76, 0.69];
+        recipe.textile.denier = 38.0;
+        recipe.textile.sheen = 0.30;
+        recipe.textile.oiliness = 0.02;
+        recipe.textile.stretch_power = 1.65;
+        recipe.textile.yarn_variation = 0.16;
+        recipe.textile.pattern = PatternType::None;
+        recipe.style.profile = StyleProfile::PhotorealPbr;
+        recipe.style.lighting = LightingPreset::StudioCobalt;
+        recipe.style.rim_strength = 0.10;
+        recipe.style.macro_dof = 0.08;
+        recipe.style.bloom_strength = 0.08;
+        recipe.style.flyaway_fuzz = 0.18;
+        recipe.pose.preset = PosePreset::Relaxed;
+        recipe.pose.heel_arch = 0.45;
+        recipe.pose.knee_bend = 0.10;
+        recipe.pose.hip_shift = 0.16;
+        recipe.pose.transition_duration = 0.0;
+        recipe.industrial = IndustrialSpec {
+            version: 1,
+            tension: Some(reachin_core::tension::default_nominal_profile()),
+            dynamics: None,
+            fabric_source: Source::Nominal,
+            covering: Covering::DCY,
+            scy: None,
+            dcy: Some(DcyProcess {
+                draft: 2.8,
+                inner_turns_per_m: 1400.0,
+                inner_hand: Hand::S,
+                outer_turns_per_m: 1400.0,
+                outer_hand: Hand::Z,
+                reference_mm: 5.0,
+                core_kg_m3: 1200.0,
+                inner_kg_m3: 1140.0,
+                outer_kg_m3: 1140.0,
+            }),
+            acy: None,
+            components: vec![
+                yarn("PU", 20.0, Unit::D, 1),
+                yarn("PA66", 20.0, Unit::D, 24),
+                yarn("PA66", 20.0, Unit::D, 24),
+            ],
+            relaxed_circumference_mm: 245.0,
+            relaxed_length_mm: 800.0,
+            wales_per_cm: 30.0,
+            courses_per_cm: 48.0,
+            loop_length_mm: 1.9,
+            needle_count: Some(600),
+            cylinder_diameter_in: Some(4.0),
+        };
+
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe)));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+        {
+            let mut state = shared.lock().unwrap();
+            state.camera.target = Vec3::new(0.0, 0.43, 0.02);
+            state.camera.distance = 1.28;
+            state.camera.yaw = -0.18;
+            state.camera.pitch = 0.04;
+            state.snap_pose();
+        }
+
+        let (w, h) = (640u32, 800u32);
+        let pixels = render_offscreen_rect(
+            &device,
+            &queue,
+            &mut renderer,
+            w,
+            h,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+
+        let out_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../exports/replica_photo3.png");
+        save_rgba_png(&out_path, w, h, &pixels);
+        assert!(out_path.exists(), "replica_photo3.png must be written");
+
+        // Compare stretched front thigh center luminance vs denser lower ankle band.
+        let band_luma = |y0: u32, y1: u32, x0: u32, x1: u32| -> f32 {
+            let mut sum = 0.0f64;
+            let mut count = 0u64;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = ((y * w + x) * 4) as usize;
+                    let r = pixels[i] as f64;
+                    let g = pixels[i + 1] as f64;
+                    let b = pixels[i + 2] as f64;
+                    // Skip blue cyclorama backdrop pixels (strongly blue-dominant).
+                    if b > r + 28.0 && b > g + 22.0 {
+                        continue;
+                    }
+                    sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                0.0
+            } else {
+                (sum / count as f64) as f32
+            }
+        };
+        let thigh = band_luma(112, 208, 180, 460);
+        let calf = band_luma(360, 460, 180, 460);
+        let ankle = band_luma(544, 624, 180, 460);
+        eprintln!("Photo 3 replica luminance: thigh={thigh:.1}, calf={calf:.1}, ankle={ankle:.1}");
+        assert!(
+            thigh > calf && calf > ankle,
+            "Expected monotonic top-to-bottom darkening: thigh={thigh:.1} > calf={calf:.1} > ankle={ankle:.1}"
+        );
     }
 }
