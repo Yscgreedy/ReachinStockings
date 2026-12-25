@@ -1129,8 +1129,7 @@ impl StockingRenderer {
             self.winding = reachin_core::covered::Table::from_spec(&recipe.industrial);
             self.loads = recipe
                 .industrial
-                .tension
-                .as_ref()
+                .effective_tension_profile()
                 .and_then(|t| t.table())
                 .map_or([[0.; 4]; 65], |t| t.0);
             self.yarn_spec = Some(recipe.industrial.clone());

@@ -1349,9 +1349,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // Fold the variance of unresolved fiber normals into the highlight
     // width so the relief control still works without resolving stitches.
     let fiber_variance = silk * (1.0 - overlay) * sqr(0.14 * u.top_dye.w) / stretch;
-    let dpf_delta = select(0.0, u.skin_color.w - 0.50, u.skin_color.w > 0.0);
+    // `u.pbr_spec.y` and `u.pbr_fuzz.w` already carry polymer, DPF, and covering
+    // modifiers from `OpenPbrSurface::from_recipe()` so do not apply `dpf_delta` twice.
     let rough = u.pbr_spec.y * (1.06 - 0.30 * tension) + 0.06 * grain + winding_roughness
-        + 0.10 * dpf_delta
         + 0.03 * (1.0 - weave_alpha) + 0.05 * pat;
     let spec_rough = clamp(sqrt(sqr(rough) + fiber_variance), 0.12, 0.92);
     let spec_aniso = min(0.95, u.pbr_spec.z * (0.48 + 0.52 * coherence) + 0.16 * tension);
@@ -1361,7 +1361,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let coat_darkening = u.pbr_coat.z;
     let coat_ior = u.pbr_coat.w;
     let fuzz_color = u.pbr_fuzz.rgb + 0.45 * (yarn - u.base_color.rgb);
-    let fuzz_weight = clamp(u.pbr_fuzz.w * (1.0 - 0.32 * tension) * (1.0 + 0.35 * dpf_delta), 0.0, 1.0);
+    let fuzz_weight = clamp(u.pbr_fuzz.w * (1.0 - 0.32 * tension), 0.0, 1.0);
     let fuzz_rough = u.pbr_ext.x;
 
     let spec_f0 = sqr((spec_ior - 1.0) / (spec_ior + 1.0));

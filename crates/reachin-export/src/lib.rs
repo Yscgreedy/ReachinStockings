@@ -665,6 +665,14 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         "skeleton_joint_count": skeleton.joints.len(),
         "skeleton_source": "reachin_estimated_from_geometry",
         "thigh_release": thigh_release,
+        "industrial_derived": {
+            "estimated_denier": recipe.industrial.estimated_denier(),
+            "outer_dpf": recipe.industrial.outer_dpf(),
+            "areal_density_gsm": recipe.industrial.areal_density_gsm(),
+            "cover_factor": recipe.industrial.cover_factor(),
+            "specular_ior": pbr.specular_ior,
+            "machine_gauge": recipe.industrial.machine_gauge(),
+        },
         "lod_budgets": {
             "lod0_tris": assets.lod0.tri_count(),
             "lod0_quads": assets.lod0.quad_count(),
@@ -923,7 +931,14 @@ mod tests {
         let color = pbr.fuzz_color.map(|c| c.clamp(0.0, 1.0));
         let factor = color.map(|c| c * pbr.fuzz_weight.clamp(0.0, 1.0));
         assert_eq!(original["sheenColorFactor"], serde_json::json!(color));
-        assert_eq!(updated["sheenColorFactor"], serde_json::json!(factor));
+        for (a, b) in updated["sheenColorFactor"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(factor)
+        {
+            assert!((a.as_f64().unwrap() - f64::from(b)).abs() < 1e-15);
+        }
         assert_eq!(updated["sheenRoughnessFactor"], original["sheenRoughnessFactor"]);
         updated["sheenColorFactor"] = original["sheenColorFactor"].clone();
         assert_eq!(weighted, legacy);
@@ -952,8 +967,12 @@ mod tests {
                 let factor = pbr.fuzz_color.map(|c| c * pbr.fuzz_weight);
                 assert!(factor.iter().zip(previous).all(|(&a, b)| a >= b));
                 if sheen == 0.0 {
-                    let expected = if weave == WeaveType::OpaqueVelvet { 0.55 } else { 0.0 };
-                    assert_eq!(pbr.fuzz_weight, expected);
+                    let expected = if weave == WeaveType::OpaqueVelvet {
+                        (0.55 * recipe.industrial.optical_profile().fuzz_mult).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    assert!((pbr.fuzz_weight - expected).abs() < 1e-6);
                     if expected == 0.0 {
                         assert_eq!(factor, [0.0; 3]);
                     }

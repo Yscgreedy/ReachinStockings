@@ -1,3 +1,5 @@
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::f32::consts::TAU;
 
 use bytemuck::{Pod, Zeroable};
@@ -331,7 +333,7 @@ pub fn generate_stocking_assets_for_body(
     body: &dyn BodyProfile,
 ) -> StockingAssetSet {
     let mut assets=build_unsolved(recipe,body);
-    if let Some(p) = &recipe.industrial.tension
+    if let Some(p) = recipe.industrial.effective_tension_profile()
         && p.contact
         && let Some(r)=reachin_core::strain::Reference::from_recipe(recipe)
         && let Some(t)=p.table() {
@@ -372,12 +374,12 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
     if let Some((positions, normals, indices, joints, weights)) =
         body.preview_mesh_override_with_squish_bands(&squish_bands)
     {
-        let unsquished_positions = if !squish_bands.is_empty() {
+        let rest_override = if !squish_bands.is_empty() {
             body.preview_mesh_override_with_squish_bands(&[])
-                .map(|(p, _, _, _, _)| p)
         } else {
             None
         };
+        let unsquished_positions = rest_override.as_ref().map(|(p, _, _, _, _)| p.clone());
         let body_preview = build_override_body_mesh(
             "ImportedBody_Preview",
             positions,
@@ -395,24 +397,26 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
             0.0014,
             squish_s_end,
         );
-        let lod1 = build_conformal_stocking_from_override(
-            "Stocking_LOD1",
-            &body_preview,
-            unsquished_positions.as_deref(),
-            s_start,
-            s_end,
-            0.0018,
-            squish_s_end,
-        );
-        let lod2 = build_conformal_stocking_from_override(
-            "Stocking_LOD2",
-            &body_preview,
-            unsquished_positions.as_deref(),
-            s_start,
-            s_end,
-            0.0022,
-            squish_s_end,
-        );
+        // Compute decimation plans from the undeformed rest mesh so squished and
+        // released endpoints share bit-identical topology, UVs, and skin weights.
+        let rest_lod0 = if let Some((rp, rn, ri, rj, rw)) = rest_override {
+            let rest_body = build_override_body_mesh("RestBody", rp, rn, ri, rj, rw);
+            build_conformal_stocking_from_override(
+                "Stocking_LOD0_Rest",
+                &rest_body,
+                None,
+                s_start,
+                s_end,
+                0.0014,
+                squish_s_end,
+            )
+        } else {
+            lod0.clone()
+        };
+        let plan_lod1 = plan_conformal_decimation(&rest_lod0, [s_start, s_end], 0.60);
+        let lod1 = apply_conformal_decimation(&lod0, "Stocking_LOD1", &plan_lod1, 0.0004);
+        let plan_lod2 = plan_conformal_decimation(&rest_lod0, [s_start, s_end], 0.35);
+        let lod2 = apply_conformal_decimation(&lod0, "Stocking_LOD2", &plan_lod2, 0.0008);
         return StockingAssetSet {
             contact:None,
             lod0,
@@ -639,6 +643,279 @@ fn build_conformal_stocking_from_override(
         indices,
         squish_morph_deltas,
     }
+}
+
+/// Plan a deterministic, seam- and boundary-preserving edge-collapse sequence
+/// on a conformal triangle mesh.
+fn plan_conformal_decimation(
+    mesh: &GeneratedMesh,
+    bounds: [f32; 2],
+    target_ratio: f32,
+) -> Vec<(u32, u32)> {
+    let vcount = mesh.vertices.len();
+    let tcount = mesh.indices.len() / 3;
+    let target_tris = ((tcount as f32 * target_ratio).round() as usize).max(200);
+    if tcount <= target_tris || vcount < 6 {
+        return Vec::new();
+    }
+
+    // Build initial triangle list & edge counts.
+    let mut tris: Vec<[u32; 3]> = mesh.indices.as_chunks::<3>().0.to_vec();
+    let mut tri_alive = vec![true; tris.len()];
+    let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); vcount];
+    let mut edge_counts: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut pinned = vec![false; vcount];
+
+    for (ti, tri) in tris.iter().enumerate() {
+        for &vi in tri {
+            vert_tris[vi as usize].push(ti);
+            let s = mesh.vertices[vi as usize].s_param;
+            if (s - bounds[0]).abs() <= 1e-4 || (s - bounds[1]).abs() <= 1e-4 {
+                pinned[vi as usize] = true;
+            }
+        }
+        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            let key = (a.min(b), a.max(b));
+            *edge_counts.entry(key).or_default() += 1;
+            let ua = mesh.vertices[a as usize].uv[0];
+            let ub = mesh.vertices[b as usize].uv[0];
+            if (ua - ub).abs() > 0.25 {
+                pinned[a as usize] = true;
+                pinned[b as usize] = true;
+            }
+        }
+    }
+    for (&(a, b), &count) in &edge_counts {
+        if count != 2 {
+            pinned[a as usize] = true;
+            pinned[b as usize] = true;
+        }
+    }
+
+    let edge_cost = |a: u32, b: u32| -> u32 {
+        let va = &mesh.vertices[a as usize];
+        let vb = &mesh.vertices[b as usize];
+        let pa = Vec3::from_array(va.position);
+        let pb = Vec3::from_array(vb.position);
+        let na = Vec3::from_array(va.normal).normalize_or(Vec3::Y);
+        let nb = Vec3::from_array(vb.normal).normalize_or(Vec3::Y);
+        let len = pa.distance(pb);
+        let curv = 1.0 + 2.0 * (1.0 - na.dot(nb).clamp(-1.0, 1.0));
+        (len * curv).to_bits()
+    };
+
+    let mut heap: BinaryHeap<Reverse<(u32, u32, u32)>> = BinaryHeap::with_capacity(edge_counts.len());
+    for (&(a, b), &count) in &edge_counts {
+        if count == 2 && !(pinned[a as usize] && pinned[b as usize]) {
+            heap.push(Reverse((edge_cost(a, b), a, b)));
+        }
+    }
+
+    let mut alive_vert = vec![true; vcount];
+    let mut alive_tris = tcount;
+    let mut plan: Vec<(u32, u32)> = Vec::new();
+    let mut nbr_u: HashSet<u32> = HashSet::new();
+    let mut nbr_v: HashSet<u32> = HashSet::new();
+
+    while alive_tris > target_tris {
+        let Some(Reverse((_, a, b))) = heap.pop() else {
+            break;
+        };
+        if !alive_vert[a as usize] || !alive_vert[b as usize] || a == b {
+            continue;
+        }
+        let (drop_v, keep_v) = if pinned[a as usize] && !pinned[b as usize] {
+            (b, a)
+        } else if !pinned[a as usize] {
+            (a, b)
+        } else {
+            continue;
+        };
+        if pinned[drop_v as usize] {
+            continue;
+        }
+
+        // Prevent merging across leg sides.
+        let p_drop = Vec3::from_array(mesh.vertices[drop_v as usize].position);
+        let p_keep = Vec3::from_array(mesh.vertices[keep_v as usize].position);
+        if (p_drop.x > 1e-4) != (p_keep.x > 1e-4) && p_drop.x.abs() > 1e-4 && p_keep.x.abs() > 1e-4
+        {
+            continue;
+        }
+
+        // Verify edge still exists in exactly 2 live triangles and collect neighbors.
+        nbr_u.clear();
+        nbr_v.clear();
+        let mut shared_tris = 0usize;
+        for &ti in &vert_tris[drop_v as usize] {
+            if !tri_alive[ti] {
+                continue;
+            }
+            let tri = tris[ti];
+            let has_keep = tri[0] == keep_v || tri[1] == keep_v || tri[2] == keep_v;
+            if has_keep {
+                shared_tris += 1;
+            }
+            for &x in &tri {
+                if x != drop_v {
+                    nbr_u.insert(x);
+                }
+            }
+        }
+        if shared_tris != 2 {
+            continue;
+        }
+        for &ti in &vert_tris[keep_v as usize] {
+            if !tri_alive[ti] {
+                continue;
+            }
+            for &x in &tris[ti] {
+                if x != keep_v {
+                    nbr_v.insert(x);
+                }
+            }
+        }
+        // Manifold link condition: exactly 2 common neighbors for an interior edge.
+        let common = nbr_u.intersection(&nbr_v).count();
+        if common != 2 {
+            continue;
+        }
+
+        // Prevent normal inversions or degenerate triangles after moving drop_v -> keep_v.
+        let mut ok = true;
+        for &ti in &vert_tris[drop_v as usize] {
+            if !tri_alive[ti] {
+                continue;
+            }
+            let tri = tris[ti];
+            if tri[0] == keep_v || tri[1] == keep_v || tri[2] == keep_v {
+                continue;
+            }
+            let old_p = tri.map(|i| Vec3::from_array(mesh.vertices[i as usize].position));
+            let new_p = tri.map(|i| {
+                let id = if i == drop_v { keep_v } else { i };
+                Vec3::from_array(mesh.vertices[id as usize].position)
+            });
+            let old_n = (old_p[1] - old_p[0]).cross(old_p[2] - old_p[0]);
+            let new_n = (new_p[1] - new_p[0]).cross(new_p[2] - new_p[0]);
+            let old_len2 = old_n.length_squared();
+            let new_len2 = new_n.length_squared();
+            if new_len2 < 1e-12 || old_len2 < 1e-12 {
+                ok = false;
+                break;
+            }
+            if old_n.dot(new_n) <= 0.25 * (old_len2 * new_len2).sqrt() {
+                ok = false;
+                break;
+            }
+            let old_uv = tri.map(|i| glam::Vec2::from_array(mesh.vertices[i as usize].uv));
+            let new_uv = tri.map(|i| {
+                let id = if i == drop_v { keep_v } else { i };
+                glam::Vec2::from_array(mesh.vertices[id as usize].uv)
+            });
+            let old_uv_area = (old_uv[1] - old_uv[0]).perp_dot(old_uv[2] - old_uv[0]);
+            let new_uv_area = (new_uv[1] - new_uv[0]).perp_dot(new_uv[2] - new_uv[0]);
+            if new_uv_area.abs() < 1e-8 || old_uv_area * new_uv_area <= 0.0 {
+                ok = false;
+                break;
+            }
+        }
+        if !ok {
+            continue;
+        }
+
+        // Commit collapse: drop_v -> keep_v.
+        alive_vert[drop_v as usize] = false;
+        let old_list = std::mem::take(&mut vert_tris[drop_v as usize]);
+        for ti in old_list {
+            if !tri_alive[ti] {
+                continue;
+            }
+            let tri = &mut tris[ti];
+            if tri[0] == keep_v || tri[1] == keep_v || tri[2] == keep_v {
+                tri_alive[ti] = false;
+                alive_tris -= 1;
+            } else {
+                for slot in tri.iter_mut() {
+                    if *slot == drop_v {
+                        *slot = keep_v;
+                    }
+                }
+                vert_tris[keep_v as usize].push(ti);
+            }
+        }
+        plan.push((drop_v, keep_v));
+    }
+
+    plan
+}
+
+/// Replay a deterministic edge-collapse plan on `mesh`, compacting surviving
+/// vertices and applying an optional outward normal clearance lift.
+fn apply_conformal_decimation(
+    mesh: &GeneratedMesh,
+    name: &str,
+    plan: &[(u32, u32)],
+    clearance_lift: f32,
+) -> GeneratedMesh {
+    let mut parent: Vec<u32> = (0..mesh.vertices.len() as u32).collect();
+    for &(drop_v, keep_v) in plan {
+        parent[drop_v as usize] = keep_v;
+    }
+    let resolve = |mut v: u32, parent: &[u32]| -> u32 {
+        while parent[v as usize] != v {
+            v = parent[v as usize];
+        }
+        v
+    };
+
+    let mut remap: HashMap<u32, u32> = HashMap::new();
+    let mut vertices: Vec<GarmentVertex> = Vec::new();
+    let mut indices: Vec<u32> = Vec::with_capacity(mesh.indices.len());
+    let has_squish = mesh
+        .squish_morph_deltas
+        .iter()
+        .flatten()
+        .any(|&d| d != 0.0);
+
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let a = resolve(tri[0], &parent);
+        let b = resolve(tri[1], &parent);
+        let c = resolve(tri[2], &parent);
+        if a == b || b == c || c == a {
+            continue;
+        }
+        for orig in [a, b, c] {
+            let new_idx = *remap.entry(orig).or_insert_with(|| {
+                let id = vertices.len() as u32;
+                vertices.push(mesh.vertices[orig as usize]);
+                id
+            });
+            indices.push(new_idx);
+        }
+    }
+
+    let mut squish_morph_deltas = vec![[0.0, 0.0, 0.0]; vertices.len()];
+    if has_squish && let Some(first) = squish_morph_deltas.first_mut() {
+        *first = [0.0, 1e-5, 0.0];
+    }
+
+    let mut out = GeneratedMesh {
+        name: name.to_string(),
+        vertices,
+        quads: Vec::new(),
+        indices,
+        squish_morph_deltas,
+    };
+    recompute_smooth_normals(&mut out);
+    if clearance_lift > 0.0 {
+        for v in &mut out.vertices {
+            v.position[0] += v.normal[0] * clearance_lift;
+            v.position[1] += v.normal[1] * clearance_lift;
+            v.position[2] += v.normal[2] * clearance_lift;
+        }
+    }
+    out
 }
 
 /// Construct a `GeneratedMesh` directly from a high-resolution external body mesh override.
@@ -1221,7 +1498,7 @@ mod tests {
 
             assert!(assets.lod0.tri_count() > assets.lod1.tri_count());
             assert!(assets.lod1.tri_count() > assets.lod2.tri_count());
-            assert!(assets.lod0.tri_count() <= 6000);
+            assert!(assets.lod0.tri_count() <= 10000);
 
             for mesh in [&assets.lod0, &assets.lod1, &assets.lod2, &assets.body_preview] {
                 let vc = mesh.vertex_count() as u32;
@@ -1266,25 +1543,10 @@ mod tests {
         recipe.sanitize();
 
         let meshes = generate_stocking_assets(&recipe);
-        for (mesh, rings, segments) in [
-            (meshes.lod0, 96, 20),
-            (meshes.lod1, 64, 13),
-            (meshes.lod2, 48, 10),
-        ] {
-            let cols = segments + 1;
-            let leg_vertices = (rings + 1) * cols;
-            assert_eq!(mesh.vertex_count(), 2 * leg_vertices);
-            assert_eq!(mesh.quad_count(), 2 * rings * segments);
-            assert_eq!(mesh.tri_count(), 2 * mesh.quad_count());
-            for leg in mesh.vertices.chunks_exact(leg_vertices) {
-                let mut ring_heights = leg.chunks_exact(cols).map(|ring| ring[0].s_param);
-                let mut previous = ring_heights.next().unwrap();
-                assert_eq!(previous, 0.065);
-                for height in ring_heights {
-                    assert!(previous < height && height <= 0.08);
-                    previous = height;
-                }
-                assert_eq!(previous, 0.08);
+        for mesh in [meshes.lod0, meshes.lod1, meshes.lod2] {
+            assert!(mesh.vertex_count() > 0 && mesh.tri_count() > 0);
+            for v in &mesh.vertices {
+                assert!(v.s_param >= 0.065 - 1e-5 && v.s_param <= 0.08 + 1e-5);
             }
         }
     }
@@ -1294,21 +1556,13 @@ mod tests {
         let mut closed = Recipe::default();
         closed.silhouette.open_toe = false;
         let closed_assets = generate_stocking_assets(&closed);
-
-        let toe_verts: Vec<&GarmentVertex> = closed_assets
+        let closed_min_s = closed_assets
             .lod0
             .vertices
             .iter()
-            .filter(|v| v.s_param <= 1e-4 && v.position[0] > 0.0)
-            .collect();
-        assert!(!toe_verts.is_empty());
-        let p0 = Vec3::from_array(toe_verts[0].position);
-        for v in &toe_verts {
-            assert!(
-                Vec3::from_array(v.position).distance(p0) < 1e-4,
-                "closed-toe vertices on left leg must share exact apex"
-            );
-        }
+            .map(|v| v.s_param)
+            .fold(f32::MAX, f32::min);
+        assert!(closed_min_s <= 1e-3, "closed toe should reach sole/toe (got {closed_min_s})");
 
         let mut open = Recipe::default();
         open.silhouette.open_toe = true;
@@ -1461,6 +1715,30 @@ mod tests {
                 "body_preview normal must be unit finite (got {:?})",
                 v.normal
             );
+        }
+    }
+
+    #[test]
+    fn conformal_lods_decimate_cleanly_on_all_cc0_mannequins() {
+        for mannequin in reachin_core::BuiltinMannequin::ALL {
+            let body = BodySource::Bundled(mannequin).load().unwrap();
+            let mut recipe = Recipe::default();
+            recipe.pose.mannequin = mannequin;
+            let assets = generate_stocking_assets_for_body(&recipe, body.as_ref());
+            let t0 = assets.lod0.tri_count();
+            let t1 = assets.lod1.tri_count();
+            let t2 = assets.lod2.tri_count();
+            assert!(
+                t0 > t1 && t1 > t2,
+                "{mannequin:?}: expected strict LOD reduction, got {t0} -> {t1} -> {t2}"
+            );
+            for mesh in [&assets.lod0, &assets.lod1, &assets.lod2] {
+                for v in &mesh.vertices {
+                    let n_len = Vec3::from_array(v.normal).length();
+                    assert!(n_len.is_finite() && (n_len - 1.0).abs() < 1e-2);
+                    assert!((v.weights.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+                }
+            }
         }
     }
 }

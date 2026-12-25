@@ -83,6 +83,7 @@ struct Fit {
     winding:[f32;4],
 }
 
+#[cfg(test)]
 impl Fit {
     fn legacy(stretch: f32) -> Self {
         Self {
@@ -168,7 +169,13 @@ fn eval_micro_weave(
             let y = v * sy;
             let a = (x + y).rem_euclid(1.0) - 0.5;
             let b = (x - y).rem_euclid(1.0) - 0.5;
-            let width = 0.082 / stretch.clamp(0.75, 2.8).sqrt();
+            let width = if fit.winding[0] > 0.0 {
+                let phys_cover = (1.0 - (-fit.winding[0] / stretch).exp()).clamp(0.10, 0.85);
+                (0.082 * (0.65 + (1.65 - 0.65) * phys_cover) / stretch.clamp(0.75, 2.8).sqrt())
+                    .clamp(0.035, 0.22)
+            } else {
+                0.082 / stretch.clamp(0.75, 2.8).sqrt()
+            };
             let cord = |d: f32| 1.0 - smoothstep(width - 0.018, width + 0.018, d.abs());
             let (ra, rb) = (cord(a), cord(b));
             let rope = ra.max(rb);
@@ -437,7 +444,8 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
     let has_welt = sil.has_welt();
 
     let reference = Reference::from_recipe(recipe);
-    let loads = recipe.industrial.tension.as_ref().and_then(|t| t.table());
+    let loads = recipe.industrial.effective_tension_profile().and_then(|t| t.table());
+    let opt = recipe.industrial.optical_profile();
     let table = {
         let t = reachin_core::covered::Table::from_spec(&recipe.industrial);
         (t.0[0][0] > 0.0).then_some(t)
@@ -632,6 +640,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
             let nny = (if flip_y { -ny } else { ny }) * inv_len;
             let nnz = nz * inv_len;
 
+            // `pbr.specular_roughness` already includes `industrial.optical_profile()` (polymer + DPF + covering).
             let roughness = (pbr.specular_roughness * (1.06 - 0.30 * tension)
                 + 0.03 * (1.0 - weave_mask)
                 + roughness_mod)
@@ -655,9 +664,11 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
             orm[idx + 2] = to_u8(pbr.base_metalness);
             orm[idx + 3] = 255;
 
+            let baked_sheen = (tex.sheen * (1.0 - 0.32 * tension) * opt.fuzz_mult)
+                .clamp(0.0, 1.0);
             dsa[idx] = to_u8(denier / 180.0);
             dsa[idx + 1] = to_u8((stretch - 0.95) / 1.45);
-            dsa[idx + 2] = to_u8(tex.sheen * (1.0 - 0.32 * tension));
+            dsa[idx + 2] = to_u8(baked_sheen);
             dsa[idx + 3] = to_u8(alpha);
 
             let occ_u8 = to_u8(occ_val);
@@ -687,6 +698,8 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
         WeaveType::PlainSheerNylon | WeaveType::MicroRib => 1.0,
         _ => 16.0,
     };
+    let micro_winding = table.map_or([0.0; 4], |t| t.sample(1.0));
+    let (micro_sn, micro_cs) = micro_winding[2].sin_cos();
     for y in 0..micro_size {
         let v = 1.0 - (y as f32 + 0.5) / micro_size as f32;
         for x in 0..micro_size {
@@ -697,16 +710,21 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
                 u,
                 v,
                 tile_freq,
-                Fit::legacy(1.0),
+                Fit {
+                    stretch: 1.0,
+                    local: None,
+                    response: None,
+                    winding: micro_winding,
+                },
                 micro_size,
                 0.0,
             );
             let nz = 1.0;
-            let nx = nx * tex.fiber_relief;
-            let ny = ny * tex.fiber_relief;
-            let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
-            let nnx = nx * inv_len;
-            let nny = (if flip_y { -ny } else { ny }) * inv_len;
+            let rx = (micro_cs * nx - micro_sn * ny) * tex.fiber_relief;
+            let ry = (micro_sn * nx + micro_cs * ny) * tex.fiber_relief;
+            let inv_len = 1.0 / (rx * rx + ry * ry + nz * nz).sqrt();
+            let nnx = rx * inv_len;
+            let nny = (if flip_y { -ry } else { ry }) * inv_len;
             let nnz = nz * inv_len;
             micro[idx] = to_u8(nnx * 0.5 + 0.5);
             micro[idx + 1] = to_u8(nny * 0.5 + 0.5);
@@ -1351,5 +1369,33 @@ mod tests {
             seed_diffs > 50,
             "different damage_seed must shift ladder placement (diffs={seed_diffs})"
         );
+    }
+
+    #[test]
+    fn industrial_polymer_dpf_and_covering_affect_baked_maps() {
+        let mut base = Recipe::default();
+        base.export.macro_resolution = 256;
+        base.export.micro_resolution = 64;
+        let m_base = bake_textile_maps(&base);
+
+        let mut cotton = base.clone();
+        cotton.industrial.components[1].material = "Cotton".into();
+        let m_cotton = bake_textile_maps(&cotton);
+        assert_ne!(m_cotton.orm.pixels, m_base.orm.pixels);
+
+        let mut fine_dpf = base.clone();
+        fine_dpf.industrial.components[1].filaments = 72;
+        let m_fine = bake_textile_maps(&fine_dpf);
+        assert_ne!(
+            m_fine.denier_stretch_alpha.pixels,
+            m_base.denier_stretch_alpha.pixels
+        );
+        assert_ne!(m_fine.orm.pixels, m_base.orm.pixels);
+
+        let mut denser = base.clone();
+        denser.industrial.wales_per_cm *= 1.6;
+        denser.industrial.courses_per_cm *= 1.5;
+        let m_dense = bake_textile_maps(&denser);
+        assert_ne!(m_dense.base_color.pixels, m_base.base_color.pixels);
     }
 }
