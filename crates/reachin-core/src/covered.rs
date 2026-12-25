@@ -267,6 +267,28 @@ impl CoverLayer {
     }
 }
 
+/// The finite coherent averaging window used for unequal-pitch DCY. The
+/// slower wrap count can be far below one when the pitches differ greatly.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum DcyPhaseAverage {
+    CoherentHannWindow {
+        fastest_turns: usize,
+        slowest_turns: f64,
+        table_samples: usize,
+        sample_cap: usize,
+    },
+}
+
+const DCY_WINDOW_FAST_TURNS: usize = 32;
+const MAX_DCY_SAMPLES: usize = 16_384;
+
+fn dcy_sample_count(samples: usize) -> usize {
+    samples
+        .saturating_mul(DCY_WINDOW_FAST_TURNS)
+        .min(MAX_DCY_SAMPLES)
+}
+
 pub struct Bundle {
     pub covering: Covering,
     pub process: Process,
@@ -456,9 +478,35 @@ impl Bundle {
                 .sum::<f64>()
     }
 
+    /// Coherent axial phase averaging, not a full joint period when the
+    /// pitch ratio requires more than the finite window. No randomization
+    /// or rounding of the input rates. Equal pitches retain legacy sampling.
+    pub fn dcy_phase_average(&self) -> Option<DcyPhaseAverage> {
+        if self.covering != Covering::DCY || self.layers.len() != 2 {
+            return None;
+        }
+        let inner = self.layers[0].turns_per_m;
+        let outer = self.layers[1].turns_per_m;
+        if inner == outer {
+            return None;
+        }
+        Some(DcyPhaseAverage::CoherentHannWindow {
+            fastest_turns: DCY_WINDOW_FAST_TURNS,
+            slowest_turns: DCY_WINDOW_FAST_TURNS as f64 * inner.min(outer) / inner.max(outer),
+            table_samples: dcy_sample_count(128),
+            sample_cap: MAX_DCY_SAMPLES,
+        })
+    }
+
     // Side projection of circular sections onto the transverse axis.
     // Integrate the union across core and all layers so overlaps count once.
     pub fn mean_width(&self, samples: usize, stretch: f64) -> f64 {
+        let coherent = self.dcy_phase_average().is_some();
+        let samples = if coherent {
+            dcy_sample_count(samples)
+        } else {
+            samples
+        };
         let core = self.core_radius / stretch.sqrt();
         let layer_radii: Vec<Vec<f64>> = self
             .layers
@@ -481,12 +529,27 @@ impl Bundle {
         } else {
             1.
         };
+        let axial_window = if coherent {
+            base_period * DCY_WINDOW_FAST_TURNS as f64
+        } else {
+            base_period
+        };
         let total_fibers: usize = self.layers.iter().map(|l| l.fibers.len()).sum();
         let mut spans = Vec::with_capacity(total_fibers + 1);
         let mut sum = 0.;
+        let mut weight_sum = 0.;
         for i in 0..samples {
             let phase = TAU * (i as f64 + 0.5) / samples as f64;
-            let ref_dist = base_period * (i as f64 + 0.5) / samples as f64;
+            let ref_dist = axial_window * (i as f64 + 0.5) / samples as f64;
+            // Taper the finite axial window to reduce partial-period boundary
+            // bias while keeping both physical helix phases correlated.
+            let weight = if coherent {
+                let weight = 1. - phase.cos();
+                weight_sum += weight;
+                weight
+            } else {
+                1.
+            };
             spans.clear();
             spans.push((-core, core));
             for (layer, radii) in self.layers.iter().zip(&layer_radii) {
@@ -525,11 +588,12 @@ impl Bundle {
             spans.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
             let mut end = f64::NEG_INFINITY;
             for &(a, b) in &spans {
-                sum += (b - end.max(a)).max(0.);
+                let width = (b - end.max(a)).max(0.);
+                sum += if coherent { width * weight } else { width };
                 end = end.max(b);
             }
         }
-        sum / samples as f64
+        sum / if coherent { weight_sum } else { samples as f64 }
     }
 
     /// Phase-integrated line occupancy, mean squared tilt, signed tilt and rms tilt.
@@ -724,6 +788,123 @@ mod tests {
             cover_kg_m3: 1140.0,
         });
         assert!(s.validate().is_err());
+    }
+
+    fn unequal_dcy_spec(inner: f64, outer: f64, outer_hand: Hand) -> IndustrialSpec {
+        let mut spec =
+            IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
+        spec.scy = None;
+        spec.covering = Covering::DCY;
+        spec.components.push(spec.components[1].clone());
+        spec.dcy = Some(DcyProcess {
+            draft: 3.,
+            inner_turns_per_m: inner,
+            inner_hand: Hand::S,
+            outer_turns_per_m: outer,
+            outer_hand,
+            reference_mm: 5.,
+            core_kg_m3: 1200.,
+            inner_kg_m3: 1140.,
+            outer_kg_m3: 1140.,
+        });
+        spec
+    }
+
+    #[test]
+    fn dcy_phase_window_is_bounded_without_pitch_rounding() {
+        assert_eq!(dcy_sample_count(128), 4096);
+        assert_eq!(dcy_sample_count(2048), MAX_DCY_SAMPLES);
+        assert_eq!(dcy_sample_count(usize::MAX), MAX_DCY_SAMPLES);
+        let equal = Bundle::from_spec(&unequal_dcy_spec(1200., 1200., Hand::Z)).unwrap();
+        assert_eq!(equal.dcy_phase_average(), None);
+        let extreme = Bundle::from_spec(&unequal_dcy_spec(1., 20_000., Hand::Z)).unwrap();
+        assert_eq!(
+            extreme.dcy_phase_average(),
+            Some(DcyPhaseAverage::CoherentHannWindow {
+                fastest_turns: 32,
+                slowest_turns: 0.0016,
+                table_samples: 4096,
+                sample_cap: MAX_DCY_SAMPLES,
+            })
+        );
+    }
+
+    #[test]
+    fn dcy_projection_averages_both_helix_turns() {
+        // Independent event-sweep of all circular-section projection endpoints
+        // over one physical shared period, 16,384 midpoint samples per fast turn.
+        let cases = [
+            (
+                1200.,
+                1400.,
+                [0.1597692821, 0.1383031894, 0.1129886999, 0.0835221646],
+            ),
+            (
+                1200.,
+                120.,
+                [0.1573672752, 0.1363974575, 0.1114351185, 0.0823132897],
+            ),
+            (
+                1200.5,
+                1800.75,
+                [0.1619815730, 0.1398640592, 0.1140992335, 0.0843454382],
+            ),
+        ];
+        for (inner, outer, expected) in cases {
+            for hand in [Hand::S, Hand::Z] {
+                let spec = unequal_dcy_spec(inner, outer, hand);
+                let bundle = Bundle::from_spec(&spec).unwrap();
+                let table = Table::from_spec(&spec);
+                for ((stretch, row), target) in [(0.75, 0), (1., 1), (1.5, 3), (2.75, 8)]
+                    .into_iter()
+                    .zip(expected)
+                {
+                    let width = bundle.mean_width(128, stretch);
+                    assert!(
+                        (width / target - 1.).abs() < 0.0005,
+                        "{inner}/{outer} {hand:?} lambda={stretch}: {width} vs {target}"
+                    );
+                    assert_eq!(table.0[row], bundle.moments(stretch, width));
+                    let refined = bundle.mean_width(2048, stretch);
+                    assert!((refined / target - 1.).abs() < 0.0005);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dcy_phase_average_is_coherent_near_equal_and_fractional_pitches() {
+        for (inner, outer) in [
+            (1200., 1200.),
+            (1200., 1400.),
+            (1200., 120.),
+            (1200.1, 1800.15),
+        ] {
+            for hand in [Hand::S, Hand::Z] {
+                let bundle = Bundle::from_spec(&unequal_dcy_spec(inner, outer, hand)).unwrap();
+                let width = bundle.mean_width(128, 1.);
+                for perturbed in [outer - 0.01, outer + 0.01] {
+                    let nearby =
+                        Bundle::from_spec(&unequal_dcy_spec(inner, perturbed, hand)).unwrap();
+                    let actual = nearby.mean_width(128, 1.);
+                    assert!(
+                        (actual - width).abs() < 1e-6,
+                        "{inner}/{outer}: {width} vs {actual}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dcy_extreme_ratio_remains_a_finite_coherent_window() {
+        // The outer layer makes 32 wraps but the inner only 0.0016. This
+        // expected width is an independent endpoint sweep of the finite Hann
+        // window, not the average of a complete two-layer repeat.
+        let bundle = Bundle::from_spec(&unequal_dcy_spec(1., 20_000., Hand::Z)).unwrap();
+        let width = bundle.mean_width(128, 1.);
+        assert!((width - 0.220131206).abs() < 1e-5);
+        assert!(bundle.table().0.iter().flatten().all(|v| v.is_finite()));
     }
 
     #[test]

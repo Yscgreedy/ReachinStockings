@@ -152,7 +152,7 @@ pub fn export_sample(s: &IndustrialSpec, stretch: f64, out: &Path) -> Result<(),
             })
         })
         .collect();
-    let report = serde_json::json!({
+    let mut report = serde_json::json!({
         "covering": s.covering,
         "loop_section_aspect":stitch[0].aspect,
         "spec":s,"stretch":stretch,"pitch_mm":b.pitch(stretch),"turns":length / b.pitch(1.),
@@ -165,6 +165,9 @@ pub fn export_sample(s: &IndustrialSpec, stretch: f64, out: &Path) -> Result<(),
         "estimated_coverage_isotropic":1.-(-b.moments(stretch,width)[0] as f64/(stretch*stretch)).exp(),
         "table":table.0,"table_bytes":std::mem::size_of_val(&table),"max_abs_error":error
     });
+    if let Some(average) = b.dcy_phase_average() {
+        report["projection_phase_average"] = serde_json::json!(average);
+    }
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     for (name, data, w, h) in [
         ("straight", &straight, 1600, 220),
