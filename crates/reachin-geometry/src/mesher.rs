@@ -10,6 +10,7 @@ use reachin_core::{GarmentCutTemplate, Recipe};
 use crate::accessories::{
     AccessoryLod, AccessoryPartMesh, collect_squish_bands, generate_accessories_for_body,
 };
+use crate::conformal_clearance::BodySurface;
 use crate::conformal_cut::clip_conformal_mesh;
 
 /// Interleaved garment/body vertex format used by both `reachin-gpu` and `reachin-export`.
@@ -399,24 +400,32 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
         );
         // Compute decimation plans from the undeformed rest mesh so squished and
         // released endpoints share bit-identical topology, UVs, and skin weights.
-        let rest_lod0 = if let Some((rp, rn, ri, rj, rw)) = rest_override {
-            let rest_body = build_override_body_mesh("RestBody", rp, rn, ri, rj, rw);
+        let rest_body = rest_override.map(|(p, n, i, j, w)| {
+            build_override_body_mesh("RestBody", p, n, i, j, w)
+        });
+        let rest_lod0 = rest_body.as_ref().map(|rest_body| {
             build_conformal_stocking_from_override(
                 "Stocking_LOD0_Rest",
-                &rest_body,
+                rest_body,
                 None,
                 s_start,
                 s_end,
                 0.0014,
                 squish_s_end,
             )
-        } else {
-            lod0.clone()
-        };
-        let plan_lod1 = plan_conformal_decimation(&rest_lod0, [s_start, s_end], 0.60);
-        let lod1 = apply_conformal_decimation(&lod0, "Stocking_LOD1", &plan_lod1, 0.0004);
-        let plan_lod2 = plan_conformal_decimation(&rest_lod0, [s_start, s_end], 0.35);
-        let lod2 = apply_conformal_decimation(&lod0, "Stocking_LOD2", &plan_lod2, 0.0008);
+        });
+        let rest_garment = rest_lod0.as_ref().unwrap_or(&lod0);
+        let rest_surface = BodySurface::new(rest_body.as_ref().unwrap_or(&body_preview));
+        let target1 = conformal_lod_target(rest_garment.tri_count(), 0.60);
+        let target2 = conformal_lod_target(rest_garment.tri_count(), 0.35);
+        let plan = plan_conformal_decimation(rest_garment, &rest_surface, [s_start, s_end], target2);
+        let lod1_steps = rest_garment.tri_count().saturating_sub(target1).div_ceil(2);
+        let lod1 = apply_conformal_decimation(
+            &lod0,
+            "Stocking_LOD1",
+            &plan[..lod1_steps.min(plan.len())],
+        );
+        let lod2 = apply_conformal_decimation(&lod0, "Stocking_LOD2", &plan);
         return StockingAssetSet {
             contact:None,
             lod0,
@@ -645,16 +654,20 @@ fn build_conformal_stocking_from_override(
     }
 }
 
+fn conformal_lod_target(triangles: usize, ratio: f32) -> usize {
+    ((triangles as f32 * ratio).round() as usize).max(200)
+}
+
 /// Plan a deterministic, seam- and boundary-preserving edge-collapse sequence
 /// on a conformal triangle mesh.
 fn plan_conformal_decimation(
     mesh: &GeneratedMesh,
+    body: &BodySurface,
     bounds: [f32; 2],
-    target_ratio: f32,
+    target_tris: usize,
 ) -> Vec<(u32, u32)> {
     let vcount = mesh.vertices.len();
-    let tcount = mesh.indices.len() / 3;
-    let target_tris = ((tcount as f32 * target_ratio).round() as usize).max(200);
+    let tcount = mesh.tri_count();
     if tcount <= target_tris || vcount < 6 {
         return Vec::new();
     }
@@ -788,10 +801,14 @@ fn plan_conformal_decimation(
                 continue;
             }
             let tri = tris[ti];
-            if tri[0] == keep_v || tri[1] == keep_v || tri[2] == keep_v {
+            let old_p = tri.map(|i| Vec3::from_array(mesh.vertices[i as usize].position));
+            if tri.contains(&keep_v) {
+                if body.blocks_collapse(old_p, p_keep) {
+                    ok = false;
+                    break;
+                }
                 continue;
             }
-            let old_p = tri.map(|i| Vec3::from_array(mesh.vertices[i as usize].position));
             let new_p = tri.map(|i| {
                 let id = if i == drop_v { keep_v } else { i };
                 Vec3::from_array(mesh.vertices[id as usize].position)
@@ -815,7 +832,10 @@ fn plan_conformal_decimation(
             });
             let old_uv_area = (old_uv[1] - old_uv[0]).perp_dot(old_uv[2] - old_uv[0]);
             let new_uv_area = (new_uv[1] - new_uv[0]).perp_dot(new_uv[2] - new_uv[0]);
-            if new_uv_area.abs() < 1e-8 || old_uv_area * new_uv_area <= 0.0 {
+            if new_uv_area.abs() < 1e-8
+                || old_uv_area * new_uv_area <= 0.0
+                || body.blocks_collapse(old_p, p_keep)
+            {
                 ok = false;
                 break;
             }
@@ -851,13 +871,14 @@ fn plan_conformal_decimation(
 }
 
 /// Replay a deterministic edge-collapse plan on `mesh`, compacting surviving
-/// vertices and applying an optional outward normal clearance lift.
-fn apply_conformal_decimation(
-    mesh: &GeneratedMesh,
-    name: &str,
-    plan: &[(u32, u32)],
-    clearance_lift: f32,
-) -> GeneratedMesh {
+/// vertices while leaving their positions on the same fitted surface.
+fn apply_conformal_decimation(mesh: &GeneratedMesh, name: &str, plan: &[(u32, u32)]) -> GeneratedMesh {
+    if plan.is_empty() {
+        return GeneratedMesh {
+            name: name.into(),
+            ..mesh.clone()
+        };
+    }
     let mut parent: Vec<u32> = (0..mesh.vertices.len() as u32).collect();
     for &(drop_v, keep_v) in plan {
         parent[drop_v as usize] = keep_v;
@@ -908,13 +929,6 @@ fn apply_conformal_decimation(
         squish_morph_deltas,
     };
     recompute_smooth_normals(&mut out);
-    if clearance_lift > 0.0 {
-        for v in &mut out.vertices {
-            v.position[0] += v.normal[0] * clearance_lift;
-            v.position[1] += v.normal[1] * clearance_lift;
-            v.position[2] += v.normal[2] * clearance_lift;
-        }
-    }
     out
 }
 
@@ -1741,4 +1755,50 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn neutral_conformal_lods_do_not_add_body_crossings_on_bundled_mannequins() {
+        for mannequin in reachin_core::BuiltinMannequin::ALL {
+            let body = BodySource::Bundled(mannequin).load().unwrap();
+            let mut recipe = Recipe::default();
+            recipe.pose.mannequin = mannequin;
+            recipe.silhouette.cut_type = CutType::Pantyhose;
+            recipe.silhouette.s_end = 0.90;
+            recipe.silhouette.thigh_squish = 0.0;
+            let assets = build_unsolved(&recipe, body.as_ref());
+            let surface = BodySurface::new(&assets.body_preview);
+            let positions = |mesh: &GeneratedMesh, tri: &[u32; 3]| {
+                tri.map(|index| mesh.vertices[index as usize].position)
+            };
+            let key = |positions: [[f32; 3]; 3]| {
+                let mut corners = positions.map(|point| point.map(f32::to_bits));
+                corners.sort_unstable();
+                corners
+            };
+            let original: HashSet<_> = assets
+                .lod0
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|tri| key(positions(&assets.lod0, tri)))
+                .collect();
+            for lod in [&assets.lod1, &assets.lod2] {
+                let mut changed = 0;
+                for tri in lod.indices.as_chunks::<3>().0 {
+                    let points = positions(lod, tri);
+                    if !original.contains(&key(points)) {
+                        changed += 1;
+                        let points = points.map(Vec3::from_array);
+                        assert!(
+                            !surface.blocks_collapse(points, points[0]),
+                            "{mannequin:?}: {} introduced a body contact",
+                            lod.name,
+                        );
+                    }
+                }
+                assert!(changed > 0, "{mannequin:?}: guard blocked all simplification");
+            }
+        }
+    }
+
 }
