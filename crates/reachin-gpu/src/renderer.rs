@@ -121,6 +121,7 @@ const BLOOM_MIPS: usize = 5;
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const HAS_WELT_FLAG: u32 = 2;
 const HDR_LINEAR_FLAG: u32 = 512;
+const SSS_SKIN_MASK_FLAG: u32 = 1024;
 
 fn key_light_dir(lighting: reachin_core::LightingPreset) -> glam::Vec3 {
     use reachin_core::LightingPreset;
@@ -2322,6 +2323,11 @@ impl StockingRenderer {
         let is_shaded = recipe.style.debug_view == reachin_core::DebugViewMode::Shaded;
         let is_hdr_probe = format == HDR_FORMAT;
         let is_hdr_beauty = is_shaded && !is_hdr_probe;
+        let use_skin_sss = is_hdr_beauty
+            && recipe.pose.mannequin_finish == reachin_core::MannequinFinish::NaturalSkin
+            && recipe.style.profile == reachin_core::StyleProfile::PhotorealPbr
+            && self.body_mesh.is_some()
+            && self.sss_bg.is_some();
         let lvp = light_view_proj(recipe.style.lighting);
         let w_f = width.max(1) as f32;
         let h_f = height.max(1) as f32;
@@ -2371,6 +2377,9 @@ impl StockingRenderer {
                 bu.flags[3] &= !HAS_WELT_FLAG;
             }
             bu.flags[3] |= HDR_LINEAR_FLAG;
+            if use_skin_sss {
+                bu.flags[3] |= SSS_SKIN_MASK_FLAG;
+            }
             queue.write_buffer(buf, 0, bytemuck::bytes_of(&bu));
         }
         if let Some(buf) = &self.stocking_uniform {
@@ -2579,10 +2588,6 @@ impl StockingRenderer {
         );
 
         // Pass 2.5: Screen-space RGB subsurface scattering diffusion on NaturalSkin opaque body.
-        let use_skin_sss = is_hdr_beauty
-            && recipe.pose.mannequin_finish == reachin_core::MannequinFinish::NaturalSkin
-            && recipe.style.profile == reachin_core::StyleProfile::PhotorealPbr
-            && self.body_mesh.is_some();
         if use_skin_sss && let Some(sss_bg) = &self.sss_bg {
             {
                 let mut sss_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -4898,10 +4903,20 @@ mod tests {
             changed > 100,
             "5-level bloom pyramid + finishing should visibly affect frame (changed={changed})"
         );
+
+        // Reallocate targets with bloom active, then switch back without reading stale mips.
+        let odd_size = render_offscreen_rect(
+            &device, &queue, &mut renderer, 255, 129, wgpu::TextureFormat::Rgba8Unorm,
+        );
+        assert_eq!(odd_size.len(), 255 * 129 * 4);
+        recipe.style.bloom_strength = 0.0;
+        shared.lock().unwrap().set_recipe(recipe);
+        let zero_fx_after = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert_frames_match(&zero_fx_a, &zero_fx_after, 0, 0, "zero FX after bloom and resize");
     }
 
     #[test]
-    fn skin_sss_and_crossed_soft_tissue_squash_render_cleanly() {
+    fn skin_sss_diffuses_the_same_warm_scene_without_filtering_background() {
         let Some((device, queue)) = request_test_device() else {
             eprintln!("No GPU adapter available; skipping skin SSS test");
             return;
@@ -4911,7 +4926,9 @@ mod tests {
         recipe.pose.preset = PosePreset::SeatedCrossed;
         recipe.pose.mannequin_finish = MannequinFinish::NaturalSkin;
         recipe.pose.transition_duration = 0.0;
-        recipe.style.lighting = LightingPreset::HighKey;
+        recipe.style.lighting = LightingPreset::WarmRim;
+        recipe.style.macro_dof = 0.0;
+        recipe.style.flyaway_fuzz = 0.0;
         recipe.style.bloom_strength = 0.0;
 
         let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
@@ -4925,20 +4942,32 @@ mod tests {
             state.camera.pitch = 0.08;
             state.snap_pose();
         }
-        let natural = render_offscreen(&device, &queue, &mut renderer, 256);
+        let size = 256;
+        let diffused = render_offscreen(&device, &queue, &mut renderer, size);
 
-        recipe.pose.mannequin_finish = MannequinFinish::StudioClay;
-        shared.lock().unwrap().set_recipe(recipe);
-        let clay = render_offscreen(&device, &queue, &mut renderer, 256);
-
-        let diff = natural
-            .iter()
-            .zip(&clay)
-            .filter(|(a, b)| a.abs_diff(**b) > 2)
-            .count();
-        assert!(
-            diff > 500,
-            "NaturalSkin with SSSSS and StudioClay should render cleanly and distinctly (diff={diff})"
+        let disabled = include_str!("shaders/sss.wgsl").replace(
+            "let strength = sss.params.w;",
+            "let strength = 0.0;",
         );
+        renderer.sss_shader = Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("skin_sss_no_diffusion_test"),
+            source: wgpu::ShaderSource::Wgsl(disabled.into()),
+        }));
+        renderer.pipelines = None;
+        let control = render_offscreen(&device, &queue, &mut renderer, size);
+        let mut changed_inside = 0;
+        for (i, (a, b)) in diffused
+            .chunks_exact(4)
+            .zip(control.chunks_exact(4))
+            .enumerate()
+        {
+            let x = i % size as usize;
+            if x < 16 || x >= size as usize - 16 {
+                assert_eq!(a, b, "background/floor at pixel {i} should not diffuse");
+            } else if a != b {
+                changed_inside += 1;
+            }
+        }
+        assert!(changed_inside > 0, "turning off SSS should change the same scene");
     }
 }

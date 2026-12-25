@@ -214,17 +214,20 @@ fn eval_shadow(world_pos: vec3<f32>, n_geo: vec3<f32>) -> f32 {
     let ca0 = cos(ang0);
     let sa0 = sin(ang0);
 
-    // PCSS Step 1: 12-tap rotated Vogel-disk blocker search.
-    let search_radius = 11.0 / 2048.0;
-    var blocker_sum = 0.0;
-    var blocker_count = 0.0;
-    for (var i = 0u; i < 12u; i = i + 1u) {
+    // Include the receiver texel; the disk alone misses a one-texel blocker at its center.
+    let shadow_dims = vec2<i32>(textureDimensions(shadow_map));
+    let center_texel = clamp(vec2<i32>(suv * vec2<f32>(shadow_dims)), vec2<i32>(0), shadow_dims - vec2<i32>(1));
+    let center_depth = textureLoad(shadow_map, center_texel, 0);
+    let search_radius = vec2<f32>(11.0) / vec2<f32>(shadow_dims);
+    var blocker_sum = select(0.0, center_depth, center_depth < z_recv);
+    var blocker_count = select(0.0, 1.0, center_depth < z_recv);
+    for (var i = 1u; i < 12u; i = i + 1u) {
         let r = sqrt((f32(i) + 0.5) / 12.0);
         let theta = f32(i) * 2.39996323;
         let dir = vec2<f32>(cos(theta), sin(theta));
         let rot = vec2<f32>(dir.x * ca0 - dir.y * sa0, dir.x * sa0 + dir.y * ca0);
         let t_uv = clamp(suv + rot * (r * search_radius), vec2<f32>(0.0), vec2<f32>(0.9999));
-        let texel = clamp(vec2<i32>(t_uv * 2048.0), vec2<i32>(0), vec2<i32>(2047));
+        let texel = clamp(vec2<i32>(t_uv * vec2<f32>(shadow_dims)), vec2<i32>(0), shadow_dims - vec2<i32>(1));
         let d = textureLoad(shadow_map, texel, 0);
         if (d < z_recv) {
             blocker_sum += d;
@@ -246,10 +249,10 @@ fn eval_shadow(world_pos: vec3<f32>, n_geo: vec3<f32>) -> f32 {
         spread_px = clamp(1.0 + dist_m * 26.0, 1.0, 5.5);
     }
 
-    // PCSS Step 3: 16-tap rotated Vogel-disk PCF.
-    let radius = spread_px / 2048.0;
-    var sum = 0.0;
-    for (var i = 0u; i < 16u; i = i + 1u) {
+    // Use the same central tap for PCF so distant thin blockers do not vanish.
+    let radius = vec2<f32>(spread_px) / vec2<f32>(shadow_dims);
+    var sum = textureSampleCompareLevel(shadow_map, shadow_sampler, suv, z_recv);
+    for (var i = 1u; i < 16u; i = i + 1u) {
         let r = sqrt((f32(i) + 0.5) / 16.0);
         let theta = f32(i) * 2.39996323;
         let dir = vec2<f32>(cos(theta), sin(theta));
@@ -291,11 +294,22 @@ fn sample_scene_bg_frosted(px_f: vec2<f32>, bg_dims: vec2<i32>, radius_px: f32) 
     return acc / max(w_sum, 1e-4);
 }
 
-fn sample_ibl(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
+fn sample_ibl_level(dir: vec3<f32>, level: f32) -> vec3<f32> {
     let d = normalize(dir);
     let u_env = atan2(d.z, d.x) / TAU + 0.5;
     let v_env = acos(clamp(d.y, -1.0, 1.0)) / 3.14159265;
-    return textureSampleLevel(env_map, env_sampler, vec2<f32>(u_env, v_env), clamp(roughness, 0.0, 1.0) * 5.0).rgb;
+    return textureSampleLevel(env_map, env_sampler, vec2<f32>(u_env, v_env), level).rgb;
+}
+
+fn sample_ibl_specular(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
+    // The final mip is diffuse irradiance, not part of the GGX chain.
+    let max_specular_mip = f32(textureNumLevels(env_map) - 2u);
+    return sample_ibl_level(dir, clamp(roughness, 0.0, 1.0) * max_specular_mip);
+}
+
+fn sample_ibl_diffuse(normal: vec3<f32>) -> vec3<f32> {
+    let irradiance_mip = f32(textureNumLevels(env_map) - 1u);
+    return sample_ibl_level(normal, irradiance_mip);
 }
 
 fn eval_tension_slippage(uv: vec2<f32>, stretch: f32, bias: f32, variation: f32, macro_w: f32) -> vec3<f32> {
@@ -710,7 +724,7 @@ fn eval_studio_skin(
     let term_scatter = exp(-sqr((ndotl - 0.03) / 0.24)) * vec3<f32>(1.0, 0.30, 0.12) * (0.18 * curv) * mix(0.45, 1.0, shadow);
 
     let hemi = n_geo.y * 0.5 + 0.5;
-    let ibl_diff = sample_ibl(n_geo, 1.0);
+    let ibl_diff = sample_ibl_diffuse(n_geo);
     let ambient = mix(mix(rig.ambient_ground, rig.ambient_sky, hemi), ibl_diff * 0.58, ext.fx_params.w * 0.45);
 
     let rim = safe_pow(1.0 - ndotv, 2.8) * max(dot(n_geo, rig.l_rim) * 0.5 + 0.5, 0.0) * rig.rim_boost;
@@ -745,7 +759,10 @@ fn eval_studio_skin(
         let on_f = eval_oren_nayar_fujii(n_geo, v_dir, rig.l_fill, 0.58);
         let clay_spec = safe_pow(max(dot(n_geo, h_k), 0.0), 18.0) * 0.065;
         let clay_rim = safe_pow(1.0 - ndotv, 2.4) * (0.45 + 0.55 * max(dot(n_geo, rig.l_rim), 0.0)) * rig.rim_boost;
-        let clay_sb = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r) * 0.032;
+        let clay_reflection = reflect(-v_dir, n_geo);
+        let clay_sb_l = eval_strip_softbox(clay_reflection, n_geo, v_dir, rig.sb_left_dir, 0.20, 0.55);
+        let clay_sb_r = eval_strip_softbox(clay_reflection, n_geo, v_dir, rig.sb_right_dir, 0.18, 0.60);
+        let clay_sb = (rig.sb_left_col * clay_sb_l + rig.sb_right_col * clay_sb_r) * 0.032;
         var clay_col = clay_albedo * (ambient * 0.92 + rig.c_key * on_k * 0.78 + rig.c_fill * on_f * 0.40)
             + rig.c_key * clay_spec
             + rig.c_rim * clay_rim * 0.24
@@ -908,62 +925,6 @@ fn fs_floor(in: FloorOut) -> @location(0) vec4<f32> {
 // Mannequin & Stocking Surface Shader
 // ============================================================================
 
-struct SquashResult {
-    pos: vec3<f32>,
-    normal: vec3<f32>,
-};
-
-// Pose-aware inter-leg soft-tissue squash & volume-preserving lateral bulge.
-fn eval_soft_tissue_squash(
-    posed_pos: vec3<f32>,
-    rest_pos: vec3<f32>,
-    posed_n: vec3<f32>,
-    s_param: f32,
-) -> SquashResult {
-    var out: SquashResult;
-    out.pos = posed_pos;
-    out.normal = posed_n;
-    if (s_param <= 0.14 || s_param >= 0.85) {
-        return out;
-    }
-    let is_left = rest_pos.x >= 0.0;
-    let base_idx = select(0, 3, is_left);
-    let hip = skin.leg_joints[base_idx];
-    let knee = skin.leg_joints[base_idx + 1];
-    let ankle = skin.leg_joints[base_idx + 2];
-
-    let c1 = closest_point_on_segment(posed_pos, hip.xyz, knee.xyz);
-    let r1 = mix(hip.w, knee.w, c1.w);
-    let v1 = posed_pos - c1.xyz;
-    let d1 = length(v1);
-    let pen1 = r1 + 0.007 - d1;
-
-    let c2 = closest_point_on_segment(posed_pos, knee.xyz, ankle.xyz);
-    let r2 = mix(knee.w, ankle.w, c2.w);
-    let v2 = posed_pos - c2.xyz;
-    let d2 = length(v2);
-    let pen2 = r2 + 0.007 - d2;
-
-    let use_thigh = pen1 >= pen2;
-    let pen = select(pen2, pen1, use_thigh);
-    if (pen <= 0.0) {
-        return out;
-    }
-    let v = select(v2, v1, use_thigh);
-    let d = select(d2, d1, use_thigh);
-    let dir = v / max(d, 1e-4);
-
-    let squash = min(pen * 0.55, 0.011);
-    let lat_raw = posed_n - dir * dot(posed_n, dir);
-    let lat_len = length(lat_raw);
-    let bulge_dir = select(vec3<f32>(0.0), lat_raw / max(lat_len, 1e-4), lat_len > 1e-4);
-    let bulge = smoothstep(0.0, 0.008, pen) * (1.0 - abs(dot(posed_n, dir))) * 0.0035;
-
-    out.pos = posed_pos + dir * squash + bulge_dir * bulge;
-    out.normal = normalize(mix(posed_n, -dir, 0.38 * saturate(pen / 0.012)));
-    return out;
-}
-
 @vertex
 fn vs_shadow(in: VertexIn) -> @builtin(position) vec4<f32> {
     let pre_posed = (u.flags.w & 256u) != 0u;
@@ -977,10 +938,6 @@ fn vs_shadow(in: VertexIn) -> @builtin(position) vec4<f32> {
             + w.z * skin.joints[j.z]
             + w.w * skin.joints[j.w];
         posed_pos = (m_skin * vec4<f32>(in.position, 1.0)).xyz;
-        let posed_n_raw = (m_skin * vec4<f32>(in.normal, 0.0)).xyz;
-        let posed_n = select(normalize(in.normal), normalize(posed_n_raw), dot(posed_n_raw, posed_n_raw) > 1e-8);
-        let sq = eval_soft_tissue_squash(posed_pos, in.position, posed_n, in.s_param);
-        posed_pos = sq.pos;
     }
     return ext.light_view_proj * vec4<f32>(posed_pos, 1.0);
 }
@@ -1024,18 +981,6 @@ fn eval_vertex(in: VertexIn) -> VertexOut {
     let knee_compress = -0.30 * knee_flex * back * exp(-dk_back * dk_back);
     let glute_stretch = 0.42 * hip_flex * back * exp(-dh_back * dh_back);
     let dyn_stretch = clamp((in.stretch + knee_stretch + knee_compress + glute_stretch) * u.pbr_ext.w, 0.75, 2.8);
-
-    if (!pre_posed && u.flags.z == 0u) {
-        let sq = eval_soft_tissue_squash(posed_pos, in.position, posed_n, s);
-        posed_pos = sq.pos;
-        posed_n = sq.normal;
-    }
-
-    // Pull static contact-solved stocking slightly closer to skin visually to eliminate
-    // the 1.4 mm dual-pass silhouette black halo without changing mesh clearance or plane fixtures.
-    if ((u.flags.w & 1u) != 0u && !pre_posed && in.gap >= 0.0 && u.flags.z == 0u) {
-        posed_pos -= posed_n * 0.00095;
-    }
 
     var out: VertexOut;
     out.clip_pos = u.view_proj * vec4<f32>(posed_pos, 1.0);
@@ -1501,7 +1446,12 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     if (!is_stocking) {
         let skin_col = eval_studio_skin(n_geo, v_dir, in.world_pos, in.rest_pos, in.s_param, skin_lin, style, rig, body_welt_shadow);
-        return finish_output(skin_col, 1.0, encode_srgb);
+        var shaded_skin = finish_output(skin_col, 1.0, encode_srgb);
+        if ((pf & 1024u) != 0u) {
+            // Private opaque-HDR skin ID; the SSS pass restores alpha before compositing.
+            shaded_skin.a = 2.0;
+        }
+        return shaded_skin;
     }
 
     if (in.s_param < u.params_c.w || in.s_param > s_end) {
@@ -2049,7 +1999,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let on_k = eval_oren_nayar_fujii(n, v_dir, rig.l_key, base_diff_rough) * shadow_s;
     let on_f = eval_oren_nayar_fujii(n, v_dir, rig.l_fill, base_diff_rough);
     let hemi = n.y * 0.5 + 0.5;
-    let ibl_diff_s = sample_ibl(n, 1.0);
+    let ibl_diff_s = sample_ibl_diffuse(n);
     let ambient = mix(mix(rig.ambient_ground, rig.ambient_sky, hemi), ibl_diff_s * 0.58, ext.fx_params.w * 0.45);
     let wrap_k = clamp((dot(n, rig.l_key) + 0.35) / 1.35, 0.0, 1.0);
     let sss_term = max(wrap_k - max(dot(n, rig.l_key), 0.0), 0.0) * mix(0.45, 1.0, shadow_s);
@@ -2134,8 +2084,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let ibl_fres = spec_f0 + (max(1.0 - spec_rough, spec_f0) - spec_f0) * safe_pow(1.0 - ndotv, 5.0);
         let ibl_dark_damp = mix(0.45, 1.0, smoothstep(0.05, 0.35, yarn_luma));
         let matte_spec_damp = mix(0.24, 1.0, smoothstep(0.0, 0.45, oiliness + sheen * 0.45));
-        let ibl_spec = (sample_ibl(r_dir, spec_rough) * ibl_fres * 0.28
-            + sample_ibl(r_dir, coat_rough) * coat_f0 * coat_weight * 0.45)
+        let ibl_spec = (sample_ibl_specular(r_dir, spec_rough) * ibl_fres * 0.28
+            + sample_ibl_specular(r_dir, coat_rough) * coat_f0 * coat_weight * 0.45)
             * ext.fx_params.w * mix(0.28, 1.0, yarn_cover) * ibl_dark_damp * matte_spec_damp * tension_luster;
         let spec_total = (
             rig.c_key * shadow_s * (spec_k * 0.85 + coat_k * 0.72 + extra_spec)
@@ -2321,7 +2271,7 @@ fn fs_accessory(in: VertexOut) -> @location(0) vec4<f32> {
     let on_k = eval_oren_nayar_fujii(n, v_dir, rig.l_key, diff_rough) * shadow_a;
     let on_f = eval_oren_nayar_fujii(n, v_dir, rig.l_fill, diff_rough);
     let hemi = n.y * 0.5 + 0.5;
-    let ambient = mix(mix(rig.ambient_ground, rig.ambient_sky, hemi), sample_ibl(n, 1.0) * 0.58, ext.fx_params.w * 0.45);
+    let ambient = mix(mix(rig.ambient_ground, rig.ambient_sky, hemi), sample_ibl_diffuse(n) * 0.58, ext.fx_params.w * 0.45);
 
     let spec_k = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_key, spec_rough, spec_aniso, 1.0) * shadow_a;
     let spec_f = eval_ggx_aniso(n, t_dir, b_dir, v_dir, rig.l_fill, spec_rough, spec_aniso, 1.0);
@@ -2333,7 +2283,7 @@ fn fs_accessory(in: VertexOut) -> @location(0) vec4<f32> {
     let sb_l = eval_strip_softbox(r_dir, n, v_dir, rig.sb_left_dir, 0.16, sb_rough);
     let sb_r = eval_strip_softbox(r_dir, n, v_dir, rig.sb_right_dir, 0.14, sb_rough);
     let env_hemi = mix(rig.ambient_ground * 0.7, rig.ambient_sky * 1.65, r_dir.y * 0.5 + 0.5);
-    let ibl_a = sample_ibl(r_dir, sb_rough);
+    let ibl_a = sample_ibl_specular(r_dir, sb_rough);
     let env_refl = mix(
         env_hemi * 0.48 + rig.sb_left_col * sb_l * 0.78 + rig.sb_right_col * sb_r * 0.65,
         ibl_a * 0.85,
