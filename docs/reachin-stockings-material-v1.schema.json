@@ -1,0 +1,819 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReachinStockings GLB material payload V1",
+  "description": "Schema for materials[i].extras.reachin_stockings. Cross-check GLB indices, PNGs and primitive UV/tangent basis using the in-repo reader.",
+  "$defs": {
+    "OpenPbrSurface": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "base_weight",
+        "base_diffuse_roughness",
+        "base_metalness",
+        "specular_weight",
+        "specular_roughness",
+        "specular_roughness_anisotropy",
+        "specular_ior",
+        "coat_weight",
+        "coat_roughness",
+        "coat_roughness_anisotropy",
+        "coat_ior",
+        "coat_darkening",
+        "fuzz_weight",
+        "fuzz_roughness",
+        "geometry_opacity",
+        "base_color",
+        "specular_color",
+        "coat_color",
+        "fuzz_color",
+        "geometry_thin_walled",
+        "stocking_ext"
+      ],
+      "properties": {
+        "base_weight": {
+          "type": "number"
+        },
+        "base_diffuse_roughness": {
+          "type": "number"
+        },
+        "base_metalness": {
+          "type": "number"
+        },
+        "specular_weight": {
+          "type": "number"
+        },
+        "specular_roughness": {
+          "type": "number"
+        },
+        "specular_roughness_anisotropy": {
+          "type": "number"
+        },
+        "specular_ior": {
+          "type": "number"
+        },
+        "coat_weight": {
+          "type": "number"
+        },
+        "coat_roughness": {
+          "type": "number"
+        },
+        "coat_roughness_anisotropy": {
+          "type": "number"
+        },
+        "coat_ior": {
+          "type": "number"
+        },
+        "coat_darkening": {
+          "type": "number"
+        },
+        "fuzz_weight": {
+          "type": "number"
+        },
+        "fuzz_roughness": {
+          "type": "number"
+        },
+        "geometry_opacity": {
+          "type": "number"
+        },
+        "base_color": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "specular_color": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "coat_color": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "fuzz_color": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "geometry_thin_walled": {
+          "type": "boolean"
+        },
+        "stocking_ext": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "denier",
+            "stretch_power",
+            "fresnel_beta",
+            "absorption_k"
+          ],
+          "properties": {
+            "denier": {
+              "type": "number"
+            },
+            "stretch_power": {
+              "type": "number"
+            },
+            "fresnel_beta": {
+              "type": "number",
+              "minimum": 0
+            },
+            "absorption_k": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "openpbr_surface",
+        "direction_basis",
+        "role",
+        "industrial",
+        "normals",
+        "stocking_optics",
+        "texture_bindings"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "openpbr_surface": {
+          "$ref": "#/$defs/OpenPbrSurface"
+        },
+        "direction_basis": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "basis",
+            "filament_azimuth",
+            "file_v_from_core"
+          ],
+          "properties": {
+            "basis": {
+              "enum": [
+                "explicit_mikktspace_core_uv",
+                "unavailable"
+              ]
+            },
+            "filament_azimuth": {
+              "const": "not_recorded"
+            },
+            "file_v_from_core": {
+              "const": "one_minus_v"
+            }
+          }
+        },
+        "role": {
+          "const": "stocking"
+        },
+        "industrial": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "fabric_source",
+            "covering",
+            "wales_per_cm",
+            "courses_per_cm",
+            "loop_length_mm",
+            "relaxed_circumference_mm",
+            "relaxed_length_mm",
+            "derived"
+          ],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "fabric_source": {
+              "enum": [
+                "nominal",
+                "measured"
+              ]
+            },
+            "covering": {
+              "enum": [
+                "Plain",
+                "SCY",
+                "DCY",
+                "ACY"
+              ]
+            },
+            "wales_per_cm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "courses_per_cm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "loop_length_mm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "relaxed_circumference_mm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "relaxed_length_mm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "derived": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "estimated_denier",
+                "outer_dpf",
+                "areal_density_gsm",
+                "cover_factor",
+                "specular_ior",
+                "machine_gauge"
+              ],
+              "properties": {
+                "estimated_denier": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "outer_dpf": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "areal_density_gsm": {
+                  "type": "number"
+                },
+                "cover_factor": {
+                  "type": "number"
+                },
+                "specular_ior": {
+                  "type": "number"
+                },
+                "machine_gauge": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "normals": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "macro_y",
+            "micro_y",
+            "micro_uv_scale"
+          ],
+          "properties": {
+            "macro_y": {
+              "const": "positive"
+            },
+            "micro_y": {
+              "enum": [
+                "positive",
+                "negative"
+              ]
+            },
+            "micro_uv_scale": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1000000
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          }
+        },
+        "stocking_optics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "static_alpha"
+          ],
+          "properties": {
+            "mode": {
+              "const": "static_alpha_only"
+            },
+            "static_alpha": {
+              "const": "base_color.a"
+            }
+          }
+        },
+        "texture_bindings": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "base_color",
+            "normal",
+            "orm",
+            "micro_normal"
+          ],
+          "properties": {
+            "base_color": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "texture",
+                "tex_coord",
+                "transfer"
+              ],
+              "properties": {
+                "texture": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "tex_coord": {
+                  "const": 0
+                },
+                "transfer": {
+                  "const": "srgb_rgb_linear_alpha"
+                }
+              }
+            },
+            "normal": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "texture",
+                "tex_coord",
+                "transfer"
+              ],
+              "properties": {
+                "texture": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "tex_coord": {
+                  "const": 0
+                },
+                "transfer": {
+                  "const": "linear"
+                }
+              }
+            },
+            "orm": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "texture",
+                "tex_coord",
+                "transfer"
+              ],
+              "properties": {
+                "texture": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "tex_coord": {
+                  "const": 0
+                },
+                "transfer": {
+                  "const": "linear"
+                }
+              }
+            },
+            "micro_normal": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "texture",
+                "tex_coord",
+                "transfer"
+              ],
+              "properties": {
+                "texture": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "tex_coord": {
+                  "const": 0
+                },
+                "transfer": {
+                  "const": "linear"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "openpbr_surface",
+        "direction_basis",
+        "role",
+        "industrial",
+        "normals",
+        "stocking_optics",
+        "texture_bindings"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "openpbr_surface": {
+          "$ref": "#/$defs/OpenPbrSurface"
+        },
+        "direction_basis": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "basis",
+            "filament_azimuth",
+            "file_v_from_core"
+          ],
+          "properties": {
+            "basis": {
+              "enum": [
+                "explicit_mikktspace_core_uv",
+                "unavailable"
+              ]
+            },
+            "filament_azimuth": {
+              "const": "not_recorded"
+            },
+            "file_v_from_core": {
+              "const": "one_minus_v"
+            }
+          }
+        },
+        "role": {
+          "const": "stocking"
+        },
+        "industrial": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "fabric_source",
+            "covering",
+            "wales_per_cm",
+            "courses_per_cm",
+            "loop_length_mm",
+            "relaxed_circumference_mm",
+            "relaxed_length_mm",
+            "derived"
+          ],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "fabric_source": {
+              "enum": [
+                "nominal",
+                "measured"
+              ]
+            },
+            "covering": {
+              "enum": [
+                "Plain",
+                "SCY",
+                "DCY",
+                "ACY"
+              ]
+            },
+            "wales_per_cm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "courses_per_cm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "loop_length_mm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "relaxed_circumference_mm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "relaxed_length_mm": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "derived": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "estimated_denier",
+                "outer_dpf",
+                "areal_density_gsm",
+                "cover_factor",
+                "specular_ior",
+                "machine_gauge"
+              ],
+              "properties": {
+                "estimated_denier": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "outer_dpf": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "areal_density_gsm": {
+                  "type": "number"
+                },
+                "cover_factor": {
+                  "type": "number"
+                },
+                "specular_ior": {
+                  "type": "number"
+                },
+                "machine_gauge": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "normals": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "macro_y",
+            "micro_y",
+            "micro_uv_scale"
+          ],
+          "properties": {
+            "macro_y": {
+              "const": "positive"
+            },
+            "micro_y": {
+              "enum": [
+                "positive",
+                "negative"
+              ]
+            },
+            "micro_uv_scale": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1000000
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          }
+        },
+        "stocking_optics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "static_alpha",
+            "encoding",
+            "channels",
+            "min_abs_ndotv",
+            "stretch"
+          ],
+          "properties": {
+            "mode": {
+              "const": "v1"
+            },
+            "static_alpha": {
+              "const": "base_color.a"
+            },
+            "encoding": {
+              "const": "linear_rgb8"
+            },
+            "channels": {
+              "const": {
+                "r": "dynamic_projected_coverage",
+                "g": "covered_transmission_at_normal_incidence",
+                "b": "static_opacity"
+              }
+            },
+            "min_abs_ndotv": {
+              "const": 0.09
+            },
+            "stretch": {
+              "const": "baked_rest_fit"
+            }
+          }
+        },
+        "texture_bindings": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "base_color",
+            "normal",
+            "orm",
+            "micro_normal",
+            "optics"
+          ],
+          "properties": {
+            "base_color": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "texture",
+                "tex_coord",
+                "transfer"
+              ],
+              "properties": {
+                "texture": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "tex_coord": {
+                  "const": 0
+                },
+                "transfer": {
+                  "const": "srgb_rgb_linear_alpha"
+                }
+              }
+            },
+            "normal": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "texture",
+                "tex_coord",
+                "transfer"
+              ],
+              "properties": {
+                "texture": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "tex_coord": {
+                  "const": 0
+                },
+                "transfer": {
+                  "const": "linear"
+                }
+              }
+            },
+            "orm": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "texture",
+                "tex_coord",
+                "transfer"
+              ],
+              "properties": {
+                "texture": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "tex_coord": {
+                  "const": 0
+                },
+                "transfer": {
+                  "const": "linear"
+                }
+              }
+            },
+            "micro_normal": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "texture",
+                "tex_coord",
+                "transfer"
+              ],
+              "properties": {
+                "texture": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "tex_coord": {
+                  "const": 0
+                },
+                "transfer": {
+                  "const": "linear"
+                }
+              }
+            },
+            "optics": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "texture",
+                "tex_coord",
+                "transfer"
+              ],
+              "properties": {
+                "texture": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "tex_coord": {
+                  "const": 0
+                },
+                "transfer": {
+                  "const": "linear"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "openpbr_surface",
+        "direction_basis",
+        "role",
+        "stocking_optics",
+        "texture_bindings"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "openpbr_surface": {
+          "$ref": "#/$defs/OpenPbrSurface"
+        },
+        "direction_basis": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "basis",
+            "filament_azimuth",
+            "file_v_from_core"
+          ],
+          "properties": {
+            "basis": {
+              "enum": [
+                "explicit_mikktspace_core_uv",
+                "unavailable"
+              ]
+            },
+            "filament_azimuth": {
+              "const": "not_recorded"
+            },
+            "file_v_from_core": {
+              "const": "one_minus_v"
+            }
+          }
+        },
+        "role": {
+          "const": "accessory"
+        },
+        "stocking_optics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode"
+          ],
+          "properties": {
+            "mode": {
+              "const": "not_applicable"
+            }
+          }
+        },
+        "texture_bindings": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
+        }
+      }
+    }
+  ]
+}
