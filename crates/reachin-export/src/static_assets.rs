@@ -1,0 +1,262 @@
+//! CPU-only compilation of bind-pose geometry, material, textures and diagnostics.
+
+use reachin_body::{BodyAlignment, BodyProfile, BodySource, ImportedBodyMesh, Skeleton};
+use reachin_core::{
+    ExportFitBasis, GarmentClass, OpenPbrSurface, Recipe, SCHEMA_VERSION, strain::Reference,
+};
+use reachin_geometry::{
+    GeneratedMesh, StockingAssetSet, generate_stocking_assets_for_body,
+    style_topology::{StyleTopology, inspect_style_topology},
+};
+use reachin_textile::{BakedOpticsV1, BakedTextureSet, baker::bake_with_field};
+
+use crate::{
+    garment_stretch, glb::PreparedGlb, style_topology_warning, validate_optics_v1_resolution,
+};
+
+/// Body geometry for a file-free call. No path is opened by either variant.
+pub enum StaticBody<'a> {
+    /// Select the embedded mannequin in recipe.pose. Reject external-body recipes.
+    Bundled,
+    /// Source-space positions and zero-based triangle list. Overrides any path
+    /// and satisfies body_mesh_required. Set recipe.body_input for known axes/units.
+    Mesh {
+        positions: &'a [[f32; 3]],
+        indices: &'a [u32],
+    },
+}
+
+/// One requested LOD, in increasing order starting at zero.
+pub struct StaticLod {
+    pub topology: StyleTopology,
+    pub(crate) filename: &'static str,
+    pub(crate) prepared: PreparedGlb,
+}
+
+impl StaticLod {
+    /// Render vertices after tangent-domain splitting. V remains in the
+    /// bottom-left mesh convention (convert to 1-V for glTF).
+    pub fn mesh(&self) -> &GeneratedMesh {
+        self.prepared.mesh()
+    }
+
+    /// False when degenerate external UVs require host tangent reconstruction.
+    pub fn has_tangents(&self) -> bool {
+        self.prepared.tangent_omission().is_none()
+    }
+}
+
+/// Owned, host-independent bind-pose result. No encoded files or GPU resources.
+pub struct StaticAssets {
+    /// Original meshes before tangent splits, including accessory geometry,
+    /// preview body and optional contact data in source mesh vertex order.
+    pub assets: StockingAssetSet,
+    pub lods: Vec<StaticLod>,
+    pub skeleton: Skeleton,
+    pub alignment: Option<BodyAlignment>,
+    pub reference: Option<Reference>,
+    pub pbr: OpenPbrSurface,
+    /// OpenPBR slots in the same order as each LOD's accessory parts.
+    pub accessory_materials: [Vec<OpenPbrSurface>; 3],
+    /// Raw images using the requested standalone normal convention.
+    pub textures: BakedTextureSet,
+    pub optical_footprint: Option<BakedOpticsV1>,
+    pub topology_warnings: Vec<String>,
+    pub tangent_warnings: Vec<String>,
+}
+
+/// Generate static assets from an embedded or caller-supplied body. Host scene
+/// settings, including the optional display camera, do not affect this result.
+///
+/// ```no_run
+/// use reachin_core::Recipe;
+/// use reachin_export::{StaticBody, generate_static_assets};
+///
+/// fn from_host(recipe: &Recipe, points: &[[f32; 3]], triangles: &[u32]) -> Result<(), String> {
+///     let body = StaticBody::Mesh { positions: points, indices: triangles };
+///     let output = generate_static_assets(recipe, body)?;
+///     let lod = &output.lods[0];
+///     assert!(!lod.mesh().indices.is_empty());
+///     Ok(())
+/// }
+/// ```
+pub fn generate_static_assets(
+    recipe: &Recipe,
+    body: StaticBody<'_>,
+) -> Result<StaticAssets, String> {
+    validate_recipe(recipe)?;
+    match body {
+        StaticBody::Bundled => {
+            let source = BodySource::from_recipe(recipe)?;
+            if source.is_external() {
+                return Err("external mannequin recipe requires in-memory mesh data".into());
+            }
+            compile(recipe, source.load()?.as_ref(), false)
+        }
+        StaticBody::Mesh { positions, indices } => {
+            let profile = ImportedBodyMesh::from_positions_with_input(
+                positions
+                    .iter()
+                    .copied()
+                    .map(glam::Vec3::from_array)
+                    .collect(),
+                indices.to_vec(),
+                recipe.body_input,
+            )?;
+            compile(recipe, &profile, true)
+        }
+    }
+}
+
+pub(crate) fn validate_recipe(recipe: &Recipe) -> Result<(), String> {
+    recipe.validate_industrial()?;
+    if recipe.schema_version != SCHEMA_VERSION {
+        return Err(format!(
+            "Unsupported schema_version {:?}; this exporter expects {:?}",
+            recipe.schema_version, SCHEMA_VERSION
+        ));
+    }
+    if recipe.garment_class != GarmentClass::Stocking {
+        return Err(format!(
+            "Unsupported garment_class {:?}; only 'stocking' can be exported",
+            recipe.garment_class
+        ));
+    }
+
+    validate_optics_v1_resolution(&recipe.export)?;
+    if recipe
+        .textile
+        .coat_weight_override
+        .is_some_and(|value| !(0.0..=1.0).contains(&value))
+    {
+        return Err("coat_weight_override must be null or a finite number in 0..=1".to_owned());
+    }
+
+    Ok(())
+}
+
+pub(crate) fn compile(
+    recipe: &Recipe,
+    body: &dyn BodyProfile,
+    external: bool,
+) -> Result<StaticAssets, String> {
+    let neutral_recipe = (recipe.export.fit_basis == ExportFitBasis::TargetNeutral).then(|| {
+        let mut neutral = recipe.clone();
+        neutral.silhouette.thigh_squish = 0.0;
+        neutral
+    });
+    let fit_recipe = neutral_recipe.as_ref().unwrap_or(recipe);
+    let assets = generate_stocking_assets_for_body(fit_recipe, body);
+    if assets.lod0.indices.is_empty()
+        || (recipe.export.export_lods
+            && (assets.lod1.indices.is_empty() || assets.lod2.indices.is_empty()))
+    {
+        return Err("No garment triangles at this cut range on the selected body".to_owned());
+    }
+    let lods = [
+        ("stocking_lod0.glb", &assets.lod0),
+        ("stocking_lod1.glb", &assets.lod1),
+        ("stocking_lod2.glb", &assets.lod2),
+    ];
+    let lod_count = if recipe.export.export_lods {
+        lods.len()
+    } else {
+        1
+    };
+    let lods = &lods[..lod_count];
+    let topology: Vec<_> = lods
+        .iter()
+        .map(|&(name, mesh)| (name, inspect_style_topology(mesh, &fit_recipe.silhouette)))
+        .collect();
+    let topology_warnings: Vec<_> = topology
+        .iter()
+        .filter(|(_, status)| !status.matches_style())
+        .map(|(name, status)| style_topology_warning(name, status))
+        .collect();
+    if recipe.export.require_style_topology && !topology_warnings.is_empty() {
+        return Err(format!(
+            "Style topology mismatch: {}",
+            topology_warnings.join("; ")
+        ));
+    }
+    let release_assets = if recipe.export.export_body_squish_morph
+        && !external
+        && lods
+            .iter()
+            .any(|(_, mesh)| mesh.squish_morph_deltas.iter().flatten().any(|&d| d != 0.0))
+    {
+        let mut release_recipe = fit_recipe.clone();
+        release_recipe.silhouette.thigh_squish = 0.0;
+        Some(generate_stocking_assets_for_body(&release_recipe, body))
+    } else {
+        None
+    };
+    let release_lods = release_assets
+        .as_ref()
+        .map(|assets| [&assets.lod0, &assets.lod1, &assets.lod2]);
+
+    let mut tangent_warnings = Vec::new();
+    let mut prepared_lods = Vec::with_capacity(lod_count);
+    for (i, ((filename, topology), (_, basis))) in topology.into_iter().zip(lods).enumerate() {
+        let prepared = PreparedGlb::new(basis, release_lods.map(|meshes| meshes[i]), external)?;
+        if let Some(report) = prepared.tangent_omission() {
+            tangent_warnings.push(format!(
+                "{filename}: omitted TANGENT because {} UV-degenerate triangles have {} corners without a MikkTSpace basis. The importer may reconstruct tangents, but a collapsed UV chart cannot provide reliable directional normal mapping.",
+                report.missing_triangles, report.missing_corners
+            ));
+        }
+        prepared_lods.push(StaticLod {
+            filename,
+            topology,
+            prepared,
+        });
+    }
+
+    let stretch_at = garment_stretch(&assets.lod0.vertices);
+    let reference = reachin_core::strain::Reference::from_recipe(fit_recipe);
+    let field = reference.map(|r| {
+        reachin_geometry::strain::RestField::new(
+            &assets.lod0,
+            r,
+            fit_recipe.export.macro_resolution.clamp(256, 4096),
+        )
+    });
+    let (textures, optical_footprint) = bake_with_field(
+        fit_recipe,
+        stretch_at,
+        |y, row| {
+            if let Some(field) = &field {
+                field.row(y, row);
+            }
+        },
+        recipe.export.optics_v1,
+    )?;
+    let pbr = OpenPbrSurface::from_recipe(fit_recipe);
+
+    let accessory_materials = [
+        &assets.accessories_lod0,
+        &assets.accessories_lod1,
+        &assets.accessories_lod2,
+    ]
+    .map(|parts| {
+        parts
+            .iter()
+            .map(|part| {
+                OpenPbrSurface::from_accessory_material(&part.material, fit_recipe.style.profile)
+            })
+            .collect()
+    });
+    Ok(StaticAssets {
+        assets,
+        lods: prepared_lods,
+        skeleton: body.skeleton().clone(),
+        alignment: body.source_alignment().copied(),
+        reference,
+        pbr,
+        accessory_materials,
+        textures,
+        optical_footprint,
+        topology_warnings,
+        tangent_warnings,
+    })
+}

@@ -12,9 +12,11 @@ pub mod templates;
 pub mod yarn;
 
 mod display_scene;
+mod static_assets;
 mod tangent_domains;
 
 pub use display_scene::DisplayCamera;
+pub use static_assets::{StaticAssets, StaticBody, StaticLod, generate_static_assets};
 
 use std::{
     fs,
@@ -23,16 +25,12 @@ use std::{
 };
 
 use reachin_body::{BodyAlignment, BodyPositionSpace, BodyScenePlacement, BodySource};
-use reachin_core::{
-    ExportFitBasis, ExportProfile, GarmentClass, OpenPbrSurface, Recipe, SCHEMA_VERSION,
-};
+use reachin_core::{ExportFitBasis, ExportProfile, OpenPbrSurface, Recipe};
 use reachin_geometry::{
-    GarmentVertex, generate_stocking_assets_for_body,
-    style_topology::{STYLE_WELD_TOLERANCE, StyleTopology, inspect_style_topology},
+    GarmentVertex,
+    style_topology::{STYLE_WELD_TOLERANCE, StyleTopology},
 };
-use reachin_textile::{
-    BakedImage, MAX_OPTICS_V1_RESOLUTION, baker::bake_with_field,
-};
+use reachin_textile::{BakedImage, MAX_OPTICS_V1_RESOLUTION};
 
 /// Summary returned after exporting a full asset package.
 #[derive(Debug, Clone)]
@@ -267,36 +265,7 @@ pub fn export_package_with_camera(
     out_dir: &Path,
     camera: DisplayCamera,
 ) -> Result<ExportReport, String> {
-    recipe.validate_industrial()?;
-    let optics_v1 = recipe.export.optics_v1;
-    if recipe.schema_version != SCHEMA_VERSION {
-        return Err(format!(
-            "Unsupported schema_version {:?}; this exporter expects {:?}",
-            recipe.schema_version, SCHEMA_VERSION
-        ));
-    }
-    if recipe.garment_class != GarmentClass::Stocking {
-        return Err(format!(
-            "Unsupported garment_class {:?}; only 'stocking' can be exported",
-            recipe.garment_class
-        ));
-    }
-
-    validate_optics_v1_resolution(&recipe.export)?;
-    if recipe
-        .textile
-        .coat_weight_override
-        .is_some_and(|value| !(0.0..=1.0).contains(&value))
-    {
-        return Err("coat_weight_override must be null or a finite number in 0..=1".to_owned());
-    }
-
-    let neutral_recipe = (recipe.export.fit_basis == ExportFitBasis::TargetNeutral).then(|| {
-        let mut neutral = recipe.clone();
-        neutral.silhouette.thigh_squish = 0.0;
-        neutral
-    });
-    let fit_recipe = neutral_recipe.as_ref().unwrap_or(recipe);
+    static_assets::validate_recipe(recipe)?;
     let body_source = BodySource::from_recipe(recipe)?;
     let body = body_source.load()?;
     let skeleton = body.skeleton();
@@ -305,100 +274,25 @@ pub fn export_package_with_camera(
         .display_scene
         .then(|| display_scene::DisplayScene::new(recipe, skeleton, camera))
         .transpose()?;
-    let assets = generate_stocking_assets_for_body(fit_recipe, body.as_ref());
-    if assets.lod0.indices.is_empty()
-        || (recipe.export.export_lods
-            && (assets.lod1.indices.is_empty() || assets.lod2.indices.is_empty()))
-    {
-        return Err("No garment triangles at this cut range on the selected body".to_owned());
-    }
-    let lods = [
-        ("stocking_lod0.glb", &assets.lod0),
-        ("stocking_lod1.glb", &assets.lod1),
-        ("stocking_lod2.glb", &assets.lod2),
-    ];
-    let lod_count = if recipe.export.export_lods {
-        lods.len()
-    } else {
-        1
-    };
-    let lods = &lods[..lod_count];
-    let topology: Vec<_> = lods
+    let StaticAssets {
+        assets,
+        lods,
+        reference,
+        pbr,
+        accessory_materials: acc_pbrs,
+        mut textures,
+        optical_footprint,
+        topology_warnings,
+        tangent_warnings,
+        ..
+    } = static_assets::compile(recipe, body.as_ref(), body_source.is_external())?;
+    let topology_reports: Vec<_> = lods
         .iter()
-        .map(|&(name, mesh)| (name, inspect_style_topology(mesh, &fit_recipe.silhouette)))
-        .collect();
-    let topology_warnings: Vec<_> = topology
-        .iter()
-        .filter(|(_, status)| !status.matches_style())
-        .map(|(name, status)| style_topology_warning(name, status))
-        .collect();
-    if recipe.export.require_style_topology && !topology_warnings.is_empty() {
-        return Err(format!(
-            "Style topology mismatch: {}",
-            topology_warnings.join("; ")
-        ));
-    }
-    let topology_reports: Vec<_> = topology.iter()
-        .map(|(name, status)| style_topology_json(name, status))
-        .collect();
-    let release_assets = if recipe.export.export_body_squish_morph
-        && matches!(body_source, BodySource::Bundled(_))
-        && lods
-            .iter()
-            .any(|(_, mesh)| mesh.squish_morph_deltas.iter().flatten().any(|&d| d != 0.0))
-    {
-        let mut release_recipe = fit_recipe.clone();
-        release_recipe.silhouette.thigh_squish = 0.0;
-        Some(generate_stocking_assets_for_body(
-            &release_recipe,
-            body.as_ref(),
-        ))
-    } else {
-        None
-    };
-    let release_lods = release_assets
-        .as_ref()
-        .map(|assets| [&assets.lod0, &assets.lod1, &assets.lod2]);
-    let prepared_glbs = lods
-        .iter()
-        .enumerate()
-        .map(|(i, (_, basis))| {
-            glb::PreparedGlb::new(
-                basis,
-                release_lods.map(|lods| lods[i]),
-                body_source.is_external(),
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let tangent_warnings: Vec<_> = lods
-        .iter()
-        .zip(&prepared_glbs)
-        .filter_map(|((filename, _), prepared)| {
-            prepared.tangent_omission().map(|report| format!(
-                "{filename}: omitted TANGENT because {} UV-degenerate triangles have {} corners without a MikkTSpace basis. The importer may reconstruct tangents, but a collapsed UV chart cannot provide reliable directional normal mapping.",
-                report.missing_triangles, report.missing_corners
-            ))
-        })
+        .map(|lod| style_topology_json(lod.filename, &lod.topology))
         .collect();
 
     let tex_dir = out_dir.join("textures");
     fs::create_dir_all(&tex_dir).map_err(|e| format!("create dir failed: {e}"))?;
-    let stretch_at = garment_stretch(&assets.lod0.vertices);
-    let reference = reachin_core::strain::Reference::from_recipe(fit_recipe);
-    let field = reference.map(|r| reachin_geometry::strain::RestField::new(
-        &assets.lod0, r, fit_recipe.export.macro_resolution.clamp(256, 4096),
-    ));
-    let (mut textures, optical_footprint) = bake_with_field(
-        fit_recipe, stretch_at,
-        |y, row| {
-            if let Some(field) = &field {
-                field.row(y, row);
-            }
-        },
-        optics_v1,
-    )?;
-    let pbr = OpenPbrSurface::from_recipe(fit_recipe);
-
     let bc_png = encode_png(&textures.base_color)?;
     let n_png = encode_png(&textures.normal)?;
     let orm_png = encode_png(&textures.orm)?;
@@ -457,30 +351,12 @@ pub fn export_package_with_camera(
     } else {
         glb::SheenMapping::LegacyTint
     };
-    // Compile OpenPBR 1.0 surfaces for each accessory part across LOD0..2.
+    // Pair accessory geometry with its compiled material slots.
     let acc_lods = [
         assets.accessories_lod0.as_slice(),
         assets.accessories_lod1.as_slice(),
         assets.accessories_lod2.as_slice(),
     ];
-    let acc_pbrs: Vec<Vec<(String, OpenPbrSurface, bool)>> = acc_lods
-        .iter()
-        .map(|parts| {
-            parts
-                .iter()
-                .map(|part| {
-                    (
-                        part.mesh.name.clone(),
-                        OpenPbrSurface::from_accessory_material(
-                            &part.material,
-                            fit_recipe.style.profile,
-                        ),
-                        part.material.is_lace(),
-                    )
-                })
-                .collect()
-        })
-        .collect();
     let accessory_lod0_tris: usize = assets
         .accessories_lod0
         .iter()
@@ -488,15 +364,17 @@ pub fn export_package_with_camera(
         .sum();
 
     let mut release_files = Vec::new();
-    for (i, ((filename, _), prepared)) in lods.iter().zip(&prepared_glbs).enumerate() {
+    for (i, lod) in lods.iter().enumerate() {
+        let filename = lod.filename;
+        let prepared = &lod.prepared;
         let glb_acc: Vec<glb::AccessoryGlbPart<'_>> = acc_lods[i]
             .iter()
             .zip(&acc_pbrs[i])
-            .map(|(part, (name, apbr, is_lace))| glb::AccessoryGlbPart {
-                name: name.as_str(),
+            .map(|(part, apbr)| glb::AccessoryGlbPart {
+                name: part.mesh.name.as_str(),
                 mesh: &part.mesh,
                 pbr: apbr,
-                is_lace: *is_lace,
+                is_lace: part.material.is_lace(),
             })
             .collect();
         let document = prepared.document_with_accessories(
@@ -523,7 +401,7 @@ pub fn export_package_with_camera(
         fs::write(&path, document.pack()).map_err(|e| format!("write {filename} failed: {e}"))?;
         files.push(path);
         if prepared.has_release() {
-            release_files.push(*filename);
+            release_files.push(filename);
         }
     }
 
@@ -532,11 +410,11 @@ pub fn export_package_with_camera(
         let glb_acc0: Vec<glb::AccessoryGlbPart<'_>> = acc_lods[0]
             .iter()
             .zip(&acc_pbrs[0])
-            .map(|(part, (name, apbr, is_lace))| glb::AccessoryGlbPart {
-                name: name.as_str(),
+            .map(|(part, apbr)| glb::AccessoryGlbPart {
+                name: part.mesh.name.as_str(),
                 mesh: &part.mesh,
                 pbr: apbr,
-                is_lace: *is_lace,
+                is_lace: part.material.is_lace(),
             })
             .collect();
         let acc_glb_path = out_dir.join("accessories_lod0.glb");
@@ -559,9 +437,9 @@ pub fn export_package_with_camera(
         let acc_json: Vec<_> = acc_lods[0]
             .iter()
             .zip(&acc_pbrs[0])
-            .map(|(part, (name, apbr, _))| {
+            .map(|(part, apbr)| {
                 serde_json::json!({
-                    "name": name,
+                    "name": part.mesh.name,
                     "item_id": part.item_id,
                     "is_hardware": part.is_hardware,
                     "openpbr": apbr,
@@ -605,14 +483,15 @@ pub fn export_package_with_camera(
     files.push(openpbr_path);
 
     // 5. MaterialX 1.39 OpenPBR + Engine bridge templates.
-    let mtlx_acc: Vec<(String, OpenPbrSurface)> = acc_pbrs[0]
+    let mtlx_acc: Vec<(String, OpenPbrSurface)> = acc_lods[0]
         .iter()
-        .map(|(name, apbr, _)| (name.clone(), apbr.clone()))
+        .zip(&acc_pbrs[0])
+        .map(|(part, apbr)| (part.mesh.name.clone(), apbr.clone()))
         .collect();
     let mtlx_path = out_dir.join("stocking.mtlx");
     fs::write(
         &mtlx_path,
-        materialx::build_materialx_with_accessories(fit_recipe, &pbr, &mtlx_acc),
+        materialx::build_materialx_with_accessories(recipe, &pbr, &mtlx_acc),
     )
     .map_err(|e| format!("write mtlx failed: {e}"))?;
     files.push(mtlx_path);
@@ -731,8 +610,9 @@ pub fn export_package_with_camera(
     if !tangent_warnings.is_empty() {
         let reports: Vec<_> = lods
             .iter()
-            .zip(&prepared_glbs)
-            .map(|((filename, _), prepared)| {
+            .map(|lod| {
+                let filename = lod.filename;
+                let prepared = &lod.prepared;
                 if let Some(report) = prepared.tangent_omission() {
                     serde_json::json!({
                         "file": filename,
@@ -788,7 +668,7 @@ pub fn export_package_with_camera(
             "optical_area_clamp": [0.75, 2.8],
         });
     }
-    if optics_v1 {
+    if recipe.export.optics_v1 {
         manifest["optics"] = serde_json::json!({
             "version": 1,
             "file": format!("textures/{OPTICS_V1_FILENAME}"),
@@ -809,11 +689,11 @@ pub fn export_package_with_camera(
             "mode": "weighted_fuzz_color",
         });
     }
-    if neutral_recipe.is_some() {
+    if recipe.export.fit_basis == ExportFitBasis::TargetNeutral {
         manifest["garment_fit"] = serde_json::json!({
             "basis": ExportFitBasis::TargetNeutral,
             "design_thigh_squish": recipe.silhouette.thigh_squish,
-            "generation_thigh_squish": fit_recipe.silhouette.thigh_squish,
+            "generation_thigh_squish": 0.0,
         });
     }
     let manifest_json = serde_json::to_string_pretty(&manifest)
@@ -840,7 +720,7 @@ mod tests {
     use super::*;
     use reachin_body::ImportedBodyMesh;
     use reachin_core::find_preset;
-    use reachin_geometry::generate_stocking_assets;
+    use reachin_geometry::{generate_stocking_assets, generate_stocking_assets_for_body};
 
     #[test]
     fn optics_v1_is_bounded_before_writing() {

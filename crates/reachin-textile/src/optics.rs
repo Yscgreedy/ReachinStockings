@@ -18,6 +18,8 @@ pub fn opacity_v1(rgb: Option<[f32; 3]>, alpha: f32, ndotv: f32, beta: f32) -> f
         .into_iter()
         .all(|v| (0.0..=1.0).contains(&v))
         || covered_t > coverage
+        // Dynamic and static coverage are disjoint in the source texels.
+        || coverage + fixed > 1.0 + 4.0 * f32::EPSILON
         || !ndotv.is_finite()
         || !beta.is_finite()
         || beta < 0.0

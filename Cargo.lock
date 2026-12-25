@@ -1860,6 +1860,7 @@ version = "0.1.0"
 dependencies = [
  "bevy_mikktspace",
  "bytemuck",
+ "crc32fast",
  "glam",
  "png 0.17.16",
  "reachin-body",

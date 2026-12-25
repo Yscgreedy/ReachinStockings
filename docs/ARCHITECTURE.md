@@ -6,7 +6,7 @@ ReachinStockings 用一套 Rust 算法定义丝袜的版型、织物和材料响
 
 ## 当前代码边界
 
-基线为合入 PR #56 的 `7cc2fd1`。已有 Studio、CLI、导出包内的 Blender 导入脚本和引擎材质模板。下文的共享内存接口、C ABI 和两个可安装插件均为规划。旧版设计中的技术选型、扩品类设想和阶段目标见[历史版本](https://github.com/Yscgreedy/ReachinStockings/blob/7cc2fd17c3f6e933d9024992ee9c4f006c6126fd/docs/ARCHITECTURE.md)。
+已有 Studio、CLI、[Rust 静态资产内存接口](STATIC_ASSETS.md)、导出包内的 Blender 导入脚本和引擎材质模板。C ABI 和两个可安装插件仍为规划。旧版设计中的技术选型、扩品类设想和阶段目标见[历史版本](https://github.com/Yscgreedy/ReachinStockings/blob/7cc2fd17c3f6e933d9024992ee9c4f006c6126fd/docs/ARCHITECTURE.md)。
 
 | 现有模块 | 真实职责与复用点 |
 | --- | --- |
@@ -14,7 +14,7 @@ ReachinStockings 用一套 Rust 算法定义丝袜的版型、织物和材料响
 | [reachin-body](../crates/reachin-body/src) | 人台来源、坐标对齐、参考骨架和姿态。外部角色的原骨架和权重仍归宿主管理。 |
 | [reachin-geometry](../crates/reachin-geometry/src) | 贴合、裁切、拓扑、参考应变、接触与动态实验。静态入口为 `generate_stocking_assets_for_body`。 |
 | [reachin-textile](../crates/reachin-textile/src/baker.rs) | CPU 织物贴图烘焙，含 `bake_with_field` 和可选 Optics V1。 |
-| [reachin-export](../crates/reachin-export/src/lib.rs) | `export_package_with_camera` 负责校验、加载人体、生成、检查、烘焙及文件交付。依赖上述四库，无 wgpu 依赖。 |
+| [reachin-export](../crates/reachin-export/src/lib.rs) | `generate_static_assets` 与文件导出共享 CPU 编译流程。`export_package_with_camera` 另负责人体文件加载、展示场景和文件交付。依赖上述四库，无 wgpu 依赖。 |
 | [reachin-gpu](../crates/reachin-gpu/src) | wgpu 实时渲染和光学诊断。依赖 core、body、geometry，WGSL 内仍混有材料计算和影棚补偿。 |
 | [Studio](../apps/reachin-studio) 与 [CLI](../crates/reachin-cli) | Studio 用 NSH、GPU 和导出库，CLI 直接使用 core 与 export。两者继续支持现有工程流。 |
 
@@ -33,9 +33,9 @@ flowchart TD
 
 图中箭头指数据流。Studio 和 CLI 保持直接调用 Rust。两个插件在宿主进程内调用同一核心，用户无需启动 Studio 或往返临时 GLB。文件接口继续用于交换、归档和回归。
 
-### 第一处改造
+### 实现进度
 
-1. 从导出编排中分离文件读取和写出。生成函数接收已验证的配方、人体几何与空间描述，复用现有生成器，保留 `TargetNeutral`、配对压痕、空网格拒绝和严格拓扑检查。按请求生成 LOD、纹理与诊断。
+1. 已分离文件读取和写出。静态入口校验配方，接收人体几何与空间描述，复用现有生成器，保留 `TargetNeutral`、配对压痕、空网格拒绝和严格拓扑检查。按请求生成 LOD、纹理与诊断。
 2. 对照 [OpenPBR](../crates/reachin-core/src/openpbr.rs)、CPU 烘焙和 [WGSL](../crates/reachin-gpu/src/shaders/stocking.wgsl)，为覆盖、光学衰减、纤维方向和粗糙度定义可独立测试的参考值。条灯增益、阴影、曝光和后期留在预览侧。
 3. 通过版本化 C ABI 暴露结果。Rust 持有输出，宿主在释放前读取或复制。接口明确长度、线程、错误、版本与释放时机。宿主对象、渲染设备和 SDK 类型不进入共享库。先建立可测试入口，后续按实际依赖决定是否拆分光学与力学 crate。
 
