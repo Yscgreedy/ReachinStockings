@@ -1,0 +1,70 @@
+# ReachinStockings Blender 原生插件（v0.1.0）
+
+对应路线图 [#65](https://github.com/Yscgreedy/ReachinStockings/issues/65)。本插件直接通过 Python `ctypes` 调用共享 Rust C ABI（`libreachin_ffi`，[docs/C_ABI.md](../../docs/C_ABI.md)），在 Blender 进程内生成可撤销的静态丝袜网格（LOD0），全程无需启动 Studio 或中转 GLB。
+
+## 模块结构
+
+| 文件 | 职责 |
+| --- | --- |
+| [`reachin_stockings/__init__.py`](reachin_stockings/__init__.py) | `bl_info` 与注册/注销入口 |
+| [`reachin_stockings/abi.py`](reachin_stockings/abi.py) | `reachin_ffi` 动态库发现、版本兼容检查、句柄生命周期与只读访问 |
+| [`reachin_stockings/recipe.py`](reachin_stockings/recipe.py) | `#60 sheer_20d_black` 默认配方与面板参数双向同步 |
+| [`reachin_stockings/geometry.py`](reachin_stockings/geometry.py) | 静态人体网格提取、对象变换与坐标系往返、原生 Mesh 与自定义法线/UV 构建、原位重建 |
+| [`reachin_stockings/materials.py`](reachin_stockings/materials.py) | 原生 Principled BSDF、Optics V1、分层法线、打包贴图和缺失通道降级 |
+| [`reachin_stockings/properties.py`](reachin_stockings/properties.py) | 插件偏好（库路径）、对象关联（`source_object` / `generated_object`）与场景配方属性 |
+| [`reachin_stockings/operators.py`](reachin_stockings/operators.py) | 检查核心库、加载 `.rsk.json`、可撤销生成/重建算子 |
+| [`reachin_stockings/ui.py`](reachin_stockings/ui.py) | 3D 视口侧栏面板 `Reachin` |
+| [`build_zip.py`](build_zip.py) | 打包可安装 `.zip`，可选将 `libreachin_ffi` 打入 `lib/<platform>/` |
+| [`test_blender_addon.py`](test_blender_addon.py) | 后台无界面完整回归脚本 |
+| [`render_cycles_optics.py`](render_cycles_optics.py) | 后台 Cycles 出图与 #62 线性响应验证（#66） |
+
+## 打包与安装
+
+```sh
+cargo build --locked --release -p reachin-ffi
+python3 plugins/blender/build_zip.py \
+  --lib target/release/libreachin_ffi.dylib \
+  --out target/reachin_stockings_blender.zip
+```
+
+在 Blender 中：`Edit > Preferences > Add-ons > Install from Disk...` 选择生成的 ZIP 并启用 `ReachinStockings`。如需覆盖核心库位置，可在插件偏好设置中指定 `Core Library Path` 或设置环境变量 `REACHIN_FFI_LIB`。
+
+## 后台回归命令
+
+```sh
+TMP_BLENDER=$(mktemp -d)
+BLENDER_USER_RESOURCES="$TMP_BLENDER" /Applications/Blender.app/Contents/MacOS/Blender \
+  --background --factory-startup --python-exit-code 1 \
+  --python plugins/blender/test_blender_addon.py -- \
+  --lib target/release/libreachin_ffi.dylib \
+  --write-report target/blender-addon-v1-report.json
+rm -rf "$TMP_BLENDER"
+uv run tools/asset_contract.py --report target/blender-addon-v1-report.json
+```
+
+## 原生网格与场景边界
+
+- 首次生成不必载入配方：直接使用 #60 冻结样本。复制人台再生成会得到独立袜网；只更新与来源双向关联的结果。
+- 输入使用原始静态网格，不烘焙修改器或角色动画。支持平移、旋转、正比例或非等比缩放、场景长度单位（人台局部 +Z 向上、−Y 朝前）。选择人台后，已载入配方的磁盘人体路径及轴/单位设置不参与生成，生成对象保存有效 Z-up 米制配方；选择内置人台则忽略外部人体设置。镜像/剪切请先在副本中应用，非 Object 模式、跨场景共享或库链接对象会明确拒绝。
+- 原生 UV 保持核心的左下原点；#60 报告换算为文件的 (u, 1−v)。有切线时原生网格同时保留本地坐标的 `reachin_tangent` 和 `reachin_tangent_sign` 点属性，不以 Blender 自动生成的切线代替原始数据。
+- 设置好新几何及材质后才替换旧网格。回归用主动注入的构建错误验证原对象、数据块和关联仍在。完整复跑见 `.github/workflows/blender-native.yml`，使用已打包的共享库（无偏好和环境变量覆盖）、Blender 4.3.2 及十处冻结样本。另以独立 Y-up 米制 ABI 调用比对非等比缩放、厘米场景中的全部顶点及绕序。
+
+## 范围边界与未测项
+
+- **首版边界**：不接管角色骨架。完整原生生成与光学测试使用 Linux Blender 4.3.2；其它宿主和设备以各自验证报告为准。
+
+## Cycles 光学验证（#66）
+
+先构建 `reachin-ffi`，给每次验证指定一个新输出目录。CI 的 Native Blender acceptance 和以上几何回归使用同一固定宿主。
+
+```sh
+blender --background --factory-startup --python-exit-code 1 \
+  --python plugins/blender/render_cycles_optics.py -- \
+  --lib target/release/libreachin_ffi.so --out target/blender-cycles-optics
+```
+
+脚本在低/高油度下渲染黑色薄袜并测试正视、斜视与无效光学分区。JSON 记录与 CPU 线性透射的误差以及独立的光泽趋势；GGX/各向异性不等同于单丝模型，也不构成实物标定。
+
+生成贴图打包入场景；Optics V1 使用 ABI 线性 RGB8，并**替代**而非叠乘静态 alpha。无效描述或贴图回退至静态 alpha；无切线时停用切线空间法线贴图与各向异性。16 位源仅用于凹凸着色，不移动几何。启用 Rebuild Material 会重建托管材质；关闭则保留原材质及节点编辑。新材质先在未发布的网格上准备，不改用户灯光、皮肤或共用的旧材质。
+
+验证范围以实际报告中的宿主、版本和渲染设备为准，不推断 Cycles GPU、Windows/macOS 或动态姿态已验收。跨端分层对照见 [#67](https://github.com/Yscgreedy/ReachinStockings/issues/67)。

@@ -1,0 +1,666 @@
+"""Native Blender 4.2+/5.x optical material builder for ReachinStockings (#66).
+
+Rebuilds OpenPBR 1.0 Principled BSDF, editable Optics V1 angular occlusion,
+and shortest-arc Layered Normals directly from in-memory C ABI textures and
+parameters—without Studio, intermediate GLB, or external texture files.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from array import array
+from typing import Any
+
+import bpy
+
+UNSUPPORTED_OR_APPROXIMATED = [
+    "cylindrical_filament_lobe",
+    "coat_darkening",
+    "coat_roughness_anisotropy",
+    "openpbr_inputs_without_native_socket",
+    "true_mesh_displacement",
+    "studio_strip_softbox_and_tension_luster",
+    "kubelka_munk_inter_reflection_and_micro_glint",
+]
+
+OPTICS_GROUP_NAME = "Reachin Optics V1"
+LAYERED_NORMALS_GROUP_NAME = "Reachin Layered Normals"
+
+
+_MANAGED = "reachin_managed"
+_RESOURCE = "reachin_blender_owned_resource"
+_OPTICS_V1_FLAG = 1 << 0  # REACHIN_RESULT_HAS_OPTICS_V1, current ABI 1.x
+
+
+def _new_packed_image(
+    resources: list,
+    name: str,
+    width: int,
+    height: int,
+    pixels: array,
+    colorspace: str,
+    float_buffer: bool = False,
+) -> bpy.types.Image:
+    """Create a private image; Blender may suffix the display name."""
+    image = bpy.data.images.new(
+        name=name, width=width, height=height, alpha=True, float_buffer=float_buffer
+    )
+    resources.append(image)
+    image[_RESOURCE] = True
+    image.colorspace_settings.name = colorspace
+    image.alpha_mode = "CHANNEL_PACKED"
+    image.pixels.foreach_set(pixels)
+    image.pack()
+    return image
+
+
+def _u8_to_blender_rgba(tex: dict[str, Any]) -> array:
+    """Keep encoded RGB/A and flip ABI top-down rows for Blender."""
+    width, height, channels = (int(tex[k]) for k in ("width", "height", "channels"))
+    raw = tex["bytes"]
+    if width <= 0 or height <= 0 or channels not in (3, 4):
+        raise ValueError("Invalid ABI RGB(A) texture dimensions or channel count")
+    if len(raw) != width * height * channels:
+        raise ValueError("ABI texture length does not match its dimensions")
+    out = array("f")
+    rgba = channels == 4
+    row = width * channels
+    values = tuple(i / 255.0 for i in range(256))
+    for offset in range((height - 1) * row, -1, -row):
+        chunk = raw[offset : offset + row]
+        if rgba:
+            out.extend(map(values.__getitem__, chunk))
+        else:
+            for r, g, b in zip(chunk[0::3], chunk[1::3], chunk[2::3]):
+                out.extend((values[r], values[g], values[b], 1.0))
+    return out
+
+
+def _u16_to_blender_rgba(disp: dict[str, Any]) -> array:
+    width, height = (int(disp[k]) for k in ("width", "height"))
+    values = disp["values"]
+    if width <= 0 or height <= 0 or len(values) != width * height:
+        raise ValueError("Invalid ABI displacement texture dimensions or length")
+    out = array("f")
+    for offset in range((height - 1) * width, -1, -width):
+        for encoded in values[offset : offset + width]:
+            value = encoded / 65535.0
+            out.extend((value, value, value, 1.0))
+    return out
+
+
+def _valid_optics_v1(tex: dict[str, Any] | None, info: dict[str, int], beta: float) -> bool:
+    # This texture kind fixes the byte layout and baked rest-fit semantics in ABI v1.
+    if tex is None or not (info.get("result_flags", 0) & _OPTICS_V1_FLAG):
+        return False
+    width, height = tex["width"], tex["height"]
+    return (
+        tex.get("color_space") == 0
+        and tex["channels"] == 3
+        and 256 <= width == height <= 1024
+        and width == info.get("texture_resolution")
+        and width == info.get("optics_v1_width")
+        and height == info.get("optics_v1_height")
+        and len(tex["bytes"]) == width * height * 3
+        and math.isfinite(beta)
+        and beta >= 0.0
+    )
+
+
+def _material_resources(material: bpy.types.Material) -> list:
+    """Get only our generated image/group datablocks still reachable from this material."""
+    found = []
+    seen = set()
+
+    def visit(tree):
+        if tree is None:
+            return
+        for node in tree.nodes:
+            for resource in (getattr(node, "node_tree", None), getattr(node, "image", None)):
+                if resource is None or not resource.get(_RESOURCE) or resource in seen:
+                    continue
+                seen.add(resource)
+                found.append(resource)
+                if isinstance(resource, bpy.types.NodeTree):
+                    visit(resource)
+
+    visit(material.node_tree)
+    return found
+
+
+def discard_unused_material(material: bpy.types.Material, resources: list | None = None) -> None:
+    """Release only our unused IDs, without unlinking another user's datablocks."""
+    if material.users or not material.get(_MANAGED):
+        return
+    if resources is None:
+        resources = _material_resources(material)
+    bpy.data.materials.remove(material)
+    for resource in resources:
+        if isinstance(resource, bpy.types.NodeTree) and not resource.users:
+            bpy.data.node_groups.remove(resource)
+    for resource in resources:
+        if isinstance(resource, bpy.types.Image) and not resource.users:
+            bpy.data.images.remove(resource)
+
+
+def _ensure_optics_v1_group(
+    group_name: str,
+    optics_image: bpy.types.Image,
+    resources: list | None = None,
+) -> bpy.types.NodeTree:
+    """Create a private editable Optics V1 angular occlusion group."""
+    group = bpy.data.node_groups.new(group_name, "ShaderNodeTree")
+    if resources is not None:
+        resources.append(group)
+    group[_RESOURCE] = True
+
+    group.interface.new_socket(name="UV", in_out="INPUT", socket_type="NodeSocketVector")
+    beta_sock = group.interface.new_socket(
+        name="Fresnel Beta", in_out="INPUT", socket_type="NodeSocketFloat"
+    )
+    beta_sock.default_value = 1.05
+    fallback_sock = group.interface.new_socket(
+        name="Baked Alpha", in_out="INPUT", socket_type="NodeSocketFloat"
+    )
+    fallback_sock.default_value = 1.0
+    min_cos_sock = group.interface.new_socket(
+        name="Min Cosine", in_out="INPUT", socket_type="NodeSocketFloat"
+    )
+    min_cos_sock.default_value = 0.09
+    group.interface.new_socket(name="Opacity", in_out="OUTPUT", socket_type="NodeSocketFloat")
+    group.interface.new_socket(name="Coverage", in_out="OUTPUT", socket_type="NodeSocketFloat")
+
+    def node(kind: str, label: str, col: int, row: int) -> bpy.types.Node:
+        n = group.nodes.new(kind)
+        n.label = label
+        n.location = (col * 200, row * -155)
+        return n
+
+    def math_node(
+        op: str, label: str, col: int, row: int, *operands: Any, clamp: bool = False
+    ) -> bpy.types.NodeSocket:
+        n = node("ShaderNodeMath", label, col, row)
+        n.operation = op
+        n.use_clamp = clamp
+        for idx, val in enumerate(operands):
+            if isinstance(val, (int, float)):
+                n.inputs[idx].default_value = float(val)
+            else:
+                group.links.new(val, n.inputs[idx])
+        return n.outputs[0]
+
+    gin = node("NodeGroupInput", "Inputs", 0, 0)
+    uv = gin.outputs["UV"]
+    beta = gin.outputs["Fresnel Beta"]
+    fallback = gin.outputs["Baked Alpha"]
+    min_cos = gin.outputs["Min Cosine"]
+
+    split = node("ShaderNodeSeparateXYZ", "Separate UV", 1, 0)
+    group.links.new(uv, split.inputs[0])
+    half_texel = 0.5 / max(1, int(optics_image.size[1]))
+    lo = math_node("MAXIMUM", "Clamp V bottom", 2, 1, split.outputs["Y"], half_texel)
+    v = math_node("MINIMUM", "Clamp V top", 3, 1, lo, 1.0 - half_texel)
+    uv_clamped = node("ShaderNodeCombineXYZ", "Repeat U, clamp V", 4, 0)
+    group.links.new(split.outputs["X"], uv_clamped.inputs["X"])
+    group.links.new(v, uv_clamped.inputs["Y"])
+
+    footprint = node("ShaderNodeTexImage", "OpticsV1 (linear RGB)", 5, 0)
+    footprint.image = optics_image
+    footprint.extension = "REPEAT"
+    group.links.new(uv_clamped.outputs[0], footprint.inputs["Vector"])
+
+    channels = node("ShaderNodeSeparateColor", "R=Cov G=Cov*T0 B=Static", 7, 0)
+    channels.mode = "RGB"
+    group.links.new(footprint.outputs["Color"], channels.inputs[0])
+    coverage = channels.outputs["Red"]
+    covered_t = channels.outputs["Green"]
+    residual = channels.outputs["Blue"]
+
+    geo = node("ShaderNodeNewGeometry", "Unperturbed normal", 5, 3)
+    dot = node("ShaderNodeVectorMath", "N dot V", 6, 3)
+    dot.operation = "DOT_PRODUCT"
+    group.links.new(geo.outputs["Normal"], dot.inputs[0])
+    group.links.new(geo.outputs["Incoming"], dot.inputs[1])
+    cosine = math_node("ABSOLUTE", "Two-sided |N.V|", 7, 3, dot.outputs["Value"], clamp=True)
+    bounded_cos = math_node("MAXIMUM", "Clamp grazing", 8, 3, cosine, min_cos)
+    neg_beta = math_node("MULTIPLY", "-Fresnel Beta", 8, 4, beta, -1.0)
+    path = math_node("POWER", "Relative optical path", 9, 3, bounded_cos, neg_beta)
+
+    safe_cov = math_node("MAXIMUM", "Guard open pores", 8, 1, coverage, 1e-6)
+    t0 = math_node("DIVIDE", "Normal yarn T0", 9, 1, covered_t, safe_cov, clamp=True)
+    t_oblique = math_node("POWER", "Oblique yarn T", 10, 1, t0, path)
+    # Guard t0 == 0 so completely opaque yarn never produces undefined 0^p
+    t0_pos = math_node("GREATER_THAN", "t0 > 0", 10, 2, t0, 0.0)
+    t_safe = math_node("MULTIPLY", "Safe oblique T", 11, 1, t_oblique, t0_pos)
+    strand_op = math_node("SUBTRACT", "1 - T", 12, 1, 1.0, t_safe)
+    dynamic_op = math_node("MULTIPLY", "Coverage * (1 - T)", 13, 1, coverage, strand_op)
+    raw_opacity = math_node("ADD", "Static + dynamic", 14, 0, residual, dynamic_op, clamp=True)
+
+    # Match the CPU guard for filtered coverage and covered transmission.
+    partition = math_node("ADD", "Coverage + static", 11, 4, coverage, residual)
+    invalid_partition = math_node(
+        "GREATER_THAN", "Invalid coverage partition", 12, 4, partition, 1.0 + 4.0 * 2**-23
+    )
+    invalid_transmission = math_node("GREATER_THAN", "G > R", 12, 5, covered_t, coverage)
+    invalid_beta = math_node("LESS_THAN", "Invalid beta", 12, 6, beta, 0.0)
+    invalid = math_node("MAXIMUM", "Invalid channels", 13, 4, invalid_partition, invalid_transmission)
+    invalid = math_node("MAXIMUM", "Invalid data", 14, 4, invalid, invalid_beta)
+    delta = math_node("SUBTRACT", "Static fallback delta", 15, 1, fallback, raw_opacity)
+    opacity = math_node("MULTIPLY_ADD", "Validated opacity", 16, 0, invalid, delta, raw_opacity, clamp=True)
+
+    gout = node("NodeGroupOutput", "Outputs", 17, 0)
+    group.links.new(opacity, gout.inputs["Opacity"])
+    group.links.new(coverage, gout.inputs["Coverage"])
+    return group
+
+
+def _ensure_layered_normals_group(resources: list) -> bpy.types.NodeTree:
+    """Create a private shortest-arc macro + micro normal layering group."""
+    group = bpy.data.node_groups.new(LAYERED_NORMALS_GROUP_NAME, "ShaderNodeTree")
+    resources.append(group)
+    group[_RESOURCE] = True
+
+    for name in ("Surface", "Baked", "Micro"):
+        group.interface.new_socket(name=name, in_out="INPUT", socket_type="NodeSocketVector")
+    group.interface.new_socket(name="Normal", in_out="OUTPUT", socket_type="NodeSocketVector")
+
+    def node(kind: str, col: int, row: int) -> bpy.types.Node:
+        n = group.nodes.new(kind)
+        n.location = (col * 180, row * -160)
+        return n
+
+    def op_node(
+        kind: str, op: str, inputs: tuple[tuple[int, Any], ...], out_name: str, col: int, row: int
+    ) -> bpy.types.NodeSocket:
+        n = node(kind, col, row)
+        n.operation = op
+        for idx, val in inputs:
+            sock = n.inputs[idx]
+            if isinstance(val, bpy.types.NodeSocket):
+                group.links.new(val, sock)
+            else:
+                sock.default_value = val
+        return n.outputs[out_name]
+
+    def vec(op: str, *args: tuple[int, Any], at: tuple[int, int], out: str = "Vector") -> bpy.types.NodeSocket:
+        return op_node("ShaderNodeVectorMath", op, args, out, *at)
+
+    def scl(op: str, a: Any, b: Any, *, at: tuple[int, int]) -> bpy.types.NodeSocket:
+        return op_node("ShaderNodeMath", op, ((0, a), (1, b)), "Value", *at)
+
+    gin = node("NodeGroupInput", 0, 0).outputs
+    surface, base, detail = (
+        vec("NORMALIZE", (0, gin[name]), at=(1, i))
+        for i, name in enumerate(("Surface", "Baked", "Micro"))
+    )
+    axis = vec("CROSS_PRODUCT", (0, surface), (1, base), at=(2, 0))
+    cosine = vec("DOT_PRODUCT", (0, surface), (1, base), at=(2, 1), out="Value")
+    first = vec("CROSS_PRODUCT", (0, axis), (1, detail), at=(3, 0))
+    second = vec("CROSS_PRODUCT", (0, axis), (1, first), at=(4, 0))
+    denom = scl("MAXIMUM", scl("ADD", 1.0, cosine, at=(3, 1)), 1e-5, at=(4, 1))
+    corr = vec("SCALE", (0, second), (3, scl("DIVIDE", 1.0, denom, at=(5, 1))), at=(6, 0))
+    rotated = vec("ADD", (0, vec("ADD", (0, detail), (1, first), at=(6, 2))), (1, corr), at=(7, 0))
+    valid = scl("GREATER_THAN", cosine, -0.99999, at=(7, 1))
+    delta = vec("SUBTRACT", (0, rotated), (1, base), at=(8, 0))
+    combined = vec("MULTIPLY_ADD", (0, delta), (1, valid), (2, base), at=(9, 0))
+    normal = vec("NORMALIZE", (0, combined), at=(10, 0))
+    group.links.new(normal, node("NodeGroupOutput", 11, 0).inputs["Normal"])
+    return group
+
+
+def _dx_to_opengl_node(
+    tree: bpy.types.NodeTree, color_socket: bpy.types.NodeSocket, loc: tuple[float, float]
+) -> bpy.types.NodeSocket:
+    conv = tree.nodes.new("ShaderNodeVectorMath")
+    conv.operation = "MULTIPLY_ADD"
+    conv.label = "DirectX Y- to OpenGL Y+"
+    conv.location = loc
+    conv.inputs[1].default_value = (1.0, -1.0, 1.0)
+    conv.inputs[2].default_value = (0.0, 1.0, 0.0)
+    tree.links.new(color_socket, conv.inputs[0])
+    return conv.outputs["Vector"]
+
+
+def _build_material_nodes(
+    mat: bpy.types.Material,
+    resources: list,
+    material_data: dict[str, Any],
+    asset_info: dict[str, int],
+    textures: dict[str, Any],
+    has_tangents: bool,
+    normal_is_dx: bool,
+    micro_normal_scale: tuple[float, float, float],
+) -> tuple[str, dict[str, Any]]:
+    mat_name = mat.name
+
+    # Blender 5.x always initializes node_tree; avoid deprecated use_nodes write when present.
+    if getattr(mat, "node_tree", None) is None:
+        mat.use_nodes = True
+
+    tree = mat.node_tree
+    nodes = tree.nodes
+    links = tree.links
+    nodes.clear()
+    links.clear()
+
+    out_node = nodes.new("ShaderNodeOutputMaterial")
+    out_node.location = (600, 0)
+    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.location = (260, 0)
+    links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
+
+    def set_input(name: str, value: Any) -> None:
+        if name in bsdf.inputs:
+            bsdf.inputs[name].default_value = value
+
+    set_input("Diffuse Roughness", float(material_data.get("base_diffuse_roughness", 0.45)))
+    set_input("IOR", float(material_data.get("specular_ior", 1.54)))
+    set_input("Coat Weight", float(material_data.get("coat_weight", 0.0)))
+    set_input("Coat Roughness", float(material_data.get("coat_roughness", 0.25)))
+    set_input("Coat IOR", float(material_data.get("coat_ior", 1.50)))
+    set_input("Sheen Weight", float(material_data.get("fuzz_weight", 0.0)))
+    set_input("Sheen Roughness", float(material_data.get("fuzz_roughness", 0.55)))
+    set_input("Thin Wall", bool(material_data.get("geometry_thin_walled", True)))
+
+    bc = material_data.get("base_color")
+    if isinstance(bc, list) and len(bc) == 3:
+        set_input("Base Color", (float(bc[0]), float(bc[1]), float(bc[2]), 1.0))
+    cc = material_data.get("coat_color")
+    if isinstance(cc, list) and len(cc) == 3:
+        set_input("Coat Tint", (float(cc[0]), float(cc[1]), float(cc[2]), 1.0))
+    fc = material_data.get("fuzz_color")
+    if isinstance(fc, list) and len(fc) == 3:
+        set_input("Sheen Tint", (float(fc[0]), float(fc[1]), float(fc[2]), 1.0))
+    set_input("Roughness", float(material_data.get("specular_roughness", 0.35)))
+    set_input("Metallic", float(material_data.get("base_metalness", 0.0)))
+
+    uv_node = nodes.new("ShaderNodeUVMap")
+    uv_node.uv_map = "UVMap"
+    uv_node.location = (-900, 0)
+
+    # Tangent / anisotropy with explicit degradation when tangents are unavailable.
+    if has_tangents:
+        tangent_node = nodes.new("ShaderNodeTangent")
+        tangent_node.direction_type = "UV_MAP"
+        tangent_node.uv_map = "UVMap"
+        tangent_node.location = (-200, -450)
+        set_input("Anisotropic", float(material_data.get("specular_roughness_anisotropy", 0.0)))
+        if "Tangent" in bsdf.inputs:
+            links.new(tangent_node.outputs["Tangent"], bsdf.inputs["Tangent"])
+        tangent_mode = "uv_tangent_anisotropic"
+    else:
+        set_input("Anisotropic", 0.0)
+        tangent_mode = "isotropic_fallback_no_tangents"
+
+    # BaseColor (sRGB RGB, linear A)
+    base_tex_data = textures.get("base_color")
+    base_img_node = None
+    if base_tex_data is not None:
+        base_img = _new_packed_image(
+            resources,
+            f"{mat_name}_BaseColor",
+            int(base_tex_data["width"]),
+            int(base_tex_data["height"]),
+            _u8_to_blender_rgba(base_tex_data),
+            colorspace="sRGB",
+        )
+        base_img_node = nodes.new("ShaderNodeTexImage")
+        base_img_node.label = "BaseColor (sRGB, linear A)"
+        base_img_node.image = base_img
+        base_img_node.location = (-480, 320)
+        links.new(uv_node.outputs["UV"], base_img_node.inputs["Vector"])
+        links.new(base_img_node.outputs["Color"], bsdf.inputs["Base Color"])
+
+    # ORM (linear Non-Color: R=AO, G=Roughness, B=Metallic)
+    orm_tex_data = textures.get("orm")
+    if orm_tex_data is not None:
+        orm_img = _new_packed_image(
+            resources,
+            f"{mat_name}_ORM",
+            int(orm_tex_data["width"]),
+            int(orm_tex_data["height"]),
+            _u8_to_blender_rgba(orm_tex_data),
+            colorspace="Non-Color",
+        )
+        orm_node = nodes.new("ShaderNodeTexImage")
+        orm_node.label = "ORM (Non-Color)"
+        orm_node.image = orm_img
+        orm_node.location = (-480, 40)
+        links.new(uv_node.outputs["UV"], orm_node.inputs["Vector"])
+        sep = nodes.new("ShaderNodeSeparateColor")
+        sep.mode = "RGB"
+        sep.location = (-160, 40)
+        links.new(orm_node.outputs["Color"], sep.inputs[0])
+        links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+        links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+
+    # Optics V1 angular occlusion (replaces baked alpha; never multiplies with it)
+    ext = material_data.get("stocking_ext") or {}
+    fresnel_beta = float(ext.get("fresnel_beta", 1.05))
+    optics_tex_data = textures.get("optics_v1")
+    optics_metadata_valid = _valid_optics_v1(optics_tex_data, asset_info, fresnel_beta)
+    if optics_metadata_valid:
+        optics_img = _new_packed_image(
+            resources,
+            f"{mat_name}_OpticsV1",
+            int(optics_tex_data["width"]),
+            int(optics_tex_data["height"]),
+            _u8_to_blender_rgba(optics_tex_data),
+            colorspace="Non-Color",
+        )
+        optics_group = _ensure_optics_v1_group(
+            f"{OPTICS_GROUP_NAME} ({mat_name})", optics_img, resources
+        )
+        og_node = nodes.new("ShaderNodeGroup")
+        og_node.node_tree = optics_group
+        og_node.label = "Reachin Optics V1 (replaces alpha)"
+        og_node.location = (-160, -180)
+        og_node.inputs["Fresnel Beta"].default_value = fresnel_beta
+        og_node.inputs["Min Cosine"].default_value = 0.09
+        if base_img_node is not None:
+            links.new(base_img_node.outputs["Alpha"], og_node.inputs["Baked Alpha"])
+        else:
+            og_node.inputs["Baked Alpha"].default_value = float(
+                material_data.get("geometry_opacity", 1.0)
+            )
+        links.new(uv_node.outputs["UV"], og_node.inputs["UV"])
+        links.new(og_node.outputs["Opacity"], bsdf.inputs["Alpha"])
+        optics_mode = "optics_v1"
+    elif base_img_node is not None:
+        links.new(base_img_node.outputs["Alpha"], bsdf.inputs["Alpha"])
+        optics_mode = "static_alpha_fallback"
+    else:
+        set_input("Alpha", float(material_data.get("geometry_opacity", 1.0)))
+        optics_mode = "scalar_opacity_fallback"
+
+    # Macro normal & micro detail normal layering
+    macro_normal_socket = None
+    norm_tex_data = textures.get("normal")
+    if has_tangents and norm_tex_data is not None:
+        norm_img = _new_packed_image(
+            resources,
+            f"{mat_name}_Normal",
+            int(norm_tex_data["width"]),
+            int(norm_tex_data["height"]),
+            _u8_to_blender_rgba(norm_tex_data),
+            colorspace="Non-Color",
+        )
+        norm_node = nodes.new("ShaderNodeTexImage")
+        norm_node.label = "Normal (Non-Color)"
+        norm_node.image = norm_img
+        norm_node.location = (-600, -340)
+        links.new(uv_node.outputs["UV"], norm_node.inputs["Vector"])
+        col_sock = norm_node.outputs["Color"]
+        if normal_is_dx:
+            col_sock = _dx_to_opengl_node(tree, col_sock, (-380, -340))
+        nmap = nodes.new("ShaderNodeNormalMap")
+        nmap.label = "Macro Normal"
+        nmap.uv_map = "UVMap"
+        nmap.location = (-200, -340)
+        links.new(col_sock, nmap.inputs["Color"])
+        macro_normal_socket = nmap.outputs["Normal"]
+
+    micro_normal_socket = None
+    micro_tex_data = textures.get("micro_detail_normal")
+    if has_tangents and micro_tex_data is not None:
+        micro_img = _new_packed_image(
+            resources,
+            f"{mat_name}_MicroDetail_Normal",
+            int(micro_tex_data["width"]),
+            int(micro_tex_data["height"]),
+            _u8_to_blender_rgba(micro_tex_data),
+            colorspace="Non-Color",
+        )
+        mapping = nodes.new("ShaderNodeMapping")
+        mapping.label = "Micro Tile Scale"
+        mapping.location = (-780, -600)
+        mapping.inputs["Scale"].default_value = micro_normal_scale
+        links.new(uv_node.outputs["UV"], mapping.inputs["Vector"])
+        micro_node = nodes.new("ShaderNodeTexImage")
+        micro_node.label = "MicroDetail_Normal (Non-Color)"
+        micro_node.image = micro_img
+        micro_node.location = (-600, -600)
+        links.new(mapping.outputs["Vector"], micro_node.inputs["Vector"])
+        m_col_sock = micro_node.outputs["Color"]
+        if normal_is_dx:
+            m_col_sock = _dx_to_opengl_node(tree, m_col_sock, (-380, -600))
+        micro_nmap = nodes.new("ShaderNodeNormalMap")
+        micro_nmap.label = "Micro Normal"
+        micro_nmap.uv_map = "UVMap"
+        micro_nmap.inputs["Strength"].default_value = 0.35
+        micro_nmap.location = (-200, -600)
+        links.new(m_col_sock, micro_nmap.inputs["Color"])
+        micro_normal_socket = micro_nmap.outputs["Normal"]
+
+    if macro_normal_socket is not None and micro_normal_socket is not None:
+        geo_n = nodes.new("ShaderNodeNewGeometry")
+        geo_n.location = (-200, -240)
+        layered_group = _ensure_layered_normals_group(resources)
+        ln_node = nodes.new("ShaderNodeGroup")
+        ln_node.node_tree = layered_group
+        ln_node.label = "Baked + micro normal"
+        ln_node.location = (30, -400)
+        links.new(geo_n.outputs["Normal"], ln_node.inputs["Surface"])
+        links.new(macro_normal_socket, ln_node.inputs["Baked"])
+        links.new(micro_normal_socket, ln_node.inputs["Micro"])
+        links.new(ln_node.outputs["Normal"], bsdf.inputs["Normal"])
+        normal_mode = "layered_macro_micro"
+    elif macro_normal_socket is not None:
+        links.new(macro_normal_socket, bsdf.inputs["Normal"])
+        normal_mode = "macro_only"
+    elif micro_normal_socket is not None:
+        links.new(micro_normal_socket, bsdf.inputs["Normal"])
+        normal_mode = "micro_only"
+    else:
+        normal_mode = "mesh_normals_only"
+
+    # Read the 16-bit source as a bump channel; no geometry displacement.
+    disp_data = textures.get("displacement_u16")
+    if disp_data is not None:
+        disp_img = _new_packed_image(
+            resources,
+            f"{mat_name}_Displacement16",
+            int(disp_data["width"]),
+            int(disp_data["height"]),
+            _u16_to_blender_rgba(disp_data),
+            colorspace="Non-Color",
+            float_buffer=True,
+        )
+        disp_tex = nodes.new("ShaderNodeTexImage")
+        disp_tex.label = "Displacement16 (Non-Color)"
+        disp_tex.image = disp_img
+        disp_tex.location = (0, -700)
+        links.new(uv_node.outputs["UV"], disp_tex.inputs["Vector"])
+        disp_node = nodes.new("ShaderNodeDisplacement")
+        disp_node.location = (300, -560)
+        disp_node.inputs["Midlevel"].default_value = 0.5
+        disp_node.inputs["Scale"].default_value = 0.0015
+        links.new(disp_tex.outputs["Color"], disp_node.inputs["Height"])
+        links.new(disp_node.outputs["Displacement"], out_node.inputs["Displacement"])
+        mat.displacement_method = "BUMP"
+        displacement_mode = "displacement_16_bump_only"
+    else:
+        displacement_mode = "none"
+
+    capabilities = {
+        "optics_mode": optics_mode,
+        "optics_v1_input": (
+            "verified_abi_v1" if optics_metadata_valid else
+            ("invalid_abi_v1" if optics_tex_data is not None else "disabled_or_missing")
+        ),
+        "tangent_mode": tangent_mode,
+        "normal_mode": normal_mode,
+        "normal_convention": "direct_x_flipped_to_opengl" if normal_is_dx else "open_g_l",
+        "displacement_mode": displacement_mode,
+        "micro_normal_scale": list(micro_normal_scale),
+        "fresnel_beta": fresnel_beta,
+        "unsupported_or_approximated": UNSUPPORTED_OR_APPROXIMATED,
+        "texture_resolution": int(asset_info.get("texture_resolution", 0)),
+    }
+    mat["reachin_optics_capabilities"] = json.dumps(capabilities)
+    summary = (
+        f"{optics_mode} · {tangent_mode} · {normal_mode} "
+        f"· approx={len(UNSUPPORTED_OR_APPROXIMATED)}"
+    )
+    return summary, capabilities
+
+
+def build_or_update_stocking_material(
+    stocking_obj: bpy.types.Object,
+    material_data: dict[str, Any],
+    asset_info: dict[str, int],
+    textures: dict[str, Any] | None = None,
+    has_tangents: bool = True,
+    normal_is_dx: bool = True,
+    micro_normal_scale: tuple[float, float, float] = (6.0, 6.0, 1.0),
+) -> tuple[str, dict[str, Any]]:
+    """Build isolated datablocks before assigning a new generated material.
+
+    Production calls this on a staged mesh. The caller can dispose of the
+    unused old material after committing the mesh swap.
+    """
+    old_material = next(
+        (material for material in stocking_obj.data.materials if material and material.get(_MANAGED)),
+        None,
+    )
+    name = old_material.name if old_material else f"{stocking_obj.name}_Mat"
+    material = bpy.data.materials.new(name)
+    material[_MANAGED] = True
+    resources = []
+    try:
+        result = _build_material_nodes(
+            material, resources, material_data, asset_info, textures or {},
+            has_tangents, normal_is_dx, micro_normal_scale,
+        )
+        slots = stocking_obj.data.materials
+        if old_material is not None:
+            index = next(i for i, current in enumerate(slots) if current == old_material)
+            slots[index] = material
+        else:
+            index = len(slots)
+            slots.append(material)
+        if stocking_obj.data.polygons:
+            stocking_obj.data.polygons.foreach_set(
+                "material_index", array("i", [index]) * len(stocking_obj.data.polygons)
+            )
+        stocking_obj.reachin_stockings.material_name = material.name
+    except Exception:
+        discard_unused_material(material, resources)
+        raise
+    return result
+
+
+def on_stocking_generated(
+    stocking_obj: bpy.types.Object,
+    material_data: dict[str, Any],
+    asset_info: dict[str, int],
+    textures: dict[str, Any] | None = None,
+    has_tangents: bool = True,
+    normal_is_dx: bool = True,
+    micro_normal_scale: tuple[float, float, float] = (6.0, 6.0, 1.0),
+) -> tuple[str, dict[str, Any]]:
+    return build_or_update_stocking_material(
+        stocking_obj, material_data, asset_info, textures,
+        has_tangents, normal_is_dx, micro_normal_scale,
+    )

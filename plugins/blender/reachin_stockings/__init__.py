@@ -1,0 +1,43 @@
+"""ReachinStockings native Blender addon (Issue #65: static mesh generation)."""
+
+from __future__ import annotations
+
+import bpy
+
+from . import operators, properties, ui
+
+bl_info = {
+    "name": "ReachinStockings",
+    "author": "ReachinStockings",
+    "version": (0, 1, 0),
+    "blender": (4, 2, 0),
+    "location": "View3D > Sidebar > Reachin",
+    "description": "Generate undoable static stocking meshes directly via the shared Rust C ABI",
+    "category": "Mesh",
+}
+
+_ALL_CLASSES = (
+    *properties.CLASSES,
+    *operators.CLASSES,
+    *ui.CLASSES,
+)
+
+
+def register() -> None:
+    for cls in _ALL_CLASSES:
+        bpy.utils.register_class(cls)
+    bpy.types.Scene.reachin_stockings = bpy.props.PointerProperty(
+        type=properties.ReachinSceneSettings
+    )
+    bpy.types.Object.reachin_stockings = bpy.props.PointerProperty(
+        type=properties.ReachinObjectLink
+    )
+
+
+def unregister() -> None:
+    if hasattr(bpy.types.Object, "reachin_stockings"):
+        del bpy.types.Object.reachin_stockings
+    if hasattr(bpy.types.Scene, "reachin_stockings"):
+        del bpy.types.Scene.reachin_stockings
+    for cls in reversed(_ALL_CLASSES):
+        bpy.utils.unregister_class(cls)
