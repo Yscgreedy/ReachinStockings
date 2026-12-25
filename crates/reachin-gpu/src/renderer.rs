@@ -10,7 +10,9 @@ use wgpu::util::DeviceExt;
 
 use crate::{MeshStats, SharedViewportState};
 
+mod kinematic_area;
 mod optical_diagnostic;
+use kinematic_area::KinematicArea;
 pub use optical_diagnostic::{OpticalDiagnosticPair, capture_optical_diagnostic_pair};
 
 #[repr(C)]
@@ -26,6 +28,7 @@ struct GpuVertex {
     weights: [f32; 4],
     metric: [f32; 4],
     gap: f32,
+    posed_area: f32,
 }
 
 impl From<&GarmentVertex> for GpuVertex {
@@ -46,6 +49,7 @@ impl From<&GarmentVertex> for GpuVertex {
             weights: v.weights,
             metric: [0.; 4],
             gap: -1.,
+            posed_area: 0.,
         }
     }
 }
@@ -129,6 +133,7 @@ struct MeshBuffers {
     vertex: wgpu::Buffer,
     index: wgpu::Buffer,
     index_count: u32,
+    kinematic_area: Option<KinematicArea>,
 }
 
 struct Pipelines {
@@ -835,6 +840,11 @@ impl StockingRenderer {
                     format: wgpu::VertexFormat::Float32,
                 },
                 wgpu::VertexAttribute {
+                    offset: 108,
+                    shader_location: 10,
+                    format: wgpu::VertexFormat::Float32,
+                },
+                wgpu::VertexAttribute {
                     offset: 88,
                     shader_location: 8,
                     format: wgpu::VertexFormat::Float32x4,
@@ -1299,6 +1309,7 @@ impl StockingRenderer {
             let metrics = reachin_geometry::strain::vertex_metrics(verts, indices);
             for (v, metric) in gpu_verts.iter_mut().zip(metrics) {
                 v.metric = metric;
+                v.posed_area = metric[3];
             }
         }
         if let Some(c) = contact {
@@ -1318,6 +1329,7 @@ impl StockingRenderer {
             vertex,
             index,
             index_count: indices.len() as u32,
+            kinematic_area: garment.then(|| KinematicArea::new(gpu_verts)),
         }
     }
 
@@ -1712,6 +1724,18 @@ impl StockingRenderer {
         };
         let palette = dynamic_palette.unwrap_or_else(|| solve_local_pose(&self.skeleton, &current_local));
         self.last_local_pose = Some(current_local);
+        let fabric_reference = reachin_core::strain::Reference::from_recipe(&recipe);
+        // Far-area smoothing is only consumed by measured plain sheer optics.
+        if !dynamic_pre_posed
+            && fabric_reference.is_some()
+            && recipe.textile.weave_type == reachin_core::WeaveType::PlainSheerNylon
+            && let Some(assets) = &self.dynamic_assets
+            && let Some(mesh) = &mut self.stocking_mesh
+            && let Some(area) = &mut mesh.kinematic_area
+            && area.update(&assets.lod0, &palette)
+        {
+            queue.write_buffer(&mesh.vertex, 0, bytemuck::cast_slice(area.vertices()));
+        }
         let skin_u = SkinUniforms {
             joints: palette.matrices,
             feet_xz: [
@@ -1761,7 +1785,7 @@ impl StockingRenderer {
         let [tr, tg, tb] = tex.top_color.unwrap_or(pbr.base_color);
         let [pr, pg, pb] = tex.motif_dye();
         let [s_start, s_end] = recipe.silhouette.coverage_bounds();
-        let fabric = reachin_core::strain::Reference::from_recipe(&recipe).map_or([0.; 4], |r| {
+        let fabric = fabric_reference.map_or([0.; 4], |r| {
             [r.metres[0], r.metres[1], r.frequency[0], r.frequency[1]]
         });
         if self.yarn_spec.as_ref() != Some(&recipe.industrial) {
