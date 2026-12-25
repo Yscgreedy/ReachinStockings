@@ -1,6 +1,6 @@
 # Optics V1：覆盖与透过量
 
-> 本文定义现有导出包的角度遮挡近似。[共享光学参考任务 #62](https://github.com/Yscgreedy/ReachinStockings/issues/62) 将单独核对纤维方向、反射与透射响应，保留此格式和静态回退。插件规划见[路线图](ROADMAP.md)。
+> 本文定义导出包的角度遮挡近似。[CPU 光学参考与扫角向量](OPTICAL_REFERENCE.md) 分别验证此格式和单丝方向响应。插件规划见[路线图](ROADMAP.md)。
 
 ```sh
 cargo run --release -p reachin-cli -- export --preset sheer_20d_black --out exports/optics --resolution 512 --optics-v1
