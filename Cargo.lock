@@ -1871,6 +1871,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "reachin-ffi"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "reachin-body",
+ "reachin-core",
+ "reachin-export",
+ "reachin-geometry",
+ "reachin-textile",
+ "serde_json",
+]
+
+[[package]]
 name = "reachin-geometry"
 version = "0.1.0"
 dependencies = [
