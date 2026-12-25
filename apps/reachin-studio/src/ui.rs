@@ -407,6 +407,7 @@ impl StudioCtx {
             } else {
                 self.select_accessory(None);
             }
+            self.denier_linked.set(true);
             self.set_loaded_recipe(r);
             self.active_preset.set(Some(id));
         }
@@ -577,6 +578,9 @@ impl StudioCtx {
                     match read_res {
                         Ok(Ok((path, content))) => match Recipe::from_json(&content) {
                             Ok(r) => {
+                                // Preserve a saved optical override independently of the previous design.
+                                c.denier_linked.set(r.industrial.estimated_denier()
+                                    .is_some_and(|d| (d - r.textile.denier).abs() < 1e-4));
                                 c.set_loaded_recipe(r);
                                 let name = path
                                     .file_name()

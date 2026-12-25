@@ -225,9 +225,28 @@ impl IndustrialSpec {
     }
 
     pub fn parse(json: &str) -> Result<Self, String> {
-        let spec: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let spec: Self = serde_json::from_str(json)
+            .or_else(|error| {
+                let mut value: serde_json::Value = serde_json::from_str(json)?;
+                if !Self::migrate_optics_flag(&mut value) {
+                    return Err(error);
+                }
+                serde_json::from_value(value)
+            })
+            .map_err(|e| e.to_string())?;
         spec.validate()?;
         Ok(spec)
+    }
+
+    // Import only. Never emit the retired switch or relax unknown-field validation.
+    pub(crate) fn migrate_optics_flag(value: &mut serde_json::Value) -> bool {
+        if let Some(fields) = value.as_object_mut()
+            && fields.get("filament_optics").is_some_and(serde_json::Value::is_boolean)
+        {
+            fields.remove("filament_optics");
+            return true;
+        }
+        false
     }
 
     pub fn machine_gauge(&self) -> Option<f64> {

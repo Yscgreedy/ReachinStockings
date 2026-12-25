@@ -39,8 +39,9 @@ fn commit_draft(ctx: &StudioCtx, draft: &Draft) {
     if let Ok(spec) = draft.parse() {
         let linked = ctx.denier_linked.get();
         ctx.mutate(|rc| {
+            let yarn_changed = rc.industrial.estimated_denier() != spec.estimated_denier();
             rc.industrial = spec.clone();
-            if linked {
+            if linked && yarn_changed {
                 rc.sync_denier_from_industrial();
             }
         });
@@ -300,7 +301,13 @@ pub(super) fn build_structure_card(ctx: StudioCtx) -> impl IntoElement {
 
     let mut body = card()
         .child(card_title("纱线与织物结构"))
-        .child(subtle_label("参数实时生效；松弛周长/长度在松手后更新接触网格"))
+        .child(subtle_label("松弛周长和长度在松手后更新接触网格"))
+        .child(when(
+            move || d.get().parse().is_err(),
+            move || text(move || d.get().parse().err()
+                .map(|e| format!("未应用更改 · {e}")).unwrap_or_default())
+                .text_color(text_secondary()).text_size(px(11.0)),
+        ))
         .child(covers);
 
     for i in 0..3 {
@@ -644,6 +651,8 @@ pub(super) fn build_mechanics_card(ctx: StudioCtx) -> impl IntoElement {
                 let mut draft = d.get();
                 if let Some(t) = &mut draft.profile {
                     t.contact = !t.contact;
+                } else {
+                    draft.profile = Some(reachin_core::tension::default_nominal_profile());
                 }
                 d.set(draft.clone());
                 commit_draft(&c_contact, &draft);
@@ -660,7 +669,7 @@ pub(super) fn build_mechanics_card(ctx: StudioCtx) -> impl IntoElement {
                 })
                 .unwrap_or_else(|| "—".into())
         }))
-        .child(subtle_label("双向张力本构始终启用 · 开关实时生效"))
+        .child(subtle_label("无张力数据时，开启接触将载入标称本构"))
         .child(switch_row(
             "局部动态仿真 (XPBD)",
             move || d.get().dynamics.enabled,

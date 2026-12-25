@@ -589,15 +589,13 @@ impl Table {
         let rho = crate::industrial::polymer_kg_m3(&y.material);
         let dpf = y.dpf().max(1e-6);
         let r_f = (dpf / (9.0 * PI * rho)).sqrt();
-        let n_fil = (y.filaments.max(1)) as usize;
-        let (_, outer_r) = if n_fil == 1 {
-            (Vec::new(), r_f)
-        } else {
-            pack_ring_layer(n_fil, r_f, 0.0)
-        };
-        let base_width = 2.0 * outer_r;
+        // A centered bundle holds 1 + 3k(k+1) filaments in k rings.
+        // A cover layer's radius also includes its offset from the core axis.
+        let n_fil = f64::from(y.filaments);
+        let rings = (((12. * n_fil - 3.).sqrt() - 3.) / 6.).ceil();
+        let base_width = 2. * r_f * (1. + 2.1 * rings);
         let length_per_area = s.loop_length_mm * s.wales_per_cm * s.courses_per_cm / 100.0;
-        let sin2 = 0.04 * (1.0 - 1.0 / (n_fil as f64).sqrt());
+        let sin2 = 0.04 * (1.0 - 1.0 / n_fil.sqrt());
         let rms_rough = 0.35 / (1.0 + dpf.sqrt());
         Self(std::array::from_fn(|i| {
             let stretch = 0.75 + i as f64 * 0.25;
@@ -753,6 +751,20 @@ mod tests {
         assert_eq!(m_high[2], 0.0);
         assert!(m_high[1] > m_low[1]);
         assert!(high.finished_denier() > low.finished_denier());
+    }
+
+    #[test]
+    fn plain_bundle_is_centered_and_uses_only_its_own_diameter() {
+        let mut s = IndustrialSpec::for_weave_default(crate::WeaveType::MicroRib);
+        let length_per_area = s.loop_length_mm * s.wales_per_cm * s.courses_per_cm / 100.;
+        for (count, rings) in [(1, 0.), (2, 1.), (7, 1.), (8, 2.), (19, 2.), (20, 3.)] {
+            s.components[0].filaments = count;
+            let yarn = &s.components[0];
+            let rho = crate::industrial::polymer_kg_m3(&yarn.material);
+            let radius = (yarn.dpf() / (9. * PI * rho)).sqrt();
+            let expected = 2. * radius * (1. + 2.1 * rings) * length_per_area;
+            assert!((f64::from(Table::from_spec(&s).sample(1.)[0]) - expected).abs() < 1e-6);
+        }
     }
 
     #[test]

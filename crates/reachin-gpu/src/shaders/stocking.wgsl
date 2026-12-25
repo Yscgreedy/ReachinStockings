@@ -2,7 +2,7 @@ struct Uniforms {
     view_proj: mat4x4<f32>,
     camera_pos: vec4<f32>,
     base_color: vec4<f32>,    // rgb = yarn color, w = denier
-    skin_color: vec4<f32>,    // rgb = skin color, w = micro_scale
+    skin_color: vec4<f32>,    // rgb = skin color, w = DPF softness
     params_a: vec4<f32>,      // x = sheen, y = oiliness, z = stretch_power, w = s_end
     params_b: vec4<f32>,      // x = welt_height, y = npr_steps, z = highlight_width, w = rim_strength
     params_c: vec4<f32>,      // x = pattern_scale, y = pattern_opacity, z = damage_runs, w = s_start

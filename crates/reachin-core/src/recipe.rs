@@ -146,6 +146,7 @@ pub enum DebugViewMode {
     Shaded,
     UvGrid,
     QuadWireframe,
+    #[serde(alias = "stretch_heatmap")]
     HoopStretch,
     AxialStretch,
     Shear,
@@ -781,7 +782,6 @@ pub struct Recipe {
     pub garment_class: GarmentClass,
     pub silhouette: StockingSilhouette,
     pub textile: TextileParams,
-    #[serde(default)]
     pub industrial: crate::industrial::IndustrialSpec,
     pub style: StyleParams,
     pub export: ExportProfile,
@@ -854,7 +854,20 @@ impl Recipe {
     }
 
     pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
-        let recipe: Self = serde_json::from_str(s)?;
+        let recipe: Self = serde_json::from_str(s).or_else(|error| {
+            use crate::industrial::IndustrialSpec;
+            let mut value: serde_json::Value = serde_json::from_str(s)?;
+            if let Some(spec) = value.get_mut("industrial") {
+                if !IndustrialSpec::migrate_optics_flag(spec) {
+                    return Err(error);
+                }
+            } else {
+                // Pre-industrial recipes need the correct chart for their weave.
+                let weave = serde_json::from_value(value["textile"]["weave_type"].clone())?;
+                value["industrial"] = serde_json::to_value(IndustrialSpec::for_weave_default(weave))?;
+            }
+            serde_json::from_value(value)
+        })?;
         recipe.validate_industrial().map_err(serde::de::Error::custom)?;
         Ok(recipe)
     }
@@ -1206,6 +1219,22 @@ mod tests {
         let json = recipe.to_json_pretty().expect("serialize recipe");
         let decoded = Recipe::from_json(&json).expect("deserialize recipe");
         assert_eq!(recipe, decoded);
+    }
+
+    #[test]
+    fn old_recipes_import_into_the_unified_model() {
+        use crate::industrial::IndustrialSpec;
+        let mut v = serde_json::to_value(crate::find_preset("fishnet_thigh_high").unwrap()).unwrap();
+        v["industrial"]["filament_optics"] = true.into();
+        v["style"]["debug_view"] = "stretch_heatmap".into();
+        let imported = Recipe::from_json(&v.to_string()).unwrap();
+        assert!(!imported.to_json_pretty().unwrap().contains("filament_optics"));
+        assert_eq!(IndustrialSpec::parse(&v["industrial"].to_string()).unwrap(), imported.industrial);
+        v["industrial"]["unexpected"] = true.into();
+        assert!(Recipe::from_json(&v.to_string()).is_err());
+        v.as_object_mut().unwrap().remove("industrial");
+        let imported = Recipe::from_json(&v.to_string()).unwrap();
+        assert_eq!(imported.industrial, IndustrialSpec::for_weave_default(WeaveType::Fishnet));
     }
 
     #[test]

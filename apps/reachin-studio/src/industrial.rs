@@ -79,6 +79,7 @@ pub struct Draft {
     pub response: [String; 8],
     pub dynamics: reachin_core::dynamics::DynamicConfig,
     pub dynamics_fields: [String; 3],
+    had_dynamics: bool,
 }
 
 pub const WINDING: [&str; 5] = [
@@ -169,7 +170,8 @@ impl Draft {
                 profile.poisson,
             ]
             .map(|x| x.to_string()),
-            profile: Some(profile),
+            profile: spec.tension.clone(),
+            had_dynamics: spec.dynamics.is_some(),
             dynamics: d,
             dynamics_fields: [d.friction, d.bending_stiffness, d.damping].map(|v| v.to_string()),
         };
@@ -325,7 +327,12 @@ impl Draft {
         } else {
             None
         };
-        let mut tension = self.profile.clone().unwrap_or_else(reachin_core::tension::default_nominal_profile);
+        let mut tension = self.profile.clone().unwrap_or_else(|| {
+            let mut nominal = reachin_core::tension::default_nominal_profile();
+            nominal.contact = false;
+            nominal
+        });
+        let initial = tension.clone();
         {
             let f = &self.response;
             tension.stiffness_scale = [number(&f[0], "环向刚度")?, number(&f[1], "轴向刚度")?];
@@ -335,7 +342,7 @@ impl Draft {
             tension.shear_n_m = number(&f[6], "剪切刚度")?;
             tension.poisson = number(&f[7], "泊松比")?;
         }
-        let dynamics = if self.dynamics.enabled {
+        let dynamics = if self.dynamics.enabled || self.had_dynamics {
             let mut d = self.dynamics;
             d.friction = number(&self.dynamics_fields[0], "摩擦系数 μ")?;
             d.bending_stiffness = number(&self.dynamics_fields[1], "弯曲刚度")?;
@@ -346,7 +353,7 @@ impl Draft {
             None
         };
         let spec = IndustrialSpec {
-            tension: Some(tension),
+            tension: (self.profile.is_some() || tension != initial).then_some(tension),
             dynamics,
             scy,
             dcy,
@@ -375,6 +382,20 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn editing_structure_preserves_absent_tension_and_disabled_motion() {
+        let mut spec = IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
+        spec.dynamics = Some(reachin_core::dynamics::DynamicConfig {
+            friction: 0.72, ..Default::default()
+        });
+        let mut draft = Draft::new(&spec);
+        draft.fabric[4] = "2.3".into();
+        spec.loop_length_mm = 2.3;
+        assert_eq!(draft.parse().unwrap(), spec);
+        draft.response[0] = "1.4".into();
+        assert!(!draft.parse().unwrap().tension.unwrap().contact);
+    }
+
     #[test]
     fn tension_draft_roundtrip() {
         let s = IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
