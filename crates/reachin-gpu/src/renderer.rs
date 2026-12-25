@@ -12,6 +12,8 @@ use crate::{MeshStats, SharedViewportState};
 
 mod kinematic_area;
 mod optical_diagnostic;
+mod studio_props;
+use studio_props::StudioPropsRenderer;
 use kinematic_area::KinematicArea;
 pub use optical_diagnostic::{OpticalDiagnosticPair, capture_optical_diagnostic_pair};
 
@@ -95,6 +97,8 @@ struct RenderExt {
     viewport_size: [f32; 4],
     fx_params: [f32; 4],
     shadow_params: [f32; 4],
+    scene_floor: [f32; 4],
+    scene_contacts: [[[f32; 4]; 2]; studio_props::MAX_CONTACTS],
 }
 
 #[repr(C)]
@@ -162,6 +166,7 @@ struct Pipelines {
     stocking_backface_hdr: wgpu::RenderPipeline,
     flyaway_hdr: wgpu::RenderPipeline,
     accessory_hdr: wgpu::RenderPipeline,
+    studio_prop_hdr: wgpu::RenderPipeline,
     stocking: wgpu::RenderPipeline,
     accessory: wgpu::RenderPipeline,
     tonemap_blit: wgpu::RenderPipeline,
@@ -254,6 +259,7 @@ pub struct StockingRenderer {
     body_mesh: Option<MeshBuffers>,
     stocking_mesh: Option<MeshBuffers>,
     accessory_batches: Vec<AccessoryDrawBatch>,
+    studio_props: StudioPropsRenderer,
     knit_view: Option<wgpu::TextureView>,
     knit_sampler: Option<wgpu::Sampler>,
     cached_body_profile: Option<(BodySource, u64, SharedBodyProfile)>,
@@ -330,6 +336,7 @@ impl StockingRenderer {
             body_mesh: None,
             stocking_mesh: None,
             accessory_batches: Vec::new(),
+            studio_props: StudioPropsRenderer::default(),
             knit_view: None,
             knit_sampler: None,
             cached_body_profile: None,
@@ -601,6 +608,8 @@ impl StockingRenderer {
             viewport_size: [1.0, 1.0, 1.0, 1.0],
             fx_params: [0.0, 0.0, 0.0, 1.0],
             shadow_params: [0.003, 0.55, 0.0, 0.0],
+            scene_floor: [0.0; 4],
+            scene_contacts: [[[0.0; 4]; 2]; studio_props::MAX_CONTACTS],
         };
         let ext_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("reachin_ext_uniform"),
@@ -925,6 +934,7 @@ impl StockingRenderer {
         self.knit_view = Some(knit_view);
         self.knit_sampler = Some(knit_sampler);
         self.accessory_batches.clear();
+        self.studio_props.clear();
         self.pipelines = None;
         self.uploaded_recipe_rev = 0;
         self.uploaded_mesh_key = None;
@@ -1328,6 +1338,16 @@ impl StockingRenderer {
             None,
             wgpu::DepthBiasState::default(),
         );
+        let studio_prop_hdr = make_pipe_fmt(
+            "reachin_studio_prop_hdr_pipe",
+            HDR_FORMAT,
+            "vs_main",
+            "fs_accessory",
+            Some(wgpu::BlendState::REPLACE),
+            true,
+            None,
+            wgpu::DepthBiasState::default(),
+        );
         let accessory_hdr = make_pipe_fmt(
             "reachin_accessory_hdr_pipe",
             HDR_FORMAT,
@@ -1452,6 +1472,7 @@ impl StockingRenderer {
             stocking_backface_hdr,
             flyaway_hdr,
             accessory_hdr,
+            studio_prop_hdr,
             stocking,
             accessory,
             tonemap_blit,
@@ -1811,6 +1832,7 @@ impl StockingRenderer {
         self.body_mesh = None;
         self.stocking_mesh = None;
         self.accessory_batches.clear();
+        self.studio_props.clear();
         self.dynamic_assets = None;
         self.dynamic_solver = None;
         self.dynamic_mesh_scratch = None;
@@ -2369,6 +2391,27 @@ impl StockingRenderer {
         let is_shaded = recipe.style.debug_view == reachin_core::DebugViewMode::Shaded;
         let is_hdr_probe = format == HDR_FORMAT;
         let is_hdr_beauty = is_shaded && !is_hdr_probe;
+        let props_result = self.studio_props.update(
+            device,
+            &recipe,
+            self.dynamic_assets.as_ref(),
+            &palette,
+            rev,
+            body_revision,
+            is_hdr_beauty,
+            blend_t < 1.0 || active_dyn_cfg.is_some() || recipe.pose.animate_walk,
+            self.bind_group_layout.as_ref(),
+            self.skin_uniform.as_ref(),
+            self.knit_view.as_ref(),
+            self.knit_sampler.as_ref(),
+        );
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.recipe_revision == rev && state.body_revision == body_revision {
+                state.studio_props_error = props_result;
+            }
+        }
+        self.studio_props.refresh_uniforms(queue, make_uniform(false));
         let use_skin_sss = is_hdr_beauty
             && recipe.pose.mannequin_finish == reachin_core::MannequinFinish::NaturalSkin
             && recipe.style.profile == reachin_core::StyleProfile::PhotorealPbr
@@ -2387,6 +2430,8 @@ impl StockingRenderer {
                 1.0,
             ],
             shadow_params: [0.003, if is_shaded { 0.55 } else { 0.0 }, if is_shaded { 1.0 } else { 0.0 }, 0.0],
+            scene_floor: self.studio_props.floor,
+            scene_contacts: self.studio_props.contacts,
         };
         let ext_back = RenderExt {
             shadow_params: [0.003, 0.55, 1.0, 1.0],
@@ -2569,6 +2614,7 @@ impl StockingRenderer {
                 spass.set_index_buffer(body.index.slice(..), wgpu::IndexFormat::Uint32);
                 spass.draw_indexed(0..body.index_count, 0, 0..1);
             }
+            self.studio_props.draw_shadow(&mut spass);
             for batch in &self.accessory_batches {
                 spass.set_bind_group(0, &batch.bind_group, &[]);
                 spass.set_vertex_buffer(0, batch.mesh.vertex.slice(..));
@@ -2655,6 +2701,44 @@ impl StockingRenderer {
                 sss_pass.set_pipeline(&pipes.skin_sss);
                 sss_pass.set_bind_group(0, sss_bg, &[]);
                 sss_pass.draw(0..3, 0..1);
+            }
+            encoder.copy_texture_to_texture(
+                scene_hdr_tex.as_image_copy(),
+                scene_bg_tex.as_image_copy(),
+                copy_size,
+            );
+        }
+
+        // Props are opaque shadow casters/receivers. Draw after skin SSS (not skin)
+        // and before the transparent garment samples the opaque HDR snapshot.
+        if !self.studio_props.is_empty() {
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("reachin_studio_props_opaque_pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: scene_hdr_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&pipes.studio_prop_hdr);
+                pass.set_bind_group(1, ext_bg, &[]);
+                self.studio_props.draw(&mut pass);
             }
             encoder.copy_texture_to_texture(
                 scene_hdr_tex.as_image_copy(),
@@ -5192,4 +5276,124 @@ mod tests {
         assert!(renderer.uploaded_ibl_key.as_ref().unwrap().local_revision.is_none());
         assert_frames_match(&builtin, &fallback, 1, 4, "failed HDRI falls back to built-in IBL");
     }
+
+    #[test]
+    fn studio_props_cast_real_shadows_and_reset() {
+        use reachin_core::{CutType, StudioShoes, StudioSupport};
+        let Some((device, queue)) = request_test_device() else {
+            assert!(std::env::var_os("REACHIN_REQUIRE_GPU_TESTS").is_none());
+            eprintln!("No GPU adapter; skipping studio prop native render test");
+            return;
+        };
+        let difference = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4))
+            .filter(|(x, y)| x[..3].iter().zip(&y[..3]).any(|(i, j)| i.abs_diff(*j) > 2)).count();
+
+        for (pose, shoes, support) in [
+            (PosePreset::HighHeel, StudioShoes::HighHeels, StudioSupport::Podium),
+            (PosePreset::SeatedCrossed, StudioShoes::Loafers, StudioSupport::TallStool),
+        ] {
+            let mut recipe = find_preset("glossy_oil_15d").unwrap();
+            recipe.silhouette.cut_type = CutType::Pantyhose;
+            recipe.silhouette.s_end = recipe.default_s_end_for_cut(CutType::Pantyhose);
+            recipe.silhouette.thigh_squish = 0.0;
+            recipe.pose = reachin_core::PoseParams {
+                preset: pose,
+                mannequin_finish: reachin_core::MannequinFinish::NaturalSkin,
+                transition_duration: 0.0,
+                ..Default::default()
+            };
+            recipe.style.bloom_strength = 0.0;
+            recipe.style.macro_dof = 0.0;
+            recipe.style.flyaway_fuzz = 0.0;
+            let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
+            let mut renderer = StockingRenderer::new(shared.clone());
+            renderer.prepare(&device, &queue);
+            {
+                let mut state = shared.lock().unwrap();
+                state.camera.target = Vec3::new(0.0, 0.41, 0.10);
+                state.camera.distance = 1.6;
+                state.camera.yaw = 0.52;
+                state.camera.pitch = 0.16;
+                state.snap_pose();
+            }
+            let bare = render_offscreen(&device, &queue, &mut renderer, 384);
+            let stock_before = renderer.stocking_mesh.as_ref().unwrap().index_count;
+            assert!(renderer.studio_props.is_empty());
+            shared.lock().unwrap().update_recipe(|r| {
+                r.style.studio_props.shoes = shoes;
+                r.style.studio_props.support = support;
+                r.style.studio_props.skirt = true;
+            });
+            let on = render_offscreen(&device, &queue, &mut renderer, 384);
+            let error = shared.lock().unwrap().studio_props_error.clone();
+            assert!(error.is_none(), "{error:?}");
+            assert!(!renderer.studio_props.is_empty(), "missing actual prop draws {pose:?}");
+            assert_eq!(renderer.stocking_mesh.as_ref().unwrap().index_count, stock_before);
+            assert!(renderer.studio_props.floor[1] > 0.5);
+            assert!(renderer.studio_props.contacts.iter().any(|a| a[1][0] > 0.0));
+            let visible = difference(&bare, &on);
+            assert!(visible > 200, "props must actually be visible {pose:?}: {visible}");
+
+            // Remove only draw calls from the production shadow pass; keep opaque
+            // meshes, depth, support floor, near-field anchors, and all materials.
+            renderer.studio_props.skip_cast_shadows = true;
+            let no_cast = render_offscreen(&device, &queue, &mut renderer, 384);
+            renderer.studio_props.skip_cast_shadows = false;
+            let cast = difference(&on, &no_cast);
+            assert!(cast > 20, "props must cast visible mesh shadows {pose:?}: {cast}");
+
+            // Remove only support contact occlusion weights, not the meshes or their
+            // shadow map, to prove that actual floor anchors affect the image.
+            let old_contacts = renderer.studio_props.contacts;
+            renderer.studio_props.contacts = [[[0.0; 4]; 2]; studio_props::MAX_CONTACTS];
+            let no_contact = render_offscreen(&device, &queue, &mut renderer, 384);
+            renderer.studio_props.contacts = old_contacts;
+            let contact = difference(&on, &no_contact);
+            assert!(contact > 10, "ground anchors must contribute {pose:?}: {contact}");
+            eprintln!("Studio props {pose:?}: visible={visible} shadow={cast} contact={contact} pixels");
+            if let Ok(path) = std::env::var("REACHIN_PROP_IMAGE_DIR") {
+                let path = std::path::Path::new(&path);
+                for (key, pixels) in [("bare", &bare), ("props", &on), ("no-cast", &no_cast), ("no-anchor", &no_contact)] {
+                    save_rgba_png(&path.join(format!("{pose:?}-{key}.png")), 384, 384, pixels);
+                }
+            }
+
+            if pose == PosePreset::HighHeel {
+                // The preview scene and explicitly selected local HDRI are separate
+                // display settings; neither can evict the other.
+                let path = std::env::temp_dir().join(format!("rs51_prop_hdri_{}.pfm", std::process::id()));
+                let mut pfm = b"PF\n4 2\n-1.0\n".to_vec();
+                for i in 0..8 {
+                    let rgb = if i < 4 { [1.8f32, 0.30, 0.10] } else { [0.12f32, 0.40, 0.80] };
+                    for c in rgb { pfm.extend_from_slice(&c.to_le_bytes()); }
+                }
+                std::fs::write(&path, pfm).unwrap();
+                let image = crate::ibl::ExternalHdri::load(&path).unwrap();
+                let _ = std::fs::remove_file(&path);
+                {
+                    let mut state = shared.lock().unwrap();
+                    let selection = state.begin_hdri_selection();
+                    assert!(state.finish_hdri_selection(selection, Some(image)));
+                }
+                let with_environment = render_offscreen(&device, &queue, &mut renderer, 384);
+                assert!(!renderer.studio_props.is_empty());
+                let revision = renderer.uploaded_ibl_key.as_ref().unwrap().local_revision;
+                assert!(revision.is_some());
+                assert!(difference(&on, &with_environment) > 20);
+                shared.lock().unwrap().update_recipe(|r| r.style.studio_props = Default::default());
+                let hdri_without_props = render_offscreen(&device, &queue, &mut renderer, 384);
+                assert_eq!(renderer.uploaded_ibl_key.as_ref().unwrap().local_revision, revision);
+                assert!(difference(&with_environment, &hdri_without_props) > 200);
+                shared.lock().unwrap().clear_hdri_selection();
+            }
+
+            shared.lock().unwrap().update_recipe(|r| r.style.studio_props = Default::default());
+            let reset = render_offscreen(&device, &queue, &mut renderer, 384);
+            assert!(renderer.studio_props.is_empty());
+            assert_eq!(renderer.studio_props.floor, [0.0; 4]);
+            assert!(shared.lock().unwrap().studio_props_error.is_none());
+            assert_eq!(bare, reset, "props off must restore the exact scene");
+        }
+    }
+
 }

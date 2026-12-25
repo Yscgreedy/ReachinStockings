@@ -25,7 +25,7 @@ pub struct NshStockingAdapter {
     inner: StockingRenderer,
     state: SharedViewportState,
     waker: WakerHandle,
-    last_emitted_stats: Option<(u64, MeshStats, Option<String>, bool)>,
+    last_emitted_stats: Option<(u64, MeshStats, Option<String>, bool, Option<String>)>,
 }
 
 impl NshStockingAdapter {
@@ -67,13 +67,14 @@ impl GpuRenderer for NshStockingAdapter {
         self.inner
             .render(&device, &queue, &target, format, width, height, encoder);
 
-        let (rev, stats, body_mesh_error, body_mesh_pending, needs_more) = {
+        let (rev, stats, body_mesh_error, body_mesh_pending, studio_props_error, needs_more) = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (
                 guard.recipe_revision,
                 guard.stats,
                 guard.body_mesh_error.clone(),
                 guard.body_mesh_pending,
+                guard.studio_props_error.clone(),
                 guard.body_mesh_pending || guard.needs_animation(),
             )
         };
@@ -82,7 +83,7 @@ impl GpuRenderer for NshStockingAdapter {
             // was coalesced with this frame; matching success/failure ends it.
             self.waker.wake();
         }
-        let observed = (rev, stats, body_mesh_error, body_mesh_pending);
+        let observed = (rev, stats, body_mesh_error, body_mesh_pending, studio_props_error);
         if self.last_emitted_stats.as_ref() != Some(&observed) {
             frame.emit(
                 "stats",
@@ -93,6 +94,7 @@ impl GpuRenderer for NshStockingAdapter {
                     "lod2_tris": stats.lod2_tris,
                     "body_mesh_error": &observed.2,
                     "body_mesh_pending": observed.3,
+                    "studio_props_error": &observed.4,
                 }),
             );
             self.last_emitted_stats = Some(observed);

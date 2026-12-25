@@ -71,3 +71,31 @@ blender --background --factory-startup --python-exit-code 1 \
 
 Use a fresh directory when comparing exports; turning the option off does
 not remove files from an earlier package in an existing directory.
+
+## Studio sample props (preview only)
+
+The Style tab can independently enable sample heels or loafers, a skirt,
+and a round podium or tall stool. All are off by default. These props are
+procedural display helpers, not additional editable garment assets. The
+available combinations depend on the selected static pose of a bundled CC0
+mannequin; heels require the High-Heel pose, and the stool requires a seated
+pose. During transitions, walking, or local dynamics, props are hidden rather
+than left at the wrong pose. An incompatible or intersecting combination
+shows an error instead of silently deforming the body or garment.
+
+The opaque prop meshes cast and receive the Studio key-light shadow map.
+Floor contact occlusion is a bounded approximation centered on the actual
+selected support geometry. The floor follows the posed support, and a real
+podium replaces the Cobalt preset's painted disc. Props are drawn before the
+transparent garment's HDR composition. They appear in the shaded beauty view,
+not geometry/optics diagnostic views.
+
+The sample shoes are clearance envelopes with an open throat, **not a
+pressure simulation**, and the skirt follows static pose bounds rather than
+simulating cloth drape. The sample props are saved only in an explicitly
+authored Studio recipe (`style.studio_props`); package export strips that
+preview setting. Neither engineering GLBs nor the optional display GLB
+contain props, and the original stocking geometry, solver, materials, and
+exported recipe remain unchanged. There is no automatic Blender or UE prop
+export. Real shoe-lining contact and compression need a separate fitted
+cavity and mechanical validation.

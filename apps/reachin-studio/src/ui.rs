@@ -11,7 +11,7 @@ use reachin_core::{
     AccessoryKit, BodyInputOrientation, BodyInputUnits, BuiltinMannequin, CutType, DebugViewMode,
     ExportFitBasis, ExportProfile, ExternalBodyInput, GarmentCutTemplate, LightingPreset,
     MannequinFinish, NormalConvention, OpenPbrSurface, PRESETS, PatternType, PosePreset,
-    PresetCutDefaults, Recipe, StyleProfile, WeaveType, create_design, create_design_for_body,
+    PresetCutDefaults, Recipe, StudioShoes, StudioSupport, StyleProfile, WeaveType, create_design, create_design_for_body,
 };
 use reachin_export::{DisplayCamera, export_package_with_camera, validate_optics_v1_resolution};
 use reachin_gpu::{SharedViewportState, ViewportState};
@@ -332,6 +332,7 @@ pub(super) struct StudioCtx {
     pub(super) stats_compact: Signal<String>,
     pub(super) stats_detail: Signal<String>,
     pub(super) body_mesh_error: Signal<Option<String>>,
+    studio_props_error: Signal<Option<String>>,
     pub(super) body_mesh_pending: Signal<bool>,
     hdri_name: Signal<Option<String>>,
     pub(super) body_input_draft: Signal<BodyInputDraft>,
@@ -343,12 +344,13 @@ pub(super) struct StudioCtx {
 
 impl StudioCtx {
     fn sync_stats(&self) {
-        let (s, body_mesh_error, body_mesh_pending) = {
+        let (s, body_mesh_error, body_mesh_pending, studio_props_error) = {
             let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            (guard.stats, guard.body_mesh_error.clone(), guard.body_mesh_pending)
+            (guard.stats, guard.body_mesh_error.clone(), guard.body_mesh_pending, guard.studio_props_error.clone())
         };
         self.body_mesh_pending.set(body_mesh_pending);
         self.body_mesh_error.set(body_mesh_error.clone());
+        self.studio_props_error.set(studio_props_error);
         if body_mesh_pending {
             self.stats_compact.set("网格更新中…".to_string());
             self.stats_detail.set("等待当前网格生成".to_string());
@@ -418,6 +420,7 @@ impl StudioCtx {
     fn apply_preset(&self, id: &'static str) {
         let current = self.recipe.get();
         if let Some(mut r) = create_design_for_body(id, &current) {
+            r.style.studio_props = current.style.studio_props;
             if self.keep_accessories_on_preset.get() {
                 r.accessories = current.accessories;
             } else {
@@ -1244,6 +1247,45 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
                 ))
         },
     ));
+
+    // The sample scene is not a garment or accessory export setting.
+    let mut shoe_seg = segmented_well().w_full();
+    for (kind, label) in [(StudioShoes::None, "无鞋"), (StudioShoes::HighHeels, "高跟鞋"), (StudioShoes::Loafers, "乐福鞋")] {
+        let read = ctx.recipe;
+        let write = ctx.clone();
+        shoe_seg = shoe_seg.child(seg_item(
+            label,
+            move || read.get().style.studio_props.shoes == kind,
+            move || write.mutate(|r| r.style.studio_props.shoes = kind),
+        ));
+    }
+    let mut support_seg = segmented_well().w_full();
+    for (kind, label) in [(StudioSupport::None, "无道具台"), (StudioSupport::Podium, "圆台"), (StudioSupport::TallStool, "高脚凳")] {
+        let read = ctx.recipe;
+        let write = ctx.clone();
+        support_seg = support_seg.child(seg_item(
+            label,
+            move || read.get().style.studio_props.support == kind,
+            move || write.mutate(|r| r.style.studio_props.support = kind),
+        ));
+    }
+    let skirt_read = ctx.recipe;
+    let skirt_write = ctx.clone();
+    let error = ctx.studio_props_error;
+    panel = panel.child(card()
+        .child(card_title("影棚搭配 · 仅预览"))
+        .child(subtle_label("高跟鞋选择高跟姿态，高脚凳选择坐姿。仅正常渲染显示；不导出，未模拟鞋口压力。"))
+        .child(shoe_seg)
+        .child(support_seg)
+        .child(switch_row(
+            "裙摆",
+            move || skirt_read.get().style.studio_props.skirt,
+            move || skirt_write.mutate(|r| r.style.studio_props.skirt = !r.style.studio_props.skirt),
+        ))
+        .child(text(move || error.get().unwrap_or_default())
+            .text_size(px(10.5))
+            .text_color(text_secondary())),
+    );
 
     // 2. Cut & Silhouette (progressive disclosure for welt controls)
     let mut cut_seg = segmented_well().w_full();
@@ -2966,6 +3008,7 @@ pub fn StudioApp() -> impl IntoElement {
         stats_compact: signal(init_compact),
         stats_detail: signal(init_detail),
         body_mesh_error: signal(None),
+        studio_props_error: signal(None),
         body_mesh_pending: signal(true),
         hdri_name: signal(None),
         body_input_draft: signal(draft_initial),

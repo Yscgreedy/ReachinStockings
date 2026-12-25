@@ -11,6 +11,7 @@ pub mod mesher;
 pub mod yarn;
 pub mod strain;
 pub mod style_topology;
+pub mod studio_props;
 
 pub use accessories::{
     AccessoryLod, AccessoryPartMesh, collect_squish_bands, generate_accessories_for_body,

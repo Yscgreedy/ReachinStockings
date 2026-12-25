@@ -559,6 +559,43 @@ fn is_one_f32(v: &f32) -> bool {
     (*v - 1.0).abs() < 1e-6
 }
 
+/// Optional sample props for the studio display only; never a stocking export component.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioShoes {
+    #[default]
+    None,
+    HighHeels,
+    Loafers,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioSupport {
+    #[default]
+    None,
+    Podium,
+    TallStool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct StudioProps {
+    pub shoes: StudioShoes,
+    pub skirt: bool,
+    pub support: StudioSupport,
+}
+
+impl StudioProps {
+    pub fn is_enabled(&self) -> bool {
+        self.shoes != StudioShoes::None || self.skirt || self.support != StudioSupport::None
+    }
+
+    pub fn is_disabled(&self) -> bool {
+        !self.is_enabled()
+    }
+}
+
 /// Style compiler & viewport visualization parameters.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StyleParams {
@@ -587,6 +624,8 @@ pub struct StyleParams {
     /// Exposure multiplier for external studio HDRI `[0.1, 8.0]`, omitted when `1.0`.
     #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
     pub env_hdri_exposure: f32,
+    #[serde(default, skip_serializing_if = "StudioProps::is_disabled")]
+    pub studio_props: StudioProps,
 }
 
 impl Default for StyleParams {
@@ -603,6 +642,7 @@ impl Default for StyleParams {
             flyaway_fuzz: 0.0,
             env_hdri_rotation_deg: 0.0,
             env_hdri_exposure: 1.0,
+            studio_props: StudioProps::default(),
         }
     }
 }
@@ -1404,4 +1444,24 @@ mod tests {
         assert!((roundtrip.style.env_hdri_rotation_deg - 90.0).abs() < 1e-4);
         assert!((roundtrip.style.env_hdri_exposure - 1.5).abs() < 1e-4);
     }
+
+    #[test]
+    fn studio_props_are_omitted_by_default_and_roundtrip_when_explicit() {
+        let mut recipe = Recipe::default();
+        let old = recipe.to_json_pretty().unwrap();
+        assert!(!old.contains("studio_props"));
+        recipe.style.studio_props = StudioProps {
+            shoes: StudioShoes::HighHeels,
+            skirt: true,
+            support: StudioSupport::Podium,
+        };
+        let explicit = recipe.to_json_pretty().unwrap();
+        assert!(explicit.contains("studio_props"));
+        let roundtrip = Recipe::from_json(&explicit).unwrap();
+        assert_eq!(roundtrip.style.studio_props, recipe.style.studio_props);
+        recipe.style.studio_props = Default::default();
+        assert_eq!(recipe.to_json_pretty().unwrap(), old);
+        assert_eq!(Recipe::from_json(&old).unwrap().style.studio_props, StudioProps::default());
+    }
+
 }
