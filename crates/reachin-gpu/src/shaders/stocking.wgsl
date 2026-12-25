@@ -209,17 +209,45 @@ fn eval_shadow(world_pos: vec3<f32>, n_geo: vec3<f32>) -> f32 {
     if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0) {
         return 1.0;
     }
-    let lighting = u.extra_flags.y;
-    var spread_px = 3.5;
-    if (lighting == 2u || lighting == 5u) {
-        spread_px = 4.8;
-    } else if (lighting == 3u) {
-        spread_px = 2.2;
-    }
-    let radius = spread_px / 2048.0;
+    let z_recv = ndc.z - bias * 0.5;
     let ang0 = hash11(dot(world_pos.xz, vec2<f32>(12.9898, 78.233)) + world_pos.y * 37.719) * TAU;
     let ca0 = cos(ang0);
     let sa0 = sin(ang0);
+
+    // PCSS Step 1: 12-tap rotated Vogel-disk blocker search.
+    let search_radius = 11.0 / 2048.0;
+    var blocker_sum = 0.0;
+    var blocker_count = 0.0;
+    for (var i = 0u; i < 12u; i = i + 1u) {
+        let r = sqrt((f32(i) + 0.5) / 12.0);
+        let theta = f32(i) * 2.39996323;
+        let dir = vec2<f32>(cos(theta), sin(theta));
+        let rot = vec2<f32>(dir.x * ca0 - dir.y * sa0, dir.x * sa0 + dir.y * ca0);
+        let t_uv = clamp(suv + rot * (r * search_radius), vec2<f32>(0.0), vec2<f32>(0.9999));
+        let texel = clamp(vec2<i32>(t_uv * 2048.0), vec2<i32>(0), vec2<i32>(2047));
+        let d = textureLoad(shadow_map, texel, 0);
+        if (d < z_recv) {
+            blocker_sum += d;
+            blocker_count += 1.0;
+        }
+    }
+    if (blocker_count < 0.5) {
+        return 1.0;
+    }
+
+    // PCSS Step 2: Distance-adaptive contact-hardening penumbra radius (ortho depth span = 3.4m).
+    let avg_blocker = blocker_sum / blocker_count;
+    let dist_m = max(z_recv - avg_blocker, 0.0) * 3.4;
+    let lighting = u.extra_flags.y;
+    var spread_px = clamp(1.2 + dist_m * 38.0, 1.2, 9.0);
+    if (lighting == 2u || lighting == 5u) {
+        spread_px = clamp(1.4 + dist_m * 48.0, 1.4, 12.0);
+    } else if (lighting == 3u) {
+        spread_px = clamp(1.0 + dist_m * 26.0, 1.0, 5.5);
+    }
+
+    // PCSS Step 3: 16-tap rotated Vogel-disk PCF.
+    let radius = spread_px / 2048.0;
     var sum = 0.0;
     for (var i = 0u; i < 16u; i = i + 1u) {
         let r = sqrt((f32(i) + 0.5) / 16.0);
@@ -227,9 +255,40 @@ fn eval_shadow(world_pos: vec3<f32>, n_geo: vec3<f32>) -> f32 {
         let dir = vec2<f32>(cos(theta), sin(theta));
         let rot = vec2<f32>(dir.x * ca0 - dir.y * sa0, dir.x * sa0 + dir.y * ca0);
         let offset = rot * (r * radius);
-        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, suv + offset, ndc.z - bias * 0.5);
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, suv + offset, z_recv);
     }
     return mix(1.0, sum / 16.0, strength);
+}
+
+// Bilateral edge-preserving frosted transmission blur for matte yarn & cloth-to-skin air gaps.
+fn sample_scene_bg_frosted(px_f: vec2<f32>, bg_dims: vec2<i32>, radius_px: f32) -> vec3<f32> {
+    let max_px = bg_dims - vec2<i32>(1);
+    let center_px = clamp(vec2<i32>(px_f), vec2<i32>(0), max_px);
+    let center = textureLoad(scene_bg, center_px, 0).rgb;
+    if (radius_px <= 0.35) {
+        return center;
+    }
+    let center_scale = max(length(center) + 0.12, 0.15);
+    let ang0 = hash11(dot(floor(px_f), vec2<f32>(12.9898, 78.233))) * TAU;
+    let ca0 = cos(ang0);
+    let sa0 = sin(ang0);
+    var acc = center;
+    var w_sum = 1.0;
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        let r = sqrt((f32(i) + 0.5) / 8.0);
+        let theta = f32(i) * 2.39996323;
+        let dir = vec2<f32>(cos(theta), sin(theta));
+        let rot = vec2<f32>(dir.x * ca0 - dir.y * sa0, dir.x * sa0 + dir.y * ca0);
+        let s_px = clamp(vec2<i32>(px_f + rot * (r * radius_px)), vec2<i32>(0), max_px);
+        let tap = textureLoad(scene_bg, s_px, 0).rgb;
+        let diff = length(tap - center) / center_scale;
+        let spatial_w = exp(-r * r * 1.45);
+        let range_w = exp(-diff * diff * 6.5);
+        let w = spatial_w * range_w;
+        acc += tap * w;
+        w_sum += w;
+    }
+    return acc / max(w_sum, 1e-4);
 }
 
 fn sample_ibl(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
@@ -1821,8 +1880,14 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let dyed = saturate(mix(vec3<f32>(1.0), yarn * warm_shift, 0.78 * (1.0 - transmittance)) * mix(vec3<f32>(1.0), spectral_t, 0.32));
     let use_scene_bg = ext.shadow_params.z > 0.5;
     let bg_dims = vec2<i32>(textureDimensions(scene_bg));
-    let bg_px = clamp(vec2<i32>(in.clip_pos.xy), vec2<i32>(0), bg_dims - vec2<i32>(1));
-    let bg_hdr = textureLoad(scene_bg, bg_px, 0).rgb * penumbra;
+    var frost_radius_px = 0.0;
+    if (use_scene_bg && style == 0u && weave_type != 2u && !in_lace_region && !in_eyelet_lace && ladder_open < 0.05) {
+        let matte_frost = smoothstep(22.0, 90.0, denier) * (1.0 - oiliness * 0.72) * weave_alpha * 1.45;
+        let gap_frost = smoothstep(0.0004, 0.006, air) * 2.8;
+        let cam_dist = max(length(u.camera_pos.xyz - in.world_pos), 0.25);
+        frost_radius_px = clamp((matte_frost + gap_frost) * clamp(1.1 / cam_dist, 0.45, 2.0), 0.0, 3.8);
+    }
+    let bg_hdr = sample_scene_bg_frosted(in.clip_pos.xy, bg_dims, frost_radius_px) * penumbra;
     let trans_source = select(skin_lit, bg_hdr, use_scene_bg);
     let transmitted_light = trans_source
         * mix(legacy_transmission, vec3<f32>(budget.x) + budget.y * dyed, filament_weight);
