@@ -1,4 +1,8 @@
-use glam::DVec3;
+use glam::{DVec3, Vec3};
+use reachin_body::{BodyProfile, evaluate_pose};
+use reachin_core::{PoseParams, PosePreset};
+
+use crate::dynamics::{palette_mat4s, skin_point};
 
 use crate::GeneratedMesh;
 
@@ -126,6 +130,55 @@ impl BodySurface {
         self.0
             .as_ref()
             .is_none_or(|root| root.overlaps(&sweep, Bounds::of(&sweep)))
+    }
+}
+
+/// Reject simplifications which are clear in bind pose but cross skin after
+/// the same skeletal deformation is applied to the garment and mannequin.
+pub(crate) struct PosedClearance {
+    body: BodySurface,
+    garment_positions: Vec<Vec3>,
+}
+
+impl PosedClearance {
+    /// A fixed pose envelope keeps LOD topology independent of the currently
+    /// displayed pose and of the matching squish morph endpoints. These are
+    /// representative checks, not a collision guarantee for arbitrary motion.
+    pub(crate) fn envelope(
+        body_profile: &dyn BodyProfile,
+        body: &GeneratedMesh,
+        garment: &GeneratedMesh,
+    ) -> [Self; 4] {
+        [
+            PosePreset::Seated,
+            PosePreset::Squat,
+            PosePreset::HighHeel,
+            PosePreset::WalkStride,
+        ]
+        .map(|preset| {
+            let pose = PoseParams {
+                preset,
+                ..Default::default()
+            };
+            let palette = palette_mat4s(&evaluate_pose(body_profile.skeleton(), &pose, 0.0));
+            let skin = |v: &crate::GarmentVertex| {
+                skin_point(Vec3::from_array(v.position), &v.joints, &v.weights, &palette)
+            };
+            let mut posed_body = body.clone();
+            for v in &mut posed_body.vertices {
+                v.position = skin(v).to_array();
+            }
+            Self {
+                body: BodySurface::new(&posed_body),
+                garment_positions: garment.vertices.iter().map(skin).collect(),
+            }
+        })
+    }
+
+    pub(crate) fn blocks_collapse(&self, triangle: [u32; 3], retained: u32) -> bool {
+        let triangle = triangle.map(|i| self.garment_positions[i as usize]);
+        self.body
+            .blocks_collapse(triangle, self.garment_positions[retained as usize])
     }
 }
 

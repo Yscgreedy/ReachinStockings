@@ -10,7 +10,7 @@ use reachin_core::{GarmentCutTemplate, Recipe};
 use crate::accessories::{
     AccessoryLod, AccessoryPartMesh, collect_squish_bands, generate_accessories_for_body,
 };
-use crate::conformal_clearance::BodySurface;
+use crate::conformal_clearance::{BodySurface, PosedClearance};
 use crate::conformal_cut::clip_conformal_mesh;
 
 /// Interleaved garment/body vertex format used by both `reachin-gpu` and `reachin-export`.
@@ -415,10 +415,18 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
             )
         });
         let rest_garment = rest_lod0.as_ref().unwrap_or(&lod0);
-        let rest_surface = BodySurface::new(rest_body.as_ref().unwrap_or(&body_preview));
+        let rest_body = rest_body.as_ref().unwrap_or(&body_preview);
+        let rest_surface = BodySurface::new(rest_body);
+        let pose_envelope = PosedClearance::envelope(body, rest_body, rest_garment);
         let target1 = conformal_lod_target(rest_garment.tri_count(), 0.60);
         let target2 = conformal_lod_target(rest_garment.tri_count(), 0.35);
-        let plan = plan_conformal_decimation(rest_garment, &rest_surface, [s_start, s_end], target2);
+        let plan = plan_conformal_decimation(
+            rest_garment,
+            &rest_surface,
+            &pose_envelope,
+            [s_start, s_end],
+            target2,
+        );
         let lod1_steps = rest_garment.tri_count().saturating_sub(target1).div_ceil(2);
         let lod1 = apply_conformal_decimation(
             &lod0,
@@ -663,6 +671,7 @@ fn conformal_lod_target(triangles: usize, ratio: f32) -> usize {
 fn plan_conformal_decimation(
     mesh: &GeneratedMesh,
     body: &BodySurface,
+    pose_envelope: &[PosedClearance],
     bounds: [f32; 2],
     target_tris: usize,
 ) -> Vec<(u32, u32)> {
@@ -802,8 +811,14 @@ fn plan_conformal_decimation(
             }
             let tri = tris[ti];
             let old_p = tri.map(|i| Vec3::from_array(mesh.vertices[i as usize].position));
+            let blocked = || {
+                body.blocks_collapse(old_p, p_keep)
+                    || pose_envelope
+                        .iter()
+                        .any(|guard| guard.blocks_collapse(tri, keep_v))
+            };
             if tri.contains(&keep_v) {
-                if body.blocks_collapse(old_p, p_keep) {
+                if blocked() {
                     ok = false;
                     break;
                 }
@@ -832,10 +847,7 @@ fn plan_conformal_decimation(
             });
             let old_uv_area = (old_uv[1] - old_uv[0]).perp_dot(old_uv[2] - old_uv[0]);
             let new_uv_area = (new_uv[1] - new_uv[0]).perp_dot(new_uv[2] - new_uv[0]);
-            if new_uv_area.abs() < 1e-8
-                || old_uv_area * new_uv_area <= 0.0
-                || body.blocks_collapse(old_p, p_keep)
-            {
+            if new_uv_area.abs() < 1e-8 || old_uv_area * new_uv_area <= 0.0 || blocked() {
                 ok = false;
                 break;
             }
@@ -1755,6 +1767,81 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn seated_conformal_lods_do_not_create_body_crossings() {
+        use crate::dynamics::{palette_mat4s, skin_point};
+        use reachin_body::evaluate_pose;
+        use reachin_core::{PoseParams, PosePreset};
+
+        let mannequin = reachin_core::BuiltinMannequin::Cc0FemaleStandard;
+        let body = BodySource::Bundled(mannequin).load().unwrap();
+        let mut recipe = Recipe::default();
+        recipe.pose.mannequin = mannequin;
+        recipe.silhouette.cut_type = CutType::Pantyhose;
+        recipe.silhouette.s_end = 0.90;
+        recipe.silhouette.thigh_squish = 0.0;
+        let assets = build_unsolved(&recipe, body.as_ref());
+
+        let legacy_plan = plan_conformal_decimation(
+            &assets.lod0,
+            &BodySurface::new(&assets.body_preview),
+            &[],
+            recipe.silhouette.coverage_bounds(),
+            conformal_lod_target(assets.lod0.tri_count(), 0.35),
+        );
+        let legacy_lod = apply_conformal_decimation(&assets.lod0, "rest-only", &legacy_plan);
+        let pose = PoseParams {
+            preset: PosePreset::Seated,
+            ..Default::default()
+        };
+        let palette = palette_mat4s(&evaluate_pose(body.skeleton(), &pose, 0.0));
+        let posed = |mesh: &GeneratedMesh| {
+            let mut mesh = mesh.clone();
+            for v in &mut mesh.vertices {
+                v.position = skin_point(
+                    Vec3::from_array(v.position),
+                    &v.joints,
+                    &v.weights,
+                    &palette,
+                )
+                .to_array();
+            }
+            mesh
+        };
+        let surface = BodySurface::new(&posed(&assets.body_preview));
+        let tri_key = |mut points: [[u32; 3]; 3]| {
+            points.sort_unstable();
+            points
+        };
+        let original = posed(&assets.lod0);
+        let original_keys: HashSet<_> = original
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|tri| tri_key(tri.map(|i| original.vertices[i as usize].position.map(f32::to_bits))))
+            .collect();
+        let changed_contacts = |mesh: &GeneratedMesh| {
+            let mesh = posed(mesh);
+            mesh.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|tri| {
+                    let points = tri.map(|i| mesh.vertices[i as usize].position);
+                    !original_keys.contains(&tri_key(points.map(|p| p.map(f32::to_bits))))
+                        && surface.intersects_triangle(points.map(Vec3::from_array))
+                })
+                .count()
+        };
+
+        assert!(changed_contacts(&legacy_lod) > 0, "rest-only control must cross posed skin");
+        for lod in [&assets.lod1, &assets.lod2] {
+            assert_eq!(changed_contacts(lod), 0, "{}", lod.name);
+            assert!(lod.tri_count() < assets.lod0.tri_count());
+        }
+    }
+
     #[test]
     fn neutral_conformal_lods_do_not_add_body_crossings_on_bundled_mannequins() {
         for mannequin in reachin_core::BuiltinMannequin::ALL {

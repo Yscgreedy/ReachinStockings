@@ -35,6 +35,7 @@ fn sheets(device: &wgpu::Device, faces: &[(f32, bool)], s_param: f32) -> MeshBuf
                 weights: [1.0, 0.0, 0.0, 0.0],
                 metric: [0.0; 4],
                 gap: -1.0,
+                posed_area: 0.0,
             });
         }
         let faces = if rear {
@@ -58,6 +59,7 @@ fn sheets(device: &wgpu::Device, faces: &[(f32, bool)], s_param: f32) -> MeshBuf
         vertex,
         index,
         index_count: indices.len() as u32,
+        kinematic_area: None,
     }
 }
 

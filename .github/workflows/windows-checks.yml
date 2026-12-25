@@ -32,6 +32,7 @@ jobs:
           cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib --
           camera::tests::
           viewport_state_tests::
+          renderer::kinematic_area::tests::
           renderer::tests::uniforms_struct_is_16_byte_aligned
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
       - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example optical_diagnostic

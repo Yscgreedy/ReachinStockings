@@ -79,6 +79,7 @@ struct VertexIn {
     @location(7) weights: vec4<f32>,
     @location(8) metric: vec4<f32>,
     @location(9) gap: f32,
+    @location(10) posed_area: f32,
 };
 
 struct VertexOut {
@@ -92,6 +93,8 @@ struct VertexOut {
     @location(6) metric: vec4<f32>,
     @location(7) rest_pos: vec3<f32>,
     @location(8) gap: f32,
+    @location(9) rest_stretch_proxy: f32,
+    @location(10) posed_area: f32,
 };
 
 struct BackdropOut {
@@ -800,10 +803,12 @@ fn eval_vertex(in: VertexIn) -> VertexOut {
     out.rest_pos = in.position;
     out.metric = in.metric;
     out.gap = in.gap;
+    out.posed_area = in.posed_area;
     out.normal = posed_n;
     out.tangent = vec4<f32>(posed_t, in.tangent.w);
     out.uv = in.uv;
     out.stretch = dyn_stretch;
+    out.rest_stretch_proxy = clamp(in.stretch * u.pbr_ext.w, 0.75, 2.8);
     out.s_param = in.s_param;
     return out;
 }
@@ -1161,9 +1166,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let avg_rest = in.metric / vec4<f32>(u.fabric.xy, 1.0, u.fabric.x * u.fabric.y);
         strain = vec4<f32>(avg_rest.xy * raw.xy / rest.xy,
             clamp(avg_rest.z + raw.z - rest.z, -1.0, 1.0), avg_rest.w * raw.w / rest.w);
-        // Add smooth per-vertex knee/hip flexion delta on top of smooth rest area ratio.
-        let flex_delta = max(in.stretch - 1.35, 0.0) * 0.35;
-        smooth_area = clamp(avg_rest.w + flex_delta, 0.72, 2.8);
+        if (in.posed_area > 0.0) {
+            // Transport the legacy rest look by the chart-area weighted posed
+            // vertex area, not the discontinuous per-triangle derivative.
+            let rest_bias = max(in.rest_stretch_proxy - 1.35, 0.0) * 0.35;
+            let relative_area = in.posed_area / in.metric.w;
+            smooth_area = clamp((avg_rest.w + rest_bias) * relative_area, 0.72, 2.8);
+        } else {
+            let flex_delta = max(in.stretch - 1.35, 0.0) * 0.35;
+            smooth_area = clamp(avg_rest.w + flex_delta, 0.72, 2.8);
+        }
     }
     let stretch = clamp(select(in.stretch, strain.w, measured), 0.75, 2.8);
     let is_backface = ext.shadow_params.w > 0.5;
