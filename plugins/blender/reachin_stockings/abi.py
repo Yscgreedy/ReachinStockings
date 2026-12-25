@@ -231,9 +231,10 @@ def discover_library(preferred_path: str = "") -> Path:
     candidates = [addon_root / "lib" / plat_dir / lib_name]
 
     # Dev checkout fallback: plugins/blender/reachin_stockings -> repo root
-    for parent in addon_root.parents:
-        candidates.append(parent / "target" / "release" / lib_name)
-        candidates.append(parent / "target" / "debug" / lib_name)
+    if addon_root.parent.name == "blender" and addon_root.parent.parent.name == "plugins":
+        repo_root = addon_root.parent.parent.parent
+        if (repo_root / "crates" / "reachin-ffi" / "Cargo.toml").is_file():
+            candidates.extend(repo_root / "target" / mode / lib_name for mode in ("release", "debug"))
 
     for candidate in candidates:
         if candidate.is_file():

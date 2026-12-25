@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+from types import SimpleNamespace
 from pathlib import Path
 
 import bpy
@@ -13,6 +15,7 @@ from .properties import set_syncing
 from .recipe import (
     apply_ui_overrides,
     default_recipe_json,
+    effective_body_recipe,
     parse_recipe_json,
     sync_props_from_recipe,
 )
@@ -29,31 +32,48 @@ def _resolve_target_objects(
     context: bpy.types.Context, settings: bpy.types.PropertyGroup
 ) -> tuple[bpy.types.Object | None, bpy.types.Object | None]:
     """Return (source_body_obj, existing_stocking_obj) for the active mode."""
+    def in_scene(obj):
+        return obj is not None and context.scene.objects.get(obj.name) == obj
+
+    def managed(obj, mode):
+        return (in_scene(obj) and obj.type == "MESH"
+                and obj.reachin_stockings.body_mode == mode
+                and "reachin_stockings_meta" in obj)
+
+    def writable(obj):
+        if obj.library is not None or obj.mode != "OBJECT" or len(obj.users_scene) != 1:
+            raise abi.ReachinAbiError("invalid_input", "Select a local Object-mode object in one scene")
+
     if settings.body_mode == "BUNDLED_MANNEQUIN":
         existing = settings.generated_bundled_object
-        if existing is not None and existing.name not in bpy.data.objects:
-            existing = None
+        if existing is not None:
+            if not managed(existing, "BUNDLED_MANNEQUIN") or existing.reachin_stockings.source_object:
+                raise abi.ReachinAbiError("invalid_input", "Bundled result association is invalid")
+            writable(existing)
         return None, existing
 
     active = context.active_object
-    if active is None:
-        raise abi.ReachinAbiError(
-            "invalid_input", "Select a static body Mesh object before generating"
-        )
-    if active.type != "MESH":
-        raise abi.ReachinAbiError(
-            "invalid_input",
-            f"Active object '{active.name}' is {active.type}, not a MESH",
-        )
-
-    # Allow rebuilding while the generated stocking itself is selected.
+    if not in_scene(active) or not active.select_get() or active.type != "MESH":
+        kind = active.type if active else "none"
+        raise abi.ReachinAbiError("invalid_input", f"Select a static body Mesh object (active: {kind})")
+    writable(active)
     linked_source = active.reachin_stockings.source_object
-    if linked_source is not None and linked_source.name in bpy.data.objects:
+    if linked_source is not None or "reachin_stockings_meta" in active:
+        if (not managed(active, "SELECTED_MESH") or not in_scene(linked_source)
+                or linked_source.type != "MESH" or linked_source == active
+                or linked_source.reachin_stockings.generated_object != active):
+            raise abi.ReachinAbiError("invalid_input", "Selected result has no reciprocal source link")
+        writable(linked_source)
         return linked_source, active
 
     existing = active.reachin_stockings.generated_object
-    if existing is not None and existing.name not in bpy.data.objects:
+    # Duplicating a body copies its pointer to the original body's stocking.
+    # Never replace a mesh unless the result points back to this exact source.
+    if not (managed(existing, "SELECTED_MESH")
+            and existing.reachin_stockings.source_object == active and existing != active):
         existing = None
+    if existing is not None:
+        writable(existing)
     return active, existing
 
 
@@ -113,13 +133,37 @@ class REACHIN_OT_load_recipe_json(bpy.types.Operator):
             return {"CANCELLED"}
 
         settings = context.scene.reachin_stockings
+        keys = (
+            "cut_type", "s_end", "thigh_squish", "denier", "oiliness", "sheen",
+            "base_color", "weave_type", "fit_basis", "require_style_topology",
+            "optics_v1", "macro_resolution",
+        )
+        current = {key: getattr(settings, key) for key in keys}
+        current["base_color"] = tuple(current["base_color"])
+        staged = SimpleNamespace(**current)
+        try:
+            sync_props_from_recipe(staged, recipe)
+            if not all(math.isfinite(float(x)) for x in
+                       (staged.s_end, staged.thigh_squish, staged.denier,
+                        staged.oiliness, staged.sheen, *staged.base_color)):
+                raise ValueError("Nonfinite recipe panel value")
+        except Exception as exc:
+            self.report({"ERROR"}, f"Invalid recipe panel values: {exc}")
+            return {"CANCELLED"}
+
         set_syncing(True)
         try:
-            settings.recipe_json = text
-            settings.use_exact_recipe_json = True
-            sync_props_from_recipe(settings, recipe)
+            for key in keys:
+                setattr(settings, key, getattr(staged, key))
+        except Exception as exc:
+            for key, value in current.items():
+                setattr(settings, key, value)
+            self.report({"ERROR"}, f"Invalid recipe panel values: {exc}")
+            return {"CANCELLED"}
         finally:
             set_syncing(False)
+        settings.recipe_json = text
+        settings.use_exact_recipe_json = True
 
         self.report({"INFO"}, f"Loaded recipe: {recipe.get('name', path.name)}")
         return {"FINISHED"}
@@ -144,10 +188,10 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
 
             base_text = settings.recipe_json or default_recipe_json()
             parsed = parse_recipe_json(base_text)
-            if settings.use_exact_recipe_json:
-                recipe_json = base_text
-            else:
-                recipe_json = json.dumps(apply_ui_overrides(parsed, settings), indent=2)
+            design = parsed if settings.use_exact_recipe_json else apply_ui_overrides(parsed, settings)
+            effective = effective_body_recipe(design, settings.body_mode)
+            recipe_json = (base_text if settings.use_exact_recipe_json and effective == parsed
+                           else json.dumps(effective, indent=2, allow_nan=False))
 
             if settings.body_mode == "SELECTED_MESH":
                 assert source_obj is not None
@@ -174,46 +218,51 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
             self.report({"ERROR"}, f"ReachinStockings generation failed: {exc}")
             return {"CANCELLED"}
 
-        local_from_canon, target_world = geometry.core_to_blender_transform(
-            settings.body_mode, alignment, scale_abs, unit_scale, source_obj
-        )
-        mesh_name = (
-            f"{source_obj.name}_Stocking_Mesh"
-            if source_obj is not None
-            else "ReachinStocking_Bundled_Mesh"
-        )
-        new_mesh = geometry.build_native_mesh(mesh_name, lod0, local_from_canon)
-        tri_count = len(lod0["indices"]) // 3
-        v_count = len(lod0["positions"])
-        summary = (
-            f"{v_count} verts · {tri_count} tris · pieces={lod0['piece_triangles']} "
-            f"· tangents={lod0['has_tangents']}"
-        )
-        metadata = {
-            "abi_version": lib_info["abi_version"],
-            "core_version": lib_info["core_version"],
-            "body_mode": settings.body_mode,
-            "source_name": source_obj.name if source_obj is not None else "bundled_cc0",
-            "vertex_count": v_count,
-            "triangle_count": tri_count,
-            "piece_triangles": lod0["piece_triangles"],
-            "has_tangents": lod0["has_tangents"],
-            "topology_matches": lod0["topology_matches"],
-            "canonical_from_local": geometry.matrix_to_rows(local_from_canon.inverted_safe()),
-            "alignment": alignment,
-        }
-        stocking_obj = geometry.upsert_stocking_object(
-            context=context,
-            source_obj=source_obj,
-            existing_obj=existing_obj,
-            new_mesh=new_mesh,
-            target_matrix_world=target_world,
-            metadata=metadata,
-            recipe_json=recipe_json,
-            body_mode=settings.body_mode,
-            summary=summary,
-        )
-        materials.on_stocking_generated(stocking_obj, material_data, asset_info)
+        try:
+            local_from_canon, target_world = geometry.core_to_blender_transform(
+                settings.body_mode, alignment, scale_abs, unit_scale, source_obj
+            )
+            mesh_name = (
+                f"{source_obj.name}_Stocking_Mesh"
+                if source_obj is not None
+                else "ReachinStocking_Bundled_Mesh"
+            )
+            new_mesh = geometry.build_native_mesh(mesh_name, lod0, local_from_canon)
+            tri_count = len(lod0["indices"]) // 3
+            v_count = len(lod0["positions"])
+            summary = (
+                f"{v_count} verts · {tri_count} tris · pieces={lod0['piece_triangles']} "
+                f"· tangents={lod0['has_tangents']}"
+            )
+            metadata = {
+                "abi_version": lib_info["abi_version"],
+                "core_version": lib_info["core_version"],
+                "body_mode": settings.body_mode,
+                "source_name": source_obj.name if source_obj is not None else "bundled_cc0",
+                "vertex_count": v_count,
+                "triangle_count": tri_count,
+                "piece_triangles": lod0["piece_triangles"],
+                "has_tangents": lod0["has_tangents"],
+                "topology_matches": lod0["topology_matches"],
+                "canonical_from_local": geometry.matrix_to_rows(local_from_canon.inverted_safe()),
+                "alignment": alignment,
+            }
+            stocking_obj = geometry.upsert_stocking_object(
+                context=context,
+                source_obj=source_obj,
+                existing_obj=existing_obj,
+                new_mesh=new_mesh,
+                target_matrix_world=target_world,
+                metadata=metadata,
+                recipe_json=recipe_json,
+                body_mode=settings.body_mode,
+                summary=summary,
+                prepare=lambda staged: materials.on_stocking_generated(staged, material_data, asset_info),
+            )
+
+        except Exception as exc:
+            self.report({"ERROR"}, f"ReachinStockings scene update failed: {exc}")
+            return {"CANCELLED"}
 
         settings.last_generation_summary = summary
         settings.last_warnings = "; ".join(warnings)

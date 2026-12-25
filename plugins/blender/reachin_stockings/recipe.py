@@ -6,104 +6,99 @@ import copy
 import json
 from typing import Any
 
-# Matches validation/asset-v1/black.rsk.json (schema 0.1.0).
+# Verbatim match with validation/asset-v1/black.rsk.json (schema 0.1.0).
 DEFAULT_RECIPE: dict[str, Any] = {
     "schema_version": "0.1.0",
-    "name": "Sheer 20D Black",
     "garment_class": "stocking",
     "silhouette": {
         "cut_type": "thigh_high",
         "s_start": 0.0,
-        "s_end": 0.78,
-        "welt_width": 0.06,
-        "thigh_squish": 0.35,
-        "normal_offset_mm": 0.38,
+        "s_end": 0.66,
         "open_toe": False,
-        "back_seam": False,
+        "welt_height": 0.068,
         "lace_welt": False,
-        "reinforce_toe": True,
-        "reinforce_heel": True,
-        "reinforce_welt": True,
-        "toe_reinforce_len": 0.095,
-        "heel_reinforce_span": 0.052,
+        "back_seam": False,
+        "thigh_squish": 0.38,
+        "lod0_rings": 32,
+        "lod0_segments": 20,
     },
     "textile": {
         "denier": 20.0,
-        "oiliness": 0.25,
-        "sheen": 0.55,
-        "stretch_power": 1.35,
-        "base_color": [0.025, 0.025, 0.03],
+        "base_color": [0.055, 0.05, 0.062],
+        "top_color": None,
+        "pattern_color": None,
+        "fiber_relief": 1.0,
+        "yarn_variation": 0.25,
+        "skin_color": [0.89, 0.72, 0.62],
         "weave_type": "plain_sheer_nylon",
-        "tile_scale": 10.0,
-        "fiber_relief": 0.5,
-        "dye_variation": 0.35,
+        "sheen": 0.45,
+        "oiliness": 0.25,
+        "stretch_power": 1.35,
+        "reinforced_toe": True,
+        "reinforced_heel": True,
+        "reinforced_gusset": True,
         "pattern": "none",
         "pattern_scale": 1.0,
-        "pattern_contrast": 0.85,
-        "ladder_damage": 0.0,
-        "ladder_seed": 7,
-        "ladder_count": 2,
+        "pattern_opacity": 0.85,
+        "damage_runs": 0.0,
+        "damage_seed": 42,
     },
     "industrial": {
         "version": 1,
-        "gauge": 400,
-        "stitch_density": 1.0,
-        "stitch_length_mm": None,
-        "knitting": "Plain",
-        "elasticity": 1.0,
-        "covering": "Dcy",
-        "twist_tpi": 0.0,
-        "twist_direction": "Z",
-        "covering_turns_per_m": None,
-        "covering_second_turns_per_m": None,
-        "covering_second_direction": None,
-        "components": [
-            {
-                "role": "Core",
-                "material": "Spandex",
-                "denier": 20.0,
-                "filaments": 1,
-                "cross_section": "Round",
-                "luster": "Bright",
-            },
-            {
-                "role": "Cover1",
-                "material": "Pa66",
-                "denier": 20.0,
-                "filaments": 7,
-                "cross_section": "Round",
-                "luster": "SemiDull",
-            },
-        ],
         "tension": {
-            "version": 1,
-            "kind": "Synthetic",
-            "modulus": 0.3,
+            "hoop": {
+                "gauge_mm": 100.0,
+                "width_mm": 50.0,
+                "springs": [
+                    {"slack_mm": 100.0, "gain": 1.0, "stiffness_n_per_mm": 0.01},
+                    {"slack_mm": 100.0, "gain": 0.4, "stiffness_n_per_mm": 0.05},
+                    {"slack_mm": 135.0, "gain": 0.5, "stiffness_n_per_mm": 0.1},
+                ],
+            },
+            "axial": {
+                "gauge_mm": 100.0,
+                "width_mm": 50.0,
+                "springs": [
+                    {"slack_mm": 100.0, "gain": 1.0, "stiffness_n_per_mm": 0.015},
+                    {"slack_mm": 100.0, "gain": 0.4, "stiffness_n_per_mm": 0.075},
+                    {"slack_mm": 135.0, "gain": 0.5, "stiffness_n_per_mm": 0.15},
+                ],
+            },
+            "stiffness_scale": [1.0, 1.0],
+            "previous_peak": [1.0, 1.0],
+            "coupling_n_m": 5.0,
+            "shear_n_m": 4.0,
+            "poisson": 0.3,
             "contact": True,
-            "loop_gain": 1.0,
-            "area_ratio": 1.0,
-            "band_compression": 1.0,
+            "half_response_n_m": 30.0,
         },
-        "source": "Synthetic",
-        "notes": "Blender native plugin baseline (#60 sheer_20d_black)",
-    },
-    "pose": {
-        "mannequin": "cc0_female_standard",
-        "preset": "a_pose",
-        "knee_bend": 0.0,
-        "hip_shift": 0.0,
-        "heel_arch": 0.0,
-        "transition_duration": 0.65,
-        "animate_walk": False,
-        "walk_speed": 1.0,
+        "fabric_source": "nominal",
+        "covering": "SCY",
+        "scy": {
+            "draft": 3.0,
+            "turns_per_m": 1800.0,
+            "hand": "Z",
+            "reference_mm": 5.0,
+            "core_kg_m3": 1200.0,
+            "cover_kg_m3": 1140.0,
+        },
+        "components": [
+            {"material": "PU", "linear_density": 18.0, "unit": "D", "filaments": 1},
+            {"material": "PA", "linear_density": 15.0, "unit": "D", "filaments": 10},
+        ],
+        "relaxed_circumference_mm": 240.0,
+        "relaxed_length_mm": 600.0,
+        "wales_per_cm": 20.0,
+        "courses_per_cm": 36.0,
+        "loop_length_mm": 1.8,
     },
     "style": {
         "profile": "photoreal_pbr",
-        "lighting": "fashion_softbox",
+        "npr_steps": 3.0,
+        "stylized_highlight_width": 0.22,
+        "rim_strength": 0.35,
         "debug_view": "shaded",
-        "macro_dof": 0.0,
-        "bloom_strength": 0.0,
-        "flyaway_fuzz": 0.0,
+        "lighting": "fashion_softbox",
     },
     "export": {
         "normal_convention": "direct_x",
@@ -112,10 +107,17 @@ DEFAULT_RECIPE: dict[str, Any] = {
         "export_lods": True,
         "export_body_squish_morph": True,
         "optics_v1": True,
-        "gltf_weighted_sheen": False,
-        "require_style_topology": False,
-        "display_scene": False,
-        "fit_basis": "preview_shape",
+    },
+    "body_mesh_path": None,
+    "pose": {
+        "preset": "relaxed",
+        "knee_bend": 0.0,
+        "hip_shift": 0.0,
+        "heel_arch": 0.0,
+        "animate_walk": False,
+        "mannequin_finish": "natural_skin",
+        "transition_duration": 0.55,
+        "mannequin": "cc0_female_standard",
     },
 }
 
@@ -130,7 +132,28 @@ def parse_recipe_json(text: str) -> dict[str, Any]:
         raise ValueError("Recipe JSON root must be an object")
     if data.get("garment_class") != "stocking":
         raise ValueError(f"Unsupported garment_class: {data.get('garment_class')!r}")
+    for name in ("silhouette", "textile", "export"):
+        if name in data and not isinstance(data[name], dict):
+            raise ValueError(f"Recipe {name} must be an object")
     return data
+
+
+def effective_body_recipe(recipe: dict[str, Any], body_mode: str) -> dict[str, Any]:
+    """The host selection, not a loaded file's body path/axes, controls input."""
+    out = copy.deepcopy(recipe)
+    if body_mode == "SELECTED_MESH":
+        out.pop("body_mesh_path", None)
+        out["body_mesh_required"] = True
+        # geometry.extract_static_body_mesh has already converted Blender units
+        # to metres. Object-local front is -Y and up is +Z.
+        out["body_input"] = {"orientation": "z_up_negative_y", "units": "m"}
+    else:
+        if "body_mesh_path" in out:
+            out["body_mesh_path"] = None
+        out.pop("body_input", None)
+        if "body_mesh_required" in out:
+            out["body_mesh_required"] = False
+    return out
 
 
 def apply_ui_overrides(recipe: dict[str, Any], props: Any) -> dict[str, Any]:
