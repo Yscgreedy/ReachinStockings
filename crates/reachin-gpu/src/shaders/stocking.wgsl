@@ -326,19 +326,19 @@ fn get_studio_rig(lighting: u32) -> StudioRig {
         r.rim_boost = 1.10;
     } else if (lighting == 5u) {
         // StudioCobalt (Ref 3): rich royal-cobalt cyclorama, bright matte-white circular pedestal,
-        // soft front-side key & restrained rim so dark sheer legs keep velvety black edges.
+        // creamy diffused editorial softbox lighting with gentle key-to-fill contrast.
         r.l_key = normalize(vec3<f32>(0.42, 0.72, 0.78));
-        r.c_key = vec3<f32>(1.04, 1.02, 1.04) * 1.18;
+        r.c_key = vec3<f32>(1.02, 1.00, 1.02) * 0.98;
         r.l_fill = normalize(vec3<f32>(-0.70, 0.34, 0.56));
-        r.c_fill = vec3<f32>(0.62, 0.68, 0.92) * 0.44;
+        r.c_fill = vec3<f32>(0.68, 0.72, 0.90) * 0.56;
         r.l_rim = normalize(vec3<f32>(-0.18, 0.60, -0.82));
-        r.c_rim = vec3<f32>(0.78, 0.84, 1.06) * 0.52;
+        r.c_rim = vec3<f32>(0.78, 0.84, 1.06) * 0.44;
         r.sb_left_dir = normalize(vec3<f32>(-0.46, 0.14, 0.88));
-        r.sb_left_col = vec3<f32>(1.08, 1.06, 1.16) * 0.82;
+        r.sb_left_col = vec3<f32>(1.08, 1.06, 1.16) * 0.68;
         r.sb_right_dir = normalize(vec3<f32>(0.68, 0.18, -0.71));
-        r.sb_right_col = vec3<f32>(0.88, 0.92, 1.12) * 0.64;
-        r.ambient_sky = vec3<f32>(0.16, 0.19, 0.34);
-        r.ambient_ground = vec3<f32>(0.10, 0.11, 0.16);
+        r.sb_right_col = vec3<f32>(0.88, 0.92, 1.12) * 0.52;
+        r.ambient_sky = vec3<f32>(0.20, 0.22, 0.34);
+        r.ambient_ground = vec3<f32>(0.13, 0.14, 0.18);
         r.bg_low = vec3<f32>(0.025, 0.036, 0.088);
         r.bg_mid = vec3<f32>(0.068, 0.098, 0.310);
         r.bg_top = vec3<f32>(0.042, 0.060, 0.195);
@@ -346,8 +346,8 @@ fn get_studio_rig(lighting: u32) -> StudioRig {
         r.floor_base = vec3<f32>(0.032, 0.042, 0.068);
         r.floor_pool = vec3<f32>(0.88, 0.89, 0.91);
         r.floor_grid = vec3<f32>(0.64, 0.67, 0.74);
-        r.exposure = 0.90;
-        r.rim_boost = 0.62;
+        r.exposure = 0.94;
+        r.rim_boost = 0.55;
     } else {
         // FashionSoftbox (default): balanced neutral high-fashion studio.
         r.l_key = normalize(vec3<f32>(0.55, 0.80, 0.72));
@@ -1152,11 +1152,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         pre_posed,
     );
     var strain = raw;
+    var smooth_area = in.stretch;
     if (measured && !pre_posed) {
         // Smooth only the rest chart. Apply the relative pose change once.
         let avg_rest = in.metric / vec4<f32>(u.fabric.xy, 1.0, u.fabric.x * u.fabric.y);
         strain = vec4<f32>(avg_rest.xy * raw.xy / rest.xy,
             clamp(avg_rest.z + raw.z - rest.z, -1.0, 1.0), avg_rest.w * raw.w / rest.w);
+        // Add smooth per-vertex knee/hip flexion delta on top of smooth rest area ratio.
+        let flex_delta = max(in.stretch - 1.35, 0.0) * 0.35;
+        smooth_area = clamp(avg_rest.w + flex_delta, 0.72, 2.8);
     }
     let stretch = clamp(select(in.stretch, strain.w, measured), 0.75, 2.8);
     let is_backface = ext.shadow_params.w > 0.5;
@@ -1322,7 +1326,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             let f = clamp((sqrt(strain.w) - 0.75) * 4.0, 0.0, 8.0);
             let i = u32(f);
             twist = mix(u.winding[i], u.winding[min(i + 1u, 8u)], fract(f));
-            cover_scale = (1.0 - exp(-twist.x / stretch)) / mean_cover;
+            let cover_stretch = mix(stretch, smooth_area, silk);
+            cover_scale = (1.0 - exp(-twist.x / cover_stretch)) / mean_cover;
             winding_roughness = 0.12 * twist.w;
         }
         let base_cover = saturate(mean_cover * cover_scale);
@@ -1611,9 +1616,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let skin_lit = penumbra * eval_studio_skin(n_geo, v_dir, in.world_pos - air * n_geo, skin_lin, style, rig, under_welt_shadow);
 
     // 2. Beer-Lambert attenuation uses the garment angle, not the shading normal.
-    // Blend toward smoothly vertex-interpolated stretch at far distance to prevent
-    // flat-triangle dpdx/dpdy strain faceting across bent knees and ankles.
-    let eff_stretch = mix(stretch, in.stretch, silk);
+    // Blend toward smooth anatomical rest area ratio at far distance to keep real
+    // ankle -> calf -> thigh tonal separation without flat-triangle dpdx/dpdy faceting.
+    let eff_stretch = mix(stretch, smooth_area, silk);
     let k = max(u.pbr_ext.y, 0.015);
     let beta = max(u.pbr_ext.z, 0.5);
     let eff_thick = (k * denier) / (safe_pow(eff_stretch, stretch_power) * safe_pow(max(ndotv_geo, 0.18), beta));
@@ -1720,16 +1725,19 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     if (style == 0u) {
         // Photoreal PBR (OpenPBR 1.0): Oren-Nayar diffuse + Aniso GGX + strip softbox + coat + Charlie fuzz.
-        var spec_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0);
-        var spec_f = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_fill, spec_rough, spec_aniso, spec_f0);
+        // Relaxed low-oil yarns scatter powder-matte; tension & oiliness restore sleek specular luster.
+        let tension_luster = mix(0.24 + 0.76 * oiliness, 1.0, smoothstep(0.10, 0.78, tension));
+        var spec_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0) * tension_luster;
+        var spec_f = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_fill, spec_rough, spec_aniso, spec_f0) * tension_luster;
         if (filament_weight > 0.0) {
             let axis = normalize(fiber_b + tilt * fiber_t);
-            let spread = 0.24 * (1.0 - coherence) + winding_roughness + 0.12 * (1.0 - spec_aniso);
+            let spread = 0.24 * (1.0 - coherence) + winding_roughness + 0.12 * (1.0 - spec_aniso)
+                + 0.18 * (1.0 - tension) * (1.0 - oiliness);
             let fk = filament_budget(1.0, tau, dot(n_geo, rig.l_key), spec_ior).z;
             let ff = filament_budget(1.0, tau, dot(n_geo, rig.l_fill), spec_ior).z;
             // surface_cover is applied once at composite time.
-            spec_k = mix(spec_k, fk * filament_lobe(n, axis, v_dir, rig.l_key, spec_rough, spread), filament_weight);
-            spec_f = mix(spec_f, ff * filament_lobe(n, axis, v_dir, rig.l_fill, spec_rough, spread), filament_weight);
+            spec_k = mix(spec_k, fk * filament_lobe(n, axis, v_dir, rig.l_key, spec_rough, spread) * tension_luster, filament_weight);
+            spec_f = mix(spec_f, ff * filament_lobe(n, axis, v_dir, rig.l_fill, spec_rough, spread) * tension_luster, filament_weight);
         }
         let coat_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, coat_rough, 0.25, coat_f0) * coat_weight;
 
@@ -1743,7 +1751,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let sb_r = eval_strip_softbox(r_dir, n, v_dir, rig.sb_right_dir, sb_w * 0.85, sb_rough);
         let strip_energy = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r)
             * (mix(0.08, 0.30, coat_weight * 0.7 + sheen * 0.3) + 0.56 * satin)
-            * mix(0.28, 1.0, yarn_cover);
+            * mix(0.28, 1.0, yarn_cover)
+            * tension_luster;
 
         // Top-layer Zeltner/Charlie fuzz sheen.
         let fuzz_k = eval_charlie_fuzz(n, v_dir, rig.l_key, fuzz_rough);
@@ -1768,7 +1777,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let ibl_dark_damp = mix(0.45, 1.0, smoothstep(0.05, 0.35, yarn_luma));
         let ibl_spec = (sample_ibl(r_dir, spec_rough) * ibl_fres * 0.42
             + sample_ibl(r_dir, coat_rough) * coat_f0 * coat_weight * 0.55)
-            * ext.fx_params.w * mix(0.28, 1.0, yarn_cover) * ibl_dark_damp;
+            * ext.fx_params.w * mix(0.28, 1.0, yarn_cover) * ibl_dark_damp * tension_luster;
         let spec_total = (
             rig.c_key * shadow_s * (spec_k * 0.85 + coat_k * 0.72 + extra_spec)
             + rig.c_fill * spec_f * 0.35

@@ -3875,17 +3875,17 @@ mod tests {
         ref3.silhouette.cut_type = CutType::Pantyhose;
         ref3.silhouette.s_end = ref3.default_s_end_for_cut(CutType::Pantyhose);
         ref3.silhouette.thigh_squish = 0.0;
-        ref3.textile.base_color = [0.012, 0.011, 0.015];
-        ref3.textile.skin_color = [0.91, 0.72, 0.63];
-        ref3.textile.denier = 48.0;
-        ref3.textile.sheen = 0.36;
-        ref3.textile.oiliness = 0.05;
-        ref3.textile.stretch_power = 1.15;
+        ref3.textile.base_color = [0.028, 0.026, 0.031];
+        ref3.textile.skin_color = [0.93, 0.76, 0.69];
+        ref3.textile.denier = 38.0;
+        ref3.textile.sheen = 0.30;
+        ref3.textile.oiliness = 0.02;
+        ref3.textile.stretch_power = 1.65;
         ref3.textile.yarn_variation = 0.16;
         ref3.textile.pattern = PatternType::None;
         ref3.style.profile = StyleProfile::PhotorealPbr;
         ref3.style.lighting = LightingPreset::StudioCobalt;
-        ref3.style.rim_strength = 0.14;
+        ref3.style.rim_strength = 0.10;
         ref3.style.macro_dof = 0.08;
         ref3.style.bloom_strength = 0.08;
         ref3.style.flyaway_fuzz = 0.18;
@@ -3918,11 +3918,11 @@ mod tests {
                 yarn("PA66", 20.0, Unit::D, 24),
                 yarn("PA66", 20.0, Unit::D, 24),
             ],
-            relaxed_circumference_mm: 250.0,
+            relaxed_circumference_mm: 245.0,
             relaxed_length_mm: 800.0,
-            wales_per_cm: 34.0,
-            courses_per_cm: 54.0,
-            loop_length_mm: 2.0,
+            wales_per_cm: 30.0,
+            courses_per_cm: 48.0,
+            loop_length_mm: 1.9,
             needle_count: Some(600),
             cylinder_diameter_in: Some(4.0),
         };
@@ -4024,17 +4024,17 @@ mod tests {
         recipe.silhouette.s_end = recipe.default_s_end_for_cut(CutType::Pantyhose);
         recipe.silhouette.thigh_squish = 0.0;
         recipe.textile.weave_type = WeaveType::PlainSheerNylon;
-        recipe.textile.base_color = [0.012, 0.011, 0.015];
-        recipe.textile.skin_color = [0.91, 0.72, 0.63];
-        recipe.textile.denier = 48.0;
-        recipe.textile.sheen = 0.36;
-        recipe.textile.oiliness = 0.05;
-        recipe.textile.stretch_power = 1.15;
+        recipe.textile.base_color = [0.028, 0.026, 0.031];
+        recipe.textile.skin_color = [0.93, 0.76, 0.69];
+        recipe.textile.denier = 38.0;
+        recipe.textile.sheen = 0.30;
+        recipe.textile.oiliness = 0.02;
+        recipe.textile.stretch_power = 1.65;
         recipe.textile.yarn_variation = 0.16;
         recipe.textile.pattern = PatternType::None;
         recipe.style.profile = StyleProfile::PhotorealPbr;
         recipe.style.lighting = LightingPreset::StudioCobalt;
-        recipe.style.rim_strength = 0.14;
+        recipe.style.rim_strength = 0.10;
         recipe.style.macro_dof = 0.08;
         recipe.style.bloom_strength = 0.08;
         recipe.style.flyaway_fuzz = 0.18;
@@ -4067,11 +4067,11 @@ mod tests {
                 yarn("PA66", 20.0, Unit::D, 24),
                 yarn("PA66", 20.0, Unit::D, 24),
             ],
-            relaxed_circumference_mm: 250.0,
+            relaxed_circumference_mm: 245.0,
             relaxed_length_mm: 800.0,
-            wales_per_cm: 34.0,
-            courses_per_cm: 54.0,
-            loop_length_mm: 2.0,
+            wales_per_cm: 30.0,
+            courses_per_cm: 48.0,
+            loop_length_mm: 1.9,
             needle_count: Some(600),
             cylinder_diameter_in: Some(4.0),
         };
@@ -4128,11 +4128,12 @@ mod tests {
             }
         };
         let thigh = band_luma(112, 208, 180, 460);
+        let calf = band_luma(360, 460, 180, 460);
         let ankle = band_luma(544, 624, 180, 460);
-        eprintln!("Photo 3 replica luminance: thigh={thigh:.1}, ankle={ankle:.1}");
+        eprintln!("Photo 3 replica luminance: thigh={thigh:.1}, calf={calf:.1}, ankle={ankle:.1}");
         assert!(
-            ankle < thigh,
-            "Ankle band ({ankle:.1}) should be darker than stretched thigh ({thigh:.1})"
+            thigh > calf && calf > ankle,
+            "Expected monotonic top-to-bottom darkening: thigh={thigh:.1} > calf={calf:.1} > ankle={ankle:.1}"
         );
     }
 }

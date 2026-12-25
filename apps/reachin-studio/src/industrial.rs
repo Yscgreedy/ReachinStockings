@@ -276,13 +276,13 @@ pub fn apply_reference_look(id: &str, rc: &mut reachin_core::Recipe) -> bool {
             rc.silhouette.s_end = rc.default_s_end_for_cut(CutType::Pantyhose);
             rc.silhouette.thigh_squish = 0.0;
             rc.textile.weave_type = WeaveType::PlainSheerNylon;
-            rc.textile.base_color = [0.012, 0.011, 0.015];
-            rc.textile.skin_color = [0.91, 0.72, 0.63];
+            rc.textile.base_color = [0.028, 0.026, 0.031];
+            rc.textile.skin_color = [0.93, 0.76, 0.69];
             rc.textile.top_color = None;
-            rc.textile.denier = 48.0;
-            rc.textile.sheen = 0.36;
-            rc.textile.oiliness = 0.05;
-            rc.textile.stretch_power = 1.15;
+            rc.textile.denier = 38.0;
+            rc.textile.sheen = 0.30;
+            rc.textile.oiliness = 0.02;
+            rc.textile.stretch_power = 1.65;
             rc.textile.fiber_relief = 1.0;
             rc.textile.yarn_variation = 0.16;
             rc.textile.pattern = PatternType::None;
@@ -290,7 +290,7 @@ pub fn apply_reference_look(id: &str, rc: &mut reachin_core::Recipe) -> bool {
             rc.textile.pattern_color = None;
             rc.style.profile = StyleProfile::PhotorealPbr;
             rc.style.lighting = LightingPreset::StudioCobalt;
-            rc.style.rim_strength = 0.14;
+            rc.style.rim_strength = 0.10;
             rc.style.macro_dof = 0.08;
             rc.style.bloom_strength = 0.08;
             rc.style.flyaway_fuzz = 0.18;
@@ -322,11 +322,11 @@ pub fn apply_reference_look(id: &str, rc: &mut reachin_core::Recipe) -> bool {
                     yarn("PA66", 20.0, Unit::D, 24),
                     yarn("PA66", 20.0, Unit::D, 24),
                 ],
-                relaxed_circumference_mm: 250.0,
+                relaxed_circumference_mm: 245.0,
                 relaxed_length_mm: 800.0,
-                wales_per_cm: 34.0,
-                courses_per_cm: 54.0,
-                loop_length_mm: 2.0,
+                wales_per_cm: 30.0,
+                courses_per_cm: 48.0,
+                loop_length_mm: 1.9,
                 needle_count: Some(600),
                 cylinder_diameter_in: Some(4.0),
             };
