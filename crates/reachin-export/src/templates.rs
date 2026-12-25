@@ -53,6 +53,32 @@ def read_micro_normal_convention(manifest):
     return convention
 
 
+def micro_normal_scale(manifest):
+    legacy = (6.0, 6.0, 1.0)
+    if manifest.get("weave_type") != "plain_sheer_nylon":
+        return legacy
+    strain = manifest.get("strain")
+    if (not isinstance(strain, dict)
+            or type(strain.get("version")) is not int
+            or strain["version"] != 1
+            or strain.get("basis") != "lod0_rest_fit"):
+        return legacy
+    resolution = manifest.get("macro_resolution")
+    stitches = strain.get("stitches_per_uv")
+    if (type(resolution) is not int or not 256 <= resolution <= 4096
+            or not isinstance(stitches, list) or len(stitches) != 2
+            or not all(type(count) in (int, float) and 1 <= count <= 1_000_000 for count in stitches)
+            or stitches[0] % 1 != 0
+            or max(stitches) < resolution):
+        return legacy
+    # The baked atlas is fully averaged once the largest axis spans a stitch
+    # per texel. Its supplemental tile contains 5 wales and 12 courses.
+    u_tiles = round(stitches[0] / 5.0)
+    if u_tiles < 1 or abs(5 * u_tiles - stitches[0]) * 100 > stitches[0]:
+        return legacy
+    return (u_tiles, stitches[1] / 12.0, 1.0)
+
+
 OPTICS_V1_FILE = "textures/OpticsV1.png"
 OPTICS_V1_CHANNELS = {
     "r": "dynamic_projected_coverage",
@@ -317,7 +343,7 @@ if bsdf is not None:
     if micro_convention is not None:
         uv_node = nodes.new("ShaderNodeUVMap")
         mapping = nodes.new("ShaderNodeMapping")
-        mapping.inputs["Scale"].default_value = (6.0, 6.0, 1.0)
+        mapping.inputs["Scale"].default_value = micro_normal_scale(manifest)
         tex_img = nodes.new("ShaderNodeTexImage")
         tex_img.image = bpy.data.images.load(micro_path)
         tex_img.image.colorspace_settings.name = "Non-Color"
