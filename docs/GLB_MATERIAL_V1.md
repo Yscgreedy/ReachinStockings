@@ -33,3 +33,7 @@ cargo test --locked -p reachin-export glb_material::tests
 ```
 
 CI 对冻结样本复跑 #60，检查各 LOD 的 [Khronos glTF Validator](https://github.com/KhronosGroup/glTF-Validator) 输出和实际字节数，同时验证剥离 extras 前后标准 glTF 可读。额外体积为微法线 PNG、启用时的 Optics PNG、JSON 和对齐字节；没有第二份 BaseColor/Normal/ORM。Validator 不理解项目 extras，可能将仅供本字段引用的标准 glTF 对象计为 unused；项目读取器和回归负责验证其绑定。CPU 回归单独覆盖展示副本、不同涂层与多材质、无 Optics、旧文件和损坏引用。不证明实拍拟真、整个配方可恢复或宿主节点已经重建。
+
+### 冻结样本实测
+
+Khronos glTF Validator 2.0.0-dev.3.10：三个 LOD 的内嵌版和仅标准 glTF 对照均 **0 errors**，仅标准对照从同一二进制剥离私有项后重新封装。内嵌文件依次 1,039,044 / 893,372 / 850,432 B，比标准对照各大 211,024 B；其中微法线和 Optics 为补充资源。两版仍有相同的已有蒙皮警告（零权重槽引用关节，数量 4,011 / 3,203 / 2,394），内嵌版另有两个私有纹理的 `UNUSED_OBJECT` 信息，不是标准 glTF 错误。

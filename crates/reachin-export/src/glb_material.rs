@@ -282,9 +282,10 @@ fn png_bytes<'a>(
     doc: &Value,
     bin: &'a [u8],
     texture: usize,
-) -> Result<&'a [u8], &'static str> {
+) -> Result<(usize, &'a [u8]), &'static str> {
     let tex = &doc["textures"][texture];
-    let img = &doc["images"][uint(&tex["source"]).ok_or("missing embedded image")?];
+    let source = uint(&tex["source"]).ok_or("missing embedded image")?;
+    let img = doc["images"].get(source).ok_or("missing embedded image")?;
     let view = &doc["bufferViews"][uint(&img["bufferView"]).ok_or("missing image bufferView")?];
     let buffer = &doc["buffers"][0];
     if img.get("uri").is_some()
@@ -313,7 +314,7 @@ fn png_bytes<'a>(
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err("missing PNG signature");
     }
-    Ok(bytes)
+    Ok((start, bytes))
 }
 
 fn standard_texture(info: &Value, index: usize) -> bool {
@@ -645,21 +646,21 @@ fn read_material<'a>(
     if !keys_match(bindings, &binding_keys) {
         return Err("unexpected texture binding".into());
     }
-    let mut views = Vec::with_capacity(texture_ids.len());
-    for &index in &texture_ids {
-        let source = uint(&doc["textures"][index]["source"]).ok_or("missing embedded image")?;
-        let image = doc["images"].get(source).ok_or("missing embedded image")?;
-        views.push(uint(&image["bufferView"]).ok_or("missing image bufferView")?);
-    }
-    views.sort_unstable();
-    if views.windows(2).any(|pair| pair[0] == pair[1]) {
+    let embedded: Vec<_> = texture_ids
+        .into_iter()
+        .map(|index| png_bytes(doc, bin, index))
+        .collect::<Result<_, _>>()?;
+    let mut spans: Vec<_> = embedded
+        .iter()
+        .map(|&(start, bytes)| (start, start + bytes.len()))
+        .collect();
+    spans.sort_unstable();
+    if spans.windows(2).any(|pair| pair[0].1 > pair[1].0) {
         return Err("material texture bindings reuse incompatible image roles".into());
     }
 
-    let base_png = png_bytes(doc, bin, base)?;
-    let normal_png = png_bytes(doc, bin, normal)?;
-    let orm_png = png_bytes(doc, bin, orm)?;
-    let micro_png = png_bytes(doc, bin, micro)?;
+    let [base_png, normal_png, orm_png, micro_png] =
+        [0, 1, 2, 3].map(|slot| embedded[slot].1);
     let macro_size = rgba_size(base_png, 256..=4096, false)?;
     if rgba_size(normal_png, 256..=4096, true)? != macro_size
         || rgba_size(orm_png, 256..=4096, true)? != macro_size
@@ -671,8 +672,8 @@ fn read_material<'a>(
     payload.normal_png = Some(normal_png);
     payload.orm_png = Some(orm_png);
     payload.micro_normal_png = Some(micro_png);
-    if let Some(&index) = texture_ids.get(4) {
-        let optics = decode_optics(png_bytes(doc, bin, index)?)?;
+    if let Some(&(_, optics_png)) = embedded.get(4) {
+        let optics = decode_optics(optics_png)?;
         if [optics.width, optics.height] != macro_size {
             return Err("Optics V1 size does not match base color".into());
         }

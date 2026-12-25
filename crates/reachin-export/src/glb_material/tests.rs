@@ -54,7 +54,7 @@ fn pixel(optics: &BakedOpticsV1, [x, y]: [u32; 2]) -> [u8; 3] {
 
 fn assert_bad_metadata(bytes: &[u8]) {
     type Mutation = fn(&mut Value);
-    let cases: [(&str, Mutation); 16] = [
+    let cases: [(&str, Mutation); 17] = [
         ("no ReachinStockings", |d| {
             d["materials"][0].as_object_mut().unwrap().remove("extras");
         }),
@@ -102,6 +102,13 @@ fn assert_bad_metadata(bytes: &[u8]) {
         }),
         ("reuse incompatible image roles", |d| {
             d["images"][4]["bufferView"] = d["images"][3]["bufferView"].clone();
+        }),
+        ("reuse incompatible image roles", |d| {
+            let first = d["images"][3]["bufferView"].as_u64().unwrap() as usize;
+            let views = d["bufferViews"].as_array_mut().unwrap();
+            let second = views.len();
+            views.push(views[first].clone());
+            d["images"][4]["bufferView"] = json!(second);
         }),
         ("texture binding does not match", |d| {
             d["materials"][0]["extras"][KEY]["texture_bindings"]["base_color"]["texture"] = json!(2);

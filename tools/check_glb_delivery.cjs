@@ -63,6 +63,7 @@ async function main() {
     for (const filename of files) {
         const actual = fs.readFileSync(filename);
         const control = standardControl(actual);
+        let embeddedWarnings;
         for (const [mode, bytes] of [["embedded", actual], ["standard-only", control]]) {
             const result = await validator.validateBytes(bytes, {
                 format: "glb", maxIssues: 0, writeTimestamp: false,
@@ -76,6 +77,10 @@ async function main() {
                 filename, mode, bytes: bytes.length, numErrors, numWarnings, numInfos, numHints, codes,
             }));
             assert.equal(numErrors, 0, JSON.stringify(messages.filter((m) => m.severity === 0).slice(0, 10)));
+            const warnings = messages.filter((m) => m.severity === 1)
+                .map(({ code, pointer }) => JSON.stringify([code, pointer])).sort();
+            if (mode === "embedded") embeddedWarnings = warnings;
+            else assert.deepEqual(warnings, embeddedWarnings, "new standard glTF warnings");
         }
     }
 }
