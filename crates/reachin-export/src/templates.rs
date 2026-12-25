@@ -349,12 +349,6 @@ if bsdf is not None:
         links.new(disp_tex.outputs["Color"], disp_node.inputs["Height"])
         links.new(disp_node.outputs["Displacement"], output.inputs["Displacement"])
 
-# Add non-destructive Subdivision Surface modifier hint for offline renders.
-for obj in imported_meshes:
-    sub = obj.modifiers.new(name="SubD_Stocking", type="SUBSURF")
-    sub.levels = 1
-    sub.render_levels = 2
-
 print("ReachinStockings asset imported successfully:", glb_path)
 "#;
 
