@@ -189,6 +189,14 @@ struct MeshKey {
     accessories_geo: Vec<AccessoryGeometryKey>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IblCacheKey {
+    lighting: reachin_core::LightingPreset,
+    local_revision: Option<u64>,
+    rotation_bits: u32,
+    exposure_bits: u32,
+}
+
 /// Pure `wgpu 30` renderer for the ReachinStockings 3D viewport.
 /// Decoupled from NSH so it can run inside `nsh-gpu`, Tauri, egui, or headless tests.
 pub struct StockingRenderer {
@@ -221,7 +229,7 @@ pub struct StockingRenderer {
     env_texture: Option<wgpu::Texture>,
     env_view: Option<wgpu::TextureView>,
     env_sampler: Option<wgpu::Sampler>,
-    uploaded_ibl_lighting: Option<reachin_core::LightingPreset>,
+    uploaded_ibl_key: Option<IblCacheKey>,
     post_shader: Option<wgpu::ShaderModule>,
     post_bgl: Option<wgpu::BindGroupLayout>,
     post_uniform: Option<wgpu::Buffer>,
@@ -297,7 +305,7 @@ impl StockingRenderer {
             env_texture: None,
             env_view: None,
             env_sampler: None,
-            uploaded_ibl_lighting: None,
+            uploaded_ibl_key: None,
             post_shader: None,
             post_bgl: None,
             post_uniform: None,
@@ -888,7 +896,7 @@ impl StockingRenderer {
         self.env_texture = Some(env_texture);
         self.env_view = Some(env_view);
         self.env_sampler = Some(env_sampler);
-        self.uploaded_ibl_lighting = None;
+        self.uploaded_ibl_key = None;
         self.post_shader = Some(post_shader);
         self.post_bgl = Some(post_bgl);
         self.post_uniform = Some(post_uniform);
@@ -921,17 +929,44 @@ impl StockingRenderer {
         self.uploaded_recipe_rev = 0;
         self.uploaded_mesh_key = None;
 
-        self.upload_ibl(queue, reachin_core::LightingPreset::FashionSoftbox);
+        self.upload_ibl(queue, reachin_core::LightingPreset::FashionSoftbox, None, 0, 0.0, 1.0);
     }
 
-    fn upload_ibl(&mut self, queue: &wgpu::Queue, lighting: reachin_core::LightingPreset) {
-        if self.uploaded_ibl_lighting == Some(lighting) {
+    fn upload_ibl(
+        &mut self,
+        queue: &wgpu::Queue,
+        lighting: reachin_core::LightingPreset,
+        local_hdri: Option<&crate::ibl::ExternalHdri>,
+        hdri_revision: u64,
+        rotation_deg: f32,
+        exposure: f32,
+    ) {
+        let norm_rot = if rotation_deg.is_finite() {
+            rotation_deg.rem_euclid(360.0)
+        } else {
+            0.0
+        };
+        let norm_exp = if exposure.is_finite() {
+            exposure.clamp(0.1, 8.0)
+        } else {
+            1.0
+        };
+        let key = IblCacheKey {
+            lighting,
+            local_revision: local_hdri.map(|_| hdri_revision),
+            rotation_bits: if local_hdri.is_some() { norm_rot.to_bits() } else { 0 },
+            exposure_bits: if local_hdri.is_some() { norm_exp.to_bits() } else { 0 },
+        };
+        if self.uploaded_ibl_key.as_ref() == Some(&key) {
             return;
         }
         let Some(tex) = &self.env_texture else {
             return;
         };
-        let mips = crate::ibl::build_studio_ibl_mips(lighting);
+        let mips = match local_hdri {
+            Some(image) => crate::ibl::build_hdri_ibl_mips(image, norm_rot, norm_exp),
+            None => crate::ibl::build_studio_ibl_mips(lighting),
+        };
         for (mip, bytes) in mips.iter().enumerate() {
             let w = (crate::ibl::ENV_WIDTH >> mip).max(1);
             let h = (crate::ibl::ENV_HEIGHT >> mip).max(1);
@@ -955,7 +990,7 @@ impl StockingRenderer {
                 },
             );
         }
-        self.uploaded_ibl_lighting = Some(lighting);
+        self.uploaded_ibl_key = Some(key);
     }
 
     fn ensure_pipelines(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
@@ -1932,6 +1967,8 @@ impl StockingRenderer {
             dyn_playing,
             dyn_paused,
             dyn_reset_rev,
+            local_hdri,
+            hdri_revision,
         ) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let blend_t = guard.advance_transition(time_sec);
@@ -1948,6 +1985,8 @@ impl StockingRenderer {
                 guard.dynamic_playing,
                 guard.dynamic_paused,
                 guard.dynamic_reset_rev,
+                guard.local_hdri.clone(),
+                guard.hdri_revision,
             )
         };
 
@@ -2318,7 +2357,14 @@ impl StockingRenderer {
             ],
         };
 
-        self.upload_ibl(queue, recipe.style.lighting);
+        self.upload_ibl(
+            queue,
+            recipe.style.lighting,
+            local_hdri.as_deref(),
+            hdri_revision,
+            recipe.style.env_hdri_rotation_deg,
+            recipe.style.env_hdri_exposure,
+        );
 
         let is_shaded = recipe.style.debug_view == reachin_core::DebugViewMode::Shaded;
         let is_hdr_probe = format == HDR_FORMAT;
@@ -5043,5 +5089,107 @@ mod tests {
             changes(&flexed, &with_fuzz) > 0,
             "flyaway shells should be visible with pose and lighting held fixed"
         );
+    }
+
+    #[test]
+    fn external_hdri_loads_rotates_and_falls_back_cleanly() {
+        let Some((device, queue)) = request_test_device() else {
+            assert!(
+                std::env::var_os("REACHIN_REQUIRE_GPU_TESTS").is_none(),
+                "No GPU adapter available for the requested external HDRI test"
+            );
+            eprintln!("No GPU adapter available; skipping external HDRI test");
+            return;
+        };
+
+        // Build a synthetic Radiance RGBE .hdr with a bright directional softbox on one hemisphere.
+        let (w, h) = (32usize, 16usize);
+        let mut hdr = format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {h} +X {w}\n").into_bytes();
+        for _y in 0..h {
+            for x in 0..w {
+                let rgb = if x < w / 4 {
+                    [200u8, 220, 255, 132] // bright cool studio softbox bank (~12-16 linear)
+                } else {
+                    [40u8, 30, 25, 124] // dim warm negative-fill room
+                };
+                hdr.extend_from_slice(&rgb);
+            }
+        }
+        let tmp = std::env::temp_dir().join(format!("reachin_gpu_external_hdri_{}.hdr", std::process::id()));
+        std::fs::write(&tmp, &hdr).unwrap();
+
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.pose.preset = PosePreset::APose;
+        recipe.pose.transition_duration = 0.0;
+        recipe.style.lighting = LightingPreset::FashionSoftbox;
+        recipe.style.bloom_strength = 0.0;
+        recipe.style.macro_dof = 0.0;
+        recipe.style.flyaway_fuzz = 0.0;
+
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+        let builtin = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert!(renderer.uploaded_ibl_key.as_ref().unwrap().local_revision.is_none());
+
+        let image = crate::ibl::ExternalHdri::load(&tmp).unwrap();
+        let selection = shared.lock().unwrap().begin_hdri_selection();
+        assert!(shared.lock().unwrap().finish_hdri_selection(selection, Some(image)));
+        recipe.style.env_hdri_rotation_deg = 0.0;
+        recipe.style.env_hdri_exposure = 1.0;
+        shared.lock().unwrap().set_recipe(recipe.clone());
+        let hdri_0 = render_offscreen(&device, &queue, &mut renderer, 256);
+        let first_revision = renderer.uploaded_ibl_key.as_ref().unwrap().local_revision;
+        assert!(first_revision.is_some(), "expected external HDRI to be active");
+
+        recipe.style.env_hdri_rotation_deg = 180.0;
+        shared.lock().unwrap().set_recipe(recipe.clone());
+        let hdri_180 = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert_eq!(renderer.uploaded_ibl_key.as_ref().unwrap().local_revision, first_revision);
+
+        let diff_vs_builtin = builtin
+            .iter()
+            .zip(&hdri_0)
+            .filter(|(a, b)| a.abs_diff(**b) > 2)
+            .count();
+        let diff_rot = hdri_0
+            .iter()
+            .zip(&hdri_180)
+            .filter(|(a, b)| a.abs_diff(**b) > 2)
+            .count();
+        assert!(
+            diff_vs_builtin > 50,
+            "external HDRI should visibly alter reflections/ambient vs built-in IBL (diff={diff_vs_builtin})"
+        );
+        assert!(
+            diff_rot > 20,
+            "rotating external HDRI by 180 deg should shift lighting/reflections (diff={diff_rot})"
+        );
+
+        // Rewrite and deliberately select the same local file again.
+        // No automatic path reopening: only an explicit host selection changes the image.
+        let updated = format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {h} +X {w}\n").into_bytes();
+        let mut updated = updated;
+        for _ in 0..w * h {
+            updated.extend_from_slice(&[64, 96, 128, 127]);
+        }
+        std::fs::write(&tmp, &updated).unwrap();
+        let cached = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert_frames_match(&hdri_180, &cached, 1, 4, "rendering never reopens a selected file");
+        let selection = shared.lock().unwrap().begin_hdri_selection();
+        let image = crate::ibl::ExternalHdri::load(&tmp).unwrap();
+        assert!(shared.lock().unwrap().finish_hdri_selection(selection, Some(image)));
+        let reloaded = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert_ne!(renderer.uploaded_ibl_key.as_ref().unwrap().local_revision, first_revision);
+        assert_ne!(reloaded, hdri_180, "same-file reselection refreshes the preview");
+
+        // The chooser can report a selection failure and restore built-in light.
+        let _ = std::fs::remove_file(&tmp);
+        let selection = shared.lock().unwrap().begin_hdri_selection();
+        assert!(crate::ibl::ExternalHdri::load(&tmp).is_err());
+        assert!(shared.lock().unwrap().finish_hdri_selection(selection, None));
+        let fallback = render_offscreen(&device, &queue, &mut renderer, 256);
+        assert!(renderer.uploaded_ibl_key.as_ref().unwrap().local_revision.is_none());
+        assert_frames_match(&builtin, &fallback, 1, 4, "failed HDRI falls back to built-in IBL");
     }
 }

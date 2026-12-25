@@ -84,6 +84,9 @@ pub struct ViewportState {
     /// The current body source and garment cut have not completed a matching mesh build.
     pub body_mesh_pending: bool,
     pub body_mesh_error: Option<String>,
+    pub(crate) local_hdri: Option<Arc<ibl::ExternalHdri>>,
+    pub(crate) hdri_revision: u64,
+    hdri_selection: u64,
     /// Opt-in local knee/ankle dynamic playback state (#24).
     pub dynamic_playing: bool,
     pub dynamic_paused: bool,
@@ -109,12 +112,43 @@ impl ViewportState {
             selected_accessory_id: None,
             body_mesh_pending: true,
             body_mesh_error: None,
+            local_hdri: None,
+            hdri_revision: 0,
+            hdri_selection: 0,
             dynamic_playing: false,
             dynamic_paused: false,
             dynamic_time_sec: 0.0,
             dynamic_reset_rev: 0,
             dynamic_status: String::new(),
         }
+    }
+
+    /// Begin a new explicit local environment selection. Invalidate any prior
+    /// chooser request and show the built-in preview while the file is read.
+    pub fn begin_hdri_selection(&mut self) -> u64 {
+        self.hdri_selection = self.hdri_selection.wrapping_add(1);
+        self.local_hdri = None;
+        self.hdri_revision = self.hdri_revision.wrapping_add(1);
+        self.hdri_selection
+    }
+
+    /// Complete only the still-current selection. None is an explicit fallback.
+    pub fn finish_hdri_selection(
+        &mut self,
+        selection: u64,
+        image: Option<ibl::ExternalHdri>,
+    ) -> bool {
+        if selection != self.hdri_selection {
+            return false;
+        }
+        self.hdri_selection = self.hdri_selection.wrapping_add(1);
+        self.local_hdri = image.map(Arc::new);
+        self.hdri_revision = self.hdri_revision.wrapping_add(1);
+        true
+    }
+
+    pub fn clear_hdri_selection(&mut self) {
+        self.begin_hdri_selection();
     }
 
     pub fn play_dynamic_sequence(&mut self) {
@@ -375,6 +409,22 @@ pub type SharedViewportState = Arc<Mutex<ViewportState>>;
 #[cfg(test)]
 mod viewport_state_tests {
     use super::*;
+
+    #[test]
+    fn hdr_selection_invalidates_stale_results_and_retries_same_selection() {
+        let mut state = ViewportState::new(Recipe::default());
+        let first = state.begin_hdri_selection();
+        let reviewed = state.hdri_revision;
+        let second = state.begin_hdri_selection();
+        assert_ne!(first, second);
+        assert_ne!(reviewed, state.hdri_revision);
+        assert!(!state.finish_hdri_selection(first, None));
+        assert!(state.finish_hdri_selection(second, None));
+        let third = state.begin_hdri_selection();
+        state.clear_hdri_selection();
+        assert!(!state.finish_hdri_selection(third, None));
+        assert!(state.local_hdri.is_none());
+    }
 
     #[test]
     fn viewport_state_tracks_camera_and_recipe_revisions() {
