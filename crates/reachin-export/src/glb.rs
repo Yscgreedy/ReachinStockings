@@ -3,7 +3,13 @@ use reachin_core::OpenPbrSurface;
 use reachin_geometry::GeneratedMesh;
 use serde_json::json;
 
-use crate::tangent_domains;
+use crate::{
+    display_scene::{
+        CAMERA_NAME, DisplayScene, FAR_METERS, NEAR_METERS, POSE_ACTION, POSE_HOLD_SECONDS,
+        VERTICAL_FOV,
+    },
+    tangent_domains,
+};
 
 fn pad4(buf: &mut Vec<u8>, fill: u8) {
     while !buf.len().is_multiple_of(4) {
@@ -138,7 +144,7 @@ pub fn build_glb(
         let release = include_squish_morph
             .then(|| ThighReleaseMorph::position_only(mesh))
             .flatten();
-        serialize_glb(
+        build_glb_document(
             mesh,
             skeleton,
             pbr,
@@ -148,6 +154,7 @@ pub fn build_glb(
             [base_color_png, normal_png, orm_png],
             &[],
         )
+        .pack()
     })
 }
 
@@ -166,16 +173,19 @@ pub fn try_build_glb(
     let release = include_squish_morph
         .then(|| ThighReleaseMorph::position_only(&mesh))
         .flatten();
-    Ok(serialize_glb(
-        &mesh,
-        skeleton,
-        pbr,
-        release.as_ref(),
-        true,
-        SheenMapping::LegacyTint,
-        [base_color_png, normal_png, orm_png],
-        &[],
-    ))
+    Ok(
+        build_glb_document(
+            &mesh,
+            skeleton,
+            pbr,
+            release.as_ref(),
+            true,
+            SheenMapping::LegacyTint,
+            [base_color_png, normal_png, orm_png],
+            &[],
+        )
+        .pack(),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -265,7 +275,7 @@ impl PreparedGlb {
         normal_png: &[u8],
         orm_png: &[u8],
     ) -> Vec<u8> {
-        self.build_with_accessories(
+        self.document_with_accessories(
             skeleton,
             pbr,
             sheen_mapping,
@@ -274,10 +284,11 @@ impl PreparedGlb {
             orm_png,
             &[],
         )
+        .pack()
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn build_with_accessories(
+    pub(crate) fn document_with_accessories(
         &self,
         skeleton: &Skeleton,
         pbr: &OpenPbrSurface,
@@ -286,8 +297,8 @@ impl PreparedGlb {
         normal_png: &[u8],
         orm_png: &[u8],
         accessories: &[AccessoryGlbPart<'_>],
-    ) -> Vec<u8> {
-        serialize_glb(
+    ) -> GlbDocument {
+        build_glb_document(
             &self.mesh,
             skeleton,
             pbr,
@@ -520,7 +531,7 @@ fn pack_glb(gltf: serde_json::Value, mut bin: Vec<u8>) -> Vec<u8> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn serialize_glb(
+fn build_glb_document(
     mesh: &GeneratedMesh,
     skeleton: &Skeleton,
     pbr: &OpenPbrSurface,
@@ -529,7 +540,7 @@ fn serialize_glb(
     sheen_mapping: SheenMapping,
     [base_color_png, normal_png, orm_png]: [&[u8]; 3],
     accessories: &[AccessoryGlbPart<'_>],
-) -> Vec<u8> {
+) -> GlbDocument {
     let mut bin: Vec<u8> = Vec::new();
     let vcount = mesh.vertices.len();
 
@@ -770,5 +781,99 @@ fn serialize_glb(
         "buffers": [{ "byteLength": bin.len() }]
     });
 
-    pack_glb(gltf, bin)
+    GlbDocument { gltf, bin }
+}
+
+pub(crate) struct GlbDocument {
+    gltf: serde_json::Value,
+    bin: Vec<u8>,
+}
+
+impl GlbDocument {
+    pub(crate) fn pack(self) -> Vec<u8> {
+        pack_glb(self.gltf, self.bin)
+    }
+
+    pub(crate) fn pack_display(&self, scene: &DisplayScene) -> Vec<u8> {
+        let mut gltf = self.gltf.clone();
+        let mut bin = self.bin.clone();
+        let nodes = gltf["nodes"].as_array_mut().expect("generated nodes");
+        let camera_index = nodes.len();
+        nodes.push(json!({
+            "name": CAMERA_NAME,
+            "camera": 0,
+            "translation": scene.camera.eye_m,
+            "rotation": scene.camera_rotation_xyzw,
+        }));
+        gltf["scenes"][0]["nodes"]
+            .as_array_mut()
+            .expect("generated scene")
+            .push(json!(camera_index));
+        gltf["cameras"] = json!([{
+            "name": CAMERA_NAME,
+            "type": "perspective",
+            "perspective": {
+                "yfov": VERTICAL_FOV,
+                "znear": NEAR_METERS,
+                "zfar": FAR_METERS,
+            },
+        }]);
+        gltf["scenes"][0]["name"] = json!("ReachinStaticDisplayScene");
+
+        let time = push_display_accessor(&mut gltf, &mut bin, &[0.0, POSE_HOLD_SECONDS], "SCALAR");
+        gltf["accessors"][time]["min"] = json!([0.0]);
+        gltf["accessors"][time]["max"] = json!([POSE_HOLD_SECONDS]);
+        let mut samplers = Vec::new();
+        let mut channels = Vec::new();
+        for (node, joint) in scene.joints.iter().enumerate() {
+            let translation = joint.translation_m.repeat(2);
+            let rotation = joint.rotation_xyzw.repeat(2);
+            for (path, values, kind) in [
+                ("translation", translation, "VEC3"),
+                ("rotation", rotation, "VEC4"),
+            ] {
+                let output = push_display_accessor(&mut gltf, &mut bin, &values, kind);
+                channels.push(json!({
+                    "sampler": samplers.len(),
+                    "target": {"node": node, "path": path},
+                }));
+                samplers.push(json!({"input": time, "output": output, "interpolation": "STEP"}));
+            }
+        }
+        gltf["animations"] = json!([{
+            "name": POSE_ACTION,
+            "samplers": samplers,
+            "channels": channels,
+        }]);
+        gltf["buffers"][0]["byteLength"] = json!(bin.len());
+        pack_glb(gltf, bin)
+    }
+}
+
+fn push_display_accessor(
+    gltf: &mut serde_json::Value,
+    bin: &mut Vec<u8>,
+    values: &[f32],
+    kind: &str,
+) -> usize {
+    let data: Vec<u8> = values.iter().flat_map(|value| value.to_le_bytes()).collect();
+    let (offset, byte_length) = push_bytes(bin, &data);
+    let views = gltf["bufferViews"]
+        .as_array_mut()
+        .expect("generated buffer views");
+    let view = views.len();
+    views.push(json!({
+        "buffer": 0,
+        "byteOffset": offset,
+        "byteLength": byte_length,
+    }));
+    let accessors = gltf["accessors"].as_array_mut().expect("generated accessors");
+    let accessor = accessors.len();
+    accessors.push(json!({
+        "bufferView": view,
+        "componentType": 5126,
+        "count": 2,
+        "type": kind,
+    }));
+    accessor
 }

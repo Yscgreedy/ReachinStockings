@@ -623,6 +623,9 @@ pub struct ExportProfile {
     pub gltf_weighted_sheen: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub require_style_topology: bool,
+    /// Export a separate static pose and camera companion.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub display_scene: bool,
     #[serde(default, skip_serializing_if = "ExportFitBasis::is_preview_shape")]
     pub fit_basis: ExportFitBasis,
 }
@@ -638,6 +641,7 @@ impl Default for ExportProfile {
             optics_v1: false,
             gltf_weighted_sheen: false,
             require_style_topology: false,
+            display_scene: false,
             fit_basis: ExportFitBasis::PreviewShape,
         }
     }

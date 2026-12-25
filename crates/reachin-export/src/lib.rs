@@ -11,7 +11,10 @@ pub mod obj;
 pub mod templates;
 pub mod yarn;
 
+mod display_scene;
 mod tangent_domains;
+
+pub use display_scene::DisplayCamera;
 
 use std::{
     fs,
@@ -255,6 +258,15 @@ pub fn validate_optics_v1_resolution(profile: &ExportProfile) -> Result<(), Stri
 
 /// Export a complete game + offline CG asset package for `recipe` into `out_dir`.
 pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, String> {
+    export_package_with_camera(recipe, out_dir, DisplayCamera::default())
+}
+
+/// Export a package with an explicit camera for an enabled display scene.
+pub fn export_package_with_camera(
+    recipe: &Recipe,
+    out_dir: &Path,
+    camera: DisplayCamera,
+) -> Result<ExportReport, String> {
     recipe.validate_industrial()?;
     let optics_v1 = recipe.export.optics_v1;
     if recipe.schema_version != SCHEMA_VERSION {
@@ -287,6 +299,12 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     let fit_recipe = neutral_recipe.as_ref().unwrap_or(recipe);
     let body_source = BodySource::from_recipe(recipe)?;
     let body = body_source.load()?;
+    let skeleton = body.skeleton();
+    let display_scene = recipe
+        .export
+        .display_scene
+        .then(|| display_scene::DisplayScene::new(recipe, skeleton, camera))
+        .transpose()?;
     let assets = generate_stocking_assets_for_body(fit_recipe, body.as_ref());
     if assets.lod0.indices.is_empty()
         || (recipe.export.export_lods
@@ -294,7 +312,6 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
     {
         return Err("No garment triangles at this cut range on the selected body".to_owned());
     }
-    let skeleton = body.skeleton();
     let lods = [
         ("stocking_lod0.glb", &assets.lod0),
         ("stocking_lod1.glb", &assets.lod1),
@@ -482,7 +499,7 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
                 is_lace: *is_lace,
             })
             .collect();
-        let bytes = prepared.build_with_accessories(
+        let document = prepared.document_with_accessories(
             skeleton,
             &pbr,
             sheen_mapping,
@@ -491,8 +508,19 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
             &orm_png,
             &glb_acc,
         );
+        if i == 0 && let Some(scene) = &display_scene {
+            let path = out_dir.join(display_scene::DISPLAY_GLB);
+            fs::write(&path, document.pack_display(scene))
+                .map_err(|e| format!("write display GLB failed: {e}"))?;
+            files.push(path);
+            let path = out_dir.join(display_scene::SIDECAR_FILE);
+            let sidecar = serde_json::to_vec_pretty(&scene.sidecar())
+                .map_err(|e| format!("serialize display scene failed: {e}"))?;
+            fs::write(&path, sidecar).map_err(|e| format!("write display scene failed: {e}"))?;
+            files.push(path);
+        }
         let path = out_dir.join(filename);
-        fs::write(&path, bytes).map_err(|e| format!("write {filename} failed: {e}"))?;
+        fs::write(&path, document.pack()).map_err(|e| format!("write {filename} failed: {e}"))?;
         files.push(path);
         if prepared.has_release() {
             release_files.push(*filename);
@@ -688,6 +716,13 @@ pub fn export_package(recipe: &Recipe, out_dir: &Path) -> Result<ExportReport, S
         "obj_topology": {"quads": obj_export.quads, "triangles": obj_export.triangles},
         "files": exported_rel,
     });
+    if display_scene.is_some() {
+        manifest["display_scene"] = serde_json::json!({
+            "version": 1,
+            "descriptor": display_scene::SIDECAR_FILE,
+            "glb": display_scene::DISPLAY_GLB,
+        });
+    }
     if body_source.is_external()
         && let Some(alignment) = body.source_alignment()
     {
