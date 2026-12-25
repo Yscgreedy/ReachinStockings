@@ -52,4 +52,7 @@ jobs:
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
       - run: cargo +stable test --locked -p reachin-gpu --example optical_diagnostic
       - run: cargo +stable test --locked -p reachin-gpu --example optical_parity -- --nocapture
-      - run: cargo +stable run --locked -p reachin-gpu --example optical_parity -- --cpu-only --out target/optical-parity-cpu
+      - name: Export the CPU optical parity report
+        run: >-
+          cargo +stable run --locked -p reachin-gpu --example optical_parity --
+          --cpu-only --out "${RUNNER_TEMP}/optical-parity-cpu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
