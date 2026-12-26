@@ -6,8 +6,11 @@ use reachin_core::{BuiltinMannequin, CutType, ExportFitBasis, PatternType, PoseP
 use serde_json::Value;
 
 fn root() -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
     let id = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let path = std::env::temp_dir().join(format!("reachin-single-leg-{}-{id}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("reachin-single-leg-{}-{id}-{sequence}", std::process::id()));
     fs::create_dir(&path).unwrap();
     path
 }
@@ -976,12 +979,20 @@ fn run_wear_targets(package:&Path,fit:&Path,input:&Path,out:&Path)->std::process
 
 #[test]
 fn actual_400mm_static_wear_targets_replay_preserves_one_bind_asset() {
+    for side in [LegSide::Left, LegSide::Right] {
+        check_wear_side(side);
+    }
+}
+
+fn check_wear_side(side: LegSide) {
     use reachin_core::{fabric::{Fabric,Source},industrial::Covering,mass_ledger::{self,Area,AreaBasis,AreaUnit,CountBasis,FeedInput,Length,LengthBasis,LengthUnit,Losses,MassBoundary,Ratio,StrandInput}};
     use serde_json::json;
+    let left=side==LegSide::Left;
     let root=root();let mut r=recipe(BuiltinMannequin::Cc0FemaleStandard);
+    r.textile.weave_type=reachin_core::WeaveType::MicroRib; r.textile.base_color=[0.96;3]; r.textile.top_color=Some([0.96;3]);
     r.silhouette.cut_type=CutType::KneeHigh;r.silhouette.open_toe=true;r.silhouette.s_start=0.065;r.silhouette.s_end=0.48;
     r.industrial.relaxed_length_mm=400.;r.industrial.tension.as_mut().unwrap().contact=false;
-    let (wardrobe,edits)=input_documents(r,Some(LegSide::Right));
+    let (wardrobe,edits)=input_documents(r,Some(if left{LegSide::Right}else{LegSide::Left}));
     write_inputs(&root,&wardrobe,&edits);let template=wardrobe.context();
     let definitions=[("foot",120.,183.,220,120),("ankle",40.,172.,206,40),("calf",150.,287.,344,150),
         ("knee",40.,302.,362,40),("shaft",35.,371.,445,35),("cuff",15.,392.,470,15)];
@@ -999,12 +1010,18 @@ fn actual_400mm_static_wear_targets_replay_preserves_one_bind_asset() {
     // Separate 400 mm declared whole product reference, with the observed
     // synthetic calf-region path explicitly authored at local 0/55/110 mm.
     // Not a relabel of the earlier 300 mm fixture or an anatomical claim.
-    let map=json!({"version":1,"piece_id":"single-leg/piece","product":template.product.key,"body_asset":template.body.key,
-        "rest_pattern":template.rest_pattern.key,"side":"left","body_topology_sha256":STANDARD_BODY_TOPOLOGY,
+    let mut map=json!({"version":1,"piece_id":"single-leg/piece","product":template.product.key,"body_asset":template.body.key,
+        "rest_pattern":template.rest_pattern.key,"side":side,"body_topology_sha256":STANDARD_BODY_TOPOLOGY,
         "chart":{"chart_id":"wear-targets-400mm","mapping_version":1,"region":"calf","course_end":"closed","start_mm":160.,
             "length_mm":150.,"circumference_mm":287.,"needle_count":344,"course_count":150},
         "faces":[{"source_triangle":5943,"source_vertices":[2687,3351,2690],"corners":[coord(120,27),coord(100,55),coord(100,0)]},
                  {"source_triangle":5750,"source_vertices":[2743,3351,3352],"corners":[coord(100,110),coord(100,55),coord(120,75)]}]});
+    if !left {
+        map["faces"]=json!([
+            {"source_triangle":1956,"source_vertices":[757,759,1416],"corners":[coord(120,27),coord(100,0),coord(100,55)]},
+            {"source_triangle":1767,"source_vertices":[807,1415,1416],"corners":[coord(100,110),coord(120,75),coord(100,55)]}
+        ]);
+    }
     fs::write(root.join("chart_map.json"),serde_json::to_vec_pretty(&map).unwrap()).unwrap();
     let package=root.join("knee-high-400");let generated=run_chart(&root,&package);
     assert!(generated.status.success(),"actual 400 mm nominal source fixture: {}",String::from_utf8_lossy(&generated.stderr));
@@ -1027,7 +1044,7 @@ fn actual_400mm_static_wear_targets_replay_preserves_one_bind_asset() {
         }
         panic!("missing actual generated source edge")
     };
-    let (e0,p0,p1)=edge(5943,2690,3351);let (e1,q1,p2)=edge(5750,3351,2743);assert_eq!(p1,q1);
+    let (e0,p0,p1)=if left{edge(5943,2690,3351)}else{edge(1956,759,1416)};let (e1,q1,p2)=if left{edge(5750,3351,2743)}else{edge(1767,1416,807)};assert_eq!(p1,q1);
     let arc=[(p0,p1),(q1,p2)].iter().map(|(a,b)|(0..3).map(|i|(a[i]-b[i]).powi(2)).sum::<f64>().sqrt()).sum::<f64>()*1000.;
     let projection=((p0[1]-p1[1]).abs()+(q1[1]-p2[1]).abs())*1000.;assert!(arc>projection&&arc<110.);
     let area=|v|Area{value:v,unit:AreaUnit::Mm2,basis:AreaBasis::RelaxedMaterial,source:Source::Nominal};
@@ -1041,7 +1058,7 @@ fn actual_400mm_static_wear_targets_replay_preserves_one_bind_asset() {
     let total_area:f64=areas.iter().sum();let ledger=mass_ledger::LedgerInput{version:mass_ledger::LEDGER_VERSION,area:Some(area(total_area)),feeds};
     let expected_mass=mass_ledger::evaluate(&fabric,&ledger).unwrap().mass.retained_g.unwrap();
     let binding=json!({"piece_id":"single-leg/piece","product":template.product.key,"body_asset":template.body.key,"rest_pattern":template.rest_pattern.key,
-        "side":"left","body_topology_sha256":STANDARD_BODY_TOPOLOGY,"glb_sha256":sha_file(&glb),"chart_samples_sha256":sha_file(&sidecar_path)});
+        "side":side,"body_topology_sha256":STANDARD_BODY_TOPOLOGY,"glb_sha256":sha_file(&glb),"chart_samples_sha256":sha_file(&sidecar_path)});
     let regions:Vec<_>=definitions.iter().enumerate().map(|(i,(region,..))|{
         let mut row=json!({"region":region,"reference_area":area(areas[i]),"area_split":{"uniform_axial":{"source":"nominal"}}});
         if i==2{row["segments"]=json!([{"reference":{"start_mm":0.,"end_mm":110.},"axial":[e0,e1],"projection_axis":[0.,1.,0.]}]);
@@ -1111,6 +1128,54 @@ fn actual_400mm_static_wear_targets_replay_preserves_one_bind_asset() {
     assert_eq!(accumulation["reference_partition"]["reserved_intervals"][0]["destination_region"],"ankle");
     near(&accumulation["toe_allowance"]["nominal_reference_minus_target_mm"],-2.);assert!(accumulation["cuff_roll"]["actual_mm"].is_null());
     assert_eq!(events[3]["resolution"],*base);assert_eq!(report["effective_resolution"],*base);assert_eq!(report["effective_id"],"restore");
+    // Edit from a clean baseline, saving and reopening each accepted or rejected step.
+    let seed=root.join("seed.json");
+    let mut empty=plan.clone();
+    empty["commands"]=json!([]);
+    fs::write(&seed,serde_json::to_vec(&empty).unwrap()).unwrap();
+    use reachin_export::wear_targets::WearSession;
+    let mut editor=WearSession::open(&package,&fit_input,&seed).unwrap();
+    assert_eq!(editor.side(),side);
+    let initial_key=editor.report()["wear_key"].clone();
+    for (i,command) in plan["commands"].as_array().unwrap().iter().enumerate(){
+        let previous=editor.report()["wear_key"].clone();
+        assert_eq!(editor.apply(&command.to_string()).unwrap(),i!=1);
+        let encoded=serde_json::to_vec(&editor.report()["events"][i]).unwrap(); assert_eq!(serde_json::from_slice::<Value>(&encoded).unwrap(),events[i]);
+        assert_eq!(editor.report()["side_key"],report["side_key"]);
+        assert_eq!(editor.report()["wear_key"]==previous,i==1);
+        let snapshot=root.join(format!("snapshot-{i}.json"));
+        editor.save_snapshot(&snapshot).unwrap();
+        assert!(editor.save_snapshot(&snapshot).is_err());
+        let opened=WearSession::open(&package,&fit_input,&snapshot).unwrap();
+        assert_eq!(opened.report(),editor.report());
+        editor=opened;
+    }
+    assert_eq!(editor.report()["wear_key"],initial_key);
+    let paths=editor.report()["fold_handoff"]["material_paths"].clone();
+    assert_eq!(paths[0]["axial_points"][0]["checked_stitch_sample"]["reference"]["address"]["chart"]["side"],json!(side));
+    for i in [0,1,2,3,4] {
+        editor.seek(i).unwrap();
+        assert_eq!(editor.position(),(i,4));
+        let handoff=&editor.report()["fold_handoff"];
+        assert_eq!(handoff["material_paths"],paths);
+        assert_eq!(handoff["rest_regions"],size_chart["sizes"][0]["data"]["regions"]);
+        if i==2 {assert_eq!(handoff["rejections"][0]["preserved"],"downshift");}
+        if i==3 {near(&handoff["reference_partition"]["target_reserved_accumulation_reference_mm"],40.);}
+        if i<4 {assert!(editor.apply(r#"{"op":"reset","id":"branch"}"#).is_err());}
+        let snapshot=root.join(format!("timeline-{i}.json"));
+        let studio_out=root.join(format!("studio-{i}.json"));
+        let cli_out=root.join(format!("cli-{i}.json"));
+        editor.save_snapshot(&snapshot).unwrap();
+        editor.save_report(&studio_out).unwrap();
+        assert!(run_wear_targets(&package,&fit_input,&snapshot,&cli_out).status.success());
+        assert_eq!(sha_file(&studio_out),sha_file(&cli_out));
+    }
+    let saved=editor.report().clone();
+    assert!(editor.apply(r#"{"op":"reset","id":"restore"}"#).is_err());
+    assert_eq!(*editor.report(),saved);
+    empty["binding"]["side"]=json!(if left{"right"}else{"left"});
+    fs::write(&seed,serde_json::to_vec(&empty).unwrap()).unwrap();
+    assert!(WearSession::open(&package,&fit_input,&seed).is_err());
     let reopen=root.join("reopened-plan.json");fs::write(&reopen,&raw).unwrap();let replay=root.join("wear-replay.json");
     assert!(run_wear_targets(&package,&fit_input,&reopen,&replay).status.success());assert_eq!(fs::read(&replay).unwrap(),receipt_bytes);
     let again=root.join("regional-fit-replay.json");assert!(run_regional_fit(&package,&fit_input,&again).status.success());assert_eq!(fs::read(again).unwrap(),fit_bytes);
@@ -1139,5 +1204,8 @@ fn actual_400mm_static_wear_targets_replay_preserves_one_bind_asset() {
     assert!(!rejected.status.success()&&!invalid.exists());assert!(String::from_utf8_lossy(&rejected.stderr).contains("stale or foreign"));
     for (file,hash) in originals{assert_eq!(sha_file(&file),hash,"original generated file changed: {}",file.display());}
     println!("WEAR_TARGETS_223 actual knee-high bind arc={arc:.9} mm projection={projection:.9} mm nominal reference=400, actual assigned=110, target laid=325 reserved=40 unassigned=35");
-    fs::remove_dir_all(root).unwrap();
+    if std::env::var_os("REACHIN_KEEP_WEAR_FIXTURE").is_some(){
+        fs::write(&request,&raw).unwrap();
+        println!("wear fixture {side:?} {}",root.display());
+    }else{fs::remove_dir_all(root).unwrap();}
 }
