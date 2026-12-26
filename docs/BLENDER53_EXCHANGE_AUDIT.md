@@ -47,10 +47,43 @@ samples、固定几何和灯光；无 DLL、用户图像或手工调参。主镜
 色彩边界；合成安装包在默认 Rec.709、ACEScg、Rec.2020 的实际节点
 读回通过，最大色彩误差分别 0、1.19×10⁻⁶、1.25×10⁻⁶（含全部
 探测颜色），未知工作空间在修改既有材质前被拒绝。新增渲染仍限定
-此 Rec.709 合成场景。**以上 OCIO 证据只覆盖原生插件**：独立配套
-`import_blender.py` 仍采用既有硬编码贴图色彩空间名和直接的
-`fuzz_color` 插槽赋值，未验证自定义 ACEScg/Rec.2020 配置，不保证
-配套导入器与标准 glTF 路径的全局色彩一致性。应另行适配与验收。
+此 Rec.709 合成场景。**以上原生 OCIO 证据仍只覆盖原生插件。** 配套导入器的独立
+OCIO 边界另见下节。
+
+## 配套 GLB 导入器的色彩边界（非通用 glTF）
+
+独立导入脚本无需安装插件。仅当实际项目 GLB 标识、单一袜身材质、
+有效 sidecar 薄壁/stocking_ext 与清晰的内嵌 BaseColor/Normal/ORM
+绑定成立时，才把 sidecar 的 `fuzz_color` 当作规范线性 Rec.709；
+有 V1 私有数据时还必须核对版本、袜身角色、fuzz 及三张图的 transfer
+一致。当前导出器的标准纹理仅支持 UV0、无变换的已知三张贴图，
+KHR 材质仅允许当前已交付标量和 sheen RGB 因子；禁止额外纹理角色
+（即使它们复用同一个 PNG）、发光贴图、其他 UV 或未知变换进入管理
+路径。早期无 V1 的同一导出器包依然可识别。仅支持 Linear Rec.709、
+ACEScg、Linear Rec.2020：默认 Rec.709 数值恒等，另外两种通过
+Blender 5.3 的 `mathutils.Color` 一次转换为当前 scene-linear。
+使用独立临时图像验证 sRGB 与 data interop ID；工作空间或所需
+interop 不可用时在导入前报错，不修改场景或现有图像/全局配置。
+管理路径在实际新导入图像的内嵌 PNG SHA 与角色全部核对后才按
+interop ID 标记 RGB8-sRGB/线性 alpha 或数据；Optics V1、
+MicroDetail Normal、Displacement16 按 data 标记，不重采样像素。
+旧/非项目/未知/矛盾包保留旧脚本行为，不声称完成色彩适配；
+原生 `bpy.ops.import_scene.gltf` 本身没有被修改。
+
+这不是额外材质映射：当前标准袜身 GLB 只交付标量
+`KHR_materials_specular.specularFactor`、无有色 specular/coat
+输入，BaseColor 已烘焙，并无额外非中性乘数。因此只转换配套脚本
+实际重写的 fuzz，保持既有标量、白色 Specular Tint、纹理链接、
+透明度策略与各种近似边界。未添加一般 glTF 彩色因子和带附件材质
+的映射，也不推导原生插件与标准 GLB 渲染等价。
+
+`tools/check_blender53_legacy_color.py` 用真实 Blender 5.3 执行
+实际导入模板：合成非中性 fuzz (.8,.1,.2) 的三个工作空间、
+六份编码文件/像素哈希、标量镜面权重与链接、既有图像与配置不变、
+未知/矛盾 sidecar 原行为、自定义 ACEScg 数据空间改名与不支持
+配置拒绝。宿主 CI 再对真实 CLI 交付的 `import_blender.py` 和
+纹理重复三个空间的探测，独立于既有 UV、材质和拟合门禁。这是
+色彩空间/节点数据验证，不是光学实测或合成/真实成片一致性。
 
 ## 标准 GLB 的轴差别：同一 UV 平面上的实际对照
 
@@ -96,6 +129,43 @@ A/B 成片收益或参考图一致性评价。后续使用既有两组黑/浅灰
 同一 0.25 旋转的旧隐式切线与新显式切线，仅改变 Tangent 链接；
 记录有限线性读回及差异，不能把变化本身解释成拟真提升。
 
+## 真正导出袜身的 A/B/A 诊断门禁
+
+使用仓库已有 `charcoal-tangent97.rsk.json` / `mist-tangent97.rsk.json`
+及标准 CC0 人台，两次真实 CLI 导出，不改配方、贴图、标准 GLB 文件
+或场景其他材质。旧的无连接状态由同一个已完整载入的配套导入材质
+**只断开**新增 Tangent 链接得到；新态恢复此连线，最后再次断开以作
+A/A′ 重复控制。单独运行 Blender 标准 GLB 导入只核对原始 KHR 属性及
+实机求值后的世界空间顶点、三角形、角 UV 与角法线逐字节摘要，不将原始标准
+导入与完整配套导入的其它不同项混入视觉 A/B。A/B/A′ 保持解析出的
+实际网格、贴图包摘要、主节点其它链接与插槽、相机和灯光相同。
+保留材质的导入时记录（不是连接实时状态），实际 A/B 用链接读回确认。
+
+固定正交机位、双长条灯、标准 CC0 中性底面（非物理肤色标定）、
+192×256 / 24 samples / Cycles CPU 2 线程 / seed 37、宽度 1 的
+BOX 像素滤波、原始线性 Rec.709 float EXR。每个配方三帧只暂存于
+隔离临时目录，不上传或提交图像。BVH 依据真实袜身及底面投影得到
+3×3 侵蚀后的几何内部 mask 和无物体背景控制；0.2 mm 前后次序容差
+只用于 mask，不是碰撞或透明度验证。报告全画面、内部 mask、3 个
+归一化世界高度分区及 6 段高度 profile 的线性亮度分位、均值 RGB、
+A/B 绝对/带符号差、A/A′ 重复误差、RGB 各通道最大绝对差、
+背景负控制与源包/实际网格哈希。重复/空背景同时要求亮度和
+各 RGB 通道最大绝对差 ≤ 2×10⁻⁴，避免通道相反误差被亮度抵消。
+门禁只要求实际非空、有限且非平坦的袜面图像、固定布局/其它图
+不变、可重复和空背景负控制；A/B 是否超过
+`max(1e-6, 5 × A/A′ mean abs)` 仅为描述性的分辨标志，不要求提高
+真实感或人为规定 A/B 应变强。即使不能分辨变化，也应如实报告，
+不能修改光照或阈值寻找有利结果。
+
+CI 沿用既有 Native Blender 步骤已构建的 CLI，追加两次正常导出和
+6 张小图，对外只有 `BLENDER53_MANAGED_VISUAL_PRODUCT_PASS` 数值
+JSON 日志。无参考照片、配饰、原生 FFI 或 UE 路径视觉等价声明。
+独立 `--synthetic` 仅用于内部测试渲染/测量 harness，不能替代实际
+双配方门禁。Blender 5.3.0 本地合成双柱对照的 3 帧通过，内部
+10,164 像素的 A/B 平均绝对亮度差 .003096，A/A′ 和空背景
+36,296 像素差均为零。该合成结果不代表真实袜身；真实导出双配方
+模式仍待原生托管门禁。
+
 ## 可复跑验收
 
 ```sh
@@ -105,6 +175,8 @@ blender -b --factory-startup -t 2 --python-exit-code 1 \
   -P tools/check_blender53_material_response.py
 blender -b --factory-startup -t 2 --python-exit-code 1 \
   -P tools/check_blender53_managed_axis.py
+blender -b --factory-startup -t 1 --python-exit-code 1 \
+  -P tools/check_blender53_legacy_color.py
 
 python3 -m unittest discover -s tools -p test_check_blender53_exchange.py -v
 cargo run --locked --release -p reachin-cli -- export \
@@ -112,6 +184,8 @@ cargo run --locked --release -p reachin-cli -- export \
 python3 tools/check_blender53_exchange.py target/blender53-exchange-review
 blender -b --factory-startup -t 2 --python-exit-code 1 \
   -P tools/check_blender53_managed_axis.py -- target/blender53-exchange-review
+blender -b --factory-startup -t 1 --python-exit-code 1 \
+  -P tools/check_blender53_legacy_color.py -- target/blender53-exchange-review
 ```
 
 现有 Native Blender acceptance 将在实际 frozen CLI 资产上检查 GLB

@@ -20,12 +20,14 @@ pub const BLENDER_IMPORT_PY: &str = r#"# ReachinStockings — Blender 5.3+ Auto-
 #
 # Look-dev note: place two tall vertical strip softbox area lights (left-front & right-back)
 # to capture the signature vertical anisotropic nylon highlight along the leg tangent.
+import hashlib
 import json
 import math
 import os
 import struct
 from array import array
 import bpy
+from mathutils import Color
 
 if bpy.app.version < (5, 3, 0):
     raise RuntimeError("ReachinStockings import script requires Blender 5.3 or newer")
@@ -74,6 +76,287 @@ def read_export_manifest():
         return manifest if isinstance(manifest, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def read_embedded_glb_header(path):
+    """Read only the bounded JSON and single in-file BIN header."""
+    with open(path, "rb") as stream:
+        header = stream.read(20)
+        magic, version, total, length, kind = struct.unpack("<4sIII4s", header)
+        if ((magic, version, kind) != (b"glTF", 2, b"JSON")
+                or total != os.path.getsize(path)
+                or not 0 < length <= min(16 * 1024 * 1024, total - 20)
+                or length % 4):
+            return None
+        payload = stream.read(length)
+        if len(payload) != length:
+            return None
+        doc = json.loads(payload)
+        bin_size, bin_kind = struct.unpack("<I4s", stream.read(8))
+        bin_start = stream.tell()
+        buffers = doc["buffers"]
+        if (bin_kind != b"BIN\0" or bin_size % 4 or bin_start + bin_size != total
+                or len(buffers) != 1 or "uri" in buffers[0]
+                or type(buffers[0].get("byteLength")) is not int
+                or not 0 <= bin_size - buffers[0]["byteLength"] <= 3):
+            return None
+    return doc, bin_start
+
+
+CORE_RGB_SPACE = "lin_rec709_scene"
+SUPPORTED_WORKING_SPACES = (CORE_RGB_SPACE, "lin_ap1_scene", "lin_rec2020_scene")
+SRGB_TEXTURE_IDS = ("srgb_rec709_scene", "srgb_rec709_display")
+ROUND_OFF = 2e-6
+
+
+def checked_rgb(rgb, tolerance=0.0):
+    if (not isinstance(rgb, (list, tuple, Color)) or len(rgb) != 3
+            or any(type(c) not in (int, float) for c in rgb)
+            or any(not math.isfinite(c) or not -tolerance <= c <= 1.0 + tolerance for c in rgb)):
+        raise ValueError("ReachinStockings: expected three normalized finite color channels")
+    return tuple(min(1.0, max(0.0, float(c))) for c in rgb)
+
+
+# Only standard texture roles and scalar KHR inputs emitted by this exporter.
+# Keep the existing explicit scalar-transmission compatibility probe from the
+# validated thin-wall policy; no texture-backed KHR material is managed.
+_KHR_COLOR_LAYOUT = {
+    "KHR_materials_sheen": {"sheenColorFactor", "sheenRoughnessFactor"},
+    "KHR_materials_clearcoat": {"clearcoatFactor", "clearcoatRoughnessFactor"},
+    "KHR_materials_anisotropy": {"anisotropyStrength", "anisotropyRotation"},
+    "KHR_materials_specular": {"specularFactor"},
+    "KHR_materials_transmission": {"transmissionFactor"},
+}
+
+
+def finite_number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def known_texture_info(info, extra_scalar=None):
+    fields = {"index", "texCoord"}
+    if extra_scalar is not None:
+        fields.add(extra_scalar)
+    return (isinstance(info, dict) and not (info.keys() - fields)
+            and type(info.get("index")) is int
+            and type(info.get("texCoord", 0)) is int and info.get("texCoord", 0) == 0
+            and (extra_scalar is None or extra_scalar not in info or finite_number(info[extra_scalar])))
+
+
+def known_glb_color_layout(doc, mat):
+    """Reject other color/texture roles instead of retagging a shared image."""
+    if (set(mat) - {"name", "alphaMode", "doubleSided", "pbrMetallicRoughness",
+                    "normalTexture", "occlusionTexture", "extensions", "extras"}
+            or mat.get("alphaMode") != "BLEND" or mat.get("doubleSided") is not True):
+        return False
+    pbr = mat["pbrMetallicRoughness"]
+    if not isinstance(pbr, dict):
+        return False
+    factor = pbr.get("baseColorFactor", [1, 1, 1, 1])
+    if (not isinstance(factor, list) or len(factor) != 4
+            or not all(finite_number(value) and value == 1 for value in factor)
+            or set(pbr) - {"baseColorTexture", "baseColorFactor", "metallicRoughnessTexture",
+                           "metallicFactor", "roughnessFactor"}
+            or not all(finite_number(pbr[k]) for k in ("metallicFactor", "roughnessFactor") if k in pbr)
+            or not known_texture_info(pbr["baseColorTexture"])
+            or not known_texture_info(pbr["metallicRoughnessTexture"])
+            or not known_texture_info(mat["normalTexture"], "scale")
+            or not known_texture_info(mat["occlusionTexture"], "strength")):
+        return False
+    extensions = mat.get("extensions", {})
+    declared = set(doc.get("extensionsUsed", []))
+    if (not isinstance(extensions, dict) or set(extensions) - declared
+            or declared - _KHR_COLOR_LAYOUT.keys() or doc.get("extensionsRequired")):
+        return False
+    for name, values in extensions.items():
+        if not isinstance(values, dict) or values.keys() - _KHR_COLOR_LAYOUT[name]:
+            return False
+        for key, value in values.items():
+            if key == "sheenColorFactor":
+                checked_rgb(value)
+            elif not finite_number(value):
+                return False
+    return True
+
+
+def managed_glb_colors(path, material, manifest):
+    """Recognize only the single-material generated stocking package.
+
+    No generic glTF parser or new extension mappings. Verify the embedded image
+    identity before retagging the resulting native image datablocks.
+    """
+    if (reachin_thin_wall(material) is None
+            or manifest.get("material_standard") != "OpenPBR 1.0 (MaterialX 1.39)"
+            or manifest.get("normal_convention") not in ("direct_x", "open_g_l")):
+        return None
+    try:
+        fuzz = checked_rgb(material.get("fuzz_color"))
+        header = read_embedded_glb_header(path)
+        if header is None:
+            return None
+        doc, bin_start = header
+        generator = doc["asset"].get("generator")
+        if not isinstance(generator, str) or not generator.startswith("ReachinStockings "):
+            return None
+        mat, = doc["materials"]
+        if mat.get("name") != "MI_Stocking_Procedural" or not known_glb_color_layout(doc, mat):
+            return None
+        extras = mat.get("extras", {})
+        ext = extras.get("reachin_stockings")
+        if "reachin_stockings" in extras and (not isinstance(ext, dict)
+                or type(ext.get("schema_version")) is not int
+                or ext["schema_version"] != 1 or ext.get("role") != "stocking"
+                # Sidecar serde writes f32 shortest decimals; embedded JSON
+                # Value may print the same f32 promoted to f64.
+                or struct.pack("<3f", *checked_rgb(ext["openpbr_surface"]["fuzz_color"]))
+                    != struct.pack("<3f", *fuzz)):
+            return None
+        primitives = [p for mesh in doc["meshes"] for p in mesh["primitives"]]
+        if not primitives or any(type(p.get("material")) is not int or p["material"] != 0
+                                 or p.get("extensions")
+                                 or any(name.startswith("COLOR_") for name in p["attributes"])
+                                 for p in primitives):
+            return None
+        # BaseColor is already baked without a second RGB factor; the standard
+        # specular extension carries only a scalar weight.
+        pbr = mat["pbrMetallicRoughness"]
+        texture_infos = (
+            (pbr["baseColorTexture"], "srgb"),
+            (mat["normalTexture"], "data"),
+            (pbr["metallicRoughnessTexture"], "data"),
+        )
+        occ = mat["occlusionTexture"]["index"]
+        if type(occ) is not int or occ != pbr["metallicRoughnessTexture"]["index"]:
+            return None
+        if ext is not None:
+            # A declared V1 transfer is authoritative for this package; never
+            # infer contradictory color roles from a display name.
+            bindings = ext["texture_bindings"]
+            for key, (info, role) in zip(("base_color", "normal", "orm"), texture_infos):
+                transfer = "srgb_rgb_linear_alpha" if role == "srgb" else "linear"
+                binding = bindings[key]
+                if (not isinstance(binding, dict)
+                        or type(binding.get("texture")) is not int or type(binding.get("tex_coord")) is not int
+                        or binding != {"texture": info["index"], "tex_coord": 0, "transfer": transfer}):
+                    return None
+        expected = {}
+        with open(path, "rb") as stream:
+            for info, role in texture_infos:
+                index = info["index"]
+                if type(index) is not int or not 0 <= index < len(doc["textures"]):
+                    return None
+                texture = doc["textures"][index]
+                source = texture["source"]
+                if (type(source) is not int or not 0 <= source < len(doc["images"])
+                        or texture.keys() - {"source"}):
+                    return None
+                image = doc["images"][source]
+                view_id = image["bufferView"]
+                if (image.keys() - {"name", "mimeType", "bufferView"} or image.get("mimeType") != "image/png"
+                        or type(view_id) is not int or not 0 <= view_id < len(doc["bufferViews"])):
+                    return None
+                view = doc["bufferViews"][view_id]
+                start, size = view.get("byteOffset", 0), view["byteLength"]
+                # A generated PNG is at most 4096-square RGBA8, with ample
+                # room for framing/compression. Hash only this embedded span.
+                if (view.keys() - {"buffer", "byteOffset", "byteLength"}
+                        or type(view.get("buffer")) is not int or view["buffer"] != 0
+                        or type(start) is not int or type(size) is not int
+                        or not 0 < size <= 80 * 1024 * 1024 or start < 0
+                        or start + size > doc["buffers"][0]["byteLength"]):
+                    return None
+                stream.seek(bin_start + start)
+                digest = hashlib.sha256()
+                remaining = size
+                while remaining:
+                    data = stream.read(min(remaining, 1024 * 1024))
+                    if not data:
+                        return None
+                    digest.update(data)
+                    remaining -= len(data)
+                if digest.hexdigest() in expected:
+                    return None
+                expected[digest.hexdigest()] = role
+        return fuzz, expected
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, struct.error):
+        return None
+
+
+def preflight_managed_colors(contract):
+    """Refuse an unsupported OCIO configuration before importing anything."""
+    if contract is None:
+        return None
+    settings = bpy.data.colorspace
+    space = settings.working_space_interop_id
+    if settings.is_missing_opencolorio_config or settings.is_failed_opencolorio_config:
+        raise ValueError("ReachinStockings: the blend file's OpenColorIO configuration is missing or failed")
+    if space not in SUPPORTED_WORKING_SPACES:
+        raise ValueError(f"ReachinStockings: unsupported working color space {settings.working_space!r} ({space})")
+    fuzz, expected = contract
+    if space != CORE_RGB_SPACE:
+        fuzz = checked_rgb(Color(fuzz).from_rec709_linear_to_scene_linear(), ROUND_OFF)
+    srgb_candidates = (tuple(reversed(SRGB_TEXTURE_IDS))
+                       if settings.ocio_config_source == "BLENDER" else SRGB_TEXTURE_IDS)
+    # Resolve real interop IDs without touching an existing image or changing
+    # the Blend's working space. Delete our test datablock even on failure.
+    probe = bpy.data.images.new("Reachin OCIO preflight", width=1, height=1)
+    resolved = {}
+    try:
+        for role, candidates in (("srgb", srgb_candidates), ("data", ("data",))):
+            for interop_id in candidates:
+                try:
+                    probe.colorspace_settings.interop_id = interop_id
+                except (TypeError, ValueError):
+                    continue
+                if (probe.colorspace_settings.interop_id == interop_id
+                        and probe.colorspace_settings.is_data == (role == "data")):
+                    resolved[role] = interop_id
+                    break
+            if role not in resolved:
+                raise ValueError(f"ReachinStockings: OCIO lacks a valid {role} texture interop ID")
+    finally:
+        bpy.data.images.remove(probe)
+    return (*fuzz, 1.0), expected, resolved
+
+
+def tag_texture_interop(image, interop_id, is_data):
+    settings = image.colorspace_settings
+    if settings.interop_id != interop_id or settings.is_data != is_data:
+        settings.interop_id = interop_id
+    if settings.interop_id != interop_id or settings.is_data != is_data:
+        raise ValueError(f"ReachinStockings: invalid imported texture role for {image.name}")
+
+
+def tag_managed_glb_images(nodes, plan, existing_images):
+    if plan is None:
+        return
+    _, expected, resolved = plan
+    bindings = {}
+    found = set()
+    for node in nodes:
+        if node.type != "TEX_IMAGE":
+            continue
+        image = node.image
+        if image is None or image.as_pointer() in existing_images or image.packed_file is None:
+            raise ValueError("ReachinStockings: expected a new, embedded stocking texture")
+        digest = hashlib.sha256(image.packed_file.data).hexdigest()
+        if digest not in expected:
+            raise ValueError("ReachinStockings: unrecognized imported stocking texture")
+        found.add(digest)
+        bindings[image.as_pointer()] = image, expected[digest]
+    if found != expected.keys():
+        raise ValueError("ReachinStockings: incomplete imported stocking texture bindings")
+    for image, role in bindings.values():
+        tag_texture_interop(image, resolved[role], role == "data")
+
+
+def tag_supplemental_data(image, plan):
+    if plan is None:
+        # Preserve older/unrecognized import behavior. Do not reinterpret
+        # arbitrary glTF/sidecars as the canonical Reachin color contract.
+        image.colorspace_settings.name = "Non-Color"
+    else:
+        tag_texture_interop(image, plan[2]["data"], True)
 
 
 def glb_frame_attribute_range(doc, accessor, components, bin_size):
@@ -131,26 +414,11 @@ def glb_uv_axis_contract(path, material, manifest):
         return type(value) in (int, float) and math.isfinite(value) and 0.0 <= value <= 1.0
 
     try:
-        with open(path, "rb") as stream:
-            header = stream.read(20)
-            magic, version, total, length, kind = struct.unpack("<4sIII4s", header)
-            if ((magic, version, kind) != (b"glTF", 2, b"JSON")
-                    or total != os.path.getsize(path)
-                    or not 0 < length <= min(16 * 1024 * 1024, total - 20)
-                    or length % 4):
-                return None, "invalid_or_unsupported_glb_header"
-            payload = stream.read(length)
-            if len(payload) != length:
-                return None, "invalid_or_unsupported_glb_header"
-            doc = json.loads(payload)
-            bin_size, bin_kind = struct.unpack("<I4s", stream.read(8))
-            bin_start = stream.tell()
-            buffers = doc["buffers"]
-            if (bin_kind != b"BIN\0" or bin_size % 4 or bin_start + bin_size != total
-                    or len(buffers) != 1 or "uri" in buffers[0]
-                    or type(buffers[0].get("byteLength")) is not int
-                    or not 0 <= bin_size - buffers[0]["byteLength"] <= 3):
-                return None, "invalid_or_unsupported_glb_header"
+        header = read_embedded_glb_header(path)
+        if header is None:
+            return None, "invalid_or_unsupported_glb_header"
+        doc, bin_start = header
+        buffers = doc["buffers"]
         generator = doc["asset"].get("generator")
         if not isinstance(generator, str) or not generator.startswith("ReachinStockings "):
             return None, "not_managed_reachin_glb"
@@ -338,7 +606,7 @@ OPTICS_V1_CHANNELS = {
 }
 
 
-def load_optics_v1(manifest, alpha):
+def load_optics_v1(manifest, alpha, color_plan=None):
     optics = manifest.get("optics")
     if optics is None:
         return None
@@ -381,7 +649,7 @@ def load_optics_v1(manifest, alpha):
         image = bpy.data.images.load(path, check_existing=False)
         if tuple(image.size) != (width, height) or not len(image.pixels):
             raise ValueError("image could not be decoded")
-        image.colorspace_settings.name = "Non-Color"
+        tag_supplemental_data(image, color_plan)
     except (OSError, RuntimeError, TypeError, ValueError) as error:
         if image is not None:
             bpy.data.images.remove(image)
@@ -524,6 +792,9 @@ def layer_normals(tree, normal_input, micro):
     tree.links.new(layered.outputs["Normal"], normal_input)
 
 
+manifest = read_export_manifest()
+color_plan = preflight_managed_colors(managed_glb_colors(glb_path, openpbr, manifest))
+existing_images = {img.as_pointer() for img in bpy.data.images}
 existing_objects = {obj.as_pointer() for obj in bpy.data.objects}
 existing_materials = {mat.as_pointer() for mat in bpy.data.materials}
 if "FINISHED" not in bpy.ops.import_scene.gltf(filepath=glb_path):
@@ -572,7 +843,7 @@ if bsdf is not None:
     # Check the actual raw glTF importer result before applying legacy sidecar
     # scalar overrides. The guard never creates a link based on an overwritten
     # socket pretending to verify the original KHR input.
-    manifest = read_export_manifest()
+    tag_managed_glb_images(nodes, color_plan, existing_images)
     glb_axis_mode = bind_reachin_glb_uv_tangent(
         glb_path, openpbr, manifest, mat, bsdf, imported_meshes
     )
@@ -599,7 +870,9 @@ if bsdf is not None:
         # Only the validated Reachin sheet policy may clear that imported state.
         mat.use_raytrace_refraction = False
     fuzz_color = openpbr.get("fuzz_color")
-    if isinstance(fuzz_color, list) and len(fuzz_color) == 3:
+    if color_plan is not None:
+        set_input("Sheen Tint", color_plan[0])
+    elif isinstance(fuzz_color, list) and len(fuzz_color) == 3:
         set_input("Sheen Tint", (
             float(fuzz_color[0]),
             float(fuzz_color[1]),
@@ -608,7 +881,7 @@ if bsdf is not None:
         ))
 
     alpha = bsdf.inputs["Alpha"]
-    optics = load_optics_v1(manifest, alpha)
+    optics = load_optics_v1(manifest, alpha, color_plan)
     if optics is not None:
         layer_optics_v1(mat.node_tree, alpha, optics)
 
@@ -619,8 +892,8 @@ if bsdf is not None:
         mapping = nodes.new("ShaderNodeMapping")
         mapping.inputs["Scale"].default_value = micro_normal_scale(manifest)
         tex_img = nodes.new("ShaderNodeTexImage")
-        tex_img.image = bpy.data.images.load(micro_path)
-        tex_img.image.colorspace_settings.name = "Non-Color"
+        tex_img.image = bpy.data.images.load(micro_path, check_existing=False)
+        tag_supplemental_data(tex_img.image, color_plan)
         nmap = nodes.new("ShaderNodeNormalMap")
         nmap.inputs["Strength"].default_value = 0.35
         links.new(uv_node.outputs["UV"], mapping.inputs["Vector"])
@@ -641,8 +914,8 @@ if bsdf is not None:
     disp_path = os.path.join(tex_dir, "Displacement16.png")
     if output is not None and os.path.exists(disp_path):
         disp_tex = nodes.new("ShaderNodeTexImage")
-        disp_tex.image = bpy.data.images.load(disp_path)
-        disp_tex.image.colorspace_settings.name = "Non-Color"
+        disp_tex.image = bpy.data.images.load(disp_path, check_existing=False)
+        tag_supplemental_data(disp_tex.image, color_plan)
         disp_node = nodes.new("ShaderNodeDisplacement")
         disp_node.inputs["Midlevel"].default_value = 0.5
         disp_node.inputs["Scale"].default_value = 0.0015
