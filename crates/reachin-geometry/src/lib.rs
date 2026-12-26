@@ -7,6 +7,7 @@ mod conformal_cut;
 mod toe_box;
 pub mod contact;
 pub mod dynamics;
+pub mod foot_frame;
 pub mod mesher;
 pub mod yarn;
 pub mod strain;
