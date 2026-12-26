@@ -87,3 +87,37 @@ jobs:
           cargo +stable run --locked -p reachin-gpu --example optical_parity --
           --cpu-only --out "${RUNNER_TEMP}/optical-parity-cpu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - run: python3 -m unittest discover -s tools -p test_compare_blender_studio.py
+      - name: Run portable optical and geometry QA controls
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          export PYTHONDONTWRITEBYTECODE=1
+          python3 tools/check_openpbr_mapping_catalog.py
+          python="${RUNNER_TEMP}/reachin-contract-venv/bin/python"
+          if ! "$python" -c 'import numpy; assert numpy.__version__ == "2.3.5"' 2>/dev/null; then
+            "$python" -m pip install --disable-pip-version-check --only-binary=:all: --timeout 15 --retries 1 'numpy==2.3.5'
+          fi
+          "$python" -c 'import numpy; assert numpy.__version__ == "2.3.5"'
+          PYTHONPATH=tools:plugins/unreal/qa/shadow_sort "$python" - <<'PY'
+          import unittest
+          suite = unittest.TestSuite()
+          for module, minimum in (
+              ("test_measure_optical_coupon", 6),
+              ("test_measure_dual_reference", 5),
+              ("test_toe_gap_diagnostic", 8),
+              ("test_analytic_curvature", 9),
+              ("test_analyze", 16),
+              ("test_toe_contact_experiment", 10),
+              ("test_render_binding_experiment", 8),
+              ("test_toe_front_overlap", 10),
+              ("test_local_curvature_feasibility", 4),
+          ):
+              tests = unittest.defaultTestLoader.loadTestsFromName(module)
+              if tests.countTestCases() < minimum:
+                  raise RuntimeError(f"{module}: expected at least {minimum} QA tests")
+              suite.addTests(tests)
+          expected = suite.countTestCases()
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          raise SystemExit(not (result.wasSuccessful() and result.testsRun == expected
+                                and not result.skipped and not result.expectedFailures))
+          PY
