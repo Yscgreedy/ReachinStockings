@@ -4,6 +4,8 @@ use crate::industrial::{Covering, IndustrialSpec};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
 
+pub mod directions;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub enum Hand {
     S,
