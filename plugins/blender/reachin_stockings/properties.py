@@ -230,6 +230,11 @@ class ReachinSceneSettings(bpy.types.PropertyGroup):
         name="Last Warnings",
         default="",
     )
+    micro_knit_axis: BoolProperty(
+        name="Follow Knit Direction",
+        description="Modulate anisotropy with the tiled loop direction for plain nylon and micro rib",
+        default=False,
+    )
     rebuild_material: BoolProperty(
         name="Rebuild Material",
         description="Replace the generated material; off preserves the previous material and node edits",
