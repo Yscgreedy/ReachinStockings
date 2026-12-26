@@ -11,6 +11,7 @@ pub mod materialx;
 pub mod single_leg;
 pub mod regional_fit;
 mod chart_reference;
+mod chart_retained_lods;
 pub mod obj;
 pub mod templates;
 pub mod yarn;
