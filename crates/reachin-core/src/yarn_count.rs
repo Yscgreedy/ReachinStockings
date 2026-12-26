@@ -33,11 +33,42 @@ pub struct YarnCount {
     tex: f64,
 }
 
+// Restrict the nominal number domain to positive normal f64 values. Subnormal
+// values can remain nonzero after division while losing a large relative fraction.
 fn positive(value: f64) -> Result<f64, &'static str> {
-    if value.is_finite() && value > 0.0 {
+    if value.is_normal() && value > 0.0 {
         Ok(value)
     } else {
-        Err("yarn count must be finite and positive")
+        Err("yarn density must be finite, positive and normal (not subnormal)")
+    }
+}
+
+fn to_tex(value: f64, system: System) -> Result<f64, &'static str> {
+    let value = positive(value)?;
+    positive(match system {
+        System::D => value / 9.0,
+        System::Dtex => value / 10.0,
+        System::Tex => value,
+        System::NeCotton => COTTON_FACTOR / value,
+        System::NmMetric => 1000.0 / value,
+    })
+}
+
+fn from_tex(tex: f64, system: System) -> Result<f64, &'static str> {
+    positive(match system {
+        System::D => tex * 9.0,
+        System::Dtex => tex * 10.0,
+        System::Tex => tex,
+        System::NeCotton => COTTON_FACTOR / tex,
+        System::NmMetric => 1000.0 / tex,
+    })
+}
+
+fn check_round_trip(actual: f64, expected: f64) -> Result<(), &'static str> {
+    if (actual / expected - 1.0).abs() <= 1e-9 {
+        Ok(())
+    } else {
+        Err("yarn density round trip exceeds relative error limit 1e-9")
     }
 }
 
@@ -45,18 +76,9 @@ impl TryFrom<Input> for YarnCount {
     type Error = &'static str;
 
     fn try_from(input: Input) -> Result<Self, Self::Error> {
-        let value = positive(input.value)?;
-        let tex = match input.system {
-            System::D => value / 9.0,
-            System::Dtex => value / 10.0,
-            System::Tex => value,
-            System::NeCotton => COTTON_FACTOR / value,
-            System::NmMetric => 1000.0 / value,
-        };
-        Ok(Self {
-            input,
-            tex: positive(tex)?,
-        })
+        let tex = to_tex(input.value, input.system)?;
+        check_round_trip(from_tex(tex, input.system)?, input.value)?;
+        Ok(Self { input, tex })
     }
 }
 
@@ -89,13 +111,13 @@ impl YarnCount {
         if system == self.input.system {
             return Ok(self.input.value);
         }
-        positive(match system {
-            System::D => self.tex * 9.0,
-            System::Dtex => self.tex * 10.0,
-            System::Tex => self.tex,
-            System::NeCotton => COTTON_FACTOR / self.tex,
-            System::NmMetric => 1000.0 / self.tex,
-        })
+        let converted = from_tex(self.tex, system)?;
+        // A normal target value may still normalize outside the representable
+        // domain at the numeric extremes. Verify its actual reverse conversion.
+        let target = Self::new(converted, system)?;
+        check_round_trip(target.tex, self.tex)?;
+        check_round_trip(from_tex(target.tex, self.input.system)?, self.input.value)?;
+        Ok(converted)
     }
 }
 
@@ -162,6 +184,15 @@ impl TryFrom<PlyInput> for PlySpec {
                 Some(tex),
             ),
         };
+        // For a resolved pair, check the inverse at the representable boundary
+        // without changing the authored value or estimating unknown contraction.
+        if let (Some(c), Some(single), Some(finished)) =
+            (input.contraction, single_tex, finished_tex)
+        {
+            let plies = f64::from(input.plies);
+            check_round_trip(positive(finished * (1.0 - c) / plies)?, single)?;
+            check_round_trip(positive(single * plies / (1.0 - c))?, finished)?;
+        }
         Ok(Self {
             input,
             single_tex,
@@ -321,6 +352,100 @@ mod tests {
         let mut raw = serde_json::to_value(ne30(2, None)).unwrap();
         raw.as_object_mut().unwrap().remove("basis");
         assert!(serde_json::from_value::<PlySpec>(raw).is_err());
+    }
+
+    #[test]
+    fn rejects_subnormal_counts_and_unrepresentable_normalizations() {
+        let systems = [
+            System::D,
+            System::Dtex,
+            System::Tex,
+            System::NeCotton,
+            System::NmMetric,
+        ];
+        let smallest = f64::from_bits(1);
+        let largest_subnormal = f64::from_bits(f64::MIN_POSITIVE.to_bits() - 1);
+        for system in systems {
+            for value in [smallest, 5e-323, 1e-320, largest_subnormal] {
+                assert!(YarnCount::new(value, system).is_err(), "{system:?} {value}");
+                let raw = json!({"value": value, "system": system});
+                assert!(serde_json::from_value::<YarnCount>(raw).is_err());
+            }
+        }
+        for system in [System::D, System::Dtex, System::NeCotton, System::NmMetric] {
+            assert!(YarnCount::new(f64::MIN_POSITIVE, system).is_err());
+        }
+        let minimum = YarnCount::new(f64::MIN_POSITIVE, System::Tex).unwrap();
+        for system in [System::D, System::Dtex] {
+            let result = minimum.in_system(system).unwrap();
+            close(
+                YarnCount::new(result, system).unwrap().tex(),
+                f64::MIN_POSITIVE,
+            );
+        }
+        for system in [System::NeCotton, System::NmMetric] {
+            assert!(minimum.in_system(system).is_err());
+        }
+        let maximum = YarnCount::new(f64::MAX, System::Tex).unwrap();
+        for system in [System::D, System::Dtex] {
+            assert!(maximum.in_system(system).is_err());
+        }
+        // Normal counts very near the representability endpoints still work
+        // whenever the requested target and inverse are representable.
+        for tex in [f64::MIN_POSITIVE * 2048.0, 1.0, f64::MAX / 2048.0] {
+            let count = YarnCount::new(tex, System::Tex).unwrap();
+            for system in systems {
+                let other = YarnCount::new(count.in_system(system).unwrap(), system).unwrap();
+                close(other.in_system(System::Tex).unwrap(), tex);
+            }
+        }
+    }
+
+    #[test]
+    fn plying_rejects_unrepresentable_resolved_or_inverse_density() {
+        let minimum = YarnCount::new(f64::MIN_POSITIVE, System::Tex).unwrap();
+        let input = PlyInput {
+            count: minimum,
+            basis: Basis::Finished,
+            plies: 2,
+            contraction: Some(0.0),
+        };
+        assert!(PlySpec::try_from(input).is_err());
+        assert!(serde_json::from_value::<PlySpec>(serde_json::to_value(input).unwrap()).is_err());
+        let unknown = PlySpec::try_from(PlyInput {
+            contraction: None,
+            ..input
+        })
+        .unwrap();
+        assert_eq!(unknown.single_tex(), None);
+        assert_eq!(unknown.finished_tex(), Some(f64::MIN_POSITIVE));
+        let valid = PlySpec::try_from(PlyInput {
+            basis: Basis::Single,
+            ..input
+        })
+        .unwrap();
+        close(valid.finished_tex().unwrap(), 2.0 * f64::MIN_POSITIVE);
+        let near_max = PlySpec::try_from(PlyInput {
+            count: YarnCount::new(f64::MAX / 8.0, System::Tex).unwrap(),
+            basis: Basis::Single,
+            plies: 2,
+            contraction: Some(0.5),
+        })
+        .unwrap();
+        close(near_max.finished_tex().unwrap(), f64::MAX / 2.0);
+        let from_finished = PlySpec::try_from(PlyInput {
+            count: YarnCount::new(near_max.finished_tex().unwrap(), System::Tex).unwrap(),
+            basis: Basis::Finished,
+            ..near_max.authored()
+        })
+        .unwrap();
+        close(from_finished.single_tex().unwrap(), f64::MAX / 8.0);
+        let overflow = PlyInput {
+            count: YarnCount::new(f64::MAX, System::Tex).unwrap(),
+            basis: Basis::Single,
+            ..input
+        };
+        assert!(PlySpec::try_from(overflow).is_err());
     }
 
     #[test]

@@ -43,7 +43,7 @@ Studio 在「材质」面板（侧栏加宽至 404 px）将工业参数重组为
 
 ### 独立纱支与合股输入（Rust / JSON）
 
-共享核心的 `reachin_core::yarn_count::YarnCount` 保留输入值与制式，统一用 tex（g/km）计算。支持显式的 `D`、`dtex`、`tex`、`NeCotton`、`NmMetric`。1 tex = 9 D = 10 dtex。英制棉纱支按[每磅含多少个 840 码绞](https://cottonworks.com/encyclopedia-item/english-cotton-count/)计算，NeCotton = 453.59237 × 1000 / (840 × 0.9144 × tex)，NmMetric = 1000 / tex。数值须为有限正数。
+共享核心的 `reachin_core::yarn_count::YarnCount` 保留输入值与制式，统一用 tex（g/km）计算。支持显式的 `D`、`dtex`、`tex`、`NeCotton`、`NmMetric`。1 tex = 9 D = 10 dtex。英制棉纱支按[每磅含多少个 840 码绞](https://cottonworks.com/encyclopedia-item/english-cotton-count/)计算，NeCotton = 453.59237 × 1000 / (840 × 0.9144 × tex)，NmMetric = 1000 / tex。输入、归一化 tex、请求的制式转换结果和可求得的合股线密度均须为 `f64` 有限正正规数（不接受次正规数、下溢或上溢）。极端值若不能在目标制式和逆转换中保持相对误差 ≤ 1e−9，则报错，不返回近似失真的纱支；未知捻缩率仍保持未知。
 
 以下 `PlySpec` 表示理想无捻缩的 Ne 30/2。旧 industrial V1 仍只接受 D 和 dtex，通过 `YarnCount::try_from(&yarn)` 读取原组分，保留原值与单位。该独立输入仅描述名义构造，不写入旧配方，也不参与包覆估算或光学计算。
 
