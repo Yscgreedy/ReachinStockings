@@ -1842,6 +1842,7 @@ dependencies = [
 name = "reachin-cli"
 version = "0.1.0"
 dependencies = [
+ "png 0.17.16",
  "reachin-core",
  "reachin-export",
  "serde_json",
