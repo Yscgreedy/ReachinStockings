@@ -3212,15 +3212,16 @@ mod tests {
             label: Some("production_specular_weight_probe"),
             source: wgpu::ShaderSource::Wgsl(instrumented.into()),
         }));
-        let mut capture = |renderer: &mut StockingRenderer, weight, format| {
+        let mut capture = |renderer: &mut StockingRenderer, weight, coat_roughness, format| {
             recipe.textile.specular_weight_override = weight;
+            recipe.textile.coat_roughness_override = coat_roughness;
             shared.lock().unwrap().set_recipe(recipe.clone());
             render_offscreen_with_format(&device, &queue, renderer, 256, format)
         };
-        let auto = capture(&mut diagnostic, None, wgpu::TextureFormat::Rgba16Float);
-        let one = capture(&mut diagnostic, Some(1.0), wgpu::TextureFormat::Rgba16Float);
-        let half_weight = capture(&mut diagnostic, Some(0.5), wgpu::TextureFormat::Rgba16Float);
-        let zero = capture(&mut diagnostic, Some(0.0), wgpu::TextureFormat::Rgba16Float);
+        let auto = capture(&mut diagnostic, None, None, wgpu::TextureFormat::Rgba16Float);
+        let one = capture(&mut diagnostic, Some(1.0), None, wgpu::TextureFormat::Rgba16Float);
+        let half_weight = capture(&mut diagnostic, Some(0.5), None, wgpu::TextureFormat::Rgba16Float);
+        let zero = capture(&mut diagnostic, Some(0.0), None, wgpu::TextureFormat::Rgba16Float);
 
         let half = |lo, hi| {
             let bits = u16::from_le_bytes([lo, hi]);
@@ -3269,10 +3270,26 @@ mod tests {
         assert!(samples > 500 && energetic > 100 && retained > 100,
                 "inadequate optical samples: {samples}/{energetic}/{retained}");
         assert!(unmatched < samples / 100 + 8, "changed geometry/coverage mask");
+        // With the main lobe disabled, changing only coat roughness must
+        // produce a coating response without changing optical coverage.
+        let smooth_coat = capture(&mut diagnostic, Some(0.0), Some(0.2), wgpu::TextureFormat::Rgba16Float);
+        let rough_coat = capture(&mut diagnostic, Some(0.0), Some(0.8), wgpu::TextureFormat::Rgba16Float);
+        let mut coat_changes = 0;
+        for (a, b) in smooth_coat.chunks_exact(8).zip(rough_coat.chunks_exact(8)) {
+            let (a, b) = (read(a), read(b));
+            if a[2] < -0.5 && b[2] < -0.5 {
+                assert!(a[0].abs() < 0.003 && b[0].abs() < 0.003);
+                assert!(near(a[2], b[2]), "coat roughness changed optical transmittance");
+                coat_changes += usize::from((a[1] - b[1]).abs() > 0.003);
+            }
+        }
+        assert!(coat_changes > 25, "no coat-only response in the shading probe: {coat_changes}");
+        eprintln!("COAT_ROUGHNESS_PROBE: {coat_changes} sampled pixels changed independently");
+
         let mut beauty = StockingRenderer::new(shared.clone());
         beauty.prepare(&device, &queue);
-        let matte = capture(&mut beauty, Some(0.0), wgpu::TextureFormat::Rgba8Unorm);
-        let glossy = capture(&mut beauty, Some(1.0), wgpu::TextureFormat::Rgba8Unorm);
+        let matte = capture(&mut beauty, Some(0.0), None, wgpu::TextureFormat::Rgba8Unorm);
+        let glossy = capture(&mut beauty, Some(1.0), None, wgpu::TextureFormat::Rgba8Unorm);
         let deltas = matte.chunks_exact(4).zip(glossy.chunks_exact(4))
             .filter(|(lo, hi)| (0..3).any(|i| hi[i].saturating_sub(lo[i]) > 2))
             .count();
