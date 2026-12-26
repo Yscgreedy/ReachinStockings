@@ -95,5 +95,10 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
             if settings.last_warnings:
                 summary_box.label(text=settings.last_warnings, icon="INFO")
 
+        handoff = layout.box()
+        handoff.label(text="Verified Single-Leg Package · LOD0")
+        handoff.operator("reachin.import_single_leg_package", icon="FILE_FOLDER")
+        handoff.label(text="Standard glTF; chart metadata only")
+
 
 CLASSES = (VIEW3D_PT_reachin_stockings,)
