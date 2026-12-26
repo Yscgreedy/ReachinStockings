@@ -162,7 +162,10 @@ impl OpenPbrSurface {
             base_diffuse_roughness: (base_diffuse_roughness + opt.diffuse_bias).clamp(0.0, 1.0),
             base_metalness: 0.0,
 
-            specular_weight: 1.0,
+            specular_weight: tex
+                .specular_weight_override
+                .filter(|value| (0.0..=1.0).contains(value))
+                .unwrap_or(1.0),
             specular_color: [1.0, 1.0, 1.0],
             specular_roughness: tex
                 .specular_roughness_override
@@ -325,6 +328,31 @@ mod tests {
                     }
                     recipe.textile.specular_roughness_override = None;
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn independent_specular_weight_changes_no_other_openpbr_field() {
+        let mut recipe = Recipe::default();
+        for weave in WeaveType::ALL {
+            recipe.textile.weave_type = weave;
+            for style in StyleProfile::ALL {
+                recipe.style.profile = style;
+                recipe.textile.coat_weight_override = Some(0.4);
+                recipe.textile.specular_roughness_override = Some(0.55);
+                let auto = OpenPbrSurface::from_recipe(&recipe);
+                for value in [0.0, 0.25, 0.5, 1.0] {
+                    recipe.textile.specular_weight_override = Some(value);
+                    let mut expected = auto.clone();
+                    expected.specular_weight = value;
+                    assert_eq!(OpenPbrSurface::from_recipe(&recipe), expected);
+                }
+                for invalid in [-0.1, 1.1, f32::INFINITY, f32::NAN] {
+                    recipe.textile.specular_weight_override = Some(invalid);
+                    assert_eq!(OpenPbrSurface::from_recipe(&recipe), auto);
+                }
+                recipe.textile.specular_weight_override = None;
             }
         }
     }

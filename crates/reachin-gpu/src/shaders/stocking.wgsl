@@ -17,6 +17,7 @@ struct Uniforms {
     fabric: vec4<f32>, // metres per UV interval, stitch counts per UV interval
     winding: array<vec4<f32>, 9>, // phase-integrated SCY samples
     loads: array<vec4<f32>, 65>,
+    pbr_controls: vec4<f32>, // x = primary specular weight, yzw reserved
     // pass_flags bitmask: 1=is_stocking, 2=has_welt, 4=lace_welt, 8=back_seam, 16=reinf_toe, 32=reinf_heel, 64=reinf_gusset, 128=srgb_encode
 };
 
@@ -576,6 +577,14 @@ fn filament_lobe(n: vec3<f32>, axis: vec3<f32>, v: vec3<f32>, l: vec3<f32>,
 fn filament_tilt(cell: vec2<f32>, footprint: f32) -> f32 {
     let fade = 1.0 - smoothstep(0.035, 0.12, footprint);
     return fade * 0.18 * sin(TAU * (cell.x + cell.y)) * sin(TAU * (cell.x - cell.y));
+}
+
+// The legacy strip mixes main and coat roughness in a single artistic lobe.
+fn weighted_strip_gain(total_gain: f32, coat_gain: f32, specular_weight: f32) -> f32 {
+    if (specular_weight == 1.0) {
+        return total_gain;
+    }
+    return mix(coat_gain, total_gain, specular_weight);
 }
 
 fn eval_charlie_fuzz(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32) -> f32 {
@@ -2020,6 +2029,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let spec_rough = clamp(sqrt(sqr(rough) + fiber_variance), 0.12, 0.92);
     let spec_aniso = min(0.95, u.pbr_spec.z * (0.48 + 0.52 * coherence) + 0.16 * tension);
     let spec_ior = u.pbr_spec.w;
+    let specular_weight = u.pbr_controls.x;
     let coat_weight = clamp(u.pbr_coat.x + silicone_band * 0.45, 0.0, 1.0);
     let coat_rough = u.pbr_coat.y * (1.04 - 0.22 * tension);
     let coat_darkening = u.pbr_coat.z;
@@ -2084,6 +2094,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             spec_k = mix(spec_k, fk * filament_lobe(n, axis, v_dir, rig.l_key, spec_rough, spread) * tension_luster, filament_weight);
             spec_f = mix(spec_f, ff * filament_lobe(n, axis, v_dir, rig.l_fill, spec_rough, spread) * tension_luster, filament_weight);
         }
+        spec_k *= specular_weight;
+        spec_f *= specular_weight;
         let coat_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, coat_rough, 0.25, coat_f0) * coat_weight;
 
         // Dual vertical strip softbox reflections driven by OpenPBR specular & coat roughness.
@@ -2095,8 +2107,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let sb_w = mix(0.16, 0.095, tension) + 0.14 * satin + 0.65 * fiber_variance;
         let sb_l = eval_strip_softbox(r_dir, n, v_dir, rig.sb_left_dir, sb_w, sb_rough);
         let sb_r = eval_strip_softbox(r_dir, n, v_dir, rig.sb_right_dir, sb_w * 0.85, sb_rough);
-        let strip_gain = mix(0.015, 0.16, coat_weight * 0.70 + oiliness * 0.30)
+        let legacy_strip_gain = mix(0.015, 0.16, coat_weight * 0.70 + oiliness * 0.30)
             + 0.22 * satin * (0.30 + 0.70 * oiliness);
+        let coat_strip_gain = (0.16 - 0.015) * 0.70 * coat_weight;
+        let strip_gain = weighted_strip_gain(legacy_strip_gain, coat_strip_gain, specular_weight);
         let strip_energy = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r)
             * strip_gain
             * mix(0.28, 1.0, yarn_cover)
@@ -2125,15 +2139,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             macro_weight, sheen, oiliness, u.skin_color.w,
         );
         let extra_spec = safe_pow(ndoth, 56.0) * (silicone_band * 0.18 + knot_highlight * 0.24)
-            + glint_k * 1.25;
+            + glint_k * 1.25 * specular_weight;
 
         let direct_yarn = coated_yarn * (ambient + rig.c_key * on_k * 0.76 + rig.c_fill * on_f * 0.34)
             * mix(1.0, inter_ao, 0.75) * rig.exposure;
         let ibl_fres = spec_f0 + (max(1.0 - spec_rough, spec_f0) - spec_f0) * safe_pow(1.0 - ndotv, 5.0);
         let ibl_dark_damp = mix(0.45, 1.0, smoothstep(0.05, 0.35, yarn_luma));
         let matte_spec_damp = mix(0.24, 1.0, smoothstep(0.0, 0.45, oiliness + sheen * 0.45));
-        let ibl_spec = (sample_ibl_specular(r_dir, spec_rough) * ibl_fres * 0.28
-            + sample_ibl_specular(r_dir, coat_rough) * coat_f0 * coat_weight * 0.45)
+        let main_ibl = sample_ibl_specular(r_dir, spec_rough) * ibl_fres * 0.28 * specular_weight;
+        let coat_ibl = sample_ibl_specular(r_dir, coat_rough) * coat_f0 * coat_weight * 0.45;
+        let ibl_spec = (main_ibl + coat_ibl)
             * ext.fx_params.w * mix(0.28, 1.0, yarn_cover) * ibl_dark_damp * matte_spec_damp * tension_luster;
         let spec_total = (
             rig.c_key * shadow_s * (spec_k * 0.85 + coat_k * 0.72 + extra_spec)
@@ -2151,13 +2166,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             + (sss_bleed + spec_total * fold_ao) * surface_cover;
     } else if (style == 1u) {
         // Stylized PBR (OpenPBR 1.0 + sculpted satin ribbon + boosted rim silhouette).
-        let spec_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0);
+        let spec_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0) * specular_weight;
         let coat_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, coat_rough, 0.22, coat_f0) * coat_weight;
         let band = smoothstep(1.0 - hi_width * 0.65, 1.0 - hi_width * 0.2, ndoth);
         let sb_rough = mix(spec_rough, coat_rough, coat_weight * 0.60);
         let sb_l = eval_strip_softbox(r_dir, n, v_dir, rig.sb_left_dir, 0.095, sb_rough);
         let sb_r = eval_strip_softbox(r_dir, n, v_dir, rig.sb_right_dir, 0.085, sb_rough);
-        let strip_energy = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r) * (0.16 + 0.28 * coat_weight);
+        let coat_strip_gain = 0.28 * coat_weight;
+        let strip_gain = weighted_strip_gain(0.16 + coat_strip_gain, coat_strip_gain, specular_weight);
+        let strip_energy = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r) * strip_gain;
 
         let fuzz_k = eval_charlie_fuzz(n, v_dir, rig.l_key, fuzz_rough);
         let fuzz_rim = safe_pow(1.0 - ndotv, 2.6) * fuzz_weight;
@@ -2169,7 +2186,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let direct_yarn = coated_yarn * (ambient + rig.c_key * on_k * 0.76 + rig.c_fill * on_f * 0.36) * rig.exposure;
         let trans_s = trans_source * mix(dye_tint, vec3<f32>(1.0), 1.0 - cover_s) * (1.0 - cover_s);
         let spec_total = (
-            rig.c_key * (band * 0.18 + spec_k * 0.65 + coat_k * 0.62 + extra_spec)
+            rig.c_key * (band * 0.18 * specular_weight + spec_k * 0.65 + coat_k * 0.62 + extra_spec)
             + strip_energy
             + fuzz_energy
             + rig.c_rim * rim * rim_strength * 0.46

@@ -732,6 +732,13 @@ fn build_glb_document(
             }
         }
     })];
+    let weighted_specular = pbr.specular_weight != 1.0;
+    if weighted_specular {
+        // A standard glTF reader can express the authored reflection weight
+        // relative to its existing dielectric IOR; the complete IOR stays in the IR.
+        materials[0]["extensions"]["KHR_materials_specular"] =
+            json!({"specularFactor": pbr.specular_weight.clamp(0.0, 1.0)});
+    }
     let mut scene_nodes = vec![0usize, mesh_node_idx];
 
     for part in accessories {
@@ -748,7 +755,7 @@ fn build_glb_document(
         );
     }
 
-    let gltf = json!({
+    let mut gltf = json!({
         "asset": {
             "version": "2.0",
             "generator": "ReachinStockings 0.1.0"
@@ -786,6 +793,10 @@ fn build_glb_document(
         "accessors": accessors,
         "buffers": [{ "byteLength": bin.len() }]
     });
+
+    if weighted_specular {
+        gltf["extensionsUsed"].as_array_mut().unwrap().push(json!("KHR_materials_specular"));
+    }
 
     GlbDocument { gltf, bin }
 }

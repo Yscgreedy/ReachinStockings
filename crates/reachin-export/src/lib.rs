@@ -1096,6 +1096,86 @@ mod tests {
     }
 
     #[test]
+    fn independent_specular_weight_changes_only_main_material_and_recipe() {
+        let root = std::env::temp_dir().join(format!(
+            "reachin_specular_weight_parity_{}", std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        recipe.export.optics_v1 = true;
+        recipe.textile.coat_weight_override = Some(0.3);
+        recipe.textile.specular_roughness_override = Some(0.55);
+
+        let auto_dir = root.join("auto");
+        let baseline = export_package(&recipe, &auto_dir).unwrap();
+        let compiled = OpenPbrSurface::from_recipe(&recipe);
+        for weight in [0.0, 0.25, 0.5, 1.0] {
+            recipe.textile.specular_weight_override = Some(weight);
+            let dest = root.join(weight.to_string());
+            export_package(&recipe, &dest).unwrap();
+            let mut expected = compiled.clone();
+            expected.specular_weight = weight;
+            for path in &baseline.files {
+                let rel = path.strip_prefix(&auto_dir).unwrap();
+                let original = fs::read(path).unwrap();
+                let candidate = fs::read(dest.join(rel)).unwrap();
+                match rel.to_str().unwrap() {
+                    "recipe.rsk.json" => {
+                        let auto: serde_json::Value = serde_json::from_slice(&original).unwrap();
+                        let mut actual: serde_json::Value = serde_json::from_slice(&candidate).unwrap();
+                        assert_eq!(
+                            actual["textile"].as_object_mut().unwrap().remove("specular_weight_override"),
+                            Some(serde_json::json!(weight)),
+                        );
+                        assert_eq!(actual, auto);
+                    }
+                    "openpbr_material.json" => {
+                        let actual: OpenPbrSurface = serde_json::from_slice(&candidate).unwrap();
+                        assert_eq!(actual, expected);
+                    }
+                    "stocking.mtlx" => {
+                        let old = std::str::from_utf8(&original).unwrap();
+                        let actual = std::str::from_utf8(&candidate).unwrap();
+                        let input = "<input name=\"specular_weight\" type=\"float\" value=\"1.000\" />";
+                        assert_eq!(old.matches(input).count(), 1);
+                        assert_eq!(actual, old.replace(
+                            input, &format!("<input name=\"specular_weight\" type=\"float\" value=\"{weight:.3}\" />")
+                        ));
+                    }
+                    name if name.ends_with(".glb") => {
+                        let (before, binary) = read_glb_json(&original);
+                        let (mut after, new_binary) = read_glb_json(&candidate);
+                        assert_eq!(binary, new_binary, "GLB binary payload changed");
+                        let surface = &mut after["materials"][0]["extras"][glb_material::KEY]["openpbr_surface"];
+                        assert_eq!(serde_json::from_value::<OpenPbrSurface>(surface.clone()).unwrap(), expected);
+                        surface["specular_weight"] = serde_json::json!(1.0);
+                        if weight != 1.0 {
+                            assert_eq!(
+                                after["materials"][0]["extensions"].as_object_mut().unwrap().remove("KHR_materials_specular"),
+                                Some(serde_json::json!({"specularFactor": weight})),
+                            );
+                            assert_eq!(after["extensionsUsed"].as_array_mut().unwrap().pop(),
+                                Some(serde_json::json!("KHR_materials_specular")));
+                        }
+                        assert_eq!(after, before);
+                    }
+                    name => assert!(original == candidate, "{name} changed"),
+                }
+            }
+        }
+        let missing = root.join("invalid");
+        for invalid in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
+            recipe.textile.specular_weight_override = Some(invalid);
+            let error = export_package(&recipe, &missing).unwrap_err();
+            assert!(error.contains("specular_weight_override"), "{error}");
+            assert!(!missing.exists());
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn invalid_programmatic_coat_override_is_rejected_before_writes() {
         let mut recipe = Recipe::default();
         let root = std::env::temp_dir()
