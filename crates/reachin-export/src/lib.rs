@@ -10,6 +10,7 @@ pub mod glb_material;
 pub mod materialx;
 pub mod single_leg;
 pub mod regional_fit;
+pub mod wear_targets;
 mod chart_reference;
 mod chart_retained_lods;
 pub mod obj;
