@@ -46,7 +46,7 @@ jobs:
         env:
           REACHIN_REQUIRE_GLINT_ADAPTER: "1"
         run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example filament_glint -- --nocapture
-      - name: Verify principal specular weight and unchanged optical channels
+      - name: Verify independent specular weight, coat roughness and optical channels
         env:
           REACHIN_REQUIRE_TEST_GPU: "1"
         run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib specular_weight_changes_only_primary_lobes -- --nocapture
