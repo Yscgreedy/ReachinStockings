@@ -2,11 +2,15 @@
 
 use reachin_body::{BodyAlignment, BodyProfile, BodySource, ImportedBodyMesh, Skeleton};
 use reachin_core::{
-    ExportFitBasis, GarmentClass, OpenPbrSurface, Recipe, SCHEMA_VERSION, strain::Reference,
+    ExportFitBasis, GarmentClass, OpenPbrSurface, Recipe, SCHEMA_VERSION,
+    render_budget::{MAX_RENDER_TRIANGLES, RenderBudgetReport, RenderBudgetPlan},
+    StockingSilhouette,
+    strain::Reference,
 };
 use reachin_geometry::{
     GeneratedMesh, StockingAssetSet, generate_stocking_assets_for_body,
-    style_topology::{StyleTopology, inspect_style_topology},
+    render_subdivision::{LinearSubdivisionPlan, SubdivisionLimits},
+    style_topology::{StyleTopology, inspect_style_topology, inspect_subdivision_style_topology},
 };
 use reachin_textile::{BakedOpticsV1, BakedTextureSet, baker::bake_with_field};
 
@@ -29,6 +33,9 @@ pub enum StaticBody<'a> {
 /// One requested LOD, in increasing order starting at zero.
 pub struct StaticLod {
     pub topology: StyleTopology,
+    /// Original proximity diagnostic on refined points; not the authoritative
+    /// topology proof because tiny legitimate edges can be merged by it.
+    pub proximity_diagnostic: Option<StyleTopology>,
     pub(crate) filename: &'static str,
     pub(crate) prepared: PreparedGlb,
 }
@@ -52,6 +59,8 @@ pub struct StaticAssets {
     /// preview body and optional contact data in source mesh vertex order.
     pub assets: StockingAssetSet,
     pub lods: Vec<StaticLod>,
+    /// LOD0 render density receipt. Coarse fit, bake and contact data keep their original indices.
+    pub render_triangle_budget: Option<RenderBudgetReport>,
     pub skeleton: Skeleton,
     pub alignment: Option<BodyAlignment>,
     pub reference: Option<Reference>,
@@ -141,6 +150,51 @@ pub(crate) fn validate_recipe(recipe: &Recipe) -> Result<(), String> {
     Ok(())
 }
 
+const SUBDIVISION_LIMITS: SubdivisionLimits = SubdivisionLimits {
+    max_triangles: MAX_RENDER_TRIANGLES,
+    max_vertices: MAX_RENDER_TRIANGLES,
+    max_bytes: 64 * 1024 * 1024,
+};
+const MAX_TANGENT_SPLIT_VERTICES: usize = 480_000;
+
+fn refine_lod0(
+    budget: RenderBudgetPlan,
+    basis: &GeneratedMesh,
+    released: Option<&GeneratedMesh>,
+    silhouette: &StockingSilhouette,
+) -> Result<(GeneratedMesh, Option<GeneratedMesh>, StyleTopology), String> {
+    let plan = LinearSubdivisionPlan::new(
+        &basis.indices,
+        basis.vertices.len(),
+        budget.subdivision_levels(),
+        SUBDIVISION_LIMITS,
+    )
+    .map_err(|err| format!("static render subdivision preflight: {err}"))?;
+    let stats = plan.stats();
+    // Bound later tangent and ABI vertex streams independently of the helper.
+    // Mikk may split every corner off its original vertex. This is a count
+    // bound, not a process-memory measurement.
+    if stats
+        .triangles
+        .checked_mul(3)
+        .and_then(|corners| stats.vertices.checked_add(corners))
+        .is_none_or(|vertices| vertices > MAX_TANGENT_SPLIT_VERTICES)
+    {
+        return Err(format!(
+            "static render subdivision: tangent-split vertex bound exceeds {MAX_TANGENT_SPLIT_VERTICES}"
+        ));
+    }
+    let (refined, refined_released) = plan.apply_pair(basis, released)
+        .map_err(|err| format!("static render subdivision: {err}"))?;
+    let refined_topology = inspect_subdivision_style_topology(basis, &refined, &plan, silhouette)
+        .map_err(|err| format!("static render subdivision topology: {err}"))?;
+    if let (Some(source_release), Some(render_release)) = (released, &refined_released) {
+        inspect_subdivision_style_topology(source_release, render_release, &plan, silhouette)
+            .map_err(|err| format!("static render subdivision released topology: {err}"))?;
+    }
+    Ok((refined, refined_released, refined_topology))
+}
+
 pub(crate) fn compile(
     recipe: &Recipe,
     body: &dyn BodyProfile,
@@ -159,6 +213,11 @@ pub(crate) fn compile(
     {
         return Err("No garment triangles at this cut range on the selected body".to_owned());
     }
+    let render_plan = recipe
+        .export
+        .render_triangle_budget
+        .map(|budget| budget.plan(assets.lod0.tri_count()))
+        .transpose()?;
     let lods = [
         ("stocking_lod0.glb", &assets.lod0),
         ("stocking_lod1.glb", &assets.lod1),
@@ -204,7 +263,19 @@ pub(crate) fn compile(
     let mut tangent_warnings = Vec::new();
     let mut prepared_lods = Vec::with_capacity(lod_count);
     for (i, ((filename, topology), (_, basis))) in topology.into_iter().zip(lods).enumerate() {
-        let prepared = PreparedGlb::new(basis, release_lods.map(|meshes| meshes[i]), external)?;
+        let released = release_lods.map(|meshes| meshes[i]);
+        let (prepared, topology, proximity_diagnostic) = if let Some(plan) =
+            render_plan.filter(|plan| i == 0 && plan.subdivision_levels() > 0)
+        {
+            let (refined, refined_released, refined_topology) =
+                refine_lod0(plan, basis, released, &fit_recipe.silhouette)?;
+            let proximity = inspect_style_topology(&refined, &fit_recipe.silhouette);
+            let prepared = PreparedGlb::new(&refined, refined_released.as_ref(), false)
+                .map_err(|err| format!("static render subdivision tangent rebuild: {err}"))?;
+            (prepared, refined_topology, Some(proximity))
+        } else {
+            (PreparedGlb::new(basis, released, external)?, topology, None)
+        };
         if let Some(report) = prepared.tangent_omission() {
             tangent_warnings.push(format!(
                 "{filename}: omitted TANGENT because {} UV-degenerate triangles have {} corners without a MikkTSpace basis. The importer may reconstruct tangents, but a collapsed UV chart cannot provide reliable directional normal mapping.",
@@ -214,9 +285,15 @@ pub(crate) fn compile(
         prepared_lods.push(StaticLod {
             filename,
             topology,
+            proximity_diagnostic,
             prepared,
         });
     }
+
+    let render_triangle_budget = render_plan
+        .map(|plan| plan.verify(prepared_lods[0].mesh().tri_count()))
+        .transpose()?;
+    drop(release_assets);
 
     let stretch_at = garment_stretch(&assets.lod0.vertices);
     let reference = reachin_core::strain::Reference::from_recipe(fit_recipe);
@@ -255,6 +332,7 @@ pub(crate) fn compile(
     Ok(StaticAssets {
         assets,
         lods: prepared_lods,
+        render_triangle_budget,
         skeleton: body.skeleton().clone(),
         alignment: body.source_alignment().copied(),
         reference,

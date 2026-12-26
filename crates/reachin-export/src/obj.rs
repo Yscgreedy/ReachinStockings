@@ -24,27 +24,52 @@ fn write_face(out: &mut String, face: &[u32]) {
 
 /// Preserve quads backed by the render triangles, and write all remaining triangles.
 pub fn build_obj(mesh: &GeneratedMesh) -> ObjExport {
+    build_obj_with_precision(mesh, false)
+}
+
+/// Static render subdivision may contain submicrometre positions or UV edges.
+/// Preserve exact finite f32 values in the OBJ without changing the legacy exporter.
+pub(crate) fn build_refined_obj(mesh: &GeneratedMesh) -> ObjExport {
+    build_obj_with_precision(mesh, true)
+}
+
+fn build_obj_with_precision(mesh: &GeneratedMesh, roundtrip: bool) -> ObjExport {
     let triangles = mesh.indices.as_chunks::<3>().0;
     let mut out = String::with_capacity(mesh.vertices.len() * 64 + triangles.len() * 32);
     let _ = writeln!(out, "# ReachinStockings OBJ");
     let _ = writeln!(out, "o {}", mesh.name);
 
-    for v in &mesh.vertices {
-        let _ = writeln!(
-            out,
-            "v {:.6} {:.6} {:.6}",
-            v.position[0], v.position[1], v.position[2]
-        );
-    }
-    for v in &mesh.vertices {
-        let _ = writeln!(out, "vt {:.6} {:.6}", v.uv[0], v.uv[1]);
-    }
-    for v in &mesh.vertices {
-        let _ = writeln!(
-            out,
-            "vn {:.6} {:.6} {:.6}",
-            v.normal[0], v.normal[1], v.normal[2]
-        );
+    if roundtrip {
+        for v in &mesh.vertices {
+            let [x, y, z] = v.position;
+            let _ = writeln!(out, "v {x} {y} {z}");
+        }
+        for v in &mesh.vertices {
+            let [u, v] = v.uv;
+            let _ = writeln!(out, "vt {u} {v}");
+        }
+        for v in &mesh.vertices {
+            let [x, y, z] = v.normal;
+            let _ = writeln!(out, "vn {x} {y} {z}");
+        }
+    } else {
+        for v in &mesh.vertices {
+            let _ = writeln!(
+                out,
+                "v {:.6} {:.6} {:.6}",
+                v.position[0], v.position[1], v.position[2]
+            );
+        }
+        for v in &mesh.vertices {
+            let _ = writeln!(out, "vt {:.6} {:.6}", v.uv[0], v.uv[1]);
+        }
+        for v in &mesh.vertices {
+            let _ = writeln!(
+                out,
+                "vn {:.6} {:.6} {:.6}",
+                v.normal[0], v.normal[1], v.normal[2]
+            );
+        }
     }
 
     let mut quads = 0;

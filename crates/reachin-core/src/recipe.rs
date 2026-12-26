@@ -693,6 +693,9 @@ pub struct ExportProfile {
     pub display_scene: bool,
     #[serde(default, skip_serializing_if = "ExportFitBasis::is_preview_shape")]
     pub fit_basis: ExportFitBasis,
+    /// Optional static render-only LOD0 triangle budget, separate from fit and baking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_triangle_budget: Option<crate::render_budget::RenderTriangleBudget>,
 }
 
 impl Default for ExportProfile {
@@ -708,6 +711,7 @@ impl Default for ExportProfile {
             require_style_topology: false,
             display_scene: false,
             fit_basis: ExportFitBasis::PreviewShape,
+            render_triangle_budget: None,
         }
     }
 }

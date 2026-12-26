@@ -39,3 +39,9 @@ python3 tools/measure_optical_coupon.py \
 ```
 
 完整配方运行另加 `--lib /absolute/path/to/libreachin_ffi.so`（或平台 DLL/dylib），用该库所属源码构建，不与合成常量模式混合比较。每个输出目录和汇总文件必须是新的。回执含 commit、tree、适配脚本哈希、源码是否有跟踪改动、宿主、设备、采样配置、线性编码、材质来源及可选库/配方哈希。原始 EXR 和回执存于隔离输出路径，不提交生成结果。Studio/UE 后续适配器应使用同一清单与回执格式，并保持宿主各自的线性/预曝光和不可测通道记录。
+
+## #100B 适配器与原生门禁（阶段性）
+
+4.x 使用旧 compositor 节点树，5.x 改为 compositor node group 与 File Output item。二者仍保存未色调映射的 32-bit float EXR，并严格检查每个独立 case 输出唯一的加权镜面 pass。**5.3 的新 API 路线仍待真机执行**（本地云端启动内存不足，不能将 API 修改视为验收）。
+
+现有 Native Blender CI 在构建本次 checkout 的 C ABI 后调用本工具 `--lib target/release/libreachin_ffi.so`，从原生生成实际网格和受管材质；读取有效配方、实际加载库、网格数量和 Optics 模式的回执。汇总使用 `--require-native-blender`，禁止以纯合成测试冒充原生路径。该检查是实际 CI 门禁设计，不表示尚未执行的运行已经通过，也不表示三端或真实光学已校准。
