@@ -1954,6 +1954,9 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
         let c_coat_mode = ctx.clone();
         let c_coat_weight = ctx.clone();
         let r_coat = ctx.recipe;
+        let c_roughness_mode = ctx.clone();
+        let c_roughness_value = ctx.clone();
+        let r_roughness = ctx.recipe;
         let r1 = ctx.recipe;
         let r2 = ctx.recipe;
         let r3 = ctx.recipe;
@@ -2153,6 +2156,50 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                                     edit.mutate(|rc| {
                                         if let Some(weight) = &mut rc.textile.coat_weight_override {
                                             *weight = v;
+                                        }
+                                    })
+                                },
+                            )
+                        },
+                    )),
+            )
+            .child(
+                card()
+                    .child(card_title("主高光粗糙度覆写"))
+                    .child(switch_row(
+                        "独立主高光粗糙度",
+                        move || r_roughness.get().textile.specular_roughness_override.is_some(),
+                        move || {
+                            c_roughness_mode.mutate(|rc| {
+                                rc.textile.specular_roughness_override =
+                                    if rc.textile.specular_roughness_override.is_some() {
+                                        None
+                                    } else {
+                                        Some(OpenPbrSurface::from_recipe(rc).specular_roughness)
+                                    };
+                            });
+                        },
+                    ))
+                    .child(subtle_label("关闭时自动推导；开启后保留织纹和张力的局部调制"))
+                    .child(when(
+                        move || r_roughness.get().textile.specular_roughness_override.is_some(),
+                        move || {
+                            let edit = c_roughness_value.clone();
+                            components::stepper_slider(
+                                "主高光粗糙度",
+                                "仅覆盖基础镜面反射粗糙度，不改变涂层、绒光或透肤",
+                                0.0,
+                                1.0,
+                                0.02,
+                                move || {
+                                    r_roughness.get().textile.specular_roughness_override
+                                        .unwrap_or_default()
+                                },
+                                |v| format!("{v:.2}"),
+                                move |v| {
+                                    edit.mutate(|rc| {
+                                        if let Some(value) = &mut rc.textile.specular_roughness_override {
+                                            *value = v;
                                         }
                                     })
                                 },

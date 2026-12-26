@@ -164,8 +164,12 @@ impl OpenPbrSurface {
 
             specular_weight: 1.0,
             specular_color: [1.0, 1.0, 1.0],
-            specular_roughness: ((specular_roughness + opt.roughness_bias) * style_spec_scale)
-                .clamp(0.06, 0.95),
+            specular_roughness: tex
+                .specular_roughness_override
+                .filter(|value| (0.0..=1.0).contains(value))
+                .unwrap_or_else(|| {
+                    ((specular_roughness + opt.roughness_bias) * style_spec_scale).clamp(0.06, 0.95)
+                }),
             specular_roughness_anisotropy: (specular_roughness_anisotropy * opt.aniso_mult)
                 .clamp(0.05, 0.95),
             specular_ior: opt.ior,
@@ -297,6 +301,32 @@ mod tests {
         }
         recipe.textile.coat_weight_override = Some(f32::NAN);
         assert!(OpenPbrSurface::from_recipe(&recipe).coat_weight.is_finite());
+    }
+
+    #[test]
+    fn base_specular_roughness_override_changes_only_the_main_lobe_roughness() {
+        let mut recipe = Recipe::default();
+        for weave in WeaveType::ALL {
+            recipe.textile.weave_type = weave;
+            for style in StyleProfile::ALL {
+                recipe.style.profile = style;
+                for oil in [0.0, 0.25, 1.0] {
+                    recipe.textile.oiliness = oil;
+                    let auto = OpenPbrSurface::from_recipe(&recipe);
+                    for value in [0.0, 0.2, 0.5, 0.8, 1.0] {
+                        recipe.textile.specular_roughness_override = Some(value);
+                        let mut expected = auto.clone();
+                        expected.specular_roughness = value;
+                        assert_eq!(OpenPbrSurface::from_recipe(&recipe), expected);
+                    }
+                    for invalid in [-0.1, 1.1, f32::NAN, f32::INFINITY] {
+                        recipe.textile.specular_roughness_override = Some(invalid);
+                        assert_eq!(OpenPbrSurface::from_recipe(&recipe), auto);
+                    }
+                    recipe.textile.specular_roughness_override = None;
+                }
+            }
+        }
     }
 
     #[test]

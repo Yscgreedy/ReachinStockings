@@ -21,10 +21,10 @@ fn print_usage() {
         "  reachin-cli dynamic-experiment (--spec <spec.json> [--preset <id>] | --recipe <path.rsk.json>) --out <dir> [--region <knee|ankle>] [--dt <sec>] [--ablation]"
     );
     eprintln!(
-        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
+        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
     );
     eprintln!(
-        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
+        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
     );
     eprintln!("  --body-axes: y_up_positive_z | y_up_negative_z | z_up_positive_y | z_up_negative_y (pair with --body-units), or auto alone");
 }
@@ -49,6 +49,7 @@ struct ExportOverrides {
     accessories_file: Option<String>,
     // Outer None preserves the recipe; Some(None) explicitly restores auto.
     coat_weight: Option<Option<f32>>,
+    specular_roughness: Option<Option<f32>>,
     optics_v1: bool,
     gltf_weighted_sheen: Option<bool>,
     strict_topology: bool,
@@ -113,6 +114,9 @@ impl ExportOverrides {
         }
         if let Some(weight) = self.coat_weight {
             recipe.textile.coat_weight_override = weight;
+        }
+        if let Some(roughness) = self.specular_roughness {
+            recipe.textile.specular_roughness_override = roughness;
         }
         if self.optics_v1 {
             recipe.export.optics_v1 = true;
@@ -186,16 +190,16 @@ fn parse_style(val: &str) -> Result<StyleProfile, String> {
     }
 }
 
-fn parse_coat_weight(value: &str) -> Result<Option<f32>, String> {
+fn parse_unit_override(flag: &str, value: &str) -> Result<Option<f32>, String> {
     if value == "auto" {
         return Ok(None);
     }
-    let weight = value
+    let unit = value
         .parse::<f64>()
         .ok()
         .filter(|v| (0.0..=1.0).contains(v))
-        .ok_or_else(|| format!("Invalid --coat-weight value '{value}' (expected 'auto' or 0..=1)"))?;
-    Ok(Some(weight as f32))
+        .ok_or_else(|| format!("Invalid {flag} value '{value}' (expected 'auto' or 0..=1)"))?;
+    Ok(Some(unit as f32))
 }
 
 fn parse_display_camera(value: &str) -> Result<DisplayCamera, String> {
@@ -337,11 +341,16 @@ fn parse_common_flag(
             *i += 1;
             Ok(true)
         }
-        "--coat-weight" => {
+        flag @ ("--coat-weight" | "--specular-roughness") => {
             let value = args
                 .get(*i + 1)
-                .ok_or_else(|| "Missing value for --coat-weight".to_string())?;
-            overrides.coat_weight = Some(parse_coat_weight(value)?);
+                .ok_or_else(|| format!("Missing value for {flag}"))?;
+            let parsed = Some(parse_unit_override(flag, value)?);
+            if flag == "--coat-weight" {
+                overrides.coat_weight = parsed;
+            } else {
+                overrides.specular_roughness = parsed;
+            }
             *i += 2;
             Ok(true)
         }
