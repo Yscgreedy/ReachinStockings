@@ -27,4 +27,24 @@ let restored = Wardrobe::from_json(&outfit.to_json_pretty()?)?;
 assert_eq!(restored, outfit);
 ```
 
-仓库根目录运行 `cargo test --locked -p reachin-core --test wardrobe`。固定样例覆盖黑白换序、左右异款、同款多件、肉丝内搭渔网、四套附件和旧配方。测试仅验证组合契约与编辑，不代表具体附件已生成接口，也未实现命令回放与缓存（#212）、单侧字段覆盖（#214）、多件接触/透射/动力学（#162/#163/#166），或跨宿主资产交付（#165）。
+仓库根目录运行 `cargo test --locked -p reachin-core --test wardrobe`。固定样例覆盖黑白换序、左右异款、同款多件、肉丝内搭渔网、四套附件和旧配方。
+
+## 组合命令与缓存键（#212）
+
+使用 `reachin_core::wardrobe_replay::Session`。以 `Session::new(wardrobe)` 开始，
+`apply(Command)` 逐条应用。保存 `to_json_pretty()` 返回的独立 JSON，推荐
+`.wardrobe-replay.json`。V1 存储 `wardrobe_replay_version: 1`、完整
+`initial` 和顺序 `commands`。`Session::from_json` 从头执行并校验所有引用。
+命令使用 `op` 区分 add、copy、remove、visibility、reorder、leg、import_legs。
+复制时复制单侧覆盖，删除后该历史不复用 ID。失效引用或破坏其他单件的供体引用
+会回滚并报告命令索引。未修改单侧配置的单件可见双侧原设计可通过
+`single_recipe_json()` 导出旧配方，保留历史名称及导入字段。该导出只包含设计，
+不保存编辑历史。多件即使只显示一件也拒绝降级。
+
+`cache_keys()` 复用 #205 的 SHA-256 及排序 JSON 编码，按 V1 域区分
+共享人体与姿态、产品、穿着、左右侧和组合顺序。单侧键依赖共享人体、产品、
+穿着、覆盖与供体内容。同一设计重复使用时可复用计算，结果仍按穿戴件 ID 绑定。
+`composition` 仅记录顺序及显隐，使用合成结果时还需结合可见件的侧别键和场景。
+静态目标另见 [穿着回放](../../docs/STATIC_WEAR_TARGETS.md) 的 `wear_key`。
+这里提供失效判断，不存储 GPU 或求解网格。运行
+`cargo test --locked -p reachin-core --test wardrobe_replay --test wardrobe --test leg_override`。

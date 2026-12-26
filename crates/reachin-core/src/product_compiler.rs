@@ -287,7 +287,7 @@ fn sort_object_keys(value: Value) -> Value {
     }
 }
 
-fn fingerprint(domain: &str, value: &impl Serialize) -> Result<String, String> {
+pub(crate) fn fingerprint(domain: &str, value: &impl Serialize) -> Result<String, String> {
     let value = serde_json::to_value(value)
         .map_err(|error| format!("{domain} dependency serialization: {error}"))?;
     let bytes = serde_json::to_vec(&sort_object_keys(value))
