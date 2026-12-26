@@ -1,6 +1,8 @@
-//! Optional #223 static target-only replay, consuming a fresh #218 verified
+//! Static wear editor and target replay, consuming a fresh #218 verified
 //! bind-mesh receipt. This does not deform the mesh or replace ProductDocument
-//! WearState, wardrobe caching, friction, contact or a physical solver.
+//! WearState, friction, contact or a physical solver.
+mod editor;
+pub use editor::{Adjustment, WearSession};
 use crate::regional_fit::{self,Binding,VerifiedFit};
 use reachin_core::{fabric::Source,regional_strain::{self,ReferenceInterval},sizing::{Region,Size}};
 use serde::{Serialize,Deserialize};
@@ -364,9 +366,5 @@ fn replay(plan:&Plan,fit:&VerifiedFit,plan_sha:String)->Result<Value,String>{
 }
 
 pub fn write_report(package:&Path,fit_input:&Path,input:&Path,out:&Path)->Result<(),String>{
-    let raw=regional_fit::bounded_read(input,MAX_REQUEST)?;
-    let plan:Plan=regional_fit::parse(&raw)?;
-    let fit=regional_fit::verified_fit(package,fit_input)?;
-    let report=replay(&plan,&fit,regional_fit::sha(&raw))?;
-    regional_fit::publish_json(out,&report)
+    WearSession::open(package,fit_input,input)?.save_report(out)
 }

@@ -42,7 +42,7 @@ pub(crate) struct Binding {
     product:AssetRef,
     body_asset:AssetRef,
     rest_pattern:AssetRef,
-    side:LegSide,
+    pub(crate) side:LegSide,
     body_topology_sha256:String,
     glb_sha256:String,
     chart_samples_sha256:String,
@@ -162,6 +162,7 @@ struct Package {
     mesh:mesh::Mesh,
     triangles:BTreeMap<u32,StoredTriangle>,
     wardrobe:Wardrobe,
+    overrides:LegOverrides,
     material_template:AssetRef,
     sidecar:Sidecar,
     legacy_rest_length_mm:f64,
@@ -250,7 +251,7 @@ impl Package {
             if triangles.insert(t.output_triangle,t).is_some(){return Err("duplicate mapped output triangle".into());}
         }
         if seen.len()!=map.authored_face_count(){return Err("missing authored source face in saved chart receipt".into());}
-        Ok(Self{map,mesh,triangles,wardrobe,material_template,sidecar:side,
+        Ok(Self{map,mesh,triangles,wardrobe,overrides,material_template,sidecar:side,
             legacy_rest_length_mm:recipe.industrial.relaxed_length_mm,cut:recipe.silhouette.cut_type})
     }
 
@@ -415,7 +416,7 @@ fn derive(request:&Request,package:&Package,request_sha:String)->Result<(Value,r
 struct OwnTemp(PathBuf);
 impl Drop for OwnTemp {fn drop(&mut self){let _=fs::remove_file(&self.0);}}
 static TEMP_ID:AtomicU64=AtomicU64::new(0);
-fn publish_with(out:&Path,write:impl FnOnce(&mut File)->std::io::Result<()>)->Result<(),String>{
+pub(crate) fn publish_with(out:&Path,write:impl FnOnce(&mut File)->std::io::Result<()>)->Result<(),String>{
     if out.file_name().is_none(){return Err("regional fit output must name a file".into());}
     match fs::symlink_metadata(out){
         Ok(_)=>return Err("regional fit output already exists".into()),
@@ -445,6 +446,8 @@ fn publish_with(out:&Path,write:impl FnOnce(&mut File)->std::io::Result<()>)->Re
 /// Only freshly verified package data crosses this internal boundary. A saved
 /// report supplied by a caller cannot substitute for the actual packed mesh.
 pub(crate) struct VerifiedFit {
+    pub(crate) wardrobe:Wardrobe,
+    pub(crate) overrides:LegOverrides,
     pub(crate) value:Value,
     pub(crate) regional:regional_strain::Report,
     pub(crate) binding:Binding,
@@ -460,7 +463,7 @@ pub(crate) fn verified_fit(package:&Path,input:&Path)->Result<VerifiedFit,String
     let package=Package::load(package,&request.binding)?;
     let request_sha256=sha(&raw);
     let (value,regional)=derive(&request,&package,request_sha256.clone())?;
-    Ok(VerifiedFit{value,regional,binding:request.binding,request_sha256,size_chart:request.size_chart,
+    Ok(VerifiedFit{wardrobe:package.wardrobe,overrides:package.overrides,value,regional,binding:request.binding,request_sha256,size_chart:request.size_chart,
         legacy_rest_length_mm:package.legacy_rest_length_mm,cut:package.cut})
 }
 pub(crate) fn publish_json(out:&Path,value:&Value)->Result<(),String>{
