@@ -36,10 +36,11 @@ BaseColor 贴图仍保持原 sRGB 编码 RGB 字节和线性 Alpha；ORM、Optic
 | [`reachin_stockings/geometry.py`](reachin_stockings/geometry.py) | 静态人体网格提取、对象变换与坐标系往返、原生 Mesh 与自定义法线/UV 构建、原位重建 |
 | [`reachin_stockings/materials.py`](reachin_stockings/materials.py) | 原生 Principled BSDF、Optics V1、分层法线、打包贴图和缺失通道降级 |
 | [`reachin_stockings/properties.py`](reachin_stockings/properties.py) | 插件偏好（库路径）、对象关联（`source_object` / `generated_object`）与场景配方属性 |
-| [`reachin_stockings/operators.py`](reachin_stockings/operators.py) | 检查核心库、加载 `.rsk.json`、可撤销生成/重建算子 |
+| [`reachin_stockings/operators.py`](reachin_stockings/operators.py) | 检查核心库、加载 `.rsk.json`、可撤销生成/重建、独立已验证单腿包导入算子 |
 | [`reachin_stockings/ui.py`](reachin_stockings/ui.py) | 3D 视口侧栏面板 `Reachin` |
-| [`build_zip.py`](build_zip.py) | 打包可安装 `.zip`，可选将 `libreachin_ffi` 打入 `lib/<platform>/` |
+| [`build_zip.py`](build_zip.py) | 打包可安装 `.zip`，可选将 `libreachin_ffi` 打入 `lib/<platform>/`；直接收录两个独立单腿包校验/导入共源模块 |
 | [`test_blender_addon.py`](test_blender_addon.py) | 后台无界面完整回归脚本 |
+| [`test_single_leg_addon.py`](test_single_leg_addon.py) | 已安装 ZIP 单腿包独立导入入口与回滚、重开验收 |
 | [`render_cycles_optics.py`](render_cycles_optics.py) | 后台 Cycles 出图与 #62 线性响应验证（#66） |
 
 ## 打包与安装
@@ -56,6 +57,37 @@ python3 plugins/blender/build_zip.py \
 ```
 
 在 Blender 中：`Edit > Preferences > Add-ons > Install from Disk...` 选择生成的 ZIP 并启用 `ReachinStockings`。如需覆盖核心库位置，可在插件偏好设置中指定 `Core Library Path` 或设置环境变量 `REACHIN_FFI_LIB`。
+
+## 导入已验证单腿包（#165/#217，独立于原生生成）
+
+Blender 5.3 的 Object 模式下，侧栏 `Reachin > Verified Single-Leg Package · LOD0`
+点击 **Import Verified Single-Leg Package**，选择实际 `single-leg --chart-map`
+生成目录中的 `single_leg_manifest.json`。也可明确选择该包目录。
+输入为本地绝对路径（或者已有保存位置的 .blend 的 `//` 相对路径），
+不猜测工作目录、不读取任意 JSON 文件或网络路径。可提供已知可信的
+LOD0 Package SHA256 固定所读七文件快照；校验哈希并非签名认证。
+
+此入口不需要加载共享核心 DLL/so/dylib；可使用不带 `--lib` 的同一个
+`build_zip.py` 安装包（原生 Generate / Rebuild 仍需要本地核心库）。
+打包时将独立 CLI 伴随脚本使用的
+[`reachin_single_leg_package.py`](../../tools/reachin_single_leg_package.py)
+与 [`import_single_leg_blender.py`](../../tools/import_single_leg_blender.py)
+原源文件直接放入插件命名空间，插件走相对模块导入，不向 Blender 全局
+搜索路径注入仓库路径，也不维护第二套导入器。源码目录直接安装的旧
+ABI 生成方式不变；此新入口应使用构建的 ZIP。
+
+每次导入都是独立的新 owner collection（一个袜网和一个中性参考骨架）。
+沿用 Blender 标准 glTF 网格、UV、蒙皮、材质和已打包纹理；稀疏松弛针织
+chart 只作为独立 CORNER 诊断与 Text 精确地址归档，**不会**改写活动 render
+UV、材质节点或自动调用新织花。旧配方、生成对象关联、核心库状态与 FFI
+设置不被此入口改动。没有新增 undo/redo 承诺；失败仅回滚本次新数据块。
+这是 LOD0 交付的标准 glTF fallback，不是原生 Optics V1/物理接触/动画
+或跨宿主视觉等价。完整支持边界与源数据合同见
+[单腿包 Blender Handoff](../../validation/single-leg-v1/BLENDER_HANDOFF.md)。
+
+命令式安装插件后，也可在 Object mode 使用
+`bpy.ops.reachin.import_single_leg_package(filepath="/absolute/package/single_leg_manifest.json")`
+或指定 `directory="/absolute/package"`；非 Object 模式不可执行。
 
 ## 后台回归命令
 
