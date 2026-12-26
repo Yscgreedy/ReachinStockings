@@ -1643,6 +1643,9 @@ mod tests {
         let report = export_package(&recipe, &dir).expect("export must succeed");
 
         assert!(report.files.len() >= 15);
+        let manifest: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest.get("static_contact_lod0"), Some(&serde_json::Value::Null), "legacy opt-out must retain null report");
 
         // --- Strict glTF 2.0 / GLB Structural Validation ---
         let glb_bytes = fs::read(dir.join("stocking_lod0.glb")).unwrap();
@@ -2190,11 +2193,35 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
         assert!(manifest["static_contact_lod0"]["max_gap_m"].as_f64().unwrap() > 0.0);
         let contact = &manifest["static_contact_lod0"];
+        use reachin_geometry::contact::{CONTACT_M, MAX_ITERATIONS, MAX_LIFT_M, TOLERANCE_M};
+        // Existing fields, units, and denominator must still describe the
+        // original (pre-weld) LOD0, not a physical skin gap or area percentage.
+        let assets = reachin_geometry::generate_stocking_assets(&recipe);
+        let old = assets.contact.as_ref().unwrap();
+        let as_f32 = |name: &str| contact[name].as_f64().unwrap() as f32;
+        assert_eq!(contact["reference"], "mesher offset envelope");
+        assert_eq!(contact["vertices"].as_u64().unwrap(), old.gap.len() as u64);
+        assert_eq!(contact["iterations"].as_u64().unwrap(), old.iterations as u64);
+        assert_eq!(as_f32("last_step_m"), old.residual_m);
+        assert_eq!(as_f32("max_gap_m"), old.gap.iter().copied().fold(0., f32::max));
+        assert_eq!(as_f32("mean_gap_m"), old.gap.iter().sum::<f32>() / old.gap.len() as f32);
+        assert_eq!(contact["contact_vertices"].as_u64().unwrap(),
+            old.gap.iter().filter(|&&h| h <= CONTACT_M).count() as u64);
+        assert_eq!(as_f32("contact_threshold_m"), CONTACT_M);
+        assert_eq!(as_f32("max_lift_m"), MAX_LIFT_M);
+        assert_eq!(as_f32("step_tolerance_m"), TOLERANCE_M);
+        assert_eq!(contact["iteration_limit"].as_u64().unwrap(), MAX_ITERATIONS as u64);
+        assert!(as_f32("last_step_m") < TOLERANCE_M);
+
         let ankle = &contact["ankle"];
-        assert!(ankle["vertices"].as_u64().unwrap() > 0);
+        assert_eq!(ankle["s_range"], serde_json::json!([0.09, 0.33]));
+        let n = ankle["vertices"].as_u64().unwrap();
+        assert!(n > 0 && n <= old.gap.len() as u64);
+        assert!(ankle["contact_vertices"].as_u64().unwrap() <= n);
+        assert!(ankle["capped_vertices"].as_u64().unwrap() <= n);
         assert!(ankle["p50_gap_m"].as_f64().unwrap() <= ankle["p95_gap_m"].as_f64().unwrap());
-        assert!(ankle["max_gap_m"].as_f64().unwrap() <= contact["max_lift_m"].as_f64().unwrap());
-        assert!(contact["last_step_m"].as_f64().unwrap() < contact["step_tolerance_m"].as_f64().unwrap());
+        assert!(ankle["p95_gap_m"].as_f64().unwrap() <= ankle["max_gap_m"].as_f64().unwrap());
+        assert!(ankle["max_gap_m"].as_f64().unwrap() <= contact["max_gap_m"].as_f64().unwrap());
         assert_eq!(manifest["accessories"]["count"], expected_count);
         assert!(manifest["strain"].is_object());
         assert!(manifest["scy"].is_object());

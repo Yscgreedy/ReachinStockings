@@ -203,6 +203,45 @@ pub fn solve(mesh: &mut GeneratedMesh, r: Reference, table: &Table) -> Option<Co
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gap_distribution_reports_nearest_rank_and_coverage() {
+        use crate::GarmentVertex;
+        let mut mesh = GeneratedMesh {
+            name: "distribution fixture".into(),
+            vertices: vec![],
+            indices: vec![],
+            quads: vec![],
+            squish_morph_deltas: vec![],
+        };
+        let mut gaps = vec![0., CONTACT_M];
+        gaps.extend((2..19).map(|i| i as f32 * 0.0001));
+        gaps.push(MAX_LIFT_M);
+        // Both band endpoints are inclusive, with each original vertex
+        // counted. A point beyond the band must not affect these quantiles.
+        for i in 0..gaps.len() {
+            mesh.vertices.push(GarmentVertex {
+                s_param: if i % 2 == 0 { 0.09 } else { 0.33 },
+                ..bytemuck::Zeroable::zeroed()
+            });
+        }
+        mesh.vertices.push(GarmentVertex {
+            s_param: 0.34,
+            ..bytemuck::Zeroable::zeroed()
+        });
+        gaps.push(MAX_LIFT_M);
+        let mut contact = Contact { gap: gaps, iterations: 1, residual_m: 0. };
+        let stats = contact.distribution(&mesh, 0.09..=0.33).unwrap();
+        assert_eq!(stats.vertices, 20);
+        assert_eq!(stats.contact_vertices, 2);
+        assert_eq!(stats.capped_vertices, 1);
+        assert_eq!(stats.p50_m, 9. * 0.0001);
+        assert_eq!(stats.p95_m, 18. * 0.0001);
+        assert_eq!(stats.max_m, MAX_LIFT_M);
+        assert!(contact.distribution(&mesh, 0.4..=1.0).is_none());
+        contact.gap.pop();
+        assert!(contact.distribution(&mesh, 0.09..=0.33).is_none());
+    }
+
     // A height field over a common triangulation. The signed vertical separation
     // is linear on each face, so its minimum occurs at one of the corners.
     #[test]
@@ -276,13 +315,12 @@ mod tests {
             for v in &mut missing.vertices {
                 v.uv = [0.; 2];
             }
+            let before_missing = missing.vertices.clone();
             assert!(solve(&mut missing, reference, &table).is_none());
-            assert!(
-                missing
-                    .vertices
-                    .iter()
-                    .zip(&rigid.vertices)
-                    .all(|(v, r)| v.position == r.position)
+            assert_eq!(
+                bytemuck::cast_slice::<_, u8>(&missing.vertices),
+                bytemuck::cast_slice::<_, u8>(&before_missing),
+                "undefined chart fallback must not mutate vertex data"
             );
         }
     }
@@ -325,9 +363,11 @@ mod tests {
                 .iter()
                 .all(|v| Vec3::from_array(v.normal).is_normalized())
         );
-        let mut seams = HashMap::new();
+        let mut seams = HashMap::<[i32; 3], (f32, Vec3)>::new();
+        let mut seam_copies = 0usize;
         assert_eq!(original.indices, mesh.indices);
         assert_eq!(original.vertices.len(), mesh.vertices.len());
+        assert_eq!(contact.gap.len(), mesh.vertices.len());
         for ((v, base), &gap) in mesh
             .vertices
             .iter()
@@ -338,10 +378,14 @@ mod tests {
             assert!((delta.length() - gap).abs() < 1e-6);
 
             let key = base.position.map(|x| (x * 1e6).round() as i32);
-            if let Some(earlier) = seams.insert(key, gap) {
-                assert!((earlier - gap).abs() < 1e-6);
+            if let Some((earlier_gap, earlier_delta)) = seams.insert(key, (gap, delta)) {
+                assert!((earlier_gap - gap).abs() < 1e-6);
+                assert!((earlier_delta - delta).length() < 1e-6, "welded displacement split");
+                seam_copies += 1;
             }
         }
+        assert!(seam_copies > 0, "fixture must exercise duplicate positions");
+        eprintln!("{name} welded position copies checked={seam_copies}");
     }
 
     #[test]
