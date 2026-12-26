@@ -50,6 +50,14 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/asset-contract-env"
           "$RUNNER_TEMP/asset-contract-env/bin/pip" install 'jsonschema>=4.20,<5' 'Pillow>=10,<13'
           "$RUNNER_TEMP/asset-contract-env/bin/python" tools/asset_contract.py --report "$RUNNER_TEMP/blender-addon.json"
+      - name: Render knit-axis parity, filtered cancellation and reopened material
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-knit-axis-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_knit_axis.py
       - name: Compare neutral and pre-indented selected-body cuffs
         shell: bash
         run: |
