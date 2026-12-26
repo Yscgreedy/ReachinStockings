@@ -5,7 +5,7 @@ use reachin_core::{
     leg_override::LegSide,
     product::{AssetRef, ProductDocument},
     sizing::{Dimensions, Region, RestRegion},
-    stitch_chart::{ChartIdentity, CourseEnd, IndexFraction, PatchKind, StitchAddress, StitchChart, TriangleReference, UParity},
+    stitch_chart::{ChartIdentity, CourseEnd, IndexFraction, MappedSample, PatchKind, StitchAddress, StitchChart, TriangleReference, UParity},
     wardrobe::Piece,
 };
 use reachin_geometry::{GeneratedMesh, SourceFaceReference};
@@ -50,6 +50,10 @@ impl<'de> Deserialize<'de> for UniqueValue {
         }
         de.deserialize_any(Unique)
     }
+}
+/// Same duplicate-key check for replay packages; no new chart input format.
+pub(crate) fn unique_json(bytes:&[u8])->Result<Value,String>{
+    serde_json::from_slice::<UniqueValue>(bytes).map(|v|v.0).map_err(|e|e.to_string())
 }
 fn object<'a>(v:&'a Value, fields:&[&str])->Result<&'a Map<String,Value>,String>{
     let map=v.as_object().ok_or("chart map requires object records")?;
@@ -197,6 +201,32 @@ impl ChartMap {
     }
     pub(crate) fn input_bytes(&self)->Vec<u8>{ self.input.clone() }
 
+    pub(crate) fn checked_chart(&self)->&StitchChart { &self.chart }
+    pub(crate) fn authored_face_count(&self)->usize { self.faces.len() }
+    pub(crate) fn check_replay_topology(&self,vertices:usize,indices:&[u32])->Result<String,String>{
+        if indices.is_empty() || !indices.len().is_multiple_of(3) || indices.iter().any(|&i|i as usize>=vertices) {
+            return Err("invalid saved body topology".into());
+        }
+        let digest=topology_index_sha256(vertices,indices);
+        if digest!=self.body_topology_sha256 { return Err("saved body topology SHA256 mismatch".into()); }
+        for (&ti,face) in &self.faces {
+            if indices.as_chunks::<3>().0.get(ti as usize)!=Some(&face.source_vertices) {
+                return Err(format!("saved authored source triangle {ti} ordered topology mismatch"));
+            }
+        }
+        Ok(digest)
+    }
+    pub(crate) fn check_replay_face(&self,source:u32,vertices:[u32;3])->Result<(),String>{
+        let face=self.faces.get(&source).ok_or("unprovided authored source triangle")?;
+        if face.source_vertices!=vertices { return Err("saved source triangle winding mismatch".into()); }
+        Ok(())
+    }
+    pub(crate) fn replay_sample(&self,source:u32,vertices:[u32;3],barycentric:[f64;3])->Result<MappedSample,String>{
+        self.check_replay_face(source,vertices)?;
+        self.chart.lookup(&self.faces[&source].reference,barycentric,UParity::Native)
+            .map_err(|e|format!("saved chart corner lookup: {e:?}"))
+    }
+
     pub(crate) fn validate_source(&self,body:&GeneratedMesh,faces:&[SourceFaceReference])->Result<String,String>{
         let digest=topology_sha256(body);
         if digest!=self.body_topology_sha256 { return Err("chart map source topology SHA256 mismatch".into()); }
@@ -261,10 +291,13 @@ impl ChartMap {
 fn hex(bytes:&[u8])->String{bytes.iter().map(|v|format!("{v:02x}")).collect()}
 fn sha256(bytes:&[u8])->String{hex(&Sha256::digest(bytes))}
 fn topology_sha256(body:&GeneratedMesh)->String{
+    topology_index_sha256(body.vertices.len(),&body.indices)
+}
+fn topology_index_sha256(vertices:usize,indices:&[u32])->String{
     let mut sha=Sha256::new();
     sha.update(DOMAIN);
-    sha.update((body.vertices.len() as u64).to_le_bytes());
-    sha.update((body.tri_count() as u64).to_le_bytes());
-    for &i in &body.indices {sha.update(i.to_le_bytes());}
+    sha.update((vertices as u64).to_le_bytes());
+    sha.update(((indices.len()/3) as u64).to_le_bytes());
+    for &i in indices {sha.update(i.to_le_bytes());}
     hex(&sha.finalize())
 }
