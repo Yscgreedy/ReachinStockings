@@ -23,12 +23,24 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
 
         layout.separator()
         layout.prop(settings, "body_mode")
+        recipe_fit_enabled = settings.body_mode != "SELECTED_MESH"
         if settings.body_mode == "SELECTED_MESH":
             active = context.active_object
             if active is None:
                 layout.label(text="Active: (none)", icon="ERROR")
             else:
                 layout.label(text=f"Active: {active.name} ({active.type})")
+                if active.type == "MESH":
+                    source = active.reachin_stockings.source_object
+                    if source is not None and source.reachin_stockings.generated_object != active:
+                        source = None
+                    elif source is None and "reachin_stockings_meta" not in active:
+                        source = active
+                    if source is not None and source.type == "MESH" and source.library is None:
+                        layout.prop(source.reachin_stockings, "allow_preview_indentation")
+                        recipe_fit_enabled = source.reachin_stockings.allow_preview_indentation
+                        if not recipe_fit_enabled:
+                            layout.label(text="Fit: supplied body (no added thigh indentation)")
 
         layout.separator()
         col = layout.column(align=True)
@@ -36,13 +48,17 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
         col.operator("reachin.load_recipe_json", icon="FILE_FOLDER")
         col.prop(settings, "cut_type")
         col.prop(settings, "s_end")
-        col.prop(settings, "thigh_squish")
+        fit = col.row()
+        fit.enabled = recipe_fit_enabled
+        fit.prop(settings, "thigh_squish")
         col.prop(settings, "weave_type")
         col.prop(settings, "denier")
         col.prop(settings, "oiliness")
         col.prop(settings, "sheen")
         col.prop(settings, "base_color")
-        col.prop(settings, "fit_basis")
+        fit = col.row()
+        fit.enabled = recipe_fit_enabled
+        fit.prop(settings, "fit_basis")
         col.prop(settings, "optics_v1")
         col.prop(settings, "macro_resolution")
         col.prop(settings, "require_style_topology")

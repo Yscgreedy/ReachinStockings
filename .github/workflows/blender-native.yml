@@ -50,6 +50,16 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/asset-contract-env"
           "$RUNNER_TEMP/asset-contract-env/bin/pip" install 'jsonschema>=4.20,<5' 'Pillow>=10,<13'
           "$RUNNER_TEMP/asset-contract-env/bin/python" tools/asset_contract.py --report "$RUNNER_TEMP/blender-addon.json"
+      - name: Compare neutral and pre-indented selected-body cuffs
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-addon-home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          cargo build --locked --release -p reachin-export --example cuff_handoff
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_cuff_fit.py -- \
+            --cuff-handoff target/release/examples/cuff_handoff
       - name: Render native Blender material in Cycles and compare its optical response
         shell: bash
         run: |
