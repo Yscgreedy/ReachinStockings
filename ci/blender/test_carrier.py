@@ -21,6 +21,8 @@ class CarrierTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.release = self.root / 'release.json'
         self.lock = c.load_json(Path(c.__file__).with_name('release-5.3.0-linux-x64.json'))
+        # Synthetic disabled-path controls do not depend on the live publication lock.
+        self.lock.update(archive_sha256=None, publication_enabled=False, corresponding_source=None)
         self.save_lock()
 
     def save_lock(self):
@@ -350,6 +352,70 @@ class CarrierTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 c.verify_transfer(self.release, consumer, artifact, self.root/'bad', binding)
             self.assertFalse((self.root/'bad').exists())
+
+
+    def test_source_availability_only_checks_head_and_small_manifest(self):
+        profile, _, _, _ = self.approved_fixture()
+        records = self.lock['corresponding_source']['receipt']['sources']
+        sizes = {r['url']:r['bytes'] for r in records}
+        md5 = {r['checksum_url']:r['official_md5'] for r in records}
+        def manifest_only(url, destination, maximum, actual_profile):
+            self.assertIn(url, md5)
+            self.assertEqual(maximum, c.MAX_CHECKSUM)
+            self.assertEqual(actual_profile, profile)
+            name = url.split('/')[-1].removesuffix('.md5sum')
+            destination.write_text(f'{md5[url]}  {name}\n')
+        with patch.dict(c.PROFILES, {profile.version:profile}), patch.object(c, 'source_head', side_effect=lambda url, _:sizes[url]) as head, patch.object(c, 'download', side_effect=manifest_only) as download:
+            report = c.source_availability(self.release, self.root/'monitor-good')
+            self.assertEqual(len(report['sources']), 2)
+            self.assertEqual(head.call_count, 2)
+            self.assertEqual(download.call_count, 2)
+            self.assertTrue((self.root/'monitor-good'/'availability-receipt.json').is_file())
+            self.assertIn('no source archive re-download', report['scope'])
+        with patch.dict(c.PROFILES, {profile.version:profile}), patch.object(c, 'source_head', return_value=1), patch.object(c, 'download') as download:
+            with self.assertRaises(ValueError):
+                c.source_availability(self.release, self.root/'bad-length')
+            download.assert_not_called()
+            self.assertFalse((self.root/'bad-length'/'availability-receipt.json').exists())
+        def wrong_md5(url, destination, maximum, actual_profile):
+            destination.write_text(f"{'f'*32}  {url.split('/')[-1].removesuffix('.md5sum')}\n")
+        with patch.dict(c.PROFILES, {profile.version:profile}), patch.object(c, 'source_head', side_effect=lambda url, _:sizes[url]), patch.object(c, 'download', side_effect=wrong_md5):
+            with self.assertRaises(ValueError):
+                c.source_availability(self.release, self.root/'bad-md5')
+            self.assertFalse((self.root/'bad-md5'/'availability-receipt.json').exists())
+        # Pausing new publication must not stop checks while old carrier bytes may be offered.
+        self.lock['publication_enabled'] = False
+        self.save_lock()
+        with patch.dict(c.PROFILES, {profile.version:profile}), patch.object(c, 'source_head', side_effect=lambda url, _:sizes[url]) as head, patch.object(c, 'download', side_effect=manifest_only) as download:
+            self.assertEqual(len(c.source_availability(self.release,self.root/'paused-monitor')['sources']), 2)
+            self.assertEqual(head.call_count, 2); self.assertEqual(download.call_count, 2)
+        # Only the never-published bootstrap has no source commitment to monitor.
+        self.lock.update(archive_sha256=None, corresponding_source=None)
+        self.save_lock()
+        with patch.object(c, 'source_head') as head, patch.object(c, 'download') as download:
+            self.assertIsNone(c.source_availability(self.release,self.root/'bootstrap-monitor'))
+            head.assert_not_called(); download.assert_not_called()
+
+    def test_source_head_never_gets_archive_body(self):
+        from unittest.mock import MagicMock
+        spec = P.sources[1]
+        url = c.SOURCE_BASE+spec.name
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.status = 200
+        response.geturl.return_value = url
+        response.headers = {'Content-Length':str(spec.size)}
+        opener = MagicMock()
+        opener.open.return_value = response
+        with patch.object(c.urllib.request, 'build_opener',return_value=opener):
+            self.assertEqual(c.source_head(url,P),spec.size)
+            self.assertEqual(opener.open.call_args.args[0].get_method(),'HEAD')
+            response.read.assert_not_called()
+            response.headers = {}
+            with self.assertRaises(ValueError):
+                c.source_head(url,P)
+        with self.assertRaises(ValueError):
+            c.source_head('https://example.org/source',P)
 
 
 if __name__ == '__main__':

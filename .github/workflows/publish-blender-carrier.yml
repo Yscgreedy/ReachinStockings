@@ -36,6 +36,8 @@ jobs:
         run: bash ci/blender/check-image.sh "$RUNNER_TEMP/blender-carrier" reachin-blender-carrier:verify
       - name: Verify official corresponding-source archives (no redistribution)
         run: python3 ci/blender/carrier.py prepare-sources --release "$BLENDER_RELEASE_LOCK" --root "$RUNNER_TEMP/blender-source"
+      - name: Check lightweight source availability against the approved lock
+        run: python3 ci/blender/carrier.py source-availability --release "$BLENDER_RELEASE_LOCK" --root "$RUNNER_TEMP/blender-availability"
       - name: Check publication readiness without credentials or a registry write
         run: |
           python3 ci/blender/carrier.py publication-ready --release "$BLENDER_RELEASE_LOCK" --receipt "$RUNNER_TEMP/blender-carrier/context/receipt.json" --source-receipt "$RUNNER_TEMP/blender-source/source-receipt.json" --github-output "$GITHUB_OUTPUT"

@@ -1,0 +1,23 @@
+name: Blender corresponding-source availability
+on:
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: blender-source-availability
+  cancel-in-progress: false
+jobs:
+  availability:
+    if: github.repository == 'Yscgreedy/ReachinStockings' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check official source lengths and checksum manifests (no archive downloads)
+        run: |
+          set -euo pipefail
+          python3 ci/blender/carrier.py source-availability --release ci/blender/release-5.3.0-linux-x64.json --root "$RUNNER_TEMP/blender-source-availability"

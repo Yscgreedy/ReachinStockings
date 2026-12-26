@@ -1,4 +1,4 @@
-"""Native Blender 4.2+/5.x optical material builder for ReachinStockings (#66).
+"""Native Blender 5.3+ optical material builder for ReachinStockings (#66).
 
 Rebuilds OpenPBR 1.0 Principled BSDF, editable Optics V1 angular occlusion,
 and shortest-arc Layered Normals directly from in-memory C ABI textures and
@@ -462,11 +462,10 @@ def _build_material_nodes(
 ) -> tuple[str, dict[str, Any]]:
     mat_name = mat.name
 
-    # Blender 5.x always initializes node_tree; avoid deprecated use_nodes write when present.
-    if getattr(mat, "node_tree", None) is None:
-        mat.use_nodes = True
-
+    # Blender 5.3 initializes the node tree; do not use the legacy enable flag.
     tree = mat.node_tree
+    if tree is None:
+        raise RuntimeError("Blender 5.3 material has no shader node tree")
     nodes = tree.nodes
     links = tree.links
     nodes.clear()
@@ -482,7 +481,7 @@ def _build_material_nodes(
         if name in bsdf.inputs:
             bsdf.inputs[name].default_value = value
 
-    set_input("Diffuse Roughness", float(material_data.get("base_diffuse_roughness", 0.45)))
+    bsdf.inputs["Diffuse Roughness"].default_value = float(material_data.get("base_diffuse_roughness", 0.45))
     set_input("IOR", float(material_data.get("specular_ior", 1.54)))
     # Match Blender's glTF specular mapping: 0.5 is the authored IOR's
     # normal reflectivity; 0 is the lowest host level, with host-specific grazing behavior.
@@ -499,7 +498,10 @@ def _build_material_nodes(
     set_input("Coat IOR", float(material_data.get("coat_ior", 1.50)))
     set_input("Sheen Weight", float(material_data.get("fuzz_weight", 0.0)))
     set_input("Sheen Roughness", float(material_data.get("fuzz_roughness", 0.55)))
-    set_input("Thin Wall", bool(material_data.get("geometry_thin_walled", True)))
+    bsdf.inputs["Thin Wall"].default_value = bool(material_data.get("geometry_thin_walled", True))
+    # Optics V1 supplies angular visibility through Alpha. Do not add a
+    # second Principled transmission path on top of that coverage model.
+    bsdf.inputs["Transmission Weight"].default_value = 0.0
 
     bc = material_data.get("base_color")
     if isinstance(bc, list) and len(bc) == 3:

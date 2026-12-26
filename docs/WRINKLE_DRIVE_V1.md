@@ -12,7 +12,7 @@ mesh automatically.
       --python tools/check_blender_wrinkle_drive.py -- \
       ./knee-data/wrinkle-drive-v1.json ./knee-qc --check-frozen --save-blend
 
-Use new output directories. With Blender 4.3.2, this writes a metrics receipt
+Use new output directories. The native CI targets Blender 5.3.0; this writes a metrics receipt
 and an optional .blend containing three garment meshes and the two matching
 posed bodies. Toggle the objects in the Outliner to inspect each pose.
 No external body, recipe paths, calibration specimens, or photography are bundled.

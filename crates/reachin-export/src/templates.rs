@@ -1,8 +1,8 @@
 /// Ready-to-run Blender Python script to import the exported stocking asset and wire up
-/// canonical OpenPBR 1.0 parameters (`openpbr_material.json`) onto Blender 4.3+ Principled BSDF,
+/// canonical OpenPBR 1.0 parameters (`openpbr_material.json`) onto Blender 5.3+ Principled BSDF,
 /// MicroDetail normal tiling, optional Optics V1 opacity, BodyOcclusionMask reference, and 16-bit SubD displacement
 /// (`Displacement16.png`).
-pub const BLENDER_IMPORT_PY: &str = r#"# ReachinStockings — Blender 4.3+ Auto-Import & OpenPBR 1.0 Shader Setup
+pub const BLENDER_IMPORT_PY: &str = r#"# ReachinStockings — Blender 5.3+ Auto-Import & OpenPBR 1.0 Shader Setup
 # Usage: blender --background --python import_blender.py
 #
 # Material IR:
@@ -21,8 +21,12 @@ pub const BLENDER_IMPORT_PY: &str = r#"# ReachinStockings — Blender 4.3+ Auto-
 # Look-dev note: place two tall vertical strip softbox area lights (left-front & right-back)
 # to capture the signature vertical anisotropic nylon highlight along the leg tangent.
 import json
+import math
 import os
 import bpy
+
+if bpy.app.version < (5, 3, 0):
+    raise RuntimeError("ReachinStockings import script requires Blender 5.3 or newer")
 
 here = os.path.dirname(os.path.abspath(__file__))
 glb_path = os.path.join(here, "stocking_lod0.glb")
@@ -33,6 +37,21 @@ openpbr = {}
 if os.path.exists(openpbr_path):
     with open(openpbr_path, "r", encoding="utf-8") as f:
         openpbr = json.load(f)
+
+def reachin_thin_wall(material):
+    """Read only the explicit Reachin material contract; absent/malformed stays legacy."""
+    flag = material.get("geometry_thin_walled")
+    ext = material.get("stocking_ext")
+    if type(flag) is not bool or not isinstance(ext, dict):
+        return None
+    try:
+        if not all(type(ext.get(key)) in (int, float) and math.isfinite(ext[key])
+                   for key in ("denier", "stretch_power", "fresnel_beta", "absorption_k")):
+            return None
+    except OverflowError:
+        return None
+    return flag
+
 
 def read_export_manifest():
     manifest_path = os.path.join(here, "manifest.json")
@@ -304,14 +323,15 @@ if len(imported_materials) != 1 or existing_materials.intersection(imported_mate
     raise RuntimeError("Expected one new material assigned to the imported stockings. Shader setup skipped.")
 
 mat, = imported_materials.values()
-mat.use_nodes = True
+if mat.node_tree is None:
+    raise RuntimeError("Expected the imported Blender 5.3 material shader tree")
 nodes = mat.node_tree.nodes
 links = mat.node_tree.links
 bsdf = next((n for n in nodes if n.type == "BSDF_PRINCIPLED"), None)
 output = next((n for n in nodes if n.type == "OUTPUT_MATERIAL"), None)
 
 if bsdf is not None:
-    # Wire OpenPBR 1.0 parameters directly onto Blender 4.3+ Principled BSDF.
+    # Wire OpenPBR 1.0 parameters directly onto Blender 5.3+ Principled BSDF.
     def set_input(name, value):
         if name in bsdf.inputs:
             bsdf.inputs[name].default_value = value
@@ -323,6 +343,16 @@ if bsdf is not None:
     set_input("Coat Roughness", float(openpbr.get("coat_roughness", 0.25)))
     set_input("Sheen Weight", float(openpbr.get("fuzz_weight", 0.45)))
     set_input("Sheen Roughness", float(openpbr.get("fuzz_roughness", 0.55)))
+    thin_wall = reachin_thin_wall(openpbr)
+    if thin_wall is not None:
+        # Reachin uses Alpha for visibility, including Optics V1. For a
+        # valid generated material only, match the native plugin's sheet
+        # flag and disable a second physical transmission lobe.
+        bsdf.inputs["Thin Wall"].default_value = thin_wall
+        transmission = bsdf.inputs["Transmission Weight"]
+        for link in list(transmission.links):
+            links.remove(link)
+        transmission.default_value = 0.0
     fuzz_color = openpbr.get("fuzz_color")
     if isinstance(fuzz_color, list) and len(fuzz_color) == 3 and "Sheen Tint" in bsdf.inputs:
         bsdf.inputs["Sheen Tint"].default_value = (

@@ -1,6 +1,7 @@
 """Blender archive carrier bootstrap; only official, bounded, checked inputs."""
 import argparse
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -476,6 +477,16 @@ def validate_source_receipt(source, profile):
             raise ValueError("unexpected plain source package inventory")
 
 
+def approved_source_receipt(lock):
+    source = lock["corresponding_source"]
+    if not isinstance(source, dict) or set(source) != {"receipt", "equivalent_source_access", "availability_responsibility"}:
+        raise ValueError("publisher requires reviewed corresponding-source manifest")
+    if source["equivalent_source_access"] is not True or source["availability_responsibility"] is not True:
+        raise ValueError("publisher requires explicit equivalent access and availability commitment")
+    validate_source_receipt(source["receipt"], profile_for(lock["version"]))
+    return source["receipt"]
+
+
 def publication_ready(release, receipt, source_receipt):
     lock = release_lock(release)
     verified = load_json(receipt)
@@ -484,19 +495,55 @@ def publication_ready(release, receipt, source_receipt):
         return False
     if lock["archive_sha256"] is None or lock["archive_sha256"] != verified["archive_sha256"]:
         raise ValueError("publisher requires exact pinned archive SHA-256")
-    source = lock["corresponding_source"]
-    if not isinstance(source, dict) or set(source) != {"receipt", "equivalent_source_access", "availability_responsibility"}:
-        raise ValueError("publisher requires reviewed corresponding-source manifest")
+    pinned_source = approved_source_receipt(lock)
     if source_receipt is None:
         raise ValueError("missing fresh corresponding-source receipt")
     actual_source = load_json(source_receipt)
     validate_source_receipt(actual_source, profile_for(lock["version"]))
-    if source["receipt"] != actual_source:
+    if pinned_source != actual_source:
         raise ValueError("pinned corresponding-source evidence does not match fresh verification")
-    if source["equivalent_source_access"] is not True or source["availability_responsibility"] is not True:
-        raise ValueError("publisher requires explicit equivalent access and availability commitment")
     return True
 
+
+def source_head(url, profile):
+    if url not in {SOURCE_BASE + source.name for source in profile.sources}:
+        raise ValueError("not an approved official source archive URL")
+    opener = urllib.request.build_opener(NoRedirect())
+    request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "ReachinStockings source availability verification"})
+    with opener.open(request, timeout=60) as response:
+        if response.status != 200 or response.geturl() != url:
+            raise ValueError("official source HEAD response mismatch")
+        length = response.headers.get("Content-Length")
+        if length is None or not length.isascii() or not length.isdecimal():
+            raise ValueError("official source HEAD missing content length")
+        return int(length)
+
+
+def source_availability(release, root):
+    lock = release_lock(release)
+    if lock["publication_enabled"] is False and lock["corresponding_source"] is None:
+        print("never-published bootstrap: source availability monitor not applicable")
+        return None
+    profile = profile_for(lock["version"])
+    pinned = approved_source_receipt(lock)
+    root.mkdir(exist_ok=False)
+    results = []
+    for record, spec in zip(pinned["sources"], profile.sources, strict=True):
+        url = SOURCE_BASE + spec.name
+        result = source_head(url, profile)
+        if result != record["bytes"]:
+            raise ValueError(f"official source content length changed: {spec.name}")
+        checksum_path = root / (spec.name + ".md5sum")
+        download(url + ".md5sum", checksum_path, MAX_CHECKSUM, profile)
+        observed = source_checksum(checksum_path.read_bytes(), spec.name)
+        if observed != record["official_md5"]:
+            raise ValueError(f"official source checksum changed: {spec.name}")
+        results.append({"url": url, "content_length": result, "official_md5": observed})
+    report = {"schema": 1, "checked_utc": datetime.now(timezone.utc).isoformat(),
+              "scope": "official source HEAD length and exact checksum manifest; no source archive re-download or new archive-byte hash", "sources": results}
+    write_json(root / "availability-receipt.json", report)
+    print(json.dumps(report, sort_keys=True))
+    return report
 
 
 def transfer_binding(commit, run_id, run_attempt):
@@ -600,6 +647,9 @@ def main():
     p.add_argument("--receipt", type=Path, required=True)
     p.add_argument("--source-receipt", type=Path)
     p.add_argument("--github-output", type=Path, required=True)
+    p = subs.add_parser("source-availability")
+    p.add_argument("--release", type=Path, required=True)
+    p.add_argument("--root", type=Path, required=True)
     for command in ("stage-transfer", "verify-transfer"):
         p = subs.add_parser(command)
         p.add_argument("--release", type=Path, required=True)
@@ -620,6 +670,8 @@ def main():
         verify_readback(args.context, args.readback)
     elif args.command == "prepare-sources":
         prepare_sources(args.root, profile_for(release_lock(args.release)["version"]))
+    elif args.command == "source-availability":
+        source_availability(args.release, args.root)
     elif args.command == "stage-transfer":
         stage_transfer(args.release, args.consumer, args.context, args.source_receipt, args.out,
                        transfer_binding(args.commit, args.run_id, args.run_attempt))

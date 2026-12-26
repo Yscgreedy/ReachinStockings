@@ -5,6 +5,8 @@ blender -b --python-exit-code 1 -P tools/test_blender_import_fit.py -- <export-d
 
 import json
 import runpy
+import shutil
+import struct
 import sys
 import tempfile
 from collections import Counter
@@ -105,6 +107,70 @@ def material_links(garment):
     ))
 
 
+def thin_wall_state(garment):
+    material, = [slot.material for slot in garment.material_slots]
+    bsdf, = [node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED"]
+    thin, transmission = bsdf.inputs["Thin Wall"], bsdf.inputs["Transmission Weight"]
+    return (thin.default_value, transmission.default_value, thin.is_linked, transmission.is_linked)
+
+
+def transmission_mutant(source, target):
+    """Change only the test GLB's material JSON; leave binary geometry untouched."""
+    raw = source.read_bytes()
+    magic, version, length = struct.unpack_from("<4sII", raw)
+    size, kind = struct.unpack_from("<I4s", raw, 12)
+    assert (magic, version, length, kind) == (b"glTF", 2, len(raw), b"JSON")
+    doc = json.loads(raw[20:20 + size])
+    material, = doc["materials"]
+    used = doc.setdefault("extensionsUsed", [])
+    if "KHR_materials_transmission" not in used:
+        used.append("KHR_materials_transmission")
+    material.setdefault("extensions", {})["KHR_materials_transmission"] = {"transmissionFactor": 0.42}
+    encoded = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+    encoded += b" " * (-len(encoded) % 4)
+    tail = raw[20 + size:]
+    target.write_bytes(
+        struct.pack("<4sIII4s", b"glTF", 2, 20 + len(encoded) + len(tail), len(encoded), b"JSON")
+        + encoded + tail
+    )
+
+
+def thin_wall_controls(package, source_rest):
+    metadata = json.loads((package / "openpbr_material.json").read_text(encoding="utf-8"))
+    assert type(metadata["geometry_thin_walled"]) is bool
+    with tempfile.TemporaryDirectory() as temporary:
+        variant = Path(temporary) / "package"
+        shutil.copytree(package, variant)
+        mutant = variant / "stocking_lod0.glb"
+        transmission_mutant(package / "stocking_lod0.glb", mutant)
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        assert "FINISHED" in bpy.ops.import_scene.gltf(filepath=str(mutant))
+        raw_state = thin_wall_state(stocking())
+        assert abs(raw_state[1] - 0.42) < 1e-6 and not raw_state[3], raw_state
+        p = variant / "openpbr_material.json"
+        wrong_ext = {**metadata["stocking_ext"], "denier": True}
+        rows = []
+        for label, value, expected in (
+            ("authored_true", {**metadata, "geometry_thin_walled": True}, (True, 0.0, False, False)),
+            ("authored_false", {**metadata, "geometry_thin_walled": False}, (False, 0.0, False, False)),
+            ("invalid_integer_flag", {**metadata, "geometry_thin_walled": 1}, raw_state),
+            ("invalid_extension", {**metadata, "stocking_ext": wrong_ext}, raw_state),
+            ("absent_metadata", None, raw_state),
+        ):
+            if value is None:
+                p.unlink()
+            else:
+                p.write_text(json.dumps(value), encoding="utf-8")
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            runpy.run_path(str(variant / "import_blender.py"), run_name="__main__")
+            garment = stocking()
+            state = thin_wall_state(garment)
+            assert state == expected, (label, state, expected)
+            assert evaluated_mesh(garment) == source_rest
+            rows.append({"case": label, "Thin Wall": state[0], "Transmission Weight": state[1]})
+        print("BLENDER_LEGACY_THIN_WALL_PASS " + json.dumps({"control": raw_state, "cases": rows}))
+
+
 def main():
     package, body_path = (Path(value).resolve() for value in sys.argv[sys.argv.index("--") + 1:])
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -127,6 +193,10 @@ def main():
     assert imported_rest == source_rest, "Material import must not change evaluated rest geometry"
     assert posed_mesh(imported) == source_posed, "Material import must not change evaluated posed geometry"
     assert all(material_links(imported)), "Material bridge must still wire color, opacity, normals and displacement"
+    material = json.loads((package / "openpbr_material.json").read_text(encoding="utf-8"))
+    assert type(material["geometry_thin_walled"]) is bool
+    expected_sheet = (material["geometry_thin_walled"], 0.0, False, False)
+    assert thin_wall_state(imported) == expected_sheet
     with tempfile.TemporaryDirectory() as temporary:
         scene = str(Path(temporary) / "fit.blend")
         assert "FINISHED" in bpy.ops.wm.save_as_mainfile(filepath=scene)
@@ -134,6 +204,8 @@ def main():
         reopened = stocking()
         assert evaluated_mesh(reopened) == source_rest, "Saved scene no longer matches exported fit"
         assert all(material_links(reopened)), "Material links were lost on save/reopen"
+        assert thin_wall_state(reopened) == expected_sheet
+    thin_wall_controls(package, source_rest)
     print("Blender fit regression passed")
 
 

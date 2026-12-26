@@ -390,7 +390,10 @@ def main() -> None:
         assert "FINISHED" in bpy.ops.preferences.addon_disable(module="reachin_stockings")
         assert "FINISHED" in bpy.ops.preferences.addon_enable(module="reachin_stockings")
 
+        import reachin_stockings
         from reachin_stockings import abi, geometry, materials, recipe
+        assert reachin_stockings.bl_info["blender"] == (5, 3, 0)
+        assert bpy.app.version >= (5, 3, 0)
 
         # 2. Missing library & ABI mismatch error handling
         prefs = bpy.context.preferences.addons["reachin_stockings"].preferences

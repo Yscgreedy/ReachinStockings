@@ -1,6 +1,8 @@
 # Native OpenPBR mapping audit (#99)
 
-This is the pre-change baseline at 7f6eba70. It documents where supported values
+The following pre-change baseline at 7f6eba70 is historical evidence, not
+an active compatibility claim. Blender 4.x is retired; current native CI
+targets Blender 5.3.0. It documents where supported values
 actually enter each native stocking material. A value appearing in the Rust
 surface, C ABI, a node default, or a receipt is not proof of shader response.
 This audit does not implement new controls and does not close #99.
@@ -44,7 +46,7 @@ annotated rather than generalized to its NPR pipeline.
   #96 is not yet a mainline dependency of this baseline.
 - **Diffuse roughness:** Studio has its own rough diffuse term and veil;
   Blender 4.2.10 lacks the Principled socket, but 4.3.2 and 5.3.0 have it.
-  Both UE routes currently lack equivalent mapping.
+  Both UE routes lacked equivalent mapping at that baseline.
 - **Opacity:** Blender and UE replace baked alpha with the guarded Optics V1
   result, not multiply it again. Missing/invalid Optics uses baked base
   alpha when available, else scalar fallback. The production Studio shader
@@ -66,8 +68,14 @@ texture/scalar ORM cases (including a literal zero G), five opacity cases,
 the no-tangent fallback, and absent-data defaults. It checks linked source
 sockets and packed linear pixels, rather than treating hidden defaults on
 linked sockets as effective values. No original references, DLL, or user
-assets are needed. Verified on 4.2.10, 4.3.2, and 5.3.0. It does not exercise
-FFI struct reading or measure the resulting BRDF.
+assets are needed. The original baseline was verified on 4.2.10, 4.3.2,
+and 5.3.0; the updated graph probe now requires 5.3 and does not skip a
+missing Diffuse Roughness. It checks the production mapping
+`Specular IOR Level = 0.5 * specular_weight` (not the historical ignored
+weight), plus two Thin Wall boolean controls with the same authoritative
+Optics V1 Alpha link and zero Principled Transmission Weight. This does
+not exercise FFI struct reading, measure the resulting BRDF, or prove
+physical transmission. The frozen historical matrix is not rebaselined.
 
 The baseline's Studio and UE matrix entries are source evidence, not runtime
 coverage. Keep an observed “missing”, “ignored”, or “path conditional”
