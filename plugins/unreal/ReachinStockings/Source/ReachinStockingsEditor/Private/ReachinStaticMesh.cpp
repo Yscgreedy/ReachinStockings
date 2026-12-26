@@ -426,7 +426,7 @@ bool GenerateAsset(const FGenerateInput& Input, UStaticMesh*& Output, FString& E
         return false;
     }
     FCoreMesh Core;
-    if (!GenerateCoreMesh(Recipe, Positions, Indices, Input.Body != nullptr, Core, Error, Input.bGenerateNativeMaterial, Input.bEnableMicroNormal))
+    if (!GenerateCoreMesh(Recipe, Positions, Indices, Input.Body != nullptr, Core, Error, Input.bGenerateNativeMaterial, Input.bEnableMicroNormal, Input.bEnableKnitDirection))
     {
         return false;
     }

@@ -21,7 +21,7 @@ project; run under an isolated copy with separate editor processes.
    JSON and recipes. It snapshots SHA-256s for the staged worker source,
    project/plugin/core binaries, engine executable, project config, fixtures,
    maps and their material/mesh asset packages (plus the engine coupon plane
-   and default material), then verifies the input set after every process.
+   and default material, including WorldGridMaterial used by the actual engine template), then verifies the input set after every process.
    The resulting `run-inputs.json` identity is carried by every profile. This
    records the built binary and frozen input provenance, not a claim that the
    engine binary includes all source changes; compile the staged worker first.
@@ -36,10 +36,22 @@ project; run under an isolated copy with separate editor processes.
    Do not apply these test profiles to a user's real project.
 3. In the result directory, run `python combine_runs.py <capture-dir>`, then:
    `python analyze.py --ledger <capture-dir>/ledger.json --regions regions.json --kind native --out <new-report.json>`.
+   If only a bounded baseline device slot is available, supply `-BaseOnly` to
+   the runner and `--base-only` to the combiner, then use `--kind native-base`
+   with the analyzer. That result explicitly reports
+   `observed_baseline_not_full_profile` and still requires all 18 cases,
+   exactly four frames each, matching native receipt and complete provenance.
+   The default native mode still rejects a baseline-only matrix. UE worker
+   receipts may use UTF-16LE with BOM; both tools decode the original JSON
+   bytes without transcoding or altering the receipt identity.
    NumPy is the only extra Python dependency. The parser accepts single-part
    scanline half/float RGB EXR with uncompressed, ZIPS, or ZIP blocks, and
    rejects truncated, unsupported, invalid-size, or nonfinite input. The native
-   analyzer fails closed on missing cells, exactly four samples per case,
+   analyzer requires the combined ledger and re-reads the original worker and
+   successful automation receipts (including matching actual adapter and input
+   identity) to verify the exact combined data. A raw worker receipt alone
+   cannot certify native results. It fails closed on missing cells, a sample
+   count other than exactly four per case,
    repeated frame counters, input-manifest mismatch, missing scene asset hashes,
    or mismatched camera/actor transforms, projections, layer controls and flags.
    The actor and camera data are collected from actual captured frames, not
@@ -118,7 +130,16 @@ copies source actor location, rotation and scale; incremental UBT completed
 corrected build log SHA-256:
 `fa01733412cba4a91ecf12ea2d7b849993d8acd95396fef20ec4251bbb3dd35d`.
 This is C++ compilation only, using the existing frozen lookdev project,
-not a fresh production rebuild. No native editor render or base-profile
-capture was launched in the bounded window. The worker and PowerShell
-runner still require real device execution before #101 can be considered
-complete. #101 remains open.
+not a fresh production rebuild. A later bounded real-device baseline launch
+produced a successful UE automation test and 72 linear EXRs (18 cases × four
+frames), on an RTX 4060 Laptop GPU, DX12 SM6, actual VSM=1 and AA=2. The
+historical native receipt is **not certified**: the stock analyzer could not
+decode its UTF-16LE BOM; a separate partial verification then found the
+original manifest omitted `WorldGridMaterial.uasset`, and two independent
+profiles were not run. The original receipt and manifest were preserved.
+This follow-up accepts the original JSON encoding but does not retroactively
+validate or amend any existing manifest; the engine asset hash must be
+collected **before** future captures. The baseline-only renderer evidence is
+not a complete #101 acceptance. Future runs still require the other two
+profiles and validated region registration, TAA-pass uncertainty remains,
+and #101 remains open.

@@ -307,6 +307,18 @@ REACHIN_FFI_API int32_t reachin_assets_get_tangent_warning(
     size_t* out_len
 );
 
+/*
+ * Optional symbol: verify availability before requesting a triangle budget on
+ * an unknown DLL. Returns borrowed NUL-terminated UTF-8 JSON, out_len excluding
+ * the terminator. NOT_AVAILABLE means no explicit request (null/zero outputs).
+ * Upgraded libraries leave existing 1.0 structs and flags unchanged.
+ */
+REACHIN_FFI_API int32_t reachin_assets_get_render_budget_json_v1(
+    const ReachinStaticAssets* assets,
+    const char** out_utf8,
+    size_t* out_len
+);
+
 /* Optical reference sampling (matches reachin_textile::optics) */
 REACHIN_FFI_API int32_t reachin_eval_opacity_v1(
     const float* optics_rgb_or_null,

@@ -182,7 +182,10 @@ impl OpenPbrSurface {
                 .filter(|value| (0.0..=1.0).contains(value))
                 .unwrap_or(coat_weight),
             coat_color: [1.0, 1.0, 1.0],
-            coat_roughness,
+            coat_roughness: tex
+                .coat_roughness_override
+                .filter(|value| (0.0..=1.0).contains(value))
+                .unwrap_or(coat_roughness),
             coat_roughness_anisotropy: 0.35,
             coat_ior: 1.50,
             coat_darkening,
@@ -353,6 +356,32 @@ mod tests {
                     assert_eq!(OpenPbrSurface::from_recipe(&recipe), auto);
                 }
                 recipe.textile.specular_weight_override = None;
+            }
+        }
+    }
+
+    #[test]
+    fn independent_coat_roughness_changes_no_other_openpbr_field() {
+        let mut recipe = Recipe::default();
+        for weave in WeaveType::ALL {
+            recipe.textile.weave_type = weave;
+            for oil in [0.0, 0.25, 1.0] {
+                recipe.textile.oiliness = oil;
+                recipe.textile.specular_weight_override = Some(0.6);
+                recipe.textile.specular_roughness_override = Some(0.55);
+                recipe.textile.coat_weight_override = Some(0.3);
+                let auto = OpenPbrSurface::from_recipe(&recipe);
+                for value in [0.0, 0.2, 0.5, 0.8, 1.0] {
+                    recipe.textile.coat_roughness_override = Some(value);
+                    let mut expected = auto.clone();
+                    expected.coat_roughness = value;
+                    assert_eq!(OpenPbrSurface::from_recipe(&recipe), expected);
+                }
+                for invalid in [-0.1, 1.1, f32::INFINITY, f32::NAN] {
+                    recipe.textile.coat_roughness_override = Some(invalid);
+                    assert_eq!(OpenPbrSurface::from_recipe(&recipe), auto);
+                }
+                recipe.textile.coat_roughness_override = None;
             }
         }
     }

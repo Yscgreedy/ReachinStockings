@@ -365,6 +365,7 @@ pub struct ReachinStaticAssets {
     optical_footprint: Option<BakedOpticsV1>,
     topology_warnings: Vec<CString>,
     tangent_warnings: Vec<CString>,
+    render_budget_json: Option<CString>,
 }
 
 impl Drop for ReachinStaticAssets {
@@ -381,7 +382,28 @@ fn sanitize_c_string(s: String) -> CString {
     }
 }
 
-fn build_handle(recipe: &Recipe, generated: StaticAssets) -> ReachinStaticAssets {
+fn build_handle(recipe: &Recipe, generated: StaticAssets) -> Result<ReachinStaticAssets, String> {
+    let render_budget_json = generated
+        .render_triangle_budget
+        .map(|report| {
+            let mut receipt = serde_json::to_value(report)
+                .map_err(|err| format!("serialize render budget receipt: {err}"))?;
+            if let Some(proximity) = generated.lods[0].proximity_diagnostic.as_ref() {
+                receipt["topology_basis"] = serde_json::json!("inherited_original_dyadic");
+                receipt["proximity_diagnostic"] = serde_json::json!({
+                    "matches_style": proximity.matches_style(),
+                    "collapsed_faces": proximity.collapsed_faces,
+                    "ambiguous_weld_vertices": proximity.ambiguous_weld_vertices,
+                    "invalid_faces": proximity.invalid_faces,
+                    "duplicate_faces": proximity.duplicate_faces,
+                    "nonmanifold_edges": proximity.nonmanifold_edges,
+                });
+            }
+            let bytes = serde_json::to_vec(&receipt)
+                .map_err(|err| format!("serialize render budget receipt: {err}"))?;
+            CString::new(bytes).map_err(|err| format!("invalid render budget receipt: {err}"))
+        })
+        .transpose()?;
     let lods: Vec<PreparedLod> = generated
         .lods
         .iter()
@@ -478,9 +500,10 @@ fn build_handle(recipe: &Recipe, generated: StaticAssets) -> ReachinStaticAssets
         optical_footprint: generated.optical_footprint,
         topology_warnings,
         tangent_warnings,
+        render_budget_json,
     };
     LIVE_HANDLES.fetch_add(1, Ordering::AcqRel);
-    handle
+    Ok(handle)
 }
 
 fn classify_generation_error(err: &str) -> i32 {
@@ -491,6 +514,8 @@ fn classify_generation_error(err: &str) -> i32 {
         || err.starts_with("coat_weight_override must be ")
         || err.starts_with("specular_roughness_override must be ")
         || err.starts_with("specular_weight_override must be ")
+        || err.starts_with("coat_roughness_override must be ")
+        || err.starts_with("render_triangle_budget: ")
         || err.starts_with("Optics V1 (--optics-v1 or export.optics_v1) requires ")
     {
         REACHIN_STATUS_INVALID_RECIPE
@@ -696,9 +721,9 @@ pub unsafe extern "C" fn reachin_generate_static_assets(
             }
         };
 
-        match result {
-            Ok(assets) => {
-                let handle = Box::new(build_handle(&recipe, assets));
+        match result.and_then(|assets| build_handle(&recipe, assets)) {
+            Ok(handle) => {
+                let handle = Box::new(handle);
                 unsafe { *out_assets = Box::into_raw(handle) };
                 REACHIN_STATUS_OK
             }
@@ -720,6 +745,42 @@ pub unsafe extern "C" fn reachin_static_assets_free(assets: *mut ReachinStaticAs
             drop(unsafe { Box::from_raw(assets) });
         }));
     }
+}
+
+/// Borrowed UTF-8 JSON receipt for an explicit static LOD0 render triangle budget.
+/// No receipt is present for the legacy, null or omitted request.
+///
+/// # Safety
+/// `assets` must be a valid live handle; `out_utf8` and `out_len` must be valid
+/// writable pointers. The returned string remains valid until handle release.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reachin_assets_get_render_budget_json_v1(
+    assets: *const ReachinStaticAssets,
+    out_utf8: *mut *const c_char,
+    out_len: *mut usize,
+) -> i32 {
+    ffi_guard(|| {
+        if assets.is_null() || out_utf8.is_null() || out_len.is_null() {
+            return fail(
+                REACHIN_STATUS_INVALID_ARGUMENT,
+                "assets, out_utf8 or out_len is null",
+            );
+        }
+        unsafe {
+            *out_utf8 = ptr::null();
+            *out_len = 0;
+        }
+        match unsafe { &*assets }.render_budget_json.as_ref() {
+            Some(json) => {
+                unsafe {
+                    *out_utf8 = json.as_ptr();
+                    *out_len = json.as_bytes().len();
+                }
+                REACHIN_STATUS_OK
+            }
+            None => REACHIN_STATUS_NOT_AVAILABLE,
+        }
+    })
 }
 
 /// # Safety

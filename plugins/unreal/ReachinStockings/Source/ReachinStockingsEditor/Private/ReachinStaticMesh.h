@@ -25,6 +25,7 @@ struct FGenerateInput
     bool bGenerateNativeMaterial = false;
     // Explicit editor opt-in; geometry-only and existing material actions remain unchanged.
     bool bEnableMicroNormal = false;
+    bool bEnableKnitDirection = false;  // implies micro normal, Substrate only
 #if WITH_DEV_AUTOMATION_TESTS
     bool bFailAfterRebuildForTest = false;
 #endif
