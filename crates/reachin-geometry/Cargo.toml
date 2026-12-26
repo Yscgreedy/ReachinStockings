@@ -9,3 +9,6 @@ bytemuck.workspace = true
 glam.workspace = true
 reachin-body = { path = "../reachin-body" }
 reachin-core = { path = "../reachin-core" }
+
+[dev-dependencies]
+reachin-textile = { path = "../reachin-textile" }

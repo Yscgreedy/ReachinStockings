@@ -3,6 +3,8 @@ use glam::DVec3;
 use reachin_core::{covered::Bundle, knit};
 use std::f64::consts::TAU;
 
+pub mod visibility;
+
 pub struct Strand {
     pub layer: usize,
     pub points: Vec<[f64; 3]>,
@@ -19,6 +21,16 @@ pub fn swatch_with_path(
     loop_mm: Option<f64>,
     stretch: f64,
     path: Option<&knit::LoopPath>,
+) -> Result<Vec<Strand>, String> {
+    swatch_at(bundle, loop_mm, stretch, path, 0.)
+}
+
+fn swatch_at(
+    bundle: &Bundle,
+    loop_mm: Option<f64>,
+    stretch: f64,
+    path: Option<&knit::LoopPath>,
+    phase_mm: f64,
 ) -> Result<Vec<Strand>, String> {
     let aspect = path.map_or(1., |p| f64::from(p.aspect));
     let length = loop_mm.unwrap_or(bundle.reference_mm);
@@ -74,7 +86,7 @@ pub fn swatch_with_path(
                 };
                 let normal = DVec3::Z.cross(tangent).normalize();
                 let binormal = tangent.cross(normal);
-                let [y, z] = layer.filament_offset_at(fib_idx, f, arc[i] * scale);
+                let [y, z] = layer.filament_offset_at(fib_idx, f, arc[i] * scale + phase_mm);
                 points.push(
                     (spine[i] + (normal * y + binormal * (z * aspect)) / (stretch * aspect).sqrt())
                         .to_array(),
@@ -201,7 +213,11 @@ mod tests {
         assert_eq!(strands[0].layer, 0);
         assert_eq!(strands[1].layer, 1);
         assert_eq!(strands[8].layer, 2);
-        assert!(strands.iter().all(|st| st.rings().flatten().flatten().all(f64::is_finite)));
+        assert!(
+            strands
+                .iter()
+                .all(|st| st.rings().flatten().flatten().all(f64::is_finite))
+        );
 
         let mut acy =
             IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
@@ -219,6 +235,10 @@ mod tests {
         let b_acy = Bundle::from_spec(&acy).unwrap();
         let strands_acy = swatch(&b_acy, Some(acy.loop_length_mm), 1.5).unwrap();
         assert_eq!(strands_acy.len(), 1 + 10);
-        assert!(strands_acy.iter().all(|st| st.rings().flatten().flatten().all(f64::is_finite)));
+        assert!(
+            strands_acy
+                .iter()
+                .all(|st| st.rings().flatten().flatten().all(f64::is_finite))
+        );
     }
 }
