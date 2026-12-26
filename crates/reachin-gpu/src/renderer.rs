@@ -2899,6 +2899,8 @@ mod filament_tests;
 #[cfg(test)]
 mod strain_tests;
 #[cfg(test)]
+mod static_chart_tests;
+#[cfg(test)]
 mod transmission_tests;
 
 #[cfg(test)]
