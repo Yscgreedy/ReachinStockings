@@ -1,4 +1,5 @@
 use reachin_core::{Recipe, industrial::IndustrialSpec};
+use reachin_export::glb_material::{MaterialDelivery, read_glb_materials};
 use std::{fs, process::Command};
 
 fn cli() -> Command {
@@ -57,6 +58,24 @@ fn industrial_package_replay_and_invalid_input_before_write() {
     assert!(manifest.contains("finished_reference_denier"));
     let r = Recipe::from_json(&fs::read_to_string(&package).unwrap()).unwrap();
     assert_eq!(r.industrial, IndustrialSpec::parse(sample).unwrap());
+    // The sidecar holds the full authored specification; standalone GLB carries
+    // the compiled material and a portable industrial summary, not a recipe.
+    let glb = fs::read(out.join("stocking_lod0.glb")).unwrap();
+    let materials = read_glb_materials(&glb).unwrap();
+    let MaterialDelivery::Embedded(material) = &materials[0] else {
+        panic!("expected embedded industrial material summary");
+    };
+    let embedded = &material.metadata["industrial"];
+    assert_eq!(embedded["fabric_source"], "nominal");
+    assert_eq!(embedded["covering"], "SCY");
+    assert_eq!(embedded["wales_per_cm"], serde_json::json!(r.industrial.wales_per_cm));
+    let derived = &embedded["derived"];
+    for (field, expected) in [
+        ("outer_dpf", f64::from(r.industrial.outer_dpf().unwrap())),
+        ("machine_gauge", r.industrial.machine_gauge().unwrap()),
+    ] {
+        assert!((derived[field].as_f64().unwrap() - expected).abs() < 1e-12);
+    }
     assert_eq!(
         r.textile,
         reachin_core::find_preset("sheer_20d_black")
@@ -78,6 +97,114 @@ fn industrial_package_replay_and_invalid_input_before_write() {
     fs::remove_dir_all(root).unwrap();
 }
 
+
+#[test]
+fn industrial_validation_reports_authored_process_and_provenance() {
+    use reachin_core::{
+        WeaveType,
+        covered::{DcyProcess, Hand},
+        industrial::{Covering, Source, Unit},
+    };
+
+    let root = std::env::temp_dir().join(format!(
+        "reachin-process-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let spec_path = root.join("input.json");
+    let inspect = |spec: &IndustrialSpec| {
+        let bytes = serde_json::to_vec(spec).unwrap();
+        fs::write(&spec_path, &bytes).unwrap();
+        let out = cli()
+            .args(["validate-industrial", "--spec"])
+            .arg(&spec_path)
+            .output()
+            .unwrap();
+        assert_eq!(fs::read(&spec_path).unwrap(), bytes);
+        out
+    };
+    let report = |spec: &IndustrialSpec| {
+        let out = inspect(spec);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    let sample = IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
+    let coarse = {
+        let mut spec = sample.clone();
+        spec.components[1].filaments = 7;
+        spec.components[1].linear_density = Unit::D.convert(20.0, Unit::Dtex);
+        spec.components[1].unit = Unit::Dtex;
+        spec
+    };
+    let text = report(&coarse);
+    assert!(text.contains("relaxed fabric source: Nominal"));
+    assert!(text.contains("20.00 D · 22.22 dtex · 2.86 DPF"));
+    assert!(text.contains("SCY Z, draft 3x, 1800 turns/m"));
+    assert!(text.contains("Modeled layer 1 pitch at 1x: 0.5556 mm"));
+    assert!(text.contains("Modeled finished density (estimate)"));
+    assert!(text.contains("Machine needles: 400"));
+    assert!(text.contains("Machine cylinder: 4 in"));
+    assert!(text.contains("Machine gauge 31.83 needles/in"));
+
+    let mut doubled = sample.clone();
+    doubled.covering = Covering::DCY;
+    doubled.fabric_source = Source::Measured; // Only a parser-label control, not a measured fixture.
+    doubled.scy = None;
+    doubled.components.push(sample.components[1].clone());
+    doubled.dcy = Some(DcyProcess {
+        draft: 3.0,
+        inner_turns_per_m: 1200.0,
+        inner_hand: Hand::S,
+        outer_turns_per_m: 2000.0,
+        outer_hand: Hand::Z,
+        reference_mm: 5.0,
+        core_kg_m3: 1200.0,
+        inner_kg_m3: 1140.0,
+        outer_kg_m3: 1140.0,
+    });
+    let text = report(&doubled);
+    assert!(text.contains("relaxed fabric source: Measured"));
+    assert!(text.contains("DCY inner S 1200 turns/m, outer Z 2000 turns/m"));
+    assert!(text.contains("Modeled layer 1 pitch at 1x: 0.8333 mm"));
+    assert!(text.contains("Modeled layer 2 pitch at 1x: 0.5000 mm"));
+    assert!(!text.contains("SCY"));
+
+    let air = IndustrialSpec::for_weave_default(WeaveType::OpaqueVelvet);
+    let text = report(&air);
+    assert!(text.contains("ACY 120 nips/m, entangle factor 0.55"));
+    assert!(text.contains("Modeled finished density (estimate)"));
+    assert!(!text.contains("SCY") && !text.contains("turns/m") && !text.contains("pitch"));
+
+    let mut plain = IndustrialSpec::for_weave_default(WeaveType::MicroRib);
+    plain.needle_count = Some(400);
+    let text = report(&plain);
+    assert!(text.contains("Industrial V1 · Plain"));
+    assert!(text.contains("Machine needles: 400"));
+    assert!(!text.contains("Machine gauge") && !text.contains("Model"));
+    plain.needle_count = None;
+    plain.cylinder_diameter_in = Some(4.5);
+    let text = report(&plain);
+    assert!(text.contains("Machine cylinder: 4.5 in"));
+    assert!(!text.contains("Machine gauge") && !text.contains("Machine needles"));
+
+    let mut absent = sample.clone();
+    absent.scy = None;
+    let text = report(&absent);
+    assert!(text.contains("No authored SCY process; no bundle estimate."));
+    assert!(!text.contains("Modeled"));
+
+    doubled.scy = sample.scy;
+    let invalid = inspect(&doubled);
+    assert!(!invalid.status.success() && invalid.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("scy requires SCY covering"));
+    fs::remove_dir_all(root).unwrap();
+}
 
 #[test]
 fn all_presets_export_and_replay_with_unified_industrial_model() {
