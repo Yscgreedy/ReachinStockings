@@ -10,6 +10,7 @@ pub mod knit;
 pub mod layer_optics;
 pub mod openpbr;
 pub mod presets;
+pub mod product;
 pub mod recipe;
 pub mod render_budget;
 pub mod strain;

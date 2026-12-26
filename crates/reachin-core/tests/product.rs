@@ -1,0 +1,190 @@
+use reachin_core::{DebugViewMode, PRESETS, PresetCutDefaults, Recipe, create_design, product::*};
+use serde_json::{Value, json};
+
+const PLAIN: &str = include_str!("../../../validation/product-v1/plain-cotton.json");
+const TERRY: &str = include_str!("../../../validation/product-v1/thick-terry.json");
+const BLACK: &str = include_str!("../../../validation/asset-v1/black.rsk.json");
+
+fn roundtrip(doc: ProductDocument) -> ProductDocument {
+    let restored = ProductDocument::from_json(&doc.to_json_pretty().unwrap()).unwrap();
+    assert_eq!(restored, doc);
+    restored
+}
+
+#[test]
+fn every_design_keeps_its_recipe_and_default_cut() {
+    for preset in PRESETS {
+        for cut in [PresetCutDefaults::BundledCc0, PresetCutDefaults::Nominal] {
+            let recipe = create_design(Some(preset.id), cut).unwrap();
+            let doc = ProductDocument::from_recipe(preset.id, recipe.clone()).unwrap();
+            assert!(doc.validate().unwrap().legacy_recipe_roundtrip);
+            assert_eq!(roundtrip(doc).into_recipe().unwrap(), recipe);
+        }
+    }
+}
+
+#[test]
+fn checked_in_recipes_migrate_without_changing_solver_input() {
+    for input in [
+        BLACK,
+        include_str!("../../../validation/asset-v1/mist-tangent97.rsk.json"),
+        include_str!("../../../validation/asset-v1/charcoal-tangent97.rsk.json"),
+        include_str!("../../../validation/comparison-v1/light_matte_sheer.rsk.json"),
+        include_str!("../../../validation/comparison-v1/narrow_gloss_sheer.rsk.json"),
+        include_str!("../../reachin-cli/tests/fixtures/explicit-legacy-decoration.rsk.json"),
+    ] {
+        let expected = Recipe::from_json(input).unwrap();
+        let doc = ProductDocument::migrate_json("fixture", input).unwrap();
+        let metadata: Value = serde_json::from_str(input).unwrap();
+        assert_eq!(doc.product.data.name.as_deref(), metadata["name"].as_str());
+        assert_eq!(
+            ProductDocument::migrate_json("fixture", &doc.to_recipe_json().unwrap()).unwrap(),
+            doc
+        );
+        let restored = roundtrip(doc).into_recipe().unwrap();
+        assert_eq!(expected, restored);
+        assert_eq!(
+            expected.to_json_pretty().unwrap(),
+            restored.to_json_pretty().unwrap()
+        );
+    }
+}
+
+#[test]
+fn old_alias_defaults_and_retired_switch_are_handled_explicitly() {
+    let mut source: Value = serde_json::from_str(BLACK).unwrap();
+    source["style"]["debug_view"] = json!("stretch_heatmap");
+    source["style"]["macro_dof"] = json!(0);
+    source["pose"]["use_cc0_mannequin"] = json!(false);
+    source["industrial"]["filament_optics"] = json!(true);
+    source["accessories"] = json!([]);
+    let doc = roundtrip(ProductDocument::migrate_json("old", &source.to_string()).unwrap());
+    assert!(matches!(
+        doc.material.data,
+        Material::Legacy {
+            retired_filament_optics: Some(true),
+            ..
+        }
+    ));
+    assert!(!doc.body.data.use_cc0_mannequin);
+    assert_eq!(
+        ProductDocument::migrate_json("old", &doc.to_recipe_json().unwrap()).unwrap(),
+        doc
+    );
+    assert_eq!(doc.scene.style.debug_view, DebugViewMode::HoopStretch);
+    source.as_object_mut().unwrap().remove("industrial");
+    let doc = ProductDocument::migrate_json("old", &source.to_string()).unwrap();
+    assert_eq!(
+        roundtrip(doc).into_recipe().unwrap(),
+        Recipe::from_json(&source.to_string()).unwrap()
+    );
+}
+
+#[test]
+fn nominal_examples_keep_all_fields_and_never_fall_back_to_legacy() {
+    for (input, terry) in [(PLAIN, false), (TERRY, true)] {
+        let doc = roundtrip(ProductDocument::from_json(input).unwrap());
+        assert_eq!(
+            serde_json::from_str::<Value>(&doc.to_json_pretty().unwrap()).unwrap(),
+            serde_json::from_str::<Value>(input).unwrap()
+        );
+        let caps = doc.validate().unwrap();
+        assert_eq!(caps.nominal_terry, terry);
+        assert_eq!(caps.nominal_plain_cotton, !terry);
+        assert!(!caps.legacy_recipe_roundtrip);
+        assert!(doc.into_recipe().unwrap_err().contains("unsupported"));
+    }
+}
+
+#[test]
+fn no_silent_migration_or_exchange_losses() {
+    for (path, key, bad) in [
+        ("", "schema_version", json!("0.2.0")),
+        ("/industrial", "version", json!(2)),
+        ("/textile", "extra", Value::Null),
+        ("/pose", "extra", json!(false)),
+        ("/style", "env_hdri_exposure", json!(1.0000005)),
+    ] {
+        let mut source: Value = serde_json::from_str(BLACK).unwrap();
+        source.pointer_mut(path).unwrap()[key] = bad;
+        assert!(
+            ProductDocument::migrate_json("invalid", &source.to_string()).is_err(),
+            "{path}/{key}"
+        );
+    }
+    let legacy = ProductDocument::migrate_json("legacy", BLACK).unwrap();
+    for (input, path, key, bad) in [
+        (PLAIN, "", "version", json!(2)),
+        (PLAIN, "/body/key", "id", json!("plain-cotton/pose")),
+        (PLAIN, "/instance/data/body", "revision", json!(2)),
+        (PLAIN, "/instance/data/pose", "id", json!("missing")),
+        (
+            PLAIN,
+            "/product/data/knit",
+            "id",
+            json!("plain-cotton/craft"),
+        ),
+        (PLAIN, "/material/data/spun_cotton", "yarn_tex", json!(0)),
+        (TERRY, "/knit/data/terry", "pile_height_mm", json!(-1)),
+        (TERRY, "/scene/style", "unknown", Value::Null),
+        (TERRY, "/export", "unknown", json!(false)),
+        (TERRY, "/product/data", "unknown", json!(false)),
+        (
+            &legacy.to_json_pretty().unwrap(),
+            "/knit/data/legacy",
+            "future",
+            json!({}),
+        ),
+    ] {
+        let mut source: Value = serde_json::from_str(input).unwrap();
+        source.pointer_mut(path).unwrap()[key] = bad;
+        assert!(
+            ProductDocument::from_json(&source.to_string()).is_err(),
+            "{path}/{key}"
+        );
+    }
+    assert!(
+        ProductDocument::from_json(&PLAIN.replacen(
+            "\"version\": 1",
+            "\"version\": 2, \"version\": 1",
+            1
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn ownership_and_revision_pinning_survive_rebinding() {
+    let mut doc = ProductDocument::from_json(PLAIN).unwrap();
+    let original = doc.clone();
+    doc.body.key.revision += 1;
+    doc.body.data.mesh_path = Some("alternate.obj".into());
+    assert!(doc.validate().is_err());
+    doc.instance.data.body = doc.body.key.clone();
+    doc.pose.data.knee_bend = 0.3;
+    doc.scene.style.macro_dof = 0.8;
+    doc.export.macro_resolution = 1024;
+    let changed = roundtrip(doc);
+    assert_eq!(changed.product, original.product);
+    assert_eq!(changed.rest_pattern, original.rest_pattern);
+    assert_eq!(changed.material, original.material);
+}
+
+#[test]
+fn legacy_fallback_does_not_swallow_duplicate_keys() {
+    let mut source: Value = serde_json::from_str(BLACK).unwrap();
+    source["industrial"]["filament_optics"] = json!(true);
+    for remove in [false, true] {
+        if remove {
+            source.as_object_mut().unwrap().remove("industrial");
+        }
+        let bad = source
+            .to_string()
+            .replacen("\"denier\":", r#""d\u0065nier":42,"denier":"#, 1);
+        assert!(
+            ProductDocument::migrate_json("duplicate", &bad)
+                .unwrap_err()
+                .contains("duplicate field denier")
+        );
+    }
+}

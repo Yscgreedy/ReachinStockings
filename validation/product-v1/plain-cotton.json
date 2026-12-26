@@ -1,0 +1,150 @@
+{
+  "version": 1,
+  "product": {
+    "key": {
+      "id": "plain-cotton/product",
+      "revision": 1
+    },
+    "data": {
+      "garment_class": "stocking",
+      "material": {
+        "id": "plain-cotton/material",
+        "revision": 1
+      },
+      "knit": {
+        "id": "plain-cotton/knit",
+        "revision": 1
+      },
+      "craft": {
+        "id": "plain-cotton/craft",
+        "revision": 1
+      },
+      "rest_pattern": {
+        "id": "plain-cotton/rest_pattern",
+        "revision": 1
+      }
+    }
+  },
+  "instance": {
+    "key": {
+      "id": "plain-cotton/instance",
+      "revision": 1
+    },
+    "data": {
+      "product": {
+        "id": "plain-cotton/product",
+        "revision": 1
+      },
+      "body": {
+        "id": "plain-cotton/body",
+        "revision": 1
+      },
+      "pose": {
+        "id": "plain-cotton/pose",
+        "revision": 1
+      },
+      "wear_state": {
+        "id": "plain-cotton/wear_state",
+        "revision": 1
+      }
+    }
+  },
+  "material": {
+    "key": {
+      "id": "plain-cotton/material",
+      "revision": 1
+    },
+    "data": {
+      "spun_cotton": {
+        "yarn_tex": 20.0
+      }
+    }
+  },
+  "knit": {
+    "key": {
+      "id": "plain-cotton/knit",
+      "revision": 1
+    },
+    "data": {
+      "plain": {}
+    }
+  },
+  "craft": {
+    "key": {
+      "id": "plain-cotton/craft",
+      "revision": 1
+    },
+    "data": {
+      "seamed_toe": {}
+    }
+  },
+  "rest_pattern": {
+    "key": {
+      "id": "plain-cotton/rest_pattern",
+      "revision": 1
+    },
+    "data": {
+      "nominal": {
+        "length_mm": 190.0,
+        "circumference_mm": 165.0
+      }
+    }
+  },
+  "body": {
+    "key": {
+      "id": "plain-cotton/body",
+      "revision": 1
+    },
+    "data": {
+      "mannequin": "cc0_female_standard",
+      "use_cc0_mannequin": true,
+      "mesh_path": null,
+      "mesh_required": false,
+      "input": null
+    }
+  },
+  "pose": {
+    "key": {
+      "id": "plain-cotton/pose",
+      "revision": 1
+    },
+    "data": {
+      "preset": "relaxed",
+      "knee_bend": 0.0,
+      "hip_shift": 0.0,
+      "heel_arch": 0.0,
+      "animate_walk": false,
+      "transition_duration": 0.55
+    }
+  },
+  "wear_state": {
+    "key": {
+      "id": "plain-cotton/wear_state",
+      "revision": 1
+    },
+    "data": {
+      "positioned": {
+        "height_mm": 195.0,
+        "twist_deg": 0.0
+      }
+    }
+  },
+  "scene": {
+    "style": {
+      "profile": "photoreal_pbr",
+      "npr_steps": 3.0,
+      "stylized_highlight_width": 0.22,
+      "rim_strength": 0.35,
+      "debug_view": "shaded",
+      "lighting": "fashion_softbox"
+    },
+    "mannequin_finish": "natural_skin"
+  },
+  "export": {
+    "normal_convention": "direct_x",
+    "macro_resolution": 512,
+    "micro_resolution": 256,
+    "export_lods": true,
+    "export_body_squish_morph": true
+  }
+}
