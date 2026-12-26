@@ -60,19 +60,23 @@ def angle_strain(mesh, polygon, metres):
     ax, ay = ((source[1][i] - source[0][i]) * metres[i] for i in (0, 1))
     bx, by = ((source[2][i] - source[0][i]) * metres[i] for i in (0, 1))
     det = ax * by - ay * bx
-    if abs(det) <= 1e-6 * math.hypot(ax, ay) * math.hypot(bx, by):
+    if not math.isfinite(det) or abs(det) <= 1e-6 * math.hypot(ax, ay) * math.hypot(bx, by):
         return None
     u = ((q - p) * by - (r - p) * ay) / det
     v = ((r - p) * ax - (q - p) * bx) / det
     hoop, axial, area = u.length, v.length, u.cross(v).length
-    if min(hoop, axial) < 1e-5 or area <= 1e-5 * hoop * axial:
+    if not all(map(math.isfinite, (hoop, axial, area))) or min(hoop, axial) < 1e-5 or area <= 1e-5 * hoop * axial:
         return None
-    return hoop, axial, max(-1.0, min(1.0, u.dot(v) / (hoop * axial))), area
+    shear = u.dot(v) / (hoop * axial)
+    if not math.isfinite(shear):
+        return None
+    return hoop, axial, max(-1.0, min(1.0, shear)), area
 
 
 def near_array(got, expected, message):
     require(got is not None and len(got) == len(expected)
-            and all(math.isclose(a, b, rel_tol=6e-5, abs_tol=6e-5)
+            and all(math.isfinite(a) and math.isfinite(b)
+                    and math.isclose(a, b, rel_tol=6e-5, abs_tol=6e-5)
                     for a, b in zip(got, expected)), message)
 
 
@@ -92,15 +96,19 @@ def compare_fields(meshes, faces, reference, free, s, uv, region):
             require(row["status"] == "outside_patch", f"Patch leaked at face {n}")
         elif max_margin < -1e-6:
             require(row["status"] != "outside_patch", f"Patch missing face {n}")
-        if row["status"] != "valid":
-            require(row["status"] in {"outside_patch", "degenerate_or_undefined_strain"}
-                    and row["strain"] is None, f"Invalid field annotation at {n}")
-            invalid += row["status"] == "degenerate_or_undefined_strain"
+        if row["status"] == "outside_patch":
+            require(row["strain"] is None, f"Unexpected strain outside patch at face {n}")
             continue
+        measured = [angle_strain(mesh, mesh.polygons[n], reference) for mesh in meshes]
+        if row["status"] == "degenerate_or_undefined_strain":
+            require(row["strain"] is None and any(s is None for s in measured),
+                    f"Defined native strain suppressed at face {n}")
+            invalid += 1
+            continue
+        require(row["status"] == "valid" and row["strain"] is not None
+                and len(row["strain"]) == len(meshes), f"Missing or invalid pose strain at {n}")
         patch.append(n)
-        require(len(row["strain"]) == len(meshes), f"Missing pose strain at {n}")
-        for mesh, expected in zip(meshes, row["strain"]):
-            got = angle_strain(mesh, mesh.polygons[n], reference)
+        for mesh, got, expected in zip(meshes, measured, row["strain"]):
             near_array(got, expected, f"Native strain mismatch at {mesh.name} face {n}")
         a, b, c = [s[1] for s in row["strain"]]
         near_array([max(0.0, 1.0 - x / a) for x in (b, c)], row["axial_pose_shortening"],
@@ -205,6 +213,18 @@ def inspect(data, frozen):
     metres = data["reference"]["metres_per_uv"]
     require(len(metres) == 2 and all(math.isfinite(x) and x > 0 for x in metres),
             "Invalid relaxed reference")
+    if frozen:
+        require(data["mannequin"] == "builtin_cc0_female_lower"
+                and data["reference"]["source"] == "nominal"
+                and data["reference"]["measured_wrinkle_calibration"] is False
+                and len(geo["triangles"]) == 5306
+                and math.isclose(data["solver"]["bend_time_seconds"], 0.9, abs_tol=1e-5)
+                and math.isclose(data["solver"]["knee_bend"], 1.0, abs_tol=1e-6),
+                "Wrong frozen #60 sample/pose")
+        near_array(data["cut_bounds_s"], [0.0, 0.66], "Wrong frozen #60 cut")
+        near_array(metres, [0.240, 0.600 / 0.66], "Wrong frozen #60 relaxed chart size")
+        near_array(data["reference"]["wales_courses_per_uv"], [480.0, 2160.0 / 0.66],
+                   "Wrong frozen #60 chart frequency")
     require(len(geo["positions_by_pose_m"]) == len(POSES), "Wrong pose count")
     meshes = [native_mesh(name, pts, geo["triangles"], geo["uv"])
               for name, pts in zip(POSES, geo["positions_by_pose_m"])]
@@ -236,11 +256,6 @@ def inspect(data, frozen):
     require(all(map(math.isfinite, delta)) and moved and pinned, "Missing motion controls")
     require(max(pinned) < 0.001, "Bent solve moved a kinematic boundary vertex")
     if frozen:
-        require(data["reference"]["source"] == "nominal"
-                and len(geo["triangles"]) == 5306
-                and math.isclose(data["solver"]["bend_time_seconds"], 0.9, abs_tol=1e-5)
-                and math.isclose(data["solver"]["knee_bend"], 1.0, abs_tol=1e-6),
-                "Wrong frozen #60 sample/pose")
         require(shortened > 0 and max(moved) > 0.01, "No strain/solver response in frozen fixture")
         require(any(view["straight_vs_bent_solved_xor_samples"] > 0 for view in outline.values()),
                 "Straight and bent coverage are identical")

@@ -55,10 +55,22 @@ jobs:
           python3 - <<'PY'
           import json, os, pathlib
           root = pathlib.Path(os.environ["RUNNER_TEMP"])
-          value = json.loads((root / "wrinkle-a/wrinkle-drive-v1.json").read_text())
+          raw = (root / "wrinkle-a/wrinkle-drive-v1.json").read_text()
+          value = json.loads(raw)
           face = next(face for face in value["faces"] if face["status"] == "valid")
           face["strain"][2][1] *= 1.5
           (root / "wrinkle-mutant.json").write_text(json.dumps(value))
+          value = json.loads(raw)
+          face = next(face for face in value["faces"] if face["status"] == "valid")
+          value["valid_patch_faces"] -= 1
+          value["kinematic_faces_shorter_than_straight_by_gt_0_001"] -= face["axial_pose_shortening"][0] > 0.001
+          value["kinematic_faces_below_relaxed_by_gt_0_001"] -= face["axial_compression_below_relaxed"][0] > 0.001
+          face.clear()
+          face.update(status="degenerate_or_undefined_strain", strain=None)
+          (root / "wrinkle-hidden-face.json").write_text(json.dumps(value))
+          value = json.loads(raw)
+          value["reference"]["metres_per_uv"][1] *= 1.01
+          (root / "wrinkle-wrong-chart.json").write_text(json.dumps(value))
           recipe = json.loads(pathlib.Path("validation/asset-v1/black.rsk.json").read_text())
           del recipe["industrial"]
           (root / "wrinkle-legacy-recipe.json").write_text(json.dumps(recipe))
@@ -92,11 +104,17 @@ jobs:
             "import bpy; m=bpy.data.objects['bent_solved'].data; assert len(m.polygons)==5306; assert any(x.value for x in m.attributes['reachin_wrinkle_patch_valid'].data); print('WRINKLE_BLEND_REOPEN_PASS')"
           "${host[@]}" --python tools/check_blender_wrinkle_drive.py -- \
             "$RUNNER_TEMP/wrinkle-legacy/wrinkle-drive-v1.json" "$RUNNER_TEMP/wrinkle-legacy-qc"
-          if "${host[@]}" --python tools/check_blender_wrinkle_drive.py -- \
-            "$RUNNER_TEMP/wrinkle-mutant.json" "$RUNNER_TEMP/wrinkle-mutant-qc" \
-            >"$RUNNER_TEMP/wrinkle-mutant.log" 2>&1; then
-            echo "Invalid strain handoff passed Blender verification" >&2
-            exit 1
-          fi
-          grep -F 'Native strain mismatch' "$RUNNER_TEMP/wrinkle-mutant.log"
-          test ! -e "$RUNNER_TEMP/wrinkle-mutant-qc"
+          reject() {
+            local name="$1" error="$2"
+            if "${host[@]}" --python tools/check_blender_wrinkle_drive.py -- \
+              "$RUNNER_TEMP/wrinkle-$name.json" "$RUNNER_TEMP/wrinkle-$name-qc" \
+              --check-frozen >"$RUNNER_TEMP/wrinkle-$name.log" 2>&1; then
+              echo "Invalid handoff passed Blender verification: $name" >&2
+              exit 1
+            fi
+            grep -F "$error" "$RUNNER_TEMP/wrinkle-$name.log"
+            test ! -e "$RUNNER_TEMP/wrinkle-$name-qc"
+          }
+          reject mutant 'Native strain mismatch'
+          reject hidden-face 'Defined native strain suppressed'
+          reject wrong-chart 'Wrong frozen #60 relaxed chart size'
