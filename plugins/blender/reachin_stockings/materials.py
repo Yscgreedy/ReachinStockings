@@ -492,7 +492,10 @@ def _build_material_nodes(
         set_input("Specular IOR Level", specular_level)
         specular_mode = "principled_ior_level_half_weight"
     set_input("Coat Weight", float(material_data.get("coat_weight", 0.0)))
-    set_input("Coat Roughness", float(material_data.get("coat_roughness", 0.25)))
+    coat_roughness_mode = "unsupported_no_coat_roughness_socket"
+    if "Coat Roughness" in bsdf.inputs:
+        set_input("Coat Roughness", float(material_data.get("coat_roughness", 0.25)))
+        coat_roughness_mode = "principled_coat_roughness"
     set_input("Coat IOR", float(material_data.get("coat_ior", 1.50)))
     set_input("Sheen Weight", float(material_data.get("fuzz_weight", 0.0)))
     set_input("Sheen Roughness", float(material_data.get("fuzz_roughness", 0.55)))
@@ -735,6 +738,7 @@ def _build_material_nodes(
         ),
         "tangent_mode": tangent_mode,
         "specular_weight_mode": specular_mode,
+        "coat_roughness_mode": coat_roughness_mode,
         "normal_mode": normal_mode,
         "normal_convention": "direct_x_flipped_to_opengl" if normal_is_dx else "open_g_l",
         "displacement_mode": displacement_mode,
@@ -750,6 +754,8 @@ def _build_material_nodes(
     )
     if specular_mode == "unsupported_no_ior_level_socket":
         summary += " · specular weight unsupported"
+    if coat_roughness_mode == "unsupported_no_coat_roughness_socket":
+        summary += " · coat roughness unsupported"
     return summary, capabilities
 
 

@@ -381,6 +381,49 @@ def check_specular_weight_override(tmp, abi, loaded_lib) -> list[dict]:
     return measurements
 
 
+def check_coat_roughness_override(tmp, abi, loaded_lib) -> list[dict]:
+    authored = json.loads(FIXTURE_RECIPE.read_text(encoding="utf-8"))
+    authored["textile"]["coat_weight_override"] = 0.7
+    authored["textile"]["specular_weight_override"] = 0.0
+    authored["textile"]["sheen"] = 0.0
+    authored["textile"]["specular_roughness_override"] = 0.35
+    authored["textile"]["base_color"] = [0.0, 0.0, 0.0]
+    settings = bpy.context.scene.reachin_stockings
+    settings.body_mode = "BUNDLED_MANNEQUIN"
+    settings.rebuild_material = True
+    source = tmp / "coat_roughness.rsk.json"
+    controls = None
+    measurements = []
+    for roughness in (0.2, 0.5, 0.8):
+        authored["textile"]["coat_roughness_override"] = roughness
+        source.write_text(json.dumps(authored), encoding="utf-8")
+        assert "FINISHED" in bpy.ops.reachin.load_recipe_json(filepath=str(source))
+        assert "FINISHED" in bpy.ops.reachin.generate_stocking()
+        obj = settings.generated_bundled_object
+        mat = obj.data.materials[0]
+        caps = json.loads(mat["reachin_optics_capabilities"])
+        assert caps["coat_roughness_mode"] == "principled_coat_roughness"
+        with abi.generate_static_assets(loaded_lib, obj.reachin_stockings.recipe_json) as handle:
+            ir = handle.material()
+            assert math.isclose(ir.pop("coat_roughness"), roughness, abs_tol=1e-6)
+            if controls is None:
+                controls = ir
+            else:
+                assert ir == controls
+        bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+        value = bsdf.inputs["Coat Roughness"].default_value
+        assert math.isclose(value, roughness, abs_tol=1e-6)
+        assert math.isclose(bsdf.inputs["Coat Weight"].default_value, 0.7, abs_tol=1e-6)
+        assert bsdf.inputs["Specular IOR Level"].default_value == 0.0
+        assert bsdf.inputs["Sheen Weight"].default_value == 0.0
+        measured = measure_principled_specular_coupon(tmp, mat, f"coat_roughness_{roughness}")
+        measurements.append({"authored": roughness, "coat_roughness": float(value), "cycles_linear_luma": measured})
+    low, mid, high = [x["cycles_linear_luma"] for x in measurements]
+    assert all(math.isfinite(x) and x >= 0.0 for x in (low, mid, high)), measurements
+    assert low > mid > high and low - high > 0.001, measurements
+    return measurements
+
+
 def check_micro_normal_reference(recipe_module) -> None:
     """Frozen numeric controls for the core's effective span and f64 rounding.
 
@@ -655,6 +698,7 @@ def main() -> None:
 
         roughness_override_checks = check_specular_roughness_override(tmp, abi, loaded_lib)
         specular_weight_checks = check_specular_weight_override(tmp, abi, loaded_lib)
+        coat_roughness_checks = check_coat_roughness_override(tmp, abi, loaded_lib)
 
         report = {
             "schema": "reachin.blender-cycles-optics.v1",
@@ -680,6 +724,7 @@ def main() -> None:
             },
             "specular_roughness_override": roughness_override_checks,
             "specular_weight_override": specular_weight_checks,
+            "coat_roughness_override": coat_roughness_checks,
             "degradation_checks": {
                 "no_tangents_no_textures": deg_no_tan,
                 "optics_v1_disabled": fallback_caps["optics_mode"],
