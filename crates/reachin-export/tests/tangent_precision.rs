@@ -2,6 +2,7 @@
 use glam::{DVec3, Vec3};
 use reachin_core::{
     BodyInputOrientation, BodyInputUnits, ExportFitBasis, ExternalBodyInput, Recipe,
+    render_budget::RenderTriangleBudget,
 };
 use reachin_export::{StaticAssets, StaticBody, generate_static_assets};
 
@@ -11,6 +12,9 @@ const MIST_BODY: &str =
 const CHARCOAL: &str = include_str!("../../../validation/asset-v1/charcoal-tangent97.rsk.json");
 const CHARCOAL_BODY: &str =
     include_str!("../../reachin-body/assets/mannequins/cc0_female_lower.obj");
+
+const MIST_ALT: &[usize] = &[293, 393, 574, 699, 1715, 1817, 3201, 3203, 3222, 3296];
+const CHARCOAL_ALT: &[usize] = &[691, 869, 1007, 1036, 2680, 2860, 3000, 3029];
 
 fn selected_body(obj: &str, alternate_diagonal: &[usize]) -> (Vec<[f32; 3]>, Vec<u32>) {
     let mut points = Vec::new();
@@ -90,7 +94,7 @@ fn assert_lods(assets: &StaticAssets, expected_triangles: [usize; 3]) {
     assert!(assets.tangent_warnings.is_empty());
     for (lod, expected_triangles) in assets.lods.iter().zip(expected_triangles) {
         assert!(lod.has_tangents());
-        assert!(lod.topology.matches_style());
+        assert!(lod.topology.matches_style(), "expected {expected_triangles} triangles: {:?}", lod.topology);
         let mesh = lod.mesh();
         assert_eq!(mesh.tri_count(), expected_triangles);
         for v in &mesh.vertices {
@@ -117,7 +121,7 @@ fn assert_lods(assets: &StaticAssets, expected_triangles: [usize; 3]) {
 fn mist_selected_body_with_ue_position_round_trip_exports_all_lods() {
     let (positions, indices) = selected_body(
         MIST_BODY,
-        &[293, 393, 574, 699, 1715, 1817, 3201, 3203, 3222, 3296],
+        MIST_ALT,
     );
     assert_eq!((positions.len(), indices.len() / 3), (4094, 8184));
     assert_eq!(body_crc32(&positions, &indices), 0x4ba76cbc);
@@ -144,7 +148,7 @@ fn mist_selected_body_with_ue_position_round_trip_exports_all_lods() {
 fn charcoal_selected_body_control_exports_all_lods() {
     let (positions, indices) = selected_body(
         CHARCOAL_BODY,
-        &[691, 869, 1007, 1036, 2680, 2860, 3000, 3029],
+        CHARCOAL_ALT,
     );
     assert_eq!((positions.len(), indices.len() / 3), (3900, 7796));
     assert_eq!(body_crc32(&positions, &indices), 0x57406fcb);
@@ -157,4 +161,88 @@ fn charcoal_selected_body_control_exports_all_lods() {
     )
     .unwrap();
     assert_lods(&assets, [6390, 3834, 3356]);
+}
+
+fn assert_same_bakes(a: &StaticAssets, b: &StaticAssets) {
+    let (a, b) = (&a.textures, &b.textures);
+    for (left, right) in [
+        (&a.base_color, &b.base_color),
+        (&a.normal, &b.normal),
+        (&a.orm, &b.orm),
+        (&a.denier_stretch_alpha, &b.denier_stretch_alpha),
+        (&a.micro_detail_normal, &b.micro_detail_normal),
+        (&a.body_occlusion_mask, &b.body_occlusion_mask),
+    ] {
+        assert_eq!((left.width, left.height), (right.width, right.height));
+        assert_eq!(left.pixels, right.pixels);
+    }
+    assert_eq!(
+        a.micro_knit_axis.as_ref().map(|img| (img.width, img.height, &img.pixels)),
+        b.micro_knit_axis.as_ref().map(|img| (img.width, img.height, &img.pixels)),
+    );
+    assert_eq!(
+        (a.displacement_width, a.displacement_height, &a.displacement_u16),
+        (b.displacement_width, b.displacement_height, &b.displacement_u16),
+    );
+}
+
+#[test]
+fn static_render_budget_refines_only_lod0_on_both_selected_bodies() {
+    for (label, json, obj, diagonal, counts) in [
+        ("MIST", MIST, MIST_BODY, MIST_ALT, [7096, 4258, 3694]),
+        ("CHARCOAL", CHARCOAL, CHARCOAL_BODY, CHARCOAL_ALT, [6390, 3834, 3356]),
+    ] {
+        let (positions, indices) = selected_body(obj, diagonal);
+        let body = || StaticBody::Mesh { positions: &positions, indices: &indices };
+        let mut recipe = selected_recipe(json);
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        recipe.export.optics_v1 = true;
+        recipe.export.require_style_topology = true;
+        let original = generate_static_assets(&recipe, body()).unwrap();
+        assert_lods(&original, counts);
+        for (scale, mode) in [
+            (4, RenderTriangleBudget::Fourfold {}),
+            (16, RenderTriangleBudget::Sixteenfold {}),
+        ] {
+            recipe.export.render_triangle_budget = Some(mode);
+            let refined = generate_static_assets(&recipe, body())
+                .unwrap_or_else(|err| panic!("{label} {scale}x: {err}"));
+            let expected = [counts[0] * scale, counts[1], counts[2]];
+            assert_lods(&refined, expected);
+            let raw = refined.lods[0].proximity_diagnostic.as_ref().unwrap();
+            eprintln!("{label} {scale}x: inherited topology {:?}; proximity diagnostic {raw:?}",
+                refined.lods[0].topology);
+            assert!(refined.lods[1..].iter().all(|lod| lod.proximity_diagnostic.is_none()));
+            let receipt = refined.render_triangle_budget.unwrap();
+            assert_eq!(receipt.target_triangles, expected[0]);
+            assert_eq!(receipt.actual_triangles, expected[0]);
+            assert_eq!(receipt.shortfall, None);
+            for (before, after) in [(&original.assets.lod0, &refined.assets.lod0)]
+                .into_iter()
+                .chain(original.lods[1..].iter().zip(&refined.lods[1..])
+                    .map(|(a, b)| (a.mesh(), b.mesh())))
+            {
+                assert_eq!(before.indices, after.indices);
+                assert_eq!(before.squish_morph_deltas, after.squish_morph_deltas);
+                assert_eq!(
+                    bytemuck::cast_slice::<_, u8>(&before.vertices),
+                    bytemuck::cast_slice::<_, u8>(&after.vertices),
+                );
+            }
+            assert_eq!(
+                original.assets.contact.as_ref().map(|contact| &contact.gap),
+                refined.assets.contact.as_ref().map(|contact| &contact.gap),
+            );
+            assert_same_bakes(&original, &refined);
+            assert_eq!(
+                original.optical_footprint.as_ref().unwrap().pixels_rgb,
+                refined.optical_footprint.as_ref().unwrap().pixels_rgb,
+            );
+            assert_eq!(
+                original.pbr.to_json_pretty().unwrap(),
+                refined.pbr.to_json_pretty().unwrap(),
+            );
+        }
+    }
 }

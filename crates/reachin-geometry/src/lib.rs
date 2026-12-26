@@ -8,6 +8,7 @@ mod toe_box;
 pub mod contact;
 pub mod dynamics;
 pub mod mesher;
+pub mod render_subdivision;
 pub mod yarn;
 pub mod strain;
 pub mod style_topology;
