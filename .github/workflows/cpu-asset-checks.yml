@@ -121,3 +121,20 @@ jobs:
           raise SystemExit(not (result.wasSuccessful() and result.testsRun == expected
                                 and not result.skipped and not result.expectedFailures))
           PY
+      - name: Verify pure CPU covered-bundle and RGB layer support controls
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          gpu_receipt="$RUNNER_TEMP/bundle-cpu-controls.log"
+          textile_receipt="$RUNNER_TEMP/textile-bundle-layer-controls.log"
+          cargo +stable test --locked -p reachin-gpu --lib bundle:: -- --test-threads=1 2>&1 | tee "$gpu_receipt"
+          test "$(grep -Ec '^test result: ok\. 6 passed; 0 failed; 0 ignored;' "$gpu_receipt")" -eq 1
+          for name in bundle::tests::vanishing_support_continuity bundle::tests::zero_and_exchange_support bundle::tests::preview_role_exchange_and_shared_view_bound bundle::footprint::tests::periodic_and_anisotropic bundle::footprint::tests::coherent_support_mixture_not_independent_rows bundle::footprint::tests::periodic_large_represented_cells; do
+            test "$(grep -cE "^test $name \.\.\. ok$" "$gpu_receipt")" -eq 1
+          done
+          cargo +stable test --locked -p reachin-textile --lib -- optics::bundle optics::layers --test-threads=1 2>&1 | tee "$textile_receipt"
+          test "$(grep -Ec '^test result: ok\. 11 passed; 0 failed; 0 ignored;' "$textile_receipt")" -eq 1
+          for name in optics::bundle::tests::limiting_cases optics::bundle::tests::independent_support_budgets optics::bundle::tests::explicit_component_partition optics::bundle::tests::many_modes_conserve_without_fabricated_energy optics::layers::tests::many_transparent_modes_do_not_inflate_or_lose_rgb_energy optics::layers::tests::rejects_row_count_and_invalid_inputs_before_layer_accumulation optics::layers::tests::preserves_supported_component_mass_under_tint_absorption_and_occlusion optics::layers::tests::inherited_small_group_probe_and_directional_density_remain_separate optics::layers::tests::no_view_support_has_unassigned_covered_residual_not_fabricated_layer_mass optics::layers::tests::effective_roles_are_independently_applied_without_view_mass_reweighting optics::layers::tests::representational_rounding_is_bounded_and_cannot_hide_invalid_support; do
+            test "$(grep -cE "^test $name \.\.\. ok$" "$textile_receipt")" -eq 1
+          done

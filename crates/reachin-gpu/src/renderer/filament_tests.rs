@@ -16,12 +16,15 @@ fn report_dir() -> Option<PathBuf> {
     Some(path)
 }
 
-#[test]
-fn filament_angular_sweep() {
-    let Some((device, queue)) = request_test_device() else {
-        assert!(std::env::var_os("REACHIN_REQUIRE_TEST_GPU").is_none());
-        return;
-    };
+const COUNT: usize = 357;
+
+pub(super) fn dispatch_sweep(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    entry: &str,
+    directions: &[u8],
+    total_rows: usize,
+) -> Vec<[f32; 8]> {
     // All scattering and reference functions come from the production shader.
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("filament coupon"),
@@ -38,26 +41,15 @@ fn filament_angular_sweep() {
         label: None,
         layout: None,
         module: &shader,
-        entry_point: Some("sweep"),
+        entry_point: Some(entry),
         compilation_options: Default::default(),
         cache: None,
     });
-    const COUNT: usize = 357;
+
     use wgpu::util::DeviceExt;
-    let measured = std::env::var_os("REACHIN_FILAMENT_DIRECTIONS");
-    let directions = measured
-        .as_ref()
-        .map_or_else(|| vec![0u8; 32], |path| std::fs::read(path).unwrap());
-    assert!(directions.len() >= 32 && directions.len().is_multiple_of(32));
-    let ray_count = directions.len() / 32;
-    let total_rows = if measured.is_some() {
-        9 + ray_count.div_ceil(COUNT)
-    } else {
-        9
-    };
     let inputs = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
-        contents: &directions,
+        contents: directions,
         usage: wgpu::BufferUsages::STORAGE,
     });
     let size = (total_rows * COUNT * 32) as u64;
@@ -106,6 +98,27 @@ fn filament_angular_sweep() {
     rx.recv().unwrap().unwrap();
     let bytes = slice.get_mapped_range().unwrap();
     let rows: &[[f32; 8]] = bytemuck::cast_slice(&bytes);
+    rows.to_vec()
+}
+
+#[test]
+fn filament_angular_sweep() {
+    let Some((device, queue)) = request_test_device() else {
+        assert!(std::env::var_os("REACHIN_REQUIRE_TEST_GPU").is_none());
+        return;
+    };
+    let measured = std::env::var_os("REACHIN_FILAMENT_DIRECTIONS");
+    let directions = measured
+        .as_ref()
+        .map_or_else(|| vec![0u8; 32], |path| std::fs::read(path).unwrap());
+    assert!(directions.len() >= 32 && directions.len().is_multiple_of(32));
+    let ray_count = directions.len() / 32;
+    let total_rows = if measured.is_some() {
+        9 + ray_count.div_ceil(COUNT)
+    } else {
+        9
+    };
+    let rows = dispatch_sweep(&device, &queue, "sweep", &directions, total_rows);
     if measured.is_some() {
         let dir = report_dir().expect("reference run needs a report directory");
         std::fs::write(

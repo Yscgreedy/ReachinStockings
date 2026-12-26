@@ -71,3 +71,80 @@ fn sweep(@builtin(global_invocation_id) id: vec3<u32>) {
     samples[index] = vec4<f32>(base + cover*fuzz, fiber + cover*fuzz, old_t, energy.x + energy.y);
     samples[index+1u] = energy;
 }
+
+@compute @workgroup_size(64)
+fn bundle_sweep(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= 357u) { return; }
+    let n = vec3<f32>(0,0,1);
+    let a = vec3<f32>(1,0,0);
+    let phi = f32(id.y / 2u) * 0.7853981634;
+    let xy = vec2<f32>(cos(phi),sin(phi));
+    let moving = direction(f32(id.x) * 0.5 - 89.0);
+    let fixed_dir = direction(30.0);
+    let ray = vec3<f32>(moving.x * xy, moving.z);
+    let fixed_ray = vec3<f32>(fixed_dir.x * xy, fixed_dir.z);
+    let v = select(ray, fixed_ray, (id.y & 1u) != 0u);
+    let l = select(fixed_ray, ray, (id.y & 1u) != 0u);
+    var table: array<vec4<f32>,15>;
+    for (var i=0u; i<15u; i++) {
+        table[i] = measured_rays[i];
+    }
+    let modes = bundle_lookup(table,a,n,v,l);
+    let cover = 121.0/255.0;
+    let tau = -log(66.0/121.0);
+    let index = 2u * (357u * id.y + id.x);
+    samples[index] = bundle_budget(bundle_lookup(table,a,n,v,reflect(-v,n)),a,n,v,cover,tau,v.z,1.54);
+    let d = cover * bundle_lobe(modes,a,n,v,l,0.35,0.048,tau,1.54);
+    samples[index+1u] = vec4<f32>(d,0,0,0);
+}
+
+// Exercise the actual production lookup and lobe across both exact director
+// reversal and the half-angle branch of the measured double-angle field.
+@compute @workgroup_size(64)
+fn bundle_director_probe(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= 357u) { return; }
+    let n = vec3<f32>(0,0,1);
+    var a = select(vec3<f32>(1,0,0),vec3<f32>(-1,0,0),id.y==1u);
+    if (id.y >= 2u) {
+        let theta = 0.5*atan2(select(1e-6,-1e-6,id.y==3u),-1.0);
+        a = vec3<f32>(cos(theta),sin(theta),0);
+    }
+    let v = direction(f32(id.x)*0.5-89.0);
+    let fixed_ray = direction(30.0);
+    let l = vec3<f32>(fixed_ray.x*0.6,fixed_ray.x*0.8,fixed_ray.z);
+    var table: array<vec4<f32>,15>;
+    for (var i=0u; i<15u; i++) {
+        table[i] = measured_rays[i];
+    }
+    let groups = bundle_lookup(table,a,n,v,l);
+    let cover = 121.0/255.0;
+    let tau = -log(66.0/121.0);
+    let index = 2u*(357u*id.y+id.x);
+    samples[index] = bundle_budget(bundle_lookup(table,a,n,v,reflect(-v,n)),a,n,v,cover,tau,v.z,1.54);
+    let d = cover*bundle_lobe(groups,a,n,v,l,0.35,0.048,tau,1.54);
+    samples[index+1u] = vec4<f32>(d,groups[1].yzw);
+}
+
+@compute @workgroup_size(64)
+fn footprint_sweep(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= 357u) { return; }
+    var table: array<vec4<f32>,15>;
+    for (var j=0u; j<15u; j++) {
+        table[j] = measured_rays[j];
+    }
+    let i = 357u * id.y + id.x;
+    let start = 16u + 4u*i;
+    let p = measured_rays[start];
+    let dy = measured_rays[start+1u].xy;
+    let v = measured_rays[start+2u].xyz;
+    let l = measured_rays[start+3u].xyz;
+    let n = vec3<f32>(0,0,1);
+    let axis = vec3<f32>(1,0,0);
+    let wave = stitch_signal(p.xy,p.zw,dy);
+    let filter_data = vec3<f32>(measured_rays[15].xy,wave);
+    let cover = 121.0/255.0;
+    let tau = -log(66.0/121.0);
+    samples[2u*i] = filtered_budget(table,axis,n,v,cover,tau,v.z,1.54,filter_data);
+    let d = cover * filtered_lobe(table,axis,n,v,l,0.35,0.048,tau,1.54,filter_data);
+    samples[2u*i+1u] = vec4<f32>(d,wave,0,0);
+}

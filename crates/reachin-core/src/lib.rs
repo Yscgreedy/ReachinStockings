@@ -7,6 +7,7 @@ pub mod covered;
 pub mod dynamics;
 pub mod industrial;
 pub mod knit;
+pub mod layer_optics;
 pub mod openpbr;
 pub mod presets;
 pub mod recipe;
