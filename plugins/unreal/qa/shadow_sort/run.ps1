@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$Engine,
     [Parameter(Mandatory)][string]$Project,
     [Parameter(Mandatory)][string]$Output,
-    [Parameter(Mandatory)][string]$Fixtures
+    [Parameter(Mandatory)][string]$Fixtures,
+    [switch]$BaseOnly
 )
 $ErrorActionPreference = 'Stop'
 $Engine = (Resolve-Path -LiteralPath $Engine).Path
@@ -60,7 +61,8 @@ function Get-InputManifest {
         $Kind = if ($F.Extension -eq '.umap') { 'map' } else { 'material_and_mesh_asset' }
         Add-Input $Kind $ProjectDir $F.FullName
     }
-    foreach ($File in @('Engine\Content\BasicShapes\Plane.uasset','Engine\Content\EngineMaterials\DefaultMaterial.uasset')) {
+    foreach ($File in @('Engine\Content\BasicShapes\Plane.uasset','Engine\Content\EngineMaterials\DefaultMaterial.uasset',
+                     'Engine\Content\EngineMaterials\WorldGridMaterial.uasset')) {
         Add-Input 'engine_coupon_asset' $Engine (Join-Path $Engine $File)
     }
     return ([ordered]@{schema='reachin-shadow-inputs-v1'; entries=@($Entries)} | ConvertTo-Json -Depth 10 -Compress)
@@ -70,7 +72,9 @@ $Manifest = Get-InputManifest
 $ManifestPath = Join-Path $Output 'run-inputs.json'
 [System.IO.File]::WriteAllText($ManifestPath, $Manifest, [System.Text.UTF8Encoding]::new($false))
 $Identity = (Get-FileHash -LiteralPath $ManifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
-foreach ($P in @(@{Name='base'; VSM=1; AA=2}, @{Name='novsm'; VSM=0; AA=2}, @{Name='noaa'; VSM=1; AA=0})) {
+$Profiles = @(@{Name='base'; VSM=1; AA=2})
+if (-not $BaseOnly) { $Profiles += @(@{Name='novsm'; VSM=0; AA=2}, @{Name='noaa'; VSM=1; AA=0}) }
+foreach ($P in $Profiles) {
     $Tag = $P.Name
     $Log = Join-Path $Output "$Tag-editor.log"
     $Report = Join-Path $Output "$Tag-automation"
