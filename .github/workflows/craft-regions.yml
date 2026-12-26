@@ -1,0 +1,52 @@
+name: Craft region diagnostic
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/craft-regions.yml'
+      - 'crates/reachin-export/examples/craft_region_map.rs'
+      - 'crates/reachin-textile/src/**'
+      - 'validation/asset-v1/black.rsk.json'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --locked -p reachin-textile shared_reinforcement_preserves_512_texel_bakes
+      - run: cargo +stable test --locked -p reachin-export --example craft_region_map
+      - name: Run the frozen craft region export
+        run: |
+          out="${RUNNER_TEMP}/craft-region-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cargo +stable run --locked -p reachin-export --example craft_region_map -- validation/asset-v1/black.rsk.json "$out"
+          python3 - "$out" <<'PY'
+          import json
+          import struct
+          import sys
+          from pathlib import Path
+
+          out = Path(sys.argv[1])
+          report = json.loads((out / 'craft-regions-v1.json').read_text())
+          assert report['schema_version'] == 1
+          assert report['size'] == [512, 512]
+          assert report['source']['triangles'] == len(report['triangle_directions']) == 5306
+          assert all(report['counts'][k] > 0 for k in ('toe', 'heel', 'valid'))
+          png_header = (out / 'craft-regions-rgba16.png').read_bytes()[:29]
+          assert png_header[:8] == b'\x89PNG\r\n\x1a\n'
+          assert struct.unpack('>IIBB', png_header[16:26]) == (512, 512, 16, 6)
+          print(report['counts'])
+          PY
+          if cargo +stable run --locked -p reachin-export --example craft_region_map -- validation/asset-v1/black.rsk.json "$out"; then
+            echo "Existing output directory should be rejected" >&2
+            exit 1
+          fi

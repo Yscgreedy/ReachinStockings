@@ -1,6 +1,7 @@
 //! Deterministic procedural Macro + Micro textile synthesizer & texture baker.
 
 pub mod baker;
+pub mod craft_regions;
 pub mod optics;
 
 pub use baker::{
