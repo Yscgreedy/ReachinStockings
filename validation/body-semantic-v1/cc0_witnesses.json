@@ -1,0 +1,221 @@
+[
+  {
+    "file": "cc0_female_lower.obj",
+    "git_blob": "472f9a9c004678f04ad2692edb0150914363ca51",
+    "semantic": {
+      "version": 1,
+      "source": {
+        "mesh_id": "builtin_cc0_female_lower",
+        "mesh_revision": 1,
+        "neutral_pose_id": "authored-fixture-neutral-reference",
+        "neutral_pose_revision": 1
+      },
+      "semantic_revision": 1,
+      "pose": "neutral_bind",
+      "frame": {
+        "units": "m",
+        "handedness": "right_handed",
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "toward_left": [
+          1,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          1,
+          0
+        ],
+        "forward": [
+          0,
+          0,
+          1
+        ]
+      },
+      "sides": [
+        {
+          "side": "left",
+          "foot": {
+            "kind": "authored",
+            "record_id": "synthetic-fixture-foot-left"
+          }
+        },
+        {
+          "side": "right",
+          "foot": {
+            "kind": "authored",
+            "record_id": "synthetic-fixture-foot-right"
+          }
+        }
+      ],
+      "markers": [
+        {"id": {"side": "left", "region": "waist"}, "witness": {"kind": "authored", "source_position": [0.12002, 1.0165, 0.02486], "record_id": "synthetic-fixture-left-waist"}},
+        {"id": {"side": "left", "region": "crotch"}, "witness": {"kind": "authored", "source_position": [0.01305, 0.71904, 0.04723], "record_id": "synthetic-fixture-left-crotch"}},
+        {"id": {"side": "left", "region": "hip"}, "witness": {"kind": "authored", "source_position": [0.15125, 0.89379, 0.00951], "record_id": "synthetic-fixture-left-hip"}},
+        {"id": {"side": "left", "region": "knee"}, "witness": {"kind": "authored", "source_position": [0.13291, 0.55951, 0.12233], "record_id": "synthetic-fixture-left-knee"}},
+        {"id": {"side": "left", "region": "ankle"}, "witness": {"kind": "authored", "source_position": [0.19296, 0.11317, 0.03722], "record_id": "synthetic-fixture-left-ankle"}},
+        {"id": {"side": "left", "region": "heel"}, "witness": {"kind": "authored", "source_position": [0.17027, 0.02495, -0.00975], "record_id": "synthetic-fixture-left-heel"}},
+        {"id": {"side": "left", "region": "forefoot"}, "witness": {"kind": "authored", "source_position": [0.19416, 0.02579, 0.14497], "record_id": "synthetic-fixture-left-forefoot"}},
+        {"id": {"side": "left", "region": "toe_region"}, "witness": {"kind": "authored", "source_position": [0.18687, 0.01167, 0.19025], "record_id": "synthetic-fixture-left-toe_region"}},
+        {"id": {"side": "right", "region": "waist"}, "witness": {"kind": "authored", "source_position": [-0.12002, 1.0165, 0.02486], "record_id": "synthetic-fixture-right-waist"}},
+        {"id": {"side": "right", "region": "crotch"}, "witness": {"kind": "authored", "source_position": [-0.01305, 0.71904, 0.04723], "record_id": "synthetic-fixture-right-crotch"}},
+        {"id": {"side": "right", "region": "hip"}, "witness": {"kind": "authored", "source_position": [-0.15125, 0.89379, 0.00951], "record_id": "synthetic-fixture-right-hip"}},
+        {"id": {"side": "right", "region": "knee"}, "witness": {"kind": "authored", "source_position": [-0.13291, 0.55951, 0.12233], "record_id": "synthetic-fixture-right-knee"}},
+        {"id": {"side": "right", "region": "ankle"}, "witness": {"kind": "authored", "source_position": [-0.19296, 0.11317, 0.03722], "record_id": "synthetic-fixture-right-ankle"}},
+        {"id": {"side": "right", "region": "heel"}, "witness": {"kind": "authored", "source_position": [-0.17027, 0.02495, -0.00975], "record_id": "synthetic-fixture-right-heel"}},
+        {"id": {"side": "right", "region": "forefoot"}, "witness": {"kind": "authored", "source_position": [-0.19416, 0.02579, 0.14497], "record_id": "synthetic-fixture-right-forefoot"}},
+        {"id": {"side": "right", "region": "toe_region"}, "witness": {"kind": "authored", "source_position": [-0.18687, 0.01167, 0.19025], "record_id": "synthetic-fixture-right-toe_region"}}
+      ]
+    }
+  },
+  {
+    "file": "cc0_female_generic_lower.obj",
+    "git_blob": "5c97f972997a65f40e152cff0035fd214e786e40",
+    "semantic": {
+      "version": 1,
+      "source": {
+        "mesh_id": "builtin_cc0_female_generic_lower",
+        "mesh_revision": 1,
+        "neutral_pose_id": "authored-fixture-neutral-reference",
+        "neutral_pose_revision": 1
+      },
+      "semantic_revision": 1,
+      "pose": "neutral_bind",
+      "frame": {
+        "units": "m",
+        "handedness": "right_handed",
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "toward_left": [
+          1,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          1,
+          0
+        ],
+        "forward": [
+          0,
+          0,
+          1
+        ]
+      },
+      "sides": [
+        {
+          "side": "left",
+          "foot": {
+            "kind": "authored",
+            "record_id": "synthetic-fixture-foot-left"
+          }
+        },
+        {
+          "side": "right",
+          "foot": {
+            "kind": "authored",
+            "record_id": "synthetic-fixture-foot-right"
+          }
+        }
+      ],
+      "markers": [
+        {"id": {"side": "left", "region": "waist"}, "witness": {"kind": "authored", "source_position": [0.12328, 1.01247, 0.02521], "record_id": "synthetic-fixture-left-waist"}},
+        {"id": {"side": "left", "region": "crotch"}, "witness": {"kind": "authored", "source_position": [0.01305, 0.71904, 0.04723], "record_id": "synthetic-fixture-left-crotch"}},
+        {"id": {"side": "left", "region": "hip"}, "witness": {"kind": "authored", "source_position": [0.15125, 0.89379, 0.00951], "record_id": "synthetic-fixture-left-hip"}},
+        {"id": {"side": "left", "region": "knee"}, "witness": {"kind": "authored", "source_position": [0.13291, 0.55951, 0.12233], "record_id": "synthetic-fixture-left-knee"}},
+        {"id": {"side": "left", "region": "ankle"}, "witness": {"kind": "authored", "source_position": [0.19296, 0.11317, 0.03722], "record_id": "synthetic-fixture-left-ankle"}},
+        {"id": {"side": "left", "region": "heel"}, "witness": {"kind": "authored", "source_position": [0.17027, 0.02495, -0.00975], "record_id": "synthetic-fixture-left-heel"}},
+        {"id": {"side": "left", "region": "forefoot"}, "witness": {"kind": "authored", "source_position": [0.19416, 0.02579, 0.14457], "record_id": "synthetic-fixture-left-forefoot"}},
+        {"id": {"side": "left", "region": "toe_region"}, "witness": {"kind": "authored", "source_position": [0.19065, 0.01224, 0.18774], "record_id": "synthetic-fixture-left-toe_region"}},
+        {"id": {"side": "right", "region": "waist"}, "witness": {"kind": "authored", "source_position": [-0.12328, 1.01247, 0.02521], "record_id": "synthetic-fixture-right-waist"}},
+        {"id": {"side": "right", "region": "crotch"}, "witness": {"kind": "authored", "source_position": [-0.01305, 0.71904, 0.04723], "record_id": "synthetic-fixture-right-crotch"}},
+        {"id": {"side": "right", "region": "hip"}, "witness": {"kind": "authored", "source_position": [-0.15125, 0.89379, 0.00951], "record_id": "synthetic-fixture-right-hip"}},
+        {"id": {"side": "right", "region": "knee"}, "witness": {"kind": "authored", "source_position": [-0.13291, 0.55951, 0.12233], "record_id": "synthetic-fixture-right-knee"}},
+        {"id": {"side": "right", "region": "ankle"}, "witness": {"kind": "authored", "source_position": [-0.19296, 0.11317, 0.03722], "record_id": "synthetic-fixture-right-ankle"}},
+        {"id": {"side": "right", "region": "heel"}, "witness": {"kind": "authored", "source_position": [-0.17027, 0.02495, -0.00975], "record_id": "synthetic-fixture-right-heel"}},
+        {"id": {"side": "right", "region": "forefoot"}, "witness": {"kind": "authored", "source_position": [-0.19416, 0.02579, 0.14457], "record_id": "synthetic-fixture-right-forefoot"}},
+        {"id": {"side": "right", "region": "toe_region"}, "witness": {"kind": "authored", "source_position": [-0.19065, 0.01224, 0.18774], "record_id": "synthetic-fixture-right-toe_region"}}
+      ]
+    }
+  },
+  {
+    "file": "cc0_female_athletic_lower.obj",
+    "git_blob": "845b2d01b7f3d2d4c7904615747655389e2dd30f",
+    "semantic": {
+      "version": 1,
+      "source": {
+        "mesh_id": "builtin_cc0_female_athletic_lower",
+        "mesh_revision": 1,
+        "neutral_pose_id": "authored-fixture-neutral-reference",
+        "neutral_pose_revision": 1
+      },
+      "semantic_revision": 1,
+      "pose": "neutral_bind",
+      "frame": {
+        "units": "m",
+        "handedness": "right_handed",
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "toward_left": [
+          1,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          1,
+          0
+        ],
+        "forward": [
+          0,
+          0,
+          1
+        ]
+      },
+      "sides": [
+        {
+          "side": "left",
+          "foot": {
+            "kind": "authored",
+            "record_id": "synthetic-fixture-foot-left"
+          }
+        },
+        {
+          "side": "right",
+          "foot": {
+            "kind": "authored",
+            "record_id": "synthetic-fixture-foot-right"
+          }
+        }
+      ],
+      "markers": [
+        {"id": {"side": "left", "region": "waist"}, "witness": {"kind": "authored", "source_position": [0.118384, 1.012487, 0.015932], "record_id": "synthetic-fixture-left-waist"}},
+        {"id": {"side": "left", "region": "crotch"}, "witness": {"kind": "authored", "source_position": [0.015355, 0.72475, 0.052135], "record_id": "synthetic-fixture-left-crotch"}},
+        {"id": {"side": "left", "region": "hip"}, "witness": {"kind": "authored", "source_position": [0.151894, 0.88477, 0.004496], "record_id": "synthetic-fixture-left-hip"}},
+        {"id": {"side": "left", "region": "knee"}, "witness": {"kind": "authored", "source_position": [0.12608, 0.545739, 0.115829], "record_id": "synthetic-fixture-left-knee"}},
+        {"id": {"side": "left", "region": "ankle"}, "witness": {"kind": "authored", "source_position": [0.19249, 0.11326, 0.03847], "record_id": "synthetic-fixture-left-ankle"}},
+        {"id": {"side": "left", "region": "heel"}, "witness": {"kind": "authored", "source_position": [0.17027, 0.02495, -0.00975], "record_id": "synthetic-fixture-left-heel"}},
+        {"id": {"side": "left", "region": "forefoot"}, "witness": {"kind": "authored", "source_position": [0.19416, 0.02579, 0.14497], "record_id": "synthetic-fixture-left-forefoot"}},
+        {"id": {"side": "left", "region": "toe_region"}, "witness": {"kind": "authored", "source_position": [0.18687, 0.01167, 0.19025], "record_id": "synthetic-fixture-left-toe_region"}},
+        {"id": {"side": "right", "region": "waist"}, "witness": {"kind": "authored", "source_position": [-0.118384, 1.012487, 0.015932], "record_id": "synthetic-fixture-right-waist"}},
+        {"id": {"side": "right", "region": "crotch"}, "witness": {"kind": "authored", "source_position": [-0.015355, 0.72475, 0.052135], "record_id": "synthetic-fixture-right-crotch"}},
+        {"id": {"side": "right", "region": "hip"}, "witness": {"kind": "authored", "source_position": [-0.151894, 0.88477, 0.004496], "record_id": "synthetic-fixture-right-hip"}},
+        {"id": {"side": "right", "region": "knee"}, "witness": {"kind": "authored", "source_position": [-0.12608, 0.545739, 0.115829], "record_id": "synthetic-fixture-right-knee"}},
+        {"id": {"side": "right", "region": "ankle"}, "witness": {"kind": "authored", "source_position": [-0.19249, 0.11326, 0.03847], "record_id": "synthetic-fixture-right-ankle"}},
+        {"id": {"side": "right", "region": "heel"}, "witness": {"kind": "authored", "source_position": [-0.17027, 0.02495, -0.00975], "record_id": "synthetic-fixture-right-heel"}},
+        {"id": {"side": "right", "region": "forefoot"}, "witness": {"kind": "authored", "source_position": [-0.19416, 0.02579, 0.14497], "record_id": "synthetic-fixture-right-forefoot"}},
+        {"id": {"side": "right", "region": "toe_region"}, "witness": {"kind": "authored", "source_position": [-0.18687, 0.01167, 0.19025], "record_id": "synthetic-fixture-right-toe_region"}}
+      ]
+    }
+  }
+]
