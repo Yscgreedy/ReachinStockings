@@ -11,11 +11,18 @@ from pathlib import Path
 
 import numpy as np
 
+from combine_runs import load_verified_receipts
+
 LUMA = np.array([.2126, .7152, .0722])
 LOOK_CELLS = ("socks-on", "socks-off", "bare-on", "bare-off")
 LAYERS = ("bare", "near", "far", "pair-ab", "pair-ba")
 SAMPLE_COUNT = 4
 NATIVE_PROFILES = {"base": (1, 2), "novsm": (0, 2), "noaa": (1, 0)}
+ENGINE_COUPON_ASSETS = {
+    "Engine/Content/BasicShapes/Plane.uasset",
+    "Engine/Content/EngineMaterials/DefaultMaterial.uasset",
+    "Engine/Content/EngineMaterials/WorldGridMaterial.uasset",
+}
 KNOWN_HARDWARE_VENDORS = {0x10de, 0x1002, 0x8086}
 GARMENT_BASE = "Reachin native garment with shared display pose: baseline"
 GARMENT_MAT = "Reachin native garment with shared display pose: mat"
@@ -49,7 +56,7 @@ def check_manifest(path, profiles):
         if not any(file.startswith(f"Content/RSLookdev/final/{look}/") and file.endswith(".uasset")
                    for file in groups["material_and_mesh_asset"]):
             raise ValueError("input manifest missing frozen asset dependencies")
-    if not {"Engine/Content/BasicShapes/Plane.uasset", "Engine/Content/EngineMaterials/DefaultMaterial.uasset"} <= groups["engine_coupon_asset"]:
+    if not ENGINE_COUPON_ASSETS <= groups["engine_coupon_asset"]:
         raise ValueError("input manifest missing coupon engine assets")
     if any(p.get("inputs_sha256") != digest for p in profiles.values()):
         raise ValueError("native profile input manifest hash mismatch")
@@ -301,7 +308,7 @@ def stats(frames):
 
 def read_ledger(path, kind):
     path = Path(path).resolve(strict=True)
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_bytes())  # UE may emit UTF-16LE with a BOM.
     if data.get("schema") != "reachin-ue-shadow-sort-v1" or data.get("capture") != "SCS_SceneColorHDR":
         raise ValueError("wrong capture schema/domain")
     items = data.get("frames")
@@ -311,9 +318,10 @@ def read_ledger(path, kind):
     if not isinstance(profiles, dict) or not profiles:
         raise ValueError("missing renderer controls")
     measured = {name: (d["vsm"], d["aa"]) for name, d in profiles.items()}
-    if kind == "native":
-        if measured != NATIVE_PROFILES:
-            raise ValueError("requires measured independent VSM/TAA settings: (1,2), (0,2), (1,0)")
+    if kind in ("native", "native-base"):
+        expected_profiles = NATIVE_PROFILES if kind == "native" else {"base": NATIVE_PROFILES["base"]}
+        if measured != expected_profiles:
+            raise ValueError("requires measured " + ("independent VSM/TAA settings: (1,2), (0,2), (1,0)" if kind == "native" else "baseline setting: (1,2) only"))
         for p in profiles.values():
             if p.get("exposure") != "manual_fixed" or p.get("rhi") != "D3D12_SM6":
                 raise ValueError("native run missing fixed exposure/DX12 SM6 receipt")
@@ -372,10 +380,17 @@ def analyze(ledger, regions, kind):
     missing = sorted(expected - set(by))
     short = sorted(key for key, seq in by.items() if len(seq) < SAMPLE_COUNT)
     wrong_count = sorted(key for key, seq in by.items() if len(seq) != SAMPLE_COUNT)
-    if kind == "native":
+    if kind in ("native", "native-base"):
         if missing or wrong_count:
             raise ValueError(f"incomplete native diagnostic: missing={missing}, wrong_count={wrong_count}")
-        verify_native_alignment(by, check_manifest(Path(ledger).resolve(), profiles))
+        path = Path(ledger).resolve()
+        verify_native_alignment(by, check_manifest(path, profiles))
+        if path.name != "ledger.json":
+            raise ValueError("native analysis requires combined ledger.json and original automation receipts")
+        expected_profiles = NATIVE_PROFILES if kind == "native" else {"base": NATIVE_PROFILES["base"]}
+        verified = load_verified_receipts(path.parent, expected_profiles.items())
+        if json.loads(path.read_bytes()) != verified:
+            raise ValueError("combined ledger differs from verified worker/automation receipts")
     sets, interaction, sorting, sort_pixels = {}, {}, {}, {}
     for (d, p, u, c), seq in by.items():
         vals = {name: [] for name in regions[d][u]["boxes"]}
@@ -444,7 +459,8 @@ def analyze(ledger, regions, kind):
                     "classification": ("inconclusive_invisible_control" if not visible else
                                        "order_sensitive_observed" if max(delta, pixel_max) > floor else "no_order_signal_above_floor"),
                 }
-    return {"status": f"{kind}_observed_not_parity_certified", "profiles": profiles, "sets": sets,
+    return {"status": ("observed_baseline_not_full_profile" if kind == "native-base" else
+                       f"{kind}_observed_not_parity_certified"), "profiles": profiles, "sets": sets,
             "factorial": interaction, "sorting": sorting, "missing": missing, "short": short, "wrong_count": wrong_count}
 
 
@@ -452,7 +468,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--ledger", type=Path, required=True)
     ap.add_argument("--regions", type=Path, required=True)
-    ap.add_argument("--kind", choices=("native", "historical", "synthetic"), required=True)
+    ap.add_argument("--kind", choices=("native", "native-base", "historical", "synthetic"), required=True)
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     try:

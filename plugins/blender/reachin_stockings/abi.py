@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 from array import array
 import os
 import platform
@@ -11,6 +12,8 @@ from typing import Any
 
 EXPECTED_ABI_MAJOR = 1
 EXPECTED_ABI_MINOR = 0
+RENDER_BUDGET_RECEIPT_SYMBOL = "reachin_assets_get_render_budget_json_v1"
+MAX_RENDER_BUDGET_RECEIPT_BYTES = 16 * 1024
 
 REACHIN_STATUS_OK = 0
 REACHIN_STATUS_INVALID_ARGUMENT = 1
@@ -278,6 +281,10 @@ def discover_library(preferred_path: str = "") -> Path:
     )
 
 
+def supports_render_budget(lib: ctypes.CDLL) -> bool:
+    return getattr(lib, RENDER_BUDGET_RECEIPT_SYMBOL, None) is not None
+
+
 def _bind_symbols(lib: ctypes.CDLL) -> None:
     missing = [name for name in REQUIRED_SYMBOLS if not hasattr(lib, name)]
     if missing:
@@ -348,6 +355,14 @@ def _bind_symbols(lib: ctypes.CDLL) -> None:
         ctypes.POINTER(ctypes.c_size_t),
     ]
     lib.reachin_assets_get_tangent_warning.restype = ctypes.c_int32
+    if supports_render_budget(lib):
+        receipt = getattr(lib, RENDER_BUDGET_RECEIPT_SYMBOL)
+        receipt.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        receipt.restype = ctypes.c_int32
     lib.reachin_assets_get_displacement_u16.argtypes = [
         ctypes.c_void_p,
         ctypes.POINTER(ctypes.POINTER(ctypes.c_uint16)),
@@ -414,6 +429,7 @@ def load_library(preferred_path: str = "") -> tuple[ctypes.CDLL, Path, dict[str,
             "utf-8", errors="replace"
         ),
         "capabilities": int(ver.capabilities),
+        "has_render_budget_receipt": supports_render_budget(lib),
     }
     return lib, lib_path, info
 
@@ -480,6 +496,9 @@ class StaticAssetsHandle:
             raise ReachinAbiError(_status_kind(status), _last_error(self._lib), status)
         v_count = int(view.vertex_count)
         i_count = int(view.index_count)
+        triangle_count = int(view.triangle_count)
+        if i_count != triangle_count * 3:
+            raise ReachinAbiError("invalid_result", "Core LOD0 triangle and index counts disagree")
         positions = []
         normals = []
         tangents = []
@@ -503,6 +522,7 @@ class StaticAssetsHandle:
             "has_tangents": bool(view.flags & REACHIN_LOD_HAS_TANGENTS),
             "topology_matches": bool(view.flags & REACHIN_LOD_TOPOLOGY_MATCHES),
             "expected_pieces": int(view.expected_pieces),
+            "triangle_count": triangle_count,
             "piece_triangles": piece_triangles,
             "positions": positions,
             "normals": normals,
@@ -512,6 +532,32 @@ class StaticAssetsHandle:
             "s_params": s_params,
             "indices": indices,
         }
+
+    def render_budget_receipt(self) -> dict[str, Any] | None:
+        """Copy the optional borrowed JSON before the asset handle is released."""
+        if not self._handle or not self._handle.value:
+            raise ReachinAbiError("invalid_input", "Render budget receipt requires a live handle")
+        if not supports_render_budget(self._lib):
+            return None
+        fn = getattr(self._lib, RENDER_BUDGET_RECEIPT_SYMBOL)
+        out = ctypes.c_void_p()
+        length = ctypes.c_size_t()
+        status = fn(self._handle, ctypes.byref(out), ctypes.byref(length))
+        if status == REACHIN_STATUS_NOT_AVAILABLE:
+            return None
+        if status != REACHIN_STATUS_OK:
+            raise ReachinAbiError(_status_kind(status), _last_error(self._lib), status)
+        if not out.value or not 0 < length.value <= MAX_RENDER_BUDGET_RECEIPT_BYTES:
+            raise ReachinAbiError("invalid_result", "Invalid render budget receipt pointer or length")
+        try:
+            result = json.loads(ctypes.string_at(out, length.value).decode("utf-8"))
+            if not isinstance(result, dict):
+                raise ValueError("receipt is not an object")
+            # Prevent nonfinite values in optional fields reaching Blender metadata.
+            json.dumps(result, allow_nan=False)
+        except (UnicodeError, ValueError) as exc:
+            raise ReachinAbiError("invalid_result", f"Invalid render budget JSON: {exc}") from exc
+        return result
 
     def alignment(self) -> dict[str, Any] | None:
         out = ReachinBodyAlignment()

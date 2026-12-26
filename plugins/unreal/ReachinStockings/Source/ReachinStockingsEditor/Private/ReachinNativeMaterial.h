@@ -11,7 +11,7 @@ class UTexture2D;
 
 namespace Reachin
 {
-    enum class ENativeMap : uint8 { BaseColor, Normal, ORM, Optics, MicroNormal };
+    enum class ENativeMap : uint8 { BaseColor, Normal, ORM, Optics, MicroNormal, KnitAxis };
 
     // Owns a copy of ABI image bytes. UE Source expects BGRA8, with top row
     // first. #68 owns the sole V flip when writing the mesh's UV0.
@@ -31,6 +31,7 @@ namespace Reachin
         TOptional<FNativeImage> ORM;
         TOptional<FNativeImage> Optics;
         TOptional<FNativeImage> MicroNormal;
+        TOptional<FNativeImage> KnitAxis;
         FVector2f MicroTileScale = FVector2f(6,6);
         TArray<FString> Warnings;
         bool bHasTangents = false;
@@ -42,7 +43,8 @@ namespace Reachin
     bool CaptureNativeMaterial(const ReachinAssetsInfo& Info,
         const ReachinOpenPbrSurface& Surface, bool bHasTangents,
         FReadTexture Read, FNativeMaterialPayload& Out, FString& Error,
-        const FString& Recipe = FString(), bool bEnableMicroNormal = false);
+        const FString& Recipe = FString(), bool bEnableMicroNormal = false,
+        bool bEnableKnitDirection = false);
 
     // Same authored reference period and legacy fallback as Blender's bridge.
     // The return value says whether the textile reference period was usable.
@@ -69,6 +71,7 @@ namespace Reachin
         bool bAllowUnregisteredPackages = false;
         UTexture2D* MicroNormal = nullptr;
         UMaterialFunction* LayeredNormalsFunction = nullptr;
+        UTexture2D* KnitAxis = nullptr;
     };
     struct FNativeMaterialReceipt
     {
@@ -85,6 +88,9 @@ namespace Reachin
 #if WITH_DEV_AUTOMATION_TESTS
     // Same texture initialization, coordinate graph and sampler as the real stocking.
     bool BuildMicroSamplingProbeForTest(UMaterial* Material,UTexture2D* Texture,
+        const FNativeImage& Data,FVector2f Tile,FString& Error);
+    // Real mesh material coupon; replace only the final BSDF with linear emission.
+    bool BuildKnitWorldProbeForTest(UMaterial* Material,UTexture2D* Texture,
         const FNativeImage& Data,FVector2f Tile,FString& Error);
 #endif
     bool BuildNativeMaterialStage(const FNativeMaterialPayload& Payload,
