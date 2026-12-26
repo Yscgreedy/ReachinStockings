@@ -41,7 +41,7 @@ SCANS = (
     ("specular_roughness", "Roughness", (0.0, 0.79)),
     ("specular_ior", "IOR", (1.1, 1.62)),
     ("specular_weight", "Specular IOR Level", (0.0, 0.83)),
-    ("specular_color", None, ([0.15, 0.23, 0.55], [0.8, 0.6, 0.4])),
+    ("specular_color", "Specular Tint", ([0.0, 0.23, 0.55], [0.8, 0.6, 0.4])),
     ("coat_weight", "Coat Weight", (0.0, 0.78)),
     ("coat_roughness", "Coat Roughness", (0.0, 0.76)),
     ("coat_ior", "Coat IOR", (1.2, 1.67)),

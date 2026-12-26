@@ -41,8 +41,10 @@ CORE_RGB = {
     "base_color": (0.8, 0.10, 0.20),
     "coat_color": (0.10, 0.2, 0.8),
     "fuzz_color": (0.3, 0.3, 0.3),
+    "specular_color": (0.65, 0.15, 0.35),
 }
-SOCKETS = {"base_color": "Base Color", "coat_color": "Coat Tint", "fuzz_color": "Sheen Tint"}
+SOCKETS = {"base_color": "Base Color", "coat_color": "Coat Tint", "fuzz_color": "Sheen Tint",
+           "specular_color": "Specular Tint"}
 PROBE_COLORS = (*CORE_RGB.values(), (1., 1., 1.), (0., 0., 0.))
 
 
@@ -280,12 +282,13 @@ def unsupported_probe(archive):
     old_mat = bpy.data.materials.new("Existing_user_material")
     mesh.materials.append(old_mat)
     ids_before = {m.as_pointer() for m in bpy.data.materials}
-    try:
-        materials.on_stocking_generated(obj, {"base_color": [0.3, 0.4, 0.5]}, {})
-        raise AssertionError("Unsupported material generation accepted")
-    except ValueError as exc:
-        assert "unsupported working color space" in str(exc)
-    assert obj.active_material == old_mat and {m.as_pointer() for m in bpy.data.materials} == ids_before
+    for field in ("base_color", "specular_color"):
+        try:
+            materials.on_stocking_generated(obj, {field: [0.3, 0.4, 0.5]}, {})
+            raise AssertionError("Unsupported material generation accepted")
+        except ValueError as exc:
+            assert "unsupported working color space" in str(exc)
+        assert obj.active_material == old_mat and {m.as_pointer() for m in bpy.data.materials} == ids_before
     assert state(settings) == old
     assert bpy.data.colorspace.working_space_interop_id == "lin_p3d65_scene"
     print("BLENDER_COLOR_SPACE_UNSUPPORTED_PASS")

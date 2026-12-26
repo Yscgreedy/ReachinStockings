@@ -496,6 +496,12 @@ def _build_material_nodes(
     # normal reflectivity; 0 is the lowest host level, with host-specific grazing behavior.
     specular_level = 0.5 * float(material_data.get("specular_weight", 1.0))
     set_input("Specular IOR Level", specular_level)
+    # Blender's dielectric tint is a native approximation to the shared
+    # normal-incidence specular color, not a multiplier on opacity or other lobes.
+    # Convert canonical Rec.709 RGB in the same way as the other color inputs.
+    specular_color = material_data.get("specular_color")
+    if isinstance(specular_color, list) and len(specular_color) == 3:
+        set_input("Specular Tint", core_rgba_to_scene_linear(specular_color))
     specular_mode = "principled_ior_level_half_weight"
     set_input("Coat Weight", float(material_data.get("coat_weight", 0.0)))
     set_input("Coat Roughness", float(material_data.get("coat_roughness", 0.25)))

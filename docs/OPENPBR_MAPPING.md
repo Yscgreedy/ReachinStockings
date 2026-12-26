@@ -5,7 +5,10 @@ an active compatibility claim. Blender 4.x is retired; current native CI
 targets Blender 5.3.0. It documents where supported values
 actually enter each native stocking material. A value appearing in the Rust
 surface, C ABI, a node default, or a receipt is not proof of shader response.
-This audit does not implement new controls and does not close #99.
+This audit does not implement new controls and does not close #99. For the current Blender 5.3 native Specular Tint
+adapter, controlled native response, managed GLB UV basis and GLB/MaterialX/USD
+delivery bounds, see [the later exchange audit](BLENDER53_EXCHANGE_AUDIT.md).
+The baseline paragraphs below are intentionally historical.
 
 The machine-readable matrix is
 [validation/openpbr-mapping-v1/baseline.json](../validation/openpbr-mapping-v1/baseline.json).

@@ -23,6 +23,8 @@ pub const BLENDER_IMPORT_PY: &str = r#"# ReachinStockings — Blender 5.3+ Auto-
 import json
 import math
 import os
+import struct
+from array import array
 import bpy
 
 if bpy.app.version < (5, 3, 0):
@@ -72,6 +74,225 @@ def read_export_manifest():
         return manifest if isinstance(manifest, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def glb_frame_attribute_range(doc, accessor, components, bin_size):
+    """Only accept the current tightly-packed, in-file float layout."""
+    count = accessor["count"]
+    view_index = accessor.get("bufferView")
+    if (type(view_index) is not int or not 0 <= view_index < len(doc["bufferViews"])
+            or "sparse" in accessor or accessor.get("normalized", False) is not False):
+        return None
+    view = doc["bufferViews"][view_index]
+    if (view.get("buffer") != 0 or view.get("byteStride", components * 4) != components * 4):
+        return None
+    start, length = view.get("byteOffset", 0), view["byteLength"]
+    offset = accessor.get("byteOffset", 0)
+    size = count * 4 * components
+    if (not all(type(v) is int for v in (start, length, offset))
+            or start < 0 or offset < 0 or (start + offset) % 4
+            or length <= 0 or offset + size > length or start + length > bin_size):
+        return None
+    return start + offset, size
+
+
+def glb_frame_values_valid(stream, bin_start, ranges):
+    """Validate the actual authored normal/tangent data, not just declarations."""
+    payloads = []
+    for offset, size in ranges[1:3]:
+        stream.seek(bin_start + offset)
+        payload = stream.read(size)
+        if len(payload) != size:
+            return False
+        payloads.append(payload)
+    for normal, tangent in zip(struct.iter_unpack("<3f", payloads[0]), struct.iter_unpack("<4f", payloads[1])):
+        if (not all(math.isfinite(v) for v in (*normal, *tangent))
+                or abs(sum(v*v for v in normal) - 1.0) > 1e-3
+                or abs(sum(v*v for v in tangent[:3]) - 1.0) > 1e-3
+                or abs(sum(a*b for a, b in zip(normal, tangent))) > 1e-3
+                or tangent[3] not in (-1.0, 1.0)):
+            return False
+    return True
+
+
+def glb_uv_axis_contract(path, material, manifest):
+    """Narrow JSON header inspection for the current managed stocking delivery.
+
+    This is not a general GLB validator. Require the exported V1 basis, actual
+    NORMAL/TANGENT/UV0 declarations and the current KHR scalar/rotation before
+    interpreting Blender's otherwise implicit tangent.
+    """
+    if (not isinstance(material, dict) or reachin_thin_wall(material) is None
+            or manifest.get("material_standard") != "OpenPBR 1.0 (MaterialX 1.39)"
+            or manifest.get("normal_convention") not in ("direct_x", "open_g_l")):
+        return None, "missing_or_invalid_project_metadata"
+
+    def finite_strength(value):
+        return type(value) in (int, float) and math.isfinite(value) and 0.0 <= value <= 1.0
+
+    try:
+        with open(path, "rb") as stream:
+            header = stream.read(20)
+            magic, version, total, length, kind = struct.unpack("<4sIII4s", header)
+            if ((magic, version, kind) != (b"glTF", 2, b"JSON")
+                    or total != os.path.getsize(path)
+                    or not 0 < length <= min(16 * 1024 * 1024, total - 20)
+                    or length % 4):
+                return None, "invalid_or_unsupported_glb_header"
+            payload = stream.read(length)
+            if len(payload) != length:
+                return None, "invalid_or_unsupported_glb_header"
+            doc = json.loads(payload)
+            bin_size, bin_kind = struct.unpack("<I4s", stream.read(8))
+            bin_start = stream.tell()
+            buffers = doc["buffers"]
+            if (bin_kind != b"BIN\0" or bin_size % 4 or bin_start + bin_size != total
+                    or len(buffers) != 1 or "uri" in buffers[0]
+                    or type(buffers[0].get("byteLength")) is not int
+                    or not 0 <= bin_size - buffers[0]["byteLength"] <= 3):
+                return None, "invalid_or_unsupported_glb_header"
+        generator = doc["asset"].get("generator")
+        if not isinstance(generator, str) or not generator.startswith("ReachinStockings "):
+            return None, "not_managed_reachin_glb"
+        pairs = [(idx, mat, mat.get("extras", {}).get("reachin_stockings"))
+                 for idx, mat in enumerate(doc["materials"])
+                 if isinstance(mat.get("extras", {}).get("reachin_stockings"), dict)
+                 and mat["extras"]["reachin_stockings"].get("role") == "stocking"]
+        if len(pairs) != 1:
+            return None, "missing_or_ambiguous_stocking_v1"
+        idx, mat, extra = pairs[0]
+        basis = extra.get("direction_basis", {})
+        if (type(extra.get("schema_version")) is not int or extra["schema_version"] != 1
+                or basis.get("basis") != "explicit_mikktspace_core_uv"
+                or basis.get("file_v_from_core") != "one_minus_v"
+                or basis.get("filament_azimuth") != "not_recorded"):
+            return None, "unsupported_or_missing_core_tangent_basis"
+        warning = manifest.get("glb_tangent_space")
+        if warning is not None:
+            rows = [row for row in warning.get("lods", []) if row.get("file") == "stocking_lod0.glb"]
+            if (type(warning.get("version")) is not int or warning["version"] != 1
+                    or len(rows) != 1 or rows[0].get("status") != "explicit_mikktspace"):
+                return None, "manifest_reports_omitted_or_unknown_basis"
+        aniso = mat.get("extensions", {}).get("KHR_materials_anisotropy", {})
+        if "KHR_materials_anisotropy" not in doc.get("extensionsUsed", []):
+            return None, "unsupported_or_conflicting_khr_anisotropy"
+        if mat.get("normalTexture", {}).get("texCoord", 0) != 0 or (
+                mat.get("normalTexture", {}).get("extensions", {}).get("KHR_texture_transform", {})
+                .get("texCoord", 0) != 0):
+            return None, "unsupported_normal_texture_uv"
+        strength = aniso.get("anisotropyStrength")
+        angle = aniso.get("anisotropyRotation")
+        sidecar = material.get("specular_roughness_anisotropy")
+        embedded = extra["openpbr_surface"].get("specular_roughness_anisotropy")
+        if (not all(finite_strength(v) for v in (strength, sidecar, embedded))
+                or max(abs(strength - sidecar), abs(strength - embedded)) > 1e-6
+                or "anisotropyTexture" in aniso
+                or type(angle) not in (int, float) or not math.isfinite(angle)
+                or abs(angle - math.pi / 2.0) > 1e-6):
+            return None, "unsupported_or_conflicting_khr_anisotropy"
+        if strength == 0.0:
+            return None, "zero_anisotropy"
+        primitives = [p for mesh in doc["meshes"] for p in mesh["primitives"]]
+        if not primitives or any(type(p.get("material")) is not int or
+                                 p["material"] != idx or p.get("mode", 4) != 4
+                                 for p in primitives):
+            return None, "unsupported_material_or_primitive_layout"
+        accessors = doc["accessors"]
+        total_vertices = 0
+        frame_ranges = []
+        for primitive in primitives:
+            attrs = primitive["attributes"]
+            indices = [attrs.get(name) for name in ("POSITION", "NORMAL", "TANGENT", "TEXCOORD_0")]
+            if not all(type(i) is int and 0 <= i < len(accessors) for i in indices):
+                return None, "missing_explicit_glb_tangent_attributes"
+            count = accessors[indices[0]].get("count")
+            if type(count) is not int or count <= 0:
+                return None, "invalid_glb_tangent_attribute_count"
+            total_vertices += count
+            if total_vertices > 1_500_000:
+                return None, "axis_validation_resource_bound"
+            ranges = []
+            for accessor, kind, components in zip((accessors[i] for i in indices),
+                                                  ("VEC3", "VEC3", "VEC4", "VEC2"), (3, 3, 4, 2)):
+                if (accessor.get("componentType") != 5126 or accessor.get("type") != kind
+                        or type(accessor.get("count")) is not int or accessor["count"] != count):
+                    return None, "invalid_glb_tangent_attributes"
+                value_range = glb_frame_attribute_range(doc, accessor, components, buffers[0]["byteLength"])
+                if value_range is None:
+                    return None, "invalid_glb_tangent_attribute_range"
+                ranges.append(value_range)
+            frame_ranges.append(ranges)
+        with open(path, "rb") as stream:
+            if any(not glb_frame_values_valid(stream, bin_start, ranges) for ranges in frame_ranges):
+                return None, "invalid_glb_authored_tangent_frame"
+        return (float(strength), angle / (2.0 * math.pi)), "verified_khr_axis_metadata"
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, struct.error):
+        return None, "invalid_or_unsupported_axis_metadata"
+
+
+def verified_imported_uv_name(mesh_objects):
+    """Require an actual, nondegenerate, single native UV basis on each piece."""
+    if not mesh_objects or sum(len(obj.data.loops) for obj in mesh_objects) > 1_500_000:
+        return None
+    uv_names = set()
+    for obj in mesh_objects:
+        mesh = obj.data
+        if len(mesh.uv_layers) != 1 or not mesh.polygons:
+            return None
+        uv = mesh.uv_layers.active
+        if uv is None:
+            return None
+        uv_names.add(uv.name)
+        coords = array("f", [0.0]) * (2 * len(mesh.loops))
+        uv.uv.foreach_get("vector", coords)
+        if not all(math.isfinite(value) for value in coords):
+            return None
+        mesh.calc_loop_triangles()
+        for tri in mesh.loop_triangles:
+            a, b, c = (2 * i for i in tri.loops)
+            area2 = ((coords[b] - coords[a]) * (coords[c+1] - coords[a+1])
+                     - (coords[b+1] - coords[a+1]) * (coords[c] - coords[a]))
+            if not math.isfinite(area2) or area2 == 0.0:
+                return None
+        try:
+            mesh.calc_tangents(uvmap=uv.name)
+            if not all(loop.bitangent_sign in (-1.0, 1.0)
+                       and all(math.isfinite(value) for value in loop.tangent)
+                       and loop.tangent.length > 1e-6 for loop in mesh.loops):
+                return None
+        except (RuntimeError, ValueError):
+            return None
+        finally:
+            mesh.free_tangents()
+    return next(iter(uv_names)) if len(uv_names) == 1 else None
+
+
+def bind_reachin_glb_uv_tangent(path, material, manifest, mat, bsdf, imported_meshes):
+    tangent_input = bsdf.inputs["Tangent"]
+    if tangent_input.is_linked:
+        return "existing_tangent_preserved"
+    contract, reason = glb_uv_axis_contract(path, material, manifest)
+    if contract is None:
+        return reason
+    strength, rotation = contract
+    aniso, rot = bsdf.inputs["Anisotropic"], bsdf.inputs["Anisotropic Rotation"]
+    if (aniso.is_linked or rot.is_linked
+            or not math.isclose(aniso.default_value, strength, rel_tol=0.0, abs_tol=1e-6)
+            or not math.isclose(rot.default_value, rotation, rel_tol=0.0, abs_tol=1e-6)):
+        return "imported_khr_scalar_or_rotation_unverified"
+    uv_name = verified_imported_uv_name(imported_meshes)
+    if uv_name is None:
+        return "imported_uv_basis_unverified"
+    tree = mat.node_tree
+    tangent = tree.nodes.new("ShaderNodeTangent")
+    tangent.direction_type = "UV_MAP"
+    tangent.uv_map = uv_name
+    tangent.label = "Reachin GLB explicit UV basis"
+    tangent.location = (bsdf.location.x - 300, bsdf.location.y - 500)
+    tree.links.new(tangent.outputs["Tangent"], tangent_input)
+    mode = "explicit_uv_preserves_khr_rotation"
+    mat["reachin_glb_anisotropy_mode"] = mode
+    return mode
 
 
 def read_micro_normal_convention(manifest):
@@ -348,6 +569,15 @@ if bsdf is not None:
             raise RuntimeError("Blender 5.3 Principled socket contract missing: " + name)
         bsdf.inputs[name].default_value = value
 
+    # Check the actual raw glTF importer result before applying legacy sidecar
+    # scalar overrides. The guard never creates a link based on an overwritten
+    # socket pretending to verify the original KHR input.
+    manifest = read_export_manifest()
+    glb_axis_mode = bind_reachin_glb_uv_tangent(
+        glb_path, openpbr, manifest, mat, bsdf, imported_meshes
+    )
+    print("ReachinStockings: GLB anisotropy basis:", glb_axis_mode)
+
     set_input("Diffuse Roughness", float(openpbr.get("base_diffuse_roughness", 0.45)))
     set_input("Anisotropic", float(openpbr.get("specular_roughness_anisotropy", 0.65)))
     set_input("IOR", float(openpbr.get("specular_ior", 1.54)))
@@ -377,7 +607,6 @@ if bsdf is not None:
             1.0,
         ))
 
-    manifest = read_export_manifest()
     alpha = bsdf.inputs["Alpha"]
     optics = load_optics_v1(manifest, alpha)
     if optics is not None:
