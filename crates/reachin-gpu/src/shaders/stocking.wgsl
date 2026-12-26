@@ -17,7 +17,7 @@ struct Uniforms {
     fabric: vec4<f32>, // metres per UV interval, stitch counts per UV interval
     winding: array<vec4<f32>, 9>, // phase-integrated SCY samples
     loads: array<vec4<f32>, 65>,
-    pbr_controls: vec4<f32>, // x = primary specular weight, yzw reserved
+    pbr_controls: vec4<f32>, // x = primary specular weight, y = explicit anisotropy flag, zw reserved
     // pass_flags bitmask: 1=is_stocking, 2=has_welt, 4=lace_welt, 8=back_seam, 16=reinf_toe, 32=reinf_heel, 64=reinf_gusset, 128=srgb_encode
 };
 
@@ -499,6 +499,17 @@ fn eval_oren_nayar_fujii(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f3
     let a = 1.0 - 0.5 * (r / (r + 0.33));
     let b = 0.45 * (r / (r + 0.09));
     return ndotl * max(a + b * (s / max(t, 0.001)), 0.0);
+}
+
+fn primary_specular_anisotropy(base: f32, coherence: f32, tension: f32, authored_mode: bool) -> f32 {
+    if (authored_mode) {
+        return clamp(base, 0.0, 1.0) * clamp(0.48 + 0.52 * coherence, 0.0, 1.0);
+    }
+    return min(0.95, base * (0.48 + 0.52 * coherence) + 0.16 * tension);
+}
+
+fn directional_primary_fraction(base: f32, authored_mode: bool) -> f32 {
+    return select(1.0, clamp(base, 0.0, 1.0), authored_mode);
 }
 
 fn eval_ggx_aniso(
@@ -2027,7 +2038,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let rough = u.pbr_spec.y * (1.06 - 0.30 * tension) + 0.06 * grain + winding_roughness
         + 0.03 * (1.0 - weave_alpha) + 0.05 * pat;
     let spec_rough = clamp(sqrt(sqr(rough) + fiber_variance), 0.12, 0.92);
-    let spec_aniso = min(0.95, u.pbr_spec.z * (0.48 + 0.52 * coherence) + 0.16 * tension);
+    let explicit_anisotropy = u.pbr_controls.y > 0.5;
+    let spec_aniso = primary_specular_anisotropy(u.pbr_spec.z, coherence, tension, explicit_anisotropy);
+    let directional_primary = directional_primary_fraction(u.pbr_spec.z, explicit_anisotropy);
+    // Keep optical filament_weight unchanged; this fraction affects only directional primary reflection.
+    let spec_filament_weight = filament_weight * directional_primary;
     let spec_ior = u.pbr_spec.w;
     let specular_weight = u.pbr_controls.x;
     let coat_weight = clamp(u.pbr_coat.x + silicone_band * 0.45, 0.0, 1.0);
@@ -2084,15 +2099,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let tension_luster = clamp(mix(matte_floor, max_luster, smoothstep(0.12, 0.80, tension)), 0.10, 1.0);
         var spec_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0) * tension_luster;
         var spec_f = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_fill, spec_rough, spec_aniso, spec_f0) * tension_luster;
-        if (filament_weight > 0.0) {
+        if (spec_filament_weight > 0.0) {
             let axis = normalize(fiber_b + tilt * fiber_t);
             let spread = 0.24 * (1.0 - coherence) + winding_roughness + 0.12 * (1.0 - spec_aniso)
                 + 0.18 * (1.0 - tension) * (1.0 - oiliness);
             let fk = filament_budget(1.0, tau, dot(n_geo, rig.l_key), spec_ior).z;
             let ff = filament_budget(1.0, tau, dot(n_geo, rig.l_fill), spec_ior).z;
             // surface_cover is applied once at composite time.
-            spec_k = mix(spec_k, fk * filament_lobe(n, axis, v_dir, rig.l_key, spec_rough, spread) * tension_luster, filament_weight);
-            spec_f = mix(spec_f, ff * filament_lobe(n, axis, v_dir, rig.l_fill, spec_rough, spread) * tension_luster, filament_weight);
+            spec_k = mix(spec_k, fk * filament_lobe(n, axis, v_dir, rig.l_key, spec_rough, spread) * tension_luster, spec_filament_weight);
+            spec_f = mix(spec_f, ff * filament_lobe(n, axis, v_dir, rig.l_fill, spec_rough, spread) * tension_luster, spec_filament_weight);
         }
         spec_k *= specular_weight;
         spec_f *= specular_weight;
@@ -2131,13 +2146,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
         let sss_bleed = skin_lin * vec3<f32>(1.08, 0.48, 0.30) * rig.c_key * sss_term * transmittance * 0.22;
         let light_glow = yarn * skin_lit * sss_term * 0.24 * smoothstep(0.45, 0.85, yarn_luma) * yarn_cover;
-        let glint_k = eval_filament_glint(
+        let glint_k = directional_primary * (eval_filament_glint(
             glint_cell, n, fiber_t, fiber_b, v_dir, rig.l_key, glint_footprint,
             macro_weight, sheen, oiliness, u.skin_color.w,
         ) + 0.55 * eval_filament_glint(
             glint_cell, n, fiber_t, fiber_b, v_dir, rig.l_fill, glint_footprint,
             macro_weight, sheen, oiliness, u.skin_color.w,
-        );
+        ));
         let extra_spec = safe_pow(ndoth, 56.0) * (silicone_band * 0.18 + knot_highlight * 0.24)
             + glint_k * 1.25 * specular_weight;
 

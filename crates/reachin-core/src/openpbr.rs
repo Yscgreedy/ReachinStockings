@@ -173,8 +173,10 @@ impl OpenPbrSurface {
                 .unwrap_or_else(|| {
                     ((specular_roughness + opt.roughness_bias) * style_spec_scale).clamp(0.06, 0.95)
                 }),
-            specular_roughness_anisotropy: (specular_roughness_anisotropy * opt.aniso_mult)
-                .clamp(0.05, 0.95),
+            specular_roughness_anisotropy: tex
+                .specular_anisotropy_override
+                .filter(|value| (0.0..=1.0).contains(value))
+                .unwrap_or_else(|| (specular_roughness_anisotropy * opt.aniso_mult).clamp(0.05, 0.95)),
             specular_ior: opt.ior,
 
             coat_weight: tex
@@ -382,6 +384,33 @@ mod tests {
                     assert_eq!(OpenPbrSurface::from_recipe(&recipe), auto);
                 }
                 recipe.textile.coat_roughness_override = None;
+            }
+        }
+    }
+
+    #[test]
+    fn independent_specular_anisotropy_changes_no_other_openpbr_field() {
+        let mut recipe = Recipe::default();
+        for weave in WeaveType::ALL {
+            recipe.textile.weave_type = weave;
+            for oil in [0.0, 0.25, 1.0] {
+                recipe.textile.oiliness = oil;
+                recipe.textile.specular_weight_override = Some(0.6);
+                recipe.textile.specular_roughness_override = Some(0.55);
+                recipe.textile.coat_weight_override = Some(0.3);
+                recipe.textile.coat_roughness_override = Some(0.4);
+                let auto = OpenPbrSurface::from_recipe(&recipe);
+                for value in [0.0, 0.2, 0.5, 0.8, 1.0] {
+                    recipe.textile.specular_anisotropy_override = Some(value);
+                    let mut expected = auto.clone();
+                    expected.specular_roughness_anisotropy = value;
+                    assert_eq!(OpenPbrSurface::from_recipe(&recipe), expected);
+                }
+                for invalid in [-0.1, 1.1, f32::INFINITY, f32::NAN] {
+                    recipe.textile.specular_anisotropy_override = Some(invalid);
+                    assert_eq!(OpenPbrSurface::from_recipe(&recipe), auto);
+                }
+                recipe.textile.specular_anisotropy_override = None;
             }
         }
     }

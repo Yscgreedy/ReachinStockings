@@ -86,7 +86,7 @@ struct Uniforms {
     fabric: [f32; 4],
     winding: [[f32;4];9],
     loads: [[f32;4];65],
-    pbr_controls: [f32; 4], // primary specular weight; remaining components reserved
+    pbr_controls: [f32; 4], // primary specular weight, explicit anisotropy flag, zw reserved
 }
 
 #[repr(C)]
@@ -2344,7 +2344,13 @@ impl StockingRenderer {
                 pbr.stocking_ext.fresnel_beta,
                 1.0,
             ],
-            pbr_controls: [pbr.specular_weight, 0.0, 0.0, 0.0],
+            pbr_controls: [
+                pbr.specular_weight,
+                if recipe.textile.specular_anisotropy_override
+                    .is_some_and(|value| (0.0..=1.0).contains(&value)) { 1.0 } else { 0.0 },
+                0.0,
+                0.0,
+            ],
             flags: [
                 recipe.textile.weave_type.as_u32(),
                 recipe.style.profile.as_u32(),
@@ -3295,6 +3301,110 @@ mod tests {
             .count();
         assert!(deltas > 100, "real viewport principal reflection was unchanged ({deltas})");
         eprintln!("SPECULAR_WEIGHT_PROBE: {samples} garment pixels, {energetic} main response, {retained} retained coating/fuzz, {deltas} beauty pixels");
+    }
+
+    #[test]
+    fn independent_primary_anisotropy_is_zero_and_rotationally_isotropic() {
+        let Some((device, queue)) = request_test_device() else {
+            assert!(std::env::var_os("REACHIN_REQUIRE_TEST_GPU").is_none());
+            eprintln!("No adapter available for independent anisotropy regression");
+            return;
+        };
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.textile.specular_roughness_override = Some(0.45);
+        recipe.textile.specular_weight_override = Some(1.0);
+        recipe.textile.coat_weight_override = Some(0.35);
+        recipe.textile.sheen = 0.4;
+        recipe.style.profile = reachin_core::StyleProfile::PhotorealPbr;
+        recipe.silhouette.lace_welt = false;
+        recipe.silhouette.back_seam = false;
+        recipe.pose.preset = PosePreset::APose;
+        recipe.pose.animate_walk = false;
+        recipe.pose.transition_duration = 0.0;
+        recipe.pose.knee_bend = 0.0;
+        recipe.pose.hip_shift = 0.0;
+        if let Some(tension) = recipe.industrial.tension.as_mut() {
+            tension.contact = false;
+        }
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
+        let mut diagnostic = StockingRenderer::new(shared.clone());
+        diagnostic.prepare(&device, &queue);
+        let source = include_str!("shaders/stocking.wgsl");
+        let marker = "// A shading-only fold must not absorb the separately composited background.";
+        assert_eq!(source.matches(marker).count(), 1);
+        let instrumented = source.replace(marker, &format!(
+            "if (!in_solid_region) {{
+             var directional = spec_aniso + spec_filament_weight;
+             if (explicit_anisotropy && u.pbr_spec.z == 0.0) {{
+                 let reference_k = eval_ggx_aniso(n, fiber_b, -fiber_t, v_dir, rig.l_key, spec_rough, 0.0, spec_f0) * tension_luster * specular_weight;
+                 let reference_f = eval_ggx_aniso(n, fiber_b, -fiber_t, v_dir, rig.l_fill, spec_rough, 0.0, spec_f0) * tension_luster * specular_weight;
+                 directional += abs(spec_k-reference_k) + abs(spec_f-reference_f) + abs(glint_k);
+             }}
+             let retained = coat_k + dot(coat_ibl + fuzz_energy, vec3<f32>(0.33333333)) + coat_strip_gain;
+             return vec4<f32>(directional, retained, -1.0-transmittance, 1.0);
+             }}
+    {marker}"
+        ));
+        diagnostic.shader = Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("production_anisotropy_probe"),
+            source: wgpu::ShaderSource::Wgsl(instrumented.into()),
+        }));
+        let mut capture = |renderer: &mut StockingRenderer, strength, format| {
+            recipe.textile.specular_anisotropy_override = strength;
+            shared.lock().unwrap().set_recipe(recipe.clone());
+            render_offscreen_with_format(&device, &queue, renderer, 256, format)
+        };
+        let auto = capture(&mut diagnostic, None, wgpu::TextureFormat::Rgba16Float);
+        let zero = capture(&mut diagnostic, Some(0.0), wgpu::TextureFormat::Rgba16Float);
+        let half_strength = capture(&mut diagnostic, Some(0.5), wgpu::TextureFormat::Rgba16Float);
+        let full = capture(&mut diagnostic, Some(1.0), wgpu::TextureFormat::Rgba16Float);
+        let half = |lo, hi| {
+            let bits = u16::from_le_bytes([lo, hi]);
+            let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
+            let exp = i32::from((bits >> 10) & 31);
+            let mantissa = f32::from(bits & 1023);
+            sign * if exp == 0 {
+                mantissa * 2.0_f32.powi(-24)
+            } else {
+                assert!(exp < 31, "nonfinite anisotropy probe");
+                (1.0 + mantissa / 1024.0) * 2.0_f32.powi(exp - 15)
+            }
+        };
+        let read = |p: &[u8]| [half(p[0], p[1]), half(p[2], p[3]), half(p[4], p[5])];
+        let near = |a: f32, b: f32| (a-b).abs() <= 0.003 + 0.004 * a.abs().max(b.abs());
+        let mut samples = 0;
+        let mut retained_samples = 0;
+        let mut directional_samples = 0;
+        let mut unmatched = 0;
+        for (((a, z), h), f) in auto.chunks_exact(8).zip(zero.chunks_exact(8))
+            .zip(half_strength.chunks_exact(8)).zip(full.chunks_exact(8))
+        {
+            let [a, z, h, f] = [a, z, h, f].map(read);
+            let marked = [a, z, h, f].map(|x| x[2] < -0.5);
+            if !marked.into_iter().any(|x| x) { continue; }
+            if !marked.into_iter().all(|x| x) { unmatched += 1; continue; }
+            samples += 1;
+            retained_samples += usize::from(f[1] > 0.01);
+            directional_samples += usize::from(f[0] > 0.2 && a[0] > 0.1);
+            assert!(z[0].abs() < 0.003,
+                "zero retained a directional lobe or differed from rotated isotropic GGX: {z:?}");
+            assert!(near(h[0], 0.5*f[0]), "explicit lobe control is not proportional: {h:?}/{f:?}");
+            for k in [1, 2] {
+                assert!(near(z[k], a[k]) && near(z[k], h[k]) && near(z[k], f[k]),
+                    "coat/fuzz or transmittance changed: {a:?}/{z:?}/{h:?}/{f:?}");
+            }
+        }
+        assert!(samples > 500 && retained_samples > 100 && directional_samples > 100,
+            "insufficient anisotropy samples: {samples}/{retained_samples}/{directional_samples}");
+        assert!(unmatched < samples/100 + 8, "geometry or coverage changed");
+        let mut beauty = StockingRenderer::new(shared.clone());
+        beauty.prepare(&device, &queue);
+        let isotropic = capture(&mut beauty, Some(0.0), wgpu::TextureFormat::Rgba8Unorm);
+        let directional = capture(&mut beauty, Some(1.0), wgpu::TextureFormat::Rgba8Unorm);
+        let changed = isotropic.chunks_exact(4).zip(directional.chunks_exact(4))
+            .filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 2)).count();
+        assert!(changed > 25, "actual viewport did not respond to anisotropy ({changed})");
+        eprintln!("SPECULAR_ANISOTROPY_PROBE: {samples} sampled, {directional_samples} directional, {retained_samples} retained, {changed} beauty pixels");
     }
 
     #[test]

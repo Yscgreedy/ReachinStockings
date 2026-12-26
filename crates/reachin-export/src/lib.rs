@@ -1425,6 +1425,85 @@ mod tests {
     }
 
     #[test]
+    fn independent_specular_anisotropy_changes_only_primary_strength_and_recipe() {
+        let root = std::env::temp_dir().join(format!(
+            "reachin_specular_anisotropy_parity_{}", std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        recipe.export.optics_v1 = true;
+        recipe.textile.coat_weight_override = Some(0.3);
+        recipe.textile.specular_weight_override = Some(0.4);
+        recipe.textile.specular_roughness_override = Some(0.55);
+        recipe.textile.coat_roughness_override = Some(0.4);
+
+        let auto_dir = root.join("auto");
+        let baseline = export_package(&recipe, &auto_dir).unwrap();
+        let compiled = OpenPbrSurface::from_recipe(&recipe);
+        let anisotropy_input = |strength: f32| format!(
+            "<input name=\"specular_roughness_anisotropy\" type=\"float\" value=\"{strength:.3}\" />"
+        );
+        for strength in [0.0, 0.2, 0.5, 0.8, 1.0] {
+            recipe.textile.specular_anisotropy_override = Some(strength);
+            let dest = root.join(strength.to_string());
+            export_package(&recipe, &dest).unwrap();
+            let mut expected = compiled.clone();
+            expected.specular_roughness_anisotropy = strength;
+            for path in &baseline.files {
+                let rel = path.strip_prefix(&auto_dir).unwrap();
+                let before = fs::read(path).unwrap();
+                let after = fs::read(dest.join(rel)).unwrap();
+                match rel.to_str().unwrap() {
+                    "recipe.rsk.json" => {
+                        let auto: serde_json::Value = serde_json::from_slice(&before).unwrap();
+                        let mut actual: serde_json::Value = serde_json::from_slice(&after).unwrap();
+                        let exported = actual["textile"].as_object_mut().unwrap()
+                            .remove("specular_anisotropy_override").unwrap();
+                        assert_eq!(serde_json::from_value::<f32>(exported).unwrap(), strength);
+                        assert_eq!(actual, auto);
+                    }
+                    "openpbr_material.json" => {
+                        let actual: OpenPbrSurface = serde_json::from_slice(&after).unwrap();
+                        assert_eq!(actual, expected);
+                    }
+                    "stocking.mtlx" => {
+                        let original = std::str::from_utf8(&before).unwrap();
+                        assert_eq!(original.matches(&anisotropy_input(compiled.specular_roughness_anisotropy)).count(), 1);
+                        assert_eq!(std::str::from_utf8(&after).unwrap(), original.replace(
+                            &anisotropy_input(compiled.specular_roughness_anisotropy), &anisotropy_input(strength)
+                        ));
+                    }
+                    name if name.ends_with(".glb") => {
+                        let (original, old_bin) = read_glb_json(&before);
+                        let (mut actual, new_bin) = read_glb_json(&after);
+                        assert_eq!(old_bin, new_bin, "GLB binary payload changed");
+                        let aniso = &mut actual["materials"][0]["extensions"]["KHR_materials_anisotropy"];
+                        assert_eq!(serde_json::from_value::<f32>(aniso["anisotropyStrength"].clone()).unwrap(), strength);
+                        aniso["anisotropyStrength"] = original["materials"][0]["extensions"]
+                            ["KHR_materials_anisotropy"]["anisotropyStrength"].clone();
+                        let surface = &mut actual["materials"][0]["extras"][glb_material::KEY]["openpbr_surface"];
+                        assert_eq!(serde_json::from_value::<OpenPbrSurface>(surface.clone()).unwrap(), expected);
+                        surface["specular_roughness_anisotropy"] = original["materials"][0]["extras"]
+                            [glb_material::KEY]["openpbr_surface"]["specular_roughness_anisotropy"].clone();
+                        assert_eq!(actual, original);
+                    }
+                    name => assert!(before == after, "{name} changed"),
+                }
+            }
+        }
+        let missing = root.join("invalid");
+        for invalid in [-0.1, 1.1, f32::INFINITY, f32::NAN] {
+            recipe.textile.specular_anisotropy_override = Some(invalid);
+            let error = export_package(&recipe, &missing).unwrap_err();
+            assert!(error.contains("specular_anisotropy_override"), "{error}");
+            assert!(!missing.exists());
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn invalid_programmatic_coat_override_is_rejected_before_writes() {
         let mut recipe = Recipe::default();
         let root = std::env::temp_dir()

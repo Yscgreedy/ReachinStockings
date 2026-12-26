@@ -234,8 +234,9 @@ def measure_principled_specular_coupon(
     tmp: Path,
     mat: bpy.types.Material,
     label: str,
+    azimuth_deg: float | None = None,
 ) -> float:
-    """Measure linear Cycles specular reflection of the addon-built Principled BSDF at -30/+30 deg."""
+    """Measure native specular response; azimuth selects a valid-UV off-specular directional coupon."""
     scene = bpy.data.scenes.new(f"SpecProbe_{label}")
     setup_cycles(scene, 64, 64, samples=16, raw=True)
     world = bpy.data.worlds.new(f"SpecWorld_{label}")
@@ -249,14 +250,24 @@ def measure_principled_specular_coupon(
     mesh = bpy.data.meshes.new(f"SpecCoupon_{label}")
     mesh.from_pydata([(-0.5, -0.5, 0), (0.5, -0.5, 0), (0.5, 0.5, 0), (-0.5, 0.5, 0)], [], [(0, 1, 2, 3)])
     uv_layer = mesh.uv_layers.new(name="UVMap")
-    uv_layer.data.foreach_set("uv", [u, v_blender] * 4)
+    if azimuth_deg is None:
+        uv_layer.data.foreach_set("uv", [u, v_blender] * 4)
+    else:
+        # Nonzero UV Jacobian establishes the world X/Y tangent frame while
+        # keeping the center of the coupon at the same material texel.
+        span = 0.002
+        uv_layer.data.foreach_set("uv", [
+            u-span, v_blender-span, u+span, v_blender-span,
+            u+span, v_blender+span, u-span, v_blender+span,
+        ])
     mesh.update()
     plane = bpy.data.objects.new(f"SpecCoupon_{label}", mesh)
     plane.data.materials.append(mat)
     scene.collection.objects.link(plane)
 
-    cam_rad = math.radians(-30.0)
+    cam_rad = math.radians(-30.0 if azimuth_deg is None else 0.0)
     light_rad = math.radians(30.0)
+    azimuth = math.radians(0.0 if azimuth_deg is None else azimuth_deg)
     cam = make_camera(
         f"SpecCam_{label}",
         (1.5 * math.sin(cam_rad), 0.0, 1.5 * math.cos(cam_rad)),
@@ -271,7 +282,11 @@ def measure_principled_specular_coupon(
     ld.size = 0.5
     ld.energy = 25.0
     lo = bpy.data.objects.new(f"SpecLight_{label}", ld)
-    lo.location = Vector((2.0 * math.sin(light_rad), 0.0, 2.0 * math.cos(light_rad)))
+    lo.location = Vector((
+        2.0 * math.sin(light_rad) * math.cos(azimuth),
+        2.0 * math.sin(light_rad) * math.sin(azimuth),
+        2.0 * math.cos(light_rad),
+    ))
     lo.rotation_euler = (Vector((0.0, 0.0, 0.0)) - lo.location).to_track_quat("-Z", "Y").to_euler()
     scene.collection.objects.link(lo)
 
@@ -423,6 +438,79 @@ def check_coat_roughness_override(tmp, abi, loaded_lib) -> list[dict]:
     assert low > mid > high and low - high > 0.001, measurements
     return measurements
 
+
+
+def check_specular_anisotropy_override(tmp, abi, loaded_lib) -> list[dict]:
+    authored = json.loads(FIXTURE_RECIPE.read_text(encoding="utf-8"))
+    authored["textile"]["coat_weight_override"] = 0.0
+    authored["textile"]["specular_weight_override"] = 1.0
+    authored["textile"]["sheen"] = 0.0
+    authored["textile"]["specular_roughness_override"] = 0.35
+    authored["textile"]["base_color"] = [0.0, 0.0, 0.0]
+    settings = bpy.context.scene.reachin_stockings
+    settings.body_mode = "BUNDLED_MANNEQUIN"
+    settings.rebuild_material = True
+    source = tmp / "specular_anisotropy.rsk.json"
+    original_axis_setting = settings.micro_knit_axis
+    controls = None
+    measurements = []
+    try:
+        for strength in (0.0, 0.5, 1.0):
+            settings.micro_knit_axis = False
+            authored["textile"]["specular_anisotropy_override"] = strength
+            source.write_text(json.dumps(authored), encoding="utf-8")
+            assert "FINISHED" in bpy.ops.reachin.load_recipe_json(filepath=str(source))
+            assert "FINISHED" in bpy.ops.reachin.generate_stocking()
+            obj = settings.generated_bundled_object
+            mat = obj.data.materials[0]
+            with abi.generate_static_assets(loaded_lib, obj.reachin_stockings.recipe_json) as handle:
+                ir = handle.material()
+                assert ir.pop("specular_roughness_anisotropy") == strength
+                if controls is None:
+                    controls = ir
+                else:
+                    assert ir == controls
+            bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+            value = bsdf.inputs["Anisotropic"].default_value
+            assert value == strength and not bsdf.inputs["Anisotropic"].is_linked
+            assert bsdf.inputs["Tangent"].is_linked
+            assert bsdf.inputs["Coat Weight"].default_value == 0.0
+            assert bsdf.inputs["Sheen Weight"].default_value == 0.0
+
+            # Isolate the directional native lobe from fixed micro/normal detail.
+            # The material (including actual IR-derived scalar, ORM and opacity)
+            # comes from the add-on; only an ephemeral coupon copy drops the normal map.
+            coupon = mat.copy()
+            coupon_bsdf = next(n for n in coupon.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+            for link in list(coupon_bsdf.inputs["Normal"].links):
+                coupon.node_tree.links.remove(link)
+            try:
+                luma_u = measure_principled_specular_coupon(tmp, coupon, f"aniso_{strength}_u", 0.0)
+                luma_v = measure_principled_specular_coupon(tmp, coupon, f"aniso_{strength}_v", 90.0)
+            finally:
+                bpy.data.materials.remove(coupon)
+            assert luma_u >= 0.0 and luma_v >= 0.0 and math.isfinite(luma_u+luma_v)
+            contrast = abs(luma_u-luma_v) / max(luma_u+luma_v, 1e-8)
+
+            # Verify the actual opt-in kind-7 path also receives the same scalar
+            # rather than ignoring it or injecting a strength at explicit zero.
+            settings.micro_knit_axis = True
+            assert "FINISHED" in bpy.ops.reachin.generate_stocking()
+            field_mat = settings.generated_bundled_object.data.materials[0]
+            caps = json.loads(field_mat["reachin_optics_capabilities"])
+            assert caps["tangent_mode"] == "micro_knit_axis"
+            field_bsdf = next(n for n in field_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+            strength_node = field_bsdf.inputs["Anisotropic"].links[0].from_node
+            assert strength_node.operation == "MULTIPLY" and strength_node.label == "Knit anisotropy"
+            assert strength_node.inputs[0].is_linked and strength_node.inputs[1].default_value == strength
+            measurements.append({"strength": strength, "luma_u": luma_u, "luma_v": luma_v,
+                                 "directional_contrast": contrast, "kind7_strength_multiplier": strength})
+    finally:
+        settings.micro_knit_axis = original_axis_setting
+    zero, half, full = [x["directional_contrast"] for x in measurements]
+    assert zero < 0.1, measurements
+    assert half > zero + 0.04 and full > half + 0.04, measurements
+    return measurements
 
 def check_micro_normal_reference(recipe_module) -> None:
     """Frozen numeric controls for the core's effective span and f64 rounding.
@@ -699,6 +787,7 @@ def main() -> None:
         roughness_override_checks = check_specular_roughness_override(tmp, abi, loaded_lib)
         specular_weight_checks = check_specular_weight_override(tmp, abi, loaded_lib)
         coat_roughness_checks = check_coat_roughness_override(tmp, abi, loaded_lib)
+        specular_anisotropy_checks = check_specular_anisotropy_override(tmp, abi, loaded_lib)
 
         report = {
             "schema": "reachin.blender-cycles-optics.v1",
@@ -725,6 +814,7 @@ def main() -> None:
             "specular_roughness_override": roughness_override_checks,
             "specular_weight_override": specular_weight_checks,
             "coat_roughness_override": coat_roughness_checks,
+            "specular_anisotropy_override": specular_anisotropy_checks,
             "degradation_checks": {
                 "no_tangents_no_textures": deg_no_tan,
                 "optics_v1_disabled": fallback_caps["optics_mode"],

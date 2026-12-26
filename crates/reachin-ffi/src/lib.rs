@@ -515,6 +515,7 @@ fn classify_generation_error(err: &str) -> i32 {
         || err.starts_with("specular_roughness_override must be ")
         || err.starts_with("specular_weight_override must be ")
         || err.starts_with("coat_roughness_override must be ")
+        || err.starts_with("specular_anisotropy_override must be ")
         || err.starts_with("render_triangle_budget: ")
         || err.starts_with("Optics V1 (--optics-v1 or export.optics_v1) requires ")
     {
