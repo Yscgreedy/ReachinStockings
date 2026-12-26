@@ -17,7 +17,7 @@ struct Uniforms {
     fabric: vec4<f32>, // metres per UV interval, stitch counts per UV interval
     winding: array<vec4<f32>, 9>, // phase-integrated SCY samples
     loads: array<vec4<f32>, 65>,
-    pbr_controls: vec4<f32>, // x = primary specular weight, yzw reserved
+    pbr_controls: vec4<f32>, // x = primary specular weight, yz = layer tilt deviations, w reserved
     groups: array<vec4<f32>,6>,
     // pass_flags bitmask: 1=is_stocking, 2=has_welt, 4=lace_welt, 8=back_seam, 16=reinf_toe, 32=reinf_heel, 64=reinf_gusset, 128=srgb_encode
 };
@@ -574,6 +574,14 @@ fn filament_lobe(n: vec3<f32>, axis: vec3<f32>, v: vec3<f32>, l: vec3<f32>,
 }
 
 // #146. Each row contains signed inclination, conditional mass, R and T escape.
+fn bundle_row(base: vec4<f32>, row: vec4<f32>, h: f32, t: f32) -> vec4<f32> {
+    let anchors = mix(row.xy,row.zw,t);
+    var m = base;
+    m.z = mix(m.z,anchors.x,min(1.0,2.0*h)) +
+          (anchors.y-anchors.x)*saturate((h-0.5)/0.3660254);
+    return m;
+}
+
 fn bundle_lookup(table: array<vec4<f32>,6>, axis: vec3<f32>, n: vec3<f32>,
                  v: vec3<f32>, l: vec3<f32>) -> array<vec4<f32>,3> {
     let delta = (v-l)*0.5;
@@ -582,12 +590,7 @@ fn bundle_lookup(table: array<vec4<f32>,6>, axis: vec3<f32>, n: vec3<f32>,
     let t = xy.y*xy.y/max(h*h,1e-8);
     var result: array<vec4<f32>,3>;
     for (var i=0u; i<3u; i++) {
-        let row = table[i+3u];
-        let anchors = mix(row.xy,row.zw,t);
-        var m = table[i];
-        m.z = mix(m.z,anchors.x,min(1.0,2.0*h)) +
-              (anchors.y-anchors.x)*saturate((h-0.5)/0.3660254);
-        result[i] = m;
+        result[i] = bundle_row(table[i], table[i+3u], h, t);
     }
     return result;
 }
@@ -618,6 +621,54 @@ fn bundle_lobe(groups: array<vec4<f32>,3>, axis: vec3<f32>, n: vec3<f32>, v: vec
         result += m.y * m.z * r * filament_lobe(n,a,v,l,rough,spread);
     }
     return result;
+}
+
+// Analytic convolution of the two #88 stitch harmonics. Coordinates and
+// screen derivatives are in stitches. 0.6 pixel Gaussian standard deviation.
+fn stitch_signal(cell: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+    let q = 2.0 * TAU * 0.6;
+    let wave = cos(2.0 * TAU * cell) * exp(-0.5 * q * q * (dx*dx + dy*dy));
+    return 0.5 * (wave.y - wave.x);
+}
+
+fn displaced_groups(table: array<vec4<f32>,6>, axis: vec3<f32>, n: vec3<f32>,
+                    v: vec3<f32>, l: vec3<f32>, offsets: vec2<f32>) -> array<vec4<f32>,3> {
+    let angles = vec3<f32>(0.0, offsets);
+    var groups: array<vec4<f32>,3>;
+    for (var i=0u; i<3u; i++) {
+        let direction = bundle_axis(axis, n, angles[i]);
+        let delta = (v-l)*0.5;
+        let xy = vec2<f32>(dot(direction,delta),dot(cross(n,direction),delta));
+        let h = length(xy);
+        let t = xy.y*xy.y/max(h*h,1e-8);
+        var m = bundle_row(table[i],table[i+3u],h,t);
+        m.x += angles[i];
+        groups[i] = m;
+    }
+    return groups;
+}
+
+fn filtered_budget(table: array<vec4<f32>,6>, axis: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
+                   cover: f32, tau: f32, mu: f32, eta: f32, filter_data: vec3<f32>) -> vec4<f32> {
+    let l = reflect(-v,n);
+    if (all(filter_data.xy == vec2<f32>(0.0))) {
+        return bundle_budget(bundle_lookup(table,axis,n,v,l),axis,n,v,cover,tau,mu,eta);
+    }
+    let neg = displaced_groups(table,axis,n,v,l,-filter_data.xy);
+    let pos = displaced_groups(table,axis,n,v,l, filter_data.xy);
+    return mix(bundle_budget(neg,axis,n,v,cover,tau,mu,eta),
+               bundle_budget(pos,axis,n,v,cover,tau,mu,eta),0.5+0.5*filter_data.z);
+}
+
+fn filtered_lobe(table: array<vec4<f32>,6>, axis: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
+                 l: vec3<f32>, rough: f32, spread: f32, tau: f32, eta: f32, filter_data: vec3<f32>) -> f32 {
+    if (all(filter_data.xy == vec2<f32>(0.0))) {
+        return bundle_lobe(bundle_lookup(table,axis,n,v,l),axis,n,v,l,rough,spread,tau,eta);
+    }
+    let neg = displaced_groups(table,axis,n,v,l,-filter_data.xy);
+    let pos = displaced_groups(table,axis,n,v,l, filter_data.xy);
+    return mix(bundle_lobe(neg,axis,n,v,l,rough,spread,tau,eta),
+               bundle_lobe(pos,axis,n,v,l,rough,spread,tau,eta),0.5+0.5*filter_data.z);
 }
 
 // Periodic stitch coordinates keep the orientation perturbation on the yarn.
@@ -1466,6 +1517,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let pre_posed = (pf & 256u) != 0u;
     let uv_fw = fwidth(in.uv);
     let s_fw = abs(fwidth(in.s_param));
+    let cell_dx = dpdx(in.uv) * u.fabric.zw;
+    let cell_dy = dpdy(in.uv) * u.fabric.zw;
     let a = dpdx(in.uv) * u.fabric.xy;
     let b = dpdy(in.uv) * u.fabric.xy;
     let raw = fabric_strain(dpdx(in.world_pos), dpdy(in.world_pos), a, b);
@@ -2022,6 +2075,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var transmittance = 1.0 - (1.0 - exp(-eff_thick * path)) * weave_alpha;
     let filament_weight = select(0.0, saturate(1.0 - overlay) * (1.0 - saturate(ladder_open)), use_filaments);
     let use_bundle = u.groups[0].y + u.groups[1].y + u.groups[2].y > 0.0;
+    var filter_data = vec3<f32>(0.0);
+    if (use_bundle && use_filaments && weave_type <= 1u && any(u.pbr_controls.yz > vec2<f32>(0.0))) {
+        filter_data = vec3<f32>(u.pbr_controls.yz, stitch_signal(in.uv * u.fabric.zw, cell_dx, cell_dy));
+    }
     var budget = vec4<f32>(0.0);
     let tau = k * denier * path / safe_pow(eff_stretch, stretch_power);
     if (filament_weight > 0.0) {
@@ -2030,7 +2087,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let tau_view = eff_thick * path * mu_t;
         budget = filament_budget(weave_alpha, tau_view, ndotv_geo, u.pbr_spec.w);
         if (use_bundle) {
-            budget = bundle_budget(bundle_lookup(u.groups, fiber_b, n, v_dir, reflect(-v_dir,n)), fiber_b, n, v_dir, weave_alpha, tau_view, ndotv_geo, u.pbr_spec.w);
+            budget = filtered_budget(u.groups, fiber_b, n, v_dir, weave_alpha, tau_view, ndotv_geo, u.pbr_spec.w, filter_data);
         }
         transmittance = mix(transmittance, budget.x + budget.y, filament_weight);
     }
@@ -2141,8 +2198,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             let spread = 0.24 * (1.0 - coherence) + winding_roughness + 0.12 * (1.0 - spec_aniso)
                 + 0.18 * (1.0 - tension) * (1.0 - oiliness);
             if (use_bundle) {
-                let k_bundle = bundle_lobe(bundle_lookup(u.groups, fiber_b, n, v_dir, rig.l_key), fiber_b, n, v_dir, rig.l_key, spec_rough, spread, tau, spec_ior);
-                let f_bundle = bundle_lobe(bundle_lookup(u.groups, fiber_b, n, v_dir, rig.l_fill), fiber_b, n, v_dir, rig.l_fill, spec_rough, spread, tau, spec_ior);
+                let k_bundle = filtered_lobe(u.groups, fiber_b, n, v_dir, rig.l_key, spec_rough, spread, tau, spec_ior, filter_data);
+                let f_bundle = filtered_lobe(u.groups, fiber_b, n, v_dir, rig.l_fill, spec_rough, spread, tau, spec_ior, filter_data);
                 spec_k = mix(spec_k, k_bundle * tension_luster, filament_weight);
                 spec_f = mix(spec_f, f_bundle * tension_luster, filament_weight);
             } else {

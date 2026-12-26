@@ -6,6 +6,8 @@ use reachin_core::{
 };
 use reachin_geometry::yarn::visibility::{Record, Reference};
 
+pub mod footprint;
+
 pub type Groups = [[f32; 4]; 3];
 
 /// Full per-filament modes and a three-layer compression for the same geometry.

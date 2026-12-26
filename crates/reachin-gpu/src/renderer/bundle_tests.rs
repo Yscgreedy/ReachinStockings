@@ -3,6 +3,7 @@ use super::{
     filament_tests::dispatch_sweep,
     tests::{render_offscreen, request_test_device},
 };
+mod footprint;
 use crate::{ViewportState, bundle::modes};
 use glam::DVec3;
 use reachin_core::{

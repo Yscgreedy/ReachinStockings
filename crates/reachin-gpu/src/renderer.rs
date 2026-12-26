@@ -261,6 +261,8 @@ pub struct StockingRenderer {
     cached_body_profile: Option<(BodySource, u64, SharedBodyProfile)>,
     uploaded_mesh_key: Option<MeshKey>,
     bundle_enabled: bool,
+    filter_enabled: bool,
+    deviations: [f32; 2],
     groups: crate::bundle::Preview,
     yarn_spec:Option<reachin_core::industrial::IndustrialSpec>,
     winding:reachin_core::covered::Table,
@@ -278,6 +280,11 @@ pub struct StockingRenderer {
 }
 
 impl StockingRenderer {
+    /// Opt into the synthetic #145 footprint model within #146.
+    pub fn set_bundle_filter(&mut self, enabled: bool) {
+        self.filter_enabled = enabled;
+    }
+
     /// Enable the #146 coupon, invalidating the industrial cache on changes.
     pub fn set_bundle_scattering(&mut self, enabled: bool) {
         if self.bundle_enabled != enabled {
@@ -347,6 +354,8 @@ impl StockingRenderer {
             cached_body_profile: None,
             uploaded_mesh_key: None,
             bundle_enabled: false,
+            filter_enabled: false,
+            deviations: [0.; 2],
             groups: Default::default(),
             yarn_spec:None,
             winding:Default::default(),
@@ -2292,6 +2301,11 @@ impl StockingRenderer {
             } else {
                 Default::default()
             };
+            self.deviations = if self.bundle_enabled {
+                crate::bundle::footprint::deviations(&recipe.industrial).unwrap_or_default()
+            } else {
+                [0.; 2]
+            };
             self.winding = reachin_core::covered::Table::from_spec(&recipe.industrial);
             self.loads = recipe
                 .industrial
@@ -2301,6 +2315,7 @@ impl StockingRenderer {
             self.yarn_spec = Some(recipe.industrial.clone());
         }
         let groups = self.groups;
+        let [inner_sd, outer_sd] = if self.filter_enabled { self.deviations } else { [0.; 2] };
         let winding_data = self.winding.0;
         let loads_data = self.loads;
         let make_uniform = |is_stocking: bool| Uniforms {
@@ -2366,7 +2381,7 @@ impl StockingRenderer {
                 1.0,
             ],
             groups,
-            pbr_controls: [pbr.specular_weight, 0.0, 0.0, 0.0],
+            pbr_controls: [pbr.specular_weight, inner_sd, outer_sd, 0.0],
             flags: [
                 recipe.textile.weave_type.as_u32(),
                 recipe.style.profile.as_u32(),

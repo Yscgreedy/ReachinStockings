@@ -95,3 +95,25 @@ fn bundle_sweep(@builtin(global_invocation_id) id: vec3<u32>) {
     let d = cover * bundle_lobe(modes,a,n,v,l,0.35,0.048,tau,1.54);
     samples[index+1u] = vec4<f32>(d,0,0,0);
 }
+
+@compute @workgroup_size(64)
+fn footprint_sweep(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= 357u) { return; }
+    let table = array<vec4<f32>,6>(measured_rays[0],measured_rays[1],measured_rays[2],
+        measured_rays[3],measured_rays[4],measured_rays[5]);
+    let i = 357u * id.y + id.x;
+    let start = 7u + 4u*i;
+    let p = measured_rays[start];
+    let dy = measured_rays[start+1u].xy;
+    let v = measured_rays[start+2u].xyz;
+    let l = measured_rays[start+3u].xyz;
+    let n = vec3<f32>(0,0,1);
+    let axis = vec3<f32>(1,0,0);
+    let wave = stitch_signal(p.xy,p.zw,dy);
+    let filter_data = vec3<f32>(measured_rays[6].xy,wave);
+    let cover = 121.0/255.0;
+    let tau = -log(66.0/121.0);
+    samples[2u*i] = filtered_budget(table,axis,n,v,cover,tau,v.z,1.54,filter_data);
+    let d = cover * filtered_lobe(table,axis,n,v,l,0.35,0.048,tau,1.54,filter_data);
+    samples[2u*i+1u] = vec4<f32>(d,wave,0,0);
+}
