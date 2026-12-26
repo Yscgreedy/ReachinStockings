@@ -52,6 +52,24 @@ impl CutVertex {
         }
     }
 
+    fn barycentric(self, triangle: &[u32; 3], source: &[GarmentVertex], bounds: [f32; 2]) -> [f64; 3] {
+        let mut weights = [0.0; 3];
+        let corner = |id: u32| triangle.iter().position(|&v| v == id).expect("cut key belongs to source triangle");
+        match self {
+            Self::Original(v) => weights[corner(v.index)] = 1.0,
+            Self::Crossing(a, b, plane) => {
+                // Exactly the same ordered endpoints and f32 t as interpolate.
+                // No closest face, position inversion or UV-derived address.
+                let sa = source[a.index as usize].s_param;
+                let sb = source[b.index as usize].s_param;
+                let t = f64::from((plane.height(bounds) - sa) / (sb - sa));
+                weights[corner(a.index)] = 1.0 - t;
+                weights[corner(b.index)] = t;
+            }
+        }
+        weights
+    }
+
     fn resolve(self, source: &[GarmentVertex], bounds: [f32; 2]) -> GarmentVertex {
         match self {
             Self::Original(corner) => corner.resolve(source),
@@ -74,14 +92,32 @@ pub(crate) fn clip_conformal_mesh_observed(
     source: &[GarmentVertex],
     triangles: &[u32],
     bounds: [f32; 2],
+    origins: Option<&mut Vec<ClipOrigin>>,
+) -> (Vec<GarmentVertex>, Vec<u32>) {
+    clip_conformal_mesh_with_faces(source, triangles, bounds, origins, None)
+}
+
+/// One actual emitted triangle, in exactly the output index-stream order.
+/// Source face is an ordinal in this call's supplied triangle array.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CutFace {
+    pub source_triangle: u32,
+    pub barycentric: [[f64; 3]; 3],
+}
+
+pub(crate) fn clip_conformal_mesh_with_faces(
+    source: &[GarmentVertex],
+    triangles: &[u32],
+    bounds: [f32; 2],
     mut origins: Option<&mut Vec<ClipOrigin>>,
+    mut faces: Option<&mut Vec<CutFace>>,
 ) -> (Vec<GarmentVertex>, Vec<u32>) {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
     let mut remap = HashMap::new();
     let mut polygon = Vec::with_capacity(5);
 
-    for tri in triangles.as_chunks::<3>().0 {
+    for (source_triangle, tri) in triangles.as_chunks::<3>().0.iter().enumerate() {
         let [s0, s1, s2] = tri.map(|i| source[i as usize].s_param);
         if s0.max(s1).max(s2) < bounds[0] || s0.min(s1).min(s2) > bounds[1] {
             continue;
@@ -127,6 +163,13 @@ pub(crate) fn clip_conformal_mesh_observed(
             let area = (Vec3::from_array(previous.position) - p0)
                 .cross(Vec3::from_array(current.position) - p0);
             if area.is_finite() && area.length_squared() > 0.0 {
+                if let Some(faces) = faces.as_deref_mut() {
+                    faces.push(CutFace {
+                        source_triangle: source_triangle as u32,
+                        barycentric: [polygon[0], polygon[i-1], polygon[i]]
+                            .map(|key| key.barycentric(tri, source, bounds)),
+                    });
+                }
                 for (key, vertex) in [
                     (polygon[0], first),
                     (polygon[i - 1], previous),

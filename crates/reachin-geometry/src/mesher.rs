@@ -11,7 +11,7 @@ use crate::accessories::{
     AccessoryLod, AccessoryPartMesh, collect_squish_bands, generate_accessories_for_body,
 };
 use crate::conformal_clearance::{BodySurface, PosedClearance};
-use crate::conformal_cut::{clip_conformal_mesh, clip_conformal_mesh_observed};
+use crate::conformal_cut::{CutFace, clip_conformal_mesh, clip_conformal_mesh_observed, clip_conformal_mesh_with_faces};
 use crate::toe_closure::{BuildTrace, LodDestination, ToeClosureDiagnostic};
 
 /// Interleaved garment/body vertex format used by both `reachin-gpu` and `reachin-export`.
@@ -389,6 +389,35 @@ pub fn generate_single_leg_assets(
     recipe: &Recipe,
     side: reachin_core::leg_override::LegSide,
 ) -> Result<(StockingAssetSet, SingleLegSource), String> {
+    generate_single_leg_assets_observed(recipe, side, None)
+}
+
+/// Source-face reference for an actual emitted LOD0 triangle. Both arrays use
+/// the real output index-stream corner order; source IDs are original neutral
+/// body vertex IDs in original face winding. The weights witness the offset
+/// and cut construction before optional contact displacement, not a spatial
+/// reconstruction on the final surface.
+#[derive(Clone, Copy, Debug)]
+pub struct SourceFaceReference {
+    pub source_triangle: u32,
+    pub source_vertices: [u32; 3],
+    pub barycentric: [[f64; 3]; 3],
+}
+
+pub fn generate_single_leg_assets_with_reference(
+    recipe: &Recipe,
+    side: reachin_core::leg_override::LegSide,
+) -> Result<(StockingAssetSet, SingleLegSource, Vec<SourceFaceReference>), String> {
+    let mut faces = Vec::new();
+    let (assets, source) = generate_single_leg_assets_observed(recipe, side, Some(&mut faces))?;
+    Ok((assets, source, faces))
+}
+
+fn generate_single_leg_assets_observed(
+    recipe: &Recipe,
+    side: reachin_core::leg_override::LegSide,
+    reference: Option<&mut Vec<SourceFaceReference>>,
+) -> Result<(StockingAssetSet, SingleLegSource), String> {
     use reachin_core::{BuiltinMannequin, CutType, ExportFitBasis, GarmentClass, PosePreset};
     recipe.validate_industrial()?;
     if recipe.garment_class != GarmentClass::Stocking || !recipe.uses_bundled_cc0()
@@ -400,6 +429,9 @@ pub fn generate_single_leg_assets(
         || recipe.silhouette.cut_type == CutType::Pantyhose
         || !recipe.accessories.is_empty() {
         return Err("single-leg generation requires the standard or athletic bundled neutral reference and an independent stocking without accessories".into());
+    }
+    if reference.is_some() && !recipe.silhouette.open_toe {
+        return Err("source chart reference currently supports open-toe geometry only".into());
     }
     let (side, requested) = (side, match side {
         reachin_core::leg_override::LegSide::Left => LegSide::Left,
@@ -458,9 +490,26 @@ pub fn generate_single_leg_assets(
     }
     if domain.indices.is_empty() { return Err("no source triangles for selected side".into()); }
     let mut trace = BuildTrace::default();
+    let mut cut_faces = reference.as_ref().map(|_| Vec::new());
     let lod0 = build_conformal_stocking_selected("Stocking_LOD0", &domain, None,
         s_start, s_end, 0.0014, neutral.silhouette.has_welt().then_some(s_end),
-        Some(&mut trace), Some((requested, min_y, height)));
+        Some(&mut trace), Some((requested, min_y, height)), cut_faces.as_mut());
+    if let (Some(reference), Some(faces)) = (reference, cut_faces) {
+        if faces.len() != lod0.tri_count() || s_start < 0.05 {
+            return Err("actual LOD0 chart reference does not match source face count".into());
+        }
+        for face in faces {
+            let source_triangle = receipt.body_triangle_ids[face.source_triangle as usize];
+            let source_vertices = body_preview.indices.as_chunks::<3>().0[source_triangle as usize];
+            // The compact selected triangle must retain the exact original
+            // winding. A future reordering must update the reference explicitly.
+            let compact_ids = domain.indices.as_chunks::<3>().0[face.source_triangle as usize];
+            if compact_ids.map(|id| receipt.body_vertex_ids[id as usize]) != source_vertices {
+                return Err("selected source triangle order changed".into());
+            }
+            reference.push(SourceFaceReference { source_triangle, source_vertices, barycentric: face.barycentric });
+        }
+    }
     if s_start < 0.05 {
         use crate::toe_closure::ConstructorSide;
         let expected = if requested == LegSide::Left { ConstructorSide::PositiveX } else { ConstructorSide::NegativeX };
@@ -699,7 +748,7 @@ fn build_conformal_stocking_from_override(
     trace: Option<&mut BuildTrace>,
 ) -> GeneratedMesh {
     build_conformal_stocking_selected(name, body_preview, unsquished_positions, s_start, s_end,
-        normal_offset, squish_s_end, trace, None)
+        normal_offset, squish_s_end, trace, None, None)
 }
 
 fn build_conformal_stocking_selected(
@@ -712,6 +761,7 @@ fn build_conformal_stocking_selected(
     squish_s_end: Option<f32>,
     mut trace: Option<&mut BuildTrace>,
     selected: Option<(LegSide, f32, f32)>,
+    faces: Option<&mut Vec<CutFace>>,
 ) -> GeneratedMesh {
     let ref_pos = |i: usize| -> Vec3 {
         unsquished_positions
@@ -858,7 +908,10 @@ fn build_conformal_stocking_selected(
     } else {
         (base_verts, body_preview.indices.clone())
     };
-    let (vertices, indices) = if let Some(trace) = trace {
+    let (vertices, indices) = if let Some(faces) = faces {
+        clip_conformal_mesh_with_faces(&wrapped_verts, &wrapped_indices, [s_start, s_end],
+            trace.map(|t| &mut t.clip_origins), Some(faces))
+    } else if let Some(trace) = trace {
         clip_conformal_mesh_observed(&wrapped_verts, &wrapped_indices, [s_start, s_end], Some(&mut trace.clip_origins))
     } else {
         clip_conformal_mesh(&wrapped_verts, &wrapped_indices, [s_start, s_end])

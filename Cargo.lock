@@ -1846,6 +1846,7 @@ dependencies = [
  "reachin-core",
  "reachin-export",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -1870,7 +1871,9 @@ dependencies = [
  "reachin-core",
  "reachin-geometry",
  "reachin-textile",
+ "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
