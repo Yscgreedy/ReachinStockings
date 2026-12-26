@@ -97,6 +97,11 @@ fn validate_skin(doc:&Value,bin:&[u8],expected:&Skeleton)->Result<(),String>{
 }
 
 pub(super) fn read(bytes:&[u8],side:LegSide,expected:&Skeleton)->Result<Mesh,String>{
+    read_lod(bytes,side,expected,0)
+}
+
+pub(super) fn read_lod(bytes:&[u8],side:LegSide,expected:&Skeleton,lod:usize)->Result<Mesh,String>{
+    if lod>2{return Err("unsupported selected-leg LOD".into());}
     let (doc,bin)=container(bytes)?;
     // Exact generated geometry-bearing records, not arbitrary glTF. No
     // compressed accessors, instancing, morphs, alternate scenes or animations.
@@ -128,12 +133,12 @@ pub(super) fn read(bytes:&[u8],side:LegSide,expected:&Skeleton)->Result<Mesh,Str
     if scene["name"]!="ReachinStockingsScene"||scene["nodes"]!=json!([0,14]){return Err("noncanonical generated scene roots".into());}
     validate_skin(&doc,bin,expected)?;
     let mesh=&doc["meshes"][0];keys(mesh,&["name","primitives","extras"],&[],"mesh")?;
-    if mesh["name"]!="Stocking_LOD0"||mesh["primitives"].as_array().map(Vec::len)!=Some(1){return Err("unsupported generated mesh or morph".into());}
+    if mesh["name"]!=format!("Stocking_LOD{lod}")||mesh["primitives"].as_array().map(Vec::len)!=Some(1){return Err("unsupported generated mesh or morph".into());}
     let node=&doc["nodes"][14];keys(node,&["name","mesh","skin"],&[],"garment node")?;
     if node["name"]!=mesh["name"]||node["mesh"]!=0||node["skin"]!=0{return Err("garment node is not the canonical untransformed bind mesh".into());}
     keys(&mesh["extras"],&["reachin_single_leg_v1"],&[],"mesh identity")?;
     let identity=mesh["extras"]["reachin_single_leg_v1"].clone();
-    if !identity.is_object()||identity["lod"]!=0{return Err("missing LOD0 single-leg identity".into());}
+    if !identity.is_object()||identity["lod"]!=json!(lod){return Err(format!("missing LOD{lod} single-leg identity"));}
     let primitive=&mesh["primitives"][0];keys(primitive,&["attributes","indices","material"],&[],"primitive")?;
     keys(&primitive["attributes"],&["POSITION","NORMAL","TEXCOORD_0","JOINTS_0","WEIGHTS_0"],&["TANGENT"],"primitive attributes")?;
     if primitive["material"]!=0{return Err("noncanonical generated primitive material".into());}
