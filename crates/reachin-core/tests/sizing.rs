@@ -1,7 +1,7 @@
 use reachin_core::{
     BuiltinMannequin, Recipe,
     product::ProductDocument,
-    sizing::{GlobalRest, SizeChart},
+    sizing::{Dimensions, GlobalRest, SizeChart},
     strain::Reference,
 };
 use serde_json::{Value, json};
@@ -132,4 +132,77 @@ fn global_adapter_preserves_legacy_recipe_and_reference() {
             circumference_mm: 165.
         }
     );
+}
+
+
+fn set_tiny_seam(
+    regions: &mut [Dimensions; 6],
+    foot_length: f64,
+    ankle_start: f64,
+    ankle_length: f64,
+) {
+    regions[0].length_mm = foot_length;
+    regions[1].start_mm = ankle_start;
+    regions[1].length_mm = ankle_length;
+    let mut end = ankle_start + ankle_length;
+    for region in &mut regions[2..] {
+        region.start_mm = end;
+        end += region.length_mm;
+    }
+}
+
+#[test]
+fn seam_tolerance_does_not_allow_repeated_or_reversed_endpoints() {
+    let chart: SizeChart = serde_json::from_str(CHART).unwrap();
+    // Exactly representable lengths, small enough that even the malformed
+    // seams satisfy the original 1e-9 mm continuity tolerance.
+    let unit = 2.0_f64.powi(-34);
+    let foot_length = 4.0 * unit;
+    for (name, start, length, accepted) in [
+        ("duplicate starts", 0.0, 5.0 * unit, false),
+        ("duplicate ends", 2.0 * unit, 2.0 * unit, false),
+        ("reversed ends", 2.0 * unit, unit, false),
+        ("contiguous", foot_length, 2.0 * unit, true),
+        ("rounding overlap", 3.0 * unit, 2.0 * unit, true),
+        ("rounding gap", 5.0 * unit, 2.0 * unit, true),
+    ] {
+        assert!((start - foot_length).abs() <= 1e-9);
+        for body in [true, false] {
+            let mut input = chart.input().clone();
+            if body {
+                let regions = &mut input.body_table.data.bodies[0].data;
+                set_tiny_seam(regions, foot_length, start, length);
+            } else {
+                let size = &mut input.sizes[0].data;
+                let mut regions = size.regions.map(|region| region.dimensions);
+                set_tiny_seam(&mut regions, foot_length, start, length);
+                for (region, dimensions) in size.regions.iter_mut().zip(regions) {
+                    region.dimensions = dimensions;
+                }
+                size.heel_position_mm = 2.0 * unit;
+                size.toe_allowance_mm = unit;
+            }
+
+            // Preserve exact binary endpoints through serde's Value: this
+            // test isolates the chart validator from decimal parse rounding.
+            let json = serde_json::to_value(&input).unwrap();
+            let direct = SizeChart::try_from(input);
+            let deserialized = serde_json::from_value::<SizeChart>(json);
+            assert_eq!(direct.is_ok(), accepted, "{name}, body={body}: {direct:?}");
+            assert_eq!(
+                deserialized.is_ok(),
+                accepted,
+                "{name}, body={body}: {deserialized:?}"
+            );
+            if !accepted {
+                assert!(direct.unwrap_err().contains("strictly increasing"));
+                assert!(
+                    deserialized
+                        .unwrap_err()
+                        .to_string()
+                        .contains("strictly increasing")
+                );
+            }
+        }
+    }
 }

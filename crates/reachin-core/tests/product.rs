@@ -1,4 +1,7 @@
-use reachin_core::{DebugViewMode, PRESETS, PresetCutDefaults, Recipe, create_design, product::*};
+use reachin_core::{
+    DebugViewMode, PRESETS, PresetCutDefaults, Recipe, StyleParams, TextileParams, create_design,
+    product::*,
+};
 use serde_json::{Value, json};
 
 const PLAIN: &str = include_str!("../../../validation/product-v1/plain-cotton.json");
@@ -186,5 +189,115 @@ fn legacy_fallback_does_not_swallow_duplicate_keys() {
                 .unwrap_err()
                 .contains("duplicate field denier")
         );
+    }
+}
+
+fn assert_rejects_invalid_legacy_edit(
+    field: &str,
+    edit: impl Fn(&mut TextileParams, &mut StyleParams),
+) {
+    let mut recipe = Recipe::default();
+    let mut doc = ProductDocument::from_recipe("direct", recipe.clone()).unwrap();
+    edit(&mut recipe.textile, &mut recipe.style);
+    assert!(
+        ProductDocument::from_recipe("direct", recipe).is_err(),
+        "{field}"
+    );
+
+    let Knit::Legacy(textile) = &mut doc.knit.data else {
+        panic!("expected a legacy textile");
+    };
+    edit(textile, &mut doc.scene.style);
+    assert!(doc.validate().is_err(), "{field}");
+    assert!(doc.clone().into_recipe().is_err(), "{field}");
+    assert!(doc.to_recipe_json().is_err(), "{field}");
+    assert!(serde_json::to_string(&doc).is_err(), "{field}");
+    assert!(serde_json::to_value(&doc).is_err(), "{field}");
+    assert!(doc.to_json_pretty().is_err(), "{field}");
+}
+
+#[test]
+fn direct_legacy_edits_cannot_bypass_wire_validation() {
+    assert_rejects_invalid_legacy_edit("denier NaN", |textile, _| {
+        textile.denier = f32::NAN;
+    });
+    assert_rejects_invalid_legacy_edit("rim strength infinity", |_, style| {
+        style.rim_strength = f32::INFINITY;
+    });
+    assert_rejects_invalid_legacy_edit("optional top color NaN", |textile, _| {
+        textile.top_color = Some([0.1, f32::NAN, 0.3]);
+    });
+    assert_rejects_invalid_legacy_edit(
+        "optional weight NaN would become None",
+        |textile, _| {
+            textile.specular_weight_override = Some(f32::NAN);
+        },
+    );
+    assert_rejects_invalid_legacy_edit(
+        "specular roughness outside the wire range",
+        |textile, _| {
+            textile.specular_roughness_override = Some(2.0);
+        },
+    );
+    assert_rejects_invalid_legacy_edit(
+        "specular weight outside the wire range",
+        |textile, _| {
+            textile.specular_weight_override = Some(2.0);
+        },
+    );
+    assert_rejects_invalid_legacy_edit(
+        "near-default exposure would be omitted",
+        |_, style| {
+            style.env_hdri_exposure = 1.0000005;
+        },
+    );
+}
+
+#[test]
+fn json_wire_cannot_overflow_a_nested_f32() {
+    let doc = ProductDocument::from_recipe("direct", Recipe::default()).unwrap();
+    let mut wire = serde_json::to_value(doc).unwrap();
+    wire["knit"]["data"]["legacy"]["denier"] = json!(1e40);
+    assert!(ProductDocument::from_json(&wire.to_string()).is_err());
+    assert!(serde_json::from_value::<ProductDocument>(wire).is_err());
+}
+
+#[test]
+fn document_rejects_positional_arrays_in_place_of_nested_objects() {
+    let mut wire: Value = serde_json::from_str(PLAIN).unwrap();
+    let body_as_array = json!(["cc0_female_standard", true, null, false, null]);
+    // Serde's struct derive can read a positional sequence; the versioned
+    // document contract must require the JSON object shape instead.
+    assert_eq!(
+        serde_json::from_value::<Body>(body_as_array.clone()).unwrap(),
+        serde_json::from_value::<Body>(wire["body"]["data"].clone()).unwrap()
+    );
+    wire["body"]["data"] = body_as_array;
+    assert!(
+        ProductDocument::from_json(&wire.to_string())
+            .unwrap_err()
+            .contains("unexpected positional array at /body/data")
+    );
+    assert!(serde_json::from_value::<ProductDocument>(wire).is_err());
+}
+
+#[test]
+fn wire_validation_preserves_legacy_finite_values_and_override_bounds() {
+    for overrides in [None, Some(0.0), Some(1.0)] {
+        let mut recipe = Recipe::default();
+        // The wire contract is not a slider clamp or a physical admissibility rule.
+        recipe.textile.denier = f32::MAX;
+        recipe.style.rim_strength = f32::from_bits(1);
+        recipe.textile.specular_roughness_override = overrides;
+        recipe.textile.specular_weight_override = overrides;
+        recipe.textile.coat_roughness_override = overrides;
+        recipe.textile.coat_weight_override = overrides;
+        let doc = ProductDocument::from_recipe("direct", recipe.clone()).unwrap();
+        assert!(doc.validate().unwrap().legacy_recipe_roundtrip);
+        assert_eq!(
+            serde_json::from_value::<ProductDocument>(serde_json::to_value(&doc).unwrap()).unwrap(),
+            doc
+        );
+        assert_eq!(roundtrip(doc).into_recipe().unwrap(), recipe);
     }
 }

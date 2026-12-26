@@ -5,6 +5,7 @@
 pub mod accessory;
 pub mod covered;
 pub mod dynamics;
+pub mod fabric;
 pub mod industrial;
 pub mod knit;
 pub mod layer_optics;
@@ -16,6 +17,7 @@ pub mod render_budget;
 pub mod sizing;
 pub mod strain;
 pub mod tension;
+pub mod yarn_count;
 
 pub use accessory::{
     ACCESSORY_KITS, AccessoryAnchor, AccessoryGeometryKey, AccessoryItem, AccessoryKind,

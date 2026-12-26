@@ -64,7 +64,8 @@ pub struct BodyTable {
 pub struct ChartInput {
     pub version: u32,
     pub body_table: Asset<BodyTable>,
-    /// Keys are the product's rest-pattern identities, not body-dependent IDs.
+    /// Independent pattern identities, compatible with product rest-pattern keys.
+    /// This chart does not resolve a ProductDocument's inline rest_pattern.
     pub sizes: Vec<Asset<Size>>,
 }
 
@@ -74,6 +75,7 @@ pub struct SizeChart(ChartInput);
 
 fn validate_regions(regions: &[Dimensions; 6]) -> Result<(), String> {
     let mut end = 0.0;
+    let mut previous_start = None;
     for (d, expected) in regions.iter().zip(ORDER) {
         if d.region != expected {
             return Err(format!("expected {expected:?}, got {:?}", d.region));
@@ -85,14 +87,26 @@ fn validate_regions(regions: &[Dimensions; 6]) -> Result<(), String> {
         {
             return Err(format!("{expected:?} must start at {end} mm"));
         }
-        end = d.start_mm + d.length_mm;
-        if !end.is_finite()
-            || end <= d.start_mm
+        if previous_start.is_some_and(|start| d.start_mm <= start) {
+            return Err(format!(
+                "{expected:?} region starts must be strictly increasing"
+            ));
+        }
+        let next_end = d.start_mm + d.length_mm;
+        if !next_end.is_finite()
+            || next_end <= d.start_mm
             || !d.circumference_mm.is_finite()
             || d.circumference_mm <= 0.0
         {
             return Err(format!("invalid {expected:?} length or circumference"));
         }
+        if next_end <= end {
+            return Err(format!(
+                "{expected:?} region ends must be strictly increasing"
+            ));
+        }
+        previous_start = Some(d.start_mm);
+        end = next_end;
     }
     Ok(())
 }

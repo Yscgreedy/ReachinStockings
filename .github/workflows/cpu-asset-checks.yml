@@ -23,6 +23,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Validate the four frozen hosiery samples
+        run: python3 tools/check_hosiery_samples.py
       - run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -102,6 +104,7 @@ jobs:
           import unittest
           suite = unittest.TestSuite()
           for module, minimum in (
+              ("test_check_hosiery_samples", 15),
               ("test_measure_optical_coupon", 6),
               ("test_measure_dual_reference", 5),
               ("test_toe_gap_diagnostic", 8),

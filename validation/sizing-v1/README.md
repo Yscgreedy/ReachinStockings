@@ -6,8 +6,8 @@
 
 ## 数据与坐标
 
-- [SizeChart](../../crates/reachin-core/src/sizing.rs) 通过 serde 或 `SizeChart::try_from(ChartInput)` 校验。每个尺码含独立版型键 `sizes[].key`，可作为产品的 `rest_pattern` 引用。标签在表内唯一，`body_table` 引用同时固定人体尺寸表 ID 和修订号。表、版型及人体行的 ID 在文档内不能重用。切换人体仅改变查询键。
-- 人体与松弛版型各自从趾端沿足底到足跟、再沿腿向袜口计长，单位毫米。按脚、踝、小腿、膝、筒、袜口依次划分，`shaft` 指膝以上至袜口带下沿。各段采用常周长，`start_mm` 从 0 起累加，接缝坐标允许 1e−9 mm 舍入误差。长度与周长均为正数。不同人体的同名区段按语义比较，无需起点相等。
+- [SizeChart](../../crates/reachin-core/src/sizing.rs) 通过 serde 或 `SizeChart::try_from(ChartInput)` 校验。每个尺码含独立版型键 `sizes[].key`，与产品的 `rest_pattern` 键在身份格式上兼容；当前 ProductDocument 仍保存内联 RestPattern 数据，尚无外部尺码表引用解析器，分区表独立保存及查询。标签在表内唯一，`body_table` 引用同时固定人体尺寸表 ID 和修订号。表、版型及人体行的 ID 在文档内不能重用。切换人体仅改变查询键。
+- 人体与松弛版型各自从趾端沿足底到足跟、再沿腿向袜口计长，单位毫米。按脚、踝、小腿、膝、筒、袜口依次划分，`shaft` 指膝以上至袜口带下沿。各段采用常周长，`start_mm` 从 0 起累加，接缝坐标允许 1e−9 mm 舍入误差，但各段起点和终点必须分别严格递增，不可重复或倒序。长度与周长均为正数。不同人体的同名区段按语义比较，无需起点相等。
 - `heel_position_mm` 为跟位距趾端的距离，`toe_allowance_mm` 为从趾端预留的材料。二者已含在足段内，满足 0 ≤ 趾余量 < 跟位 ≤ 足长。各段 `needles` 和 `courses` 为正整数。本例按周长乘 1.2 针/mm、长度乘 2.4 横列/mm 四舍五入，实际输入以标注的整数为准。线圈和区域工艺另由 #176、#177 处理。
 
 ## 复算
