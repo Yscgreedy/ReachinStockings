@@ -1,0 +1,146 @@
+name: Blender carrier verification and publication
+on:
+  pull_request:
+    paths:
+      - 'ci/blender/**'
+      - '!ci/blender/carrier.lock.json'
+      - '.github/workflows/publish-blender-carrier.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'ci/blender/release-*.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  BLENDER_RELEASE_LOCK: ci/blender/release-5.3.0-linux-x64.json
+concurrency:
+  group: blender-carrier-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  verify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test bootstrap negative controls
+        run: python3 -m unittest discover -s ci/blender -p 'test_carrier.py' -v
+      - name: Verify official Blender release and version
+        run: |
+          set -euo pipefail
+          python3 ci/blender/carrier.py prepare --release "$BLENDER_RELEASE_LOCK" --consumer ci/blender/carrier.lock.json --root "$RUNNER_TEMP/blender-carrier"
+      - name: Build inert archive carrier and check stopped-container readback
+        run: bash ci/blender/check-image.sh "$RUNNER_TEMP/blender-carrier" reachin-blender-carrier:verify
+      - name: Verify official corresponding-source archives (no redistribution)
+        run: python3 ci/blender/carrier.py prepare-sources --release "$BLENDER_RELEASE_LOCK" --root "$RUNNER_TEMP/blender-source"
+      - name: Check publication readiness without credentials or a registry write
+        run: |
+          python3 ci/blender/carrier.py publication-ready --release "$BLENDER_RELEASE_LOCK" --receipt "$RUNNER_TEMP/blender-carrier/context/receipt.json" --source-receipt "$RUNNER_TEMP/blender-source/source-receipt.json" --github-output "$GITHUB_OUTPUT"
+  verify-main:
+    if: github.repository == 'Yscgreedy/ReachinStockings' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      ready: ${{ steps.verified.outputs.ready }}
+      artifact-id: ${{ steps.transfer.outputs['artifact-id'] }}
+      version: ${{ steps.requested.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check trusted publication switch
+        id: requested
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'ci/blender')
+          from carrier import release_lock
+          lock = release_lock(Path(os.environ['BLENDER_RELEASE_LOCK']))
+          print('enabled=' + str(lock['publication_enabled']).lower())
+          print('version=' + lock['version'])
+          PY
+          if ! grep -qx 'enabled=true' "$GITHUB_OUTPUT"; then
+            echo 'Publication disabled: no binary artifact, registry login or package-write job.'
+          fi
+      - name: Verify release and source again on trusted main with read-only permissions
+        if: steps.requested.outputs.enabled == 'true'
+        id: verified
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s ci/blender -p 'test_carrier.py' -v
+          python3 ci/blender/carrier.py prepare --release "$BLENDER_RELEASE_LOCK" --consumer ci/blender/carrier.lock.json --root "$RUNNER_TEMP/blender-carrier"
+          python3 ci/blender/carrier.py prepare-sources --release "$BLENDER_RELEASE_LOCK" --root "$RUNNER_TEMP/blender-source"
+          python3 ci/blender/carrier.py publication-ready --release "$BLENDER_RELEASE_LOCK" --receipt "$RUNNER_TEMP/blender-carrier/context/receipt.json" --source-receipt "$RUNNER_TEMP/blender-source/source-receipt.json" --github-output "$GITHUB_OUTPUT"
+          bash ci/blender/check-image.sh "$RUNNER_TEMP/blender-carrier" reachin-blender-carrier:verified
+      - name: Stage only verified, source-approved bytes for same-run transfer
+        if: steps.verified.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 ci/blender/carrier.py stage-transfer --release "$BLENDER_RELEASE_LOCK" --consumer ci/blender/carrier.lock.json --context "$RUNNER_TEMP/blender-carrier/context" --source-receipt "$RUNNER_TEMP/blender-source/source-receipt.json" --out "$RUNNER_TEMP/blender-transfer" --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
+      - name: Upload verified archive and provenance (one day, same run only)
+        if: steps.verified.outputs.ready == 'true'
+        id: transfer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender-verified-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/blender-transfer
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: false
+  publish:
+    needs: verify-main
+    if: github.repository == 'Yscgreedy/ReachinStockings' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs['verify-main'].outputs.ready == 'true' && needs['verify-main'].outputs['artifact-id'] != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Download exact verified artifact from this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs['verify-main'].outputs['artifact-id'] }}
+          path: ${{ runner.temp }}/blender-verified-artifact
+      - name: Recheck same-run artifact and build only inert carrier (never execute Blender)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 ci/blender/carrier.py verify-transfer --release "$BLENDER_RELEASE_LOCK" --consumer ci/blender/carrier.lock.json --artifact "$RUNNER_TEMP/blender-verified-artifact" --out "$RUNNER_TEMP/blender-publish" --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
+          bash ci/blender/check-image.sh "$RUNNER_TEMP/blender-publish" reachin-blender-carrier:verified
+      - name: Publish verified carrier, report immutable digest and read back
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BLENDER_VERSION: ${{ needs['verify-main'].outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=ghcr.io/yscgreedy/reachinstockings-blender-carrier
+          tag="$image:$BLENDER_VERSION-linux-x64"
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          docker tag reachin-blender-carrier:verified "$tag"
+          docker push "$tag"
+          mapfile -t refs < <(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$tag" | grep -E "^${image}@sha256:[a-f0-9]{64}$")
+          test "${#refs[@]}" -eq 1
+          ref="${refs[0]}"
+          docker pull "$ref"
+          mkdir "$RUNNER_TEMP/blender-published-readback"
+          cid=$(docker create "$ref" /never-run)
+          trap 'docker rm "$cid" >/dev/null 2>&1 || true; docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          docker cp "$cid:/carrier/." "$RUNNER_TEMP/blender-published-readback"
+          python3 ci/blender/carrier.py readback --context "$RUNNER_TEMP/blender-publish/context" --readback "$RUNNER_TEMP/blender-published-readback"
+          printf 'Verified published carrier: %s\n' "$ref"

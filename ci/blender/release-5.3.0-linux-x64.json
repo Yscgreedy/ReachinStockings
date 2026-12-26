@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "version": "5.3.0",
+  "platform": "linux-x64",
+  "archive": "blender-5.3.0-linux-x64.tar.xz",
+  "archive_sha256": null,
+  "archive_url": "https://download.blender.org/release/Blender5.3/blender-5.3.0-linux-x64.tar.xz",
+  "checksum_url": "https://download.blender.org/release/Blender5.3/blender-5.3.0.sha256",
+  "publication_enabled": false,
+  "corresponding_source": null
+}
