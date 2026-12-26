@@ -1,0 +1,31 @@
+{
+  "fabric": [
+    {
+      "role": "ground",
+      "yarn": {
+        "covering": "Plain",
+        "strands": [{
+          "source": "nominal",
+          "count": {"value": 30, "system": "NeCotton"},
+          "construction": {"spun": {"staple_length_mm": 28}},
+          "fibers": [{"material": "cotton", "mass_fraction": 1.0, "density": null}]
+        }]
+      }
+    },
+    {
+      "role": "plating",
+      "yarn": {
+        "covering": "Plain",
+        "strands": [{
+          "source": "nominal",
+          "count": {"value": 22, "system": "dtex"},
+          "construction": {"filament": {"filaments": 1}},
+          "fibers": [{
+            "material": "elastane", "mass_fraction": 1.0,
+            "density": {"kg_m3": 1200, "source": "nominal"}
+          }]
+        }]
+      }
+    }
+  ]
+}

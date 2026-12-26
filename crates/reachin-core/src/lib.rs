@@ -5,6 +5,7 @@
 pub mod accessory;
 pub mod covered;
 pub mod dynamics;
+pub mod fabric;
 pub mod industrial;
 pub mod knit;
 pub mod layer_optics;
