@@ -6,6 +6,7 @@ mod conformal_clearance;
 mod conformal_cut;
 mod toe_box;
 pub mod toe_closure;
+pub mod toe_contact;
 pub mod contact;
 pub mod dynamics;
 pub mod foot_frame;

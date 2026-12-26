@@ -188,7 +188,7 @@ fn intersects(sweep: &[DVec3; 4], triangle: &[DVec3; 3]) -> bool {
     within_margin(sweep, triangle, CLEARANCE_EPSILON_M)
 }
 
-fn within_margin(sweep: &[DVec3; 4], triangle: &[DVec3; 3], margin: f64) -> bool {
+pub(crate) fn within_margin(sweep: &[DVec3; 4], triangle: &[DVec3; 3], margin: f64) -> bool {
     let separated = |axis: DVec3| {
         let length = axis.length();
         if length <= 1e-30 {
