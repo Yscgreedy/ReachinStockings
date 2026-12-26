@@ -161,6 +161,26 @@ impl MountedPanel {
         self.text.iter().any(|(&id, value)| value == label && self.attached(id))
     }
 
+    fn kpi_value(&self, label: &str) -> String {
+        let anchors: Vec<_> = self.text.iter()
+            .filter_map(|(&id, value)| (value == label && self.attached(id)).then_some(id))
+            .collect();
+        assert_eq!(anchors.len(), 1, "one KPI label {label:?}");
+        let anchor = anchors[0];
+        let mut ancestor = anchor;
+        while let Some(parent) = self.parent.get(&ancestor) {
+            ancestor = *parent;
+            let values: Vec<_> = self.text.iter().filter_map(|(&id, value)| {
+                (id != anchor && self.attached(id) && self.below(id, ancestor)).then_some(value)
+            }).collect();
+            if !values.is_empty() {
+                assert_eq!(values.len(), 1, "one value for KPI {label:?}");
+                return values[0].clone();
+            }
+        }
+        panic!("KPI {label:?} has no mounted value");
+    }
+
     fn text_containing(&self, fragment: &str) -> String {
         let matched: Vec<_> = self.text.iter()
             .filter_map(|(&id, value)| {
@@ -235,7 +255,7 @@ fn industrial_panel_accepts_numeric_input_units_and_preserves_provenance() {
 
     panel.press("外包丝 1");
     assert!(panel.shows("PA66 · 20.00 D · 22.22 dtex · 0.83 DPF"));
-    assert!(panel.shows("0.83")); // KPI reads StudioCtx.recipe, not the draft.
+    assert_eq!(panel.kpi_value("DPF"), "0.83"); // KPI reads StudioCtx.recipe, not the draft.
     panel.enter_number("24F", "7");
     let seven = panel.recipe();
     let outer = &seven.industrial.components[1];
@@ -243,7 +263,7 @@ fn industrial_panel_accepts_numeric_input_units_and_preserves_provenance() {
     close(outer.dpf(), 20.0 / 7.0);
     assert_eq!(outer.filaments, 7);
     assert!(panel.shows("PA66 · 20.00 D · 22.22 dtex · 2.86 DPF"));
-    assert!(panel.shows("2.86"));
+    assert_eq!(panel.kpi_value("DPF"), "2.86");
     assert_eq!(seven.industrial.scy, example.scy);
     assert_eq!(seven.industrial.fabric_source, Source::Nominal);
 
@@ -337,7 +357,7 @@ fn industrial_panel_reports_the_selected_cover_process_without_conflicting_label
     assert!(scy.contains("外层单丝 24F · 1 层"));
     panel.press("模拟单包覆纱");
     assert!(panel.shows("未提供 SCY 包覆工艺；无包覆成纱估算"));
-    assert!(panel.shows("—"));
+    assert_eq!(panel.kpi_value("成纱 D"), "—");
     assert!(panel.recipe().industrial.scy.is_none());
 
     panel.press("DCY");
@@ -363,6 +383,27 @@ fn industrial_panel_reports_the_selected_cover_process_without_conflicting_label
     assert!(!acy.contains("螺距"));
     panel.press("模拟空气包覆纱");
     assert!(panel.shows("未提供 ACY 包覆工艺；无包覆成纱估算"));
-    assert!(panel.shows("—"));
+    assert_eq!(panel.kpi_value("成纱 D"), "—");
     assert!(panel.recipe().industrial.acy.is_none());
+}
+
+#[test]
+fn industrial_panel_keeps_modeled_density_distinct_from_optical_clamp() {
+    let mut panel = MountedPanel::new();
+    panel.press("纱线");
+    panel.press("填入标称示例");
+    panel.press("D");
+    panel.enter_number("15D", "120");
+    panel.press("外包丝 1");
+    panel.enter_number("20D", "120");
+    panel.enter_number("3.0×", "1");
+    let recipe = panel.recipe();
+    let modeled = reachin_core::covered::Bundle::from_spec(&recipe.industrial)
+        .unwrap()
+        .finished_denier();
+    assert!(modeled > 240.0);
+    assert_eq!(recipe.industrial.estimated_denier(), Some(180.0));
+    assert_eq!(recipe.textile.denier, 180.0);
+    assert_eq!(panel.kpi_value("成纱 D"), format!("{modeled:.1}"));
+    assert!(panel.text_containing("成纱估算").contains(&format!("成纱估算 {modeled:.2} D")));
 }

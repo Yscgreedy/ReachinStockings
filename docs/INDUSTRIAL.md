@@ -9,7 +9,7 @@ Studio 在「材质」面板（侧栏加宽至 404 px）将工业参数重组为
 所有工业参数采用单一物理来源耦合：`OpenPbrSurface::from_recipe()` 统一计入聚合物/DPF/包覆/织物纱线长度密度光学修正（`stocking.wgsl` 与 `baker.rs` 同步读取，不重复叠加）；`effective_tension_profile()` 仅对 `Source::Nominal` 施加弹性刚度耦合，保持 `Source::Measured` 标定曲线逐位不变。
 
 切换预设或重新载入配方会重建草稿。预设保留设计旦数，改变成纱估算值时联动更新。导入时如果保存的光学旦数与成纱估算不同，Studio 会保留手动覆盖。
-样例、织法默认及重新载入配方若减少组分数，纱线面板会将失效的组分选择恢复为主纱 / 芯丝。Windows / macOS 可运行 `cargo test -p reachin-studio industrial_panel_`：测试挂载实际材质面板，向其控件派发按下、文本更改与提交事件，并核对实时配方、单位/DPF 显示、组分选择、SCY/DCY 分层螺距与 ACY 网络点、缺失工艺和光学联动；不启动原生窗口或 GPU 渲染，也不证明实物标定结果。
+样例、织法默认及重新载入配方若减少组分数，纱线面板会将失效的组分选择恢复为主纱 / 芯丝。Windows / macOS 可运行 `cargo test -p reachin-studio industrial_panel_`：测试挂载实际材质面板，向其控件派发按下、文本更改与提交事件，并核对实时配方、单位/DPF 显示、组分选择、SCY/DCY 分层螺距与 ACY 网络点、缺失工艺、未限幅成纱估算和光学联动；不启动原生窗口或 GPU 渲染，也不证明实物标定结果。
 
 ## 全预设统一工业管线
 
@@ -52,7 +52,7 @@ cargo run --release -p reachin-cli -- export --preset sheer_20d_black --industri
 cargo run --release -p reachin-cli -- validate-industrial --recipe exports/industrial-demo/recipe.rsk.json
 ```
 
-诊断文本将 `fabric_source` 单独标为松弛织物的输入来源，并按 SCY 螺旋、DCY 内外两层、ACY 网络点分别报告工艺；成纱旦数和螺距标为模型估计，不因输入标签为 `measured` 而成为实测结果。机台针数和针筒直径可独立显示，只有两者都有时才计算机号。缺少包覆过程时不输出假定的包覆数据；Studio 的成纱 D KPI 此时显示“—”，光学模型仍允许回退到主纱。
+诊断文本将 `fabric_source` 单独标为松弛织物的输入来源，并按 SCY 螺旋、DCY 内外两层、ACY 网络点分别报告工艺；成纱旦数和螺距标为模型估计，不因输入标签为 `measured` 而成为实测结果。机台针数和针筒直径可独立显示，只有两者都有时才计算机号。缺少包覆过程时不输出假定的包覆数据；Studio 的成纱 D KPI 此时显示“—”，光学模型仍允许回退到主纱。工艺齐全时 KPI 显示未限幅的成纱模型估算，与光学联动的等效旦数（5–180 限幅）独立。
 
 保留完整作者规格请使用导出包的 `recipe.rsk.json`。单个 GLB 的工业元数据只交付松弛织物来源、结构摘要和派生材质参数，不替代原始配方。
 

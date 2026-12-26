@@ -83,19 +83,16 @@ pub(super) fn metric_kpi_strip(ctx: StudioCtx) -> impl IntoElement {
             "成纱 D",
             move || {
                 let spec = r1.get().industrial;
-                let has_process = match spec.covering {
-                    Covering::Plain => true,
-                    Covering::SCY => spec.scy.is_some(),
-                    Covering::DCY => spec.dcy.is_some(),
-                    Covering::ACY => spec.acy.is_some(),
-                };
-                if has_process {
-                    spec.estimated_denier().map_or("—".into(), |d| format!("{d:.1}"))
+                // Report the modeled density, not the optical recipe's [5, 180] clamp.
+                let density = if spec.covering == Covering::Plain {
+                    spec.components.first().map(|y| y.denier())
                 } else {
-                    "—".into()
-                }
+                    Bundle::from_spec(&spec).map(|b| b.finished_denier())
+                };
+                density.filter(|d| d.is_finite() && *d > 0.0)
+                    .map_or("—".into(), |d| format!("{d:.1}"))
             },
-            "估算成纱旦数；缺少包覆工艺时不显示估算，光学模型仍可回退到主纱",
+            "成纱旦数模型估算，不应用光学等效 D 的 5–180 限幅；缺少包覆工艺时无成纱估算",
         ))
         .child(kpi_pill(
             "DPF",
