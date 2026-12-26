@@ -102,6 +102,18 @@ XYZ metres. The OBJ vt records store anatomical side and source longitudinal
 coordinates, **not texture UVs**. Never substitute these diagnostic OBJs for
 the engineering asset or export rig.
 
+The generator uses the selected recipe's bundled CC0 mannequin, static pose,
+cut and side. It also honors the selected `export.fit_basis`: `preview_shape`
+keeps the sanitized analytical thigh-squish control, while `target_neutral`
+sets that control to zero before generating both body and stocking meshes,
+matching the static export fit-basis policy. The schema-2 `case.json` records
+`body_source`, `mannequin`, `pose`, `cut_type`, `side`, `fit_basis`,
+`authored_thigh_squish` and `effective_thigh_squish` (the latter is the bounded
+input to geometry, not a measured displacement). Both meshes and this metadata
+are bound by the input hashes. Schema-1 diagnostic inputs lack fit provenance
+and must be regenerated. The generator rejects externally supplied mannequins
+and dynamic poses; it does not claim to reproduce a host mesh or rig.
+
 The completely specified reference experiment uses 12 real posed feet
 (three bundled CC0 mannequins, HighHeel and SeatedCrossed, both sides):
 
@@ -109,12 +121,28 @@ The completely specified reference experiment uses 12 real posed feet
 mkdir -p qa
 cargo run --locked --release -p reachin-geometry --example shoe_contact_inputs -- \
   --reference-suite qa/foot-inputs
+cargo run --locked --release -p reachin-geometry --example shoe_contact_inputs -- \
+  --fit-basis-suite qa/foot-fit-basis
 blender --background --factory-startup --python-exit-code 1 \
   --python tools/shoe_contact_diagnostic.py -- \
   --reference-root qa/foot-inputs \
   --fixtures tools/fixtures/shoe_contact_reference_v1.json \
+  --fit-basis-root qa/foot-fit-basis \
   --out qa/foot-reference-results
 ```
+
+The 12 named feet retain the Pantyhose/PreviewShape fixture with zero thigh
+squish. The separate three-case ThighHigh probe retains a welt to exercise the
+geometry control: PreviewShape with 0 vs 0.65 and TargetNeutral with authored
+0.65. The actual complete posed body and stocking OBJ hashes must match
+between zero-preview and neutral, while both authored-preview meshes must
+differ. Five inconsistent provenance controls must reject. This hash comparison
+is a basis-selection guard, not a measurement of shoe contact or tissue
+compression; it does not apply the shoe projection to the fit-basis probe.
+The results are recorded in the isolated `fit_basis_report.json`. The native
+reference replay writes `reference_summary.json` with observed bounded travel,
+minimum changed-vertex distances, and the explicitly checked control counts.
+Both reports describe geometry only.
 
 This is a replay of named authored nominal custom-last rectangles and
 interference values; it does not search for a successful solution at run time.
@@ -125,7 +153,8 @@ seam copies cannot move outside the selected foot region. The reference paramete
 independent retail shoe measurements.
 
 For another input, explicitly select a static HighHeel/SeatedCrossed bundled
-CC0 recipe and side:
+CC0 recipe and side. Author its desired `export.fit_basis` before generating
+the diagnostic input (the legacy default is `preview_shape`):
 
 ```sh
 cargo run --locked --release -p reachin-geometry --example shoe_contact_inputs -- \

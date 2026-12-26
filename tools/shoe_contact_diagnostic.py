@@ -318,20 +318,50 @@ def fit(body, stocking, side, bounds, interference=None, explicit_liner=None):
     return result, Mesh(fitted, stocking.faces, stocking.side, stocking.longitudinal), liner
 
 
-def read_case(directory):
-    case = json.loads((directory / "case.json").read_text())
+def validate_case_provenance(case):
+    fields = {
+        "schema", "case", "side", "mannequin", "pose", "cut_type",
+        "body_source", "fit_basis", "authored_thigh_squish", "effective_thigh_squish",
+        "units", "coordinates", "vertex_metadata",
+    }
     if (
-        case.get("schema") != 1
+        not isinstance(case, dict)
+        or set(case) != fields
+        or case.get("schema") != 2
+        or not isinstance(case.get("case"), str)
+        or not case["case"]
         or case.get("units") != "metres"
         or case.get("coordinates") != "posed_foot_local_xyz"
         or case.get("vertex_metadata") != "vt_side_s_not_uv"
         or case.get("side") not in ("L", "R")
         or case.get("pose") not in ("HighHeel", "SeatedCrossed")
+        or case.get("body_source") != "bundled_cc0"
+        or case.get("mannequin") not in REFERENCE_BODIES.values()
+        or case.get("cut_type") not in ("Ankle", "KneeHigh", "OverKnee", "ThighHigh", "Pantyhose")
+        or case.get("fit_basis") not in ("preview_shape", "target_neutral")
     ):
-        raise ValueError("expected named static foot-local QA input")
-    hashes = {name: digest(directory / name) for name in ("case.json", "body.obj", "stocking.obj")}
-    return case, hashes
+        raise ValueError("expected schema-2 named static bundled foot-local QA input")
+    authored = case["authored_thigh_squish"]
+    effective = case["effective_thigh_squish"]
+    if not all(type(v) in (int, float) and math.isfinite(v) for v in (authored, effective)):
+        raise ValueError("expected finite authored/effective fit control")
+    expected = 0.0 if case["fit_basis"] == "target_neutral" else min(1.0, max(0.0, authored))
+    if effective != expected:
+        raise ValueError("effective fit control differs from requested fit basis")
 
+
+def read_case(directory):
+    path = directory / "case.json"
+    if not path.is_file() or path.stat().st_size > 65536:
+        raise ValueError("expected bounded schema-2 case metadata")
+    source = path.read_bytes()
+    if len(source) > 65536:
+        raise ValueError("case metadata exceeds 64 KiB")
+    case = json.loads(source.decode("utf-8"))
+    validate_case_provenance(case)
+    hashes = {"case.json": hashlib.sha256(source).hexdigest()}
+    hashes.update({name: digest(directory / name) for name in ("body.obj", "stocking.obj")})
+    return case, hashes
 
 def execute_case(directory, spec, out, explicit_liner_path=None):
     case, hashes = read_case(directory)
@@ -402,9 +432,14 @@ REFERENCE_CASES = {
 
 
 def validate_reference_case(name, case):
-    expected = {"case": name, **REFERENCE_CASES[name]}
+    expected = {
+        "case": name, **REFERENCE_CASES[name],
+        "cut_type": "Pantyhose", "body_source": "bundled_cc0",
+        "fit_basis": "preview_shape",
+        "authored_thigh_squish": 0.0, "effective_thigh_squish": 0.0,
+    }
     if any(case.get(key) != value for key, value in expected.items()):
-        raise ValueError("fixture label, mannequin, pose or side differs from native input")
+        raise ValueError("fixture label, body, pose, side, cut or fit basis differs from native input")
 
 
 def replay_reference(root, fixtures, out):
@@ -529,7 +564,93 @@ def replay_reference(root, fixtures, out):
                 raise RuntimeError("negative seam control rejected for the wrong constraint") from error
         else:
             raise RuntimeError("seam move escaped the selected foot region")
+    metrics = [r["metrics"] for r in reports]
+    summary = {
+        "schema": 1,
+        "status": "pass",
+        "named_cases": len(reports),
+        "max_inward_travel_mm_range": [
+            min(m["max_inward_travel_mm"] for m in metrics),
+            max(m["max_inward_travel_mm"] for m in metrics),
+        ],
+        "minimum_changed_vertex_body_distance_mm": min(m["minimum_vertex_to_body_triangle_mm"] for m in metrics),
+        "minimum_changed_vertex_liner_distance_mm": min(m["minimum_vertex_to_liner_triangle_mm"] for m in metrics),
+        "liner_contact_triangles_after": sum(m["liner_contact_triangles_after"] for m in metrics),
+        "new_body_intersections": sum(m["new_body_intersections"] for m in metrics),
+        "affected_body_intersections": sum(m["affected_body_intersections"] for m in metrics),
+        "explicit_liner_replay": "accepted",
+        "rejected_input_controls": 5,
+        "rejected_label_controls": 4,
+        "rejected_seam_controls": 2,
+        "limitation": "Observed fixed-pose geometric feasibility only; no measured pressure or validated physical fit.",
+    }
+    (out / "reference_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print("SHOE_REFERENCE_PASS", json.dumps(summary, sort_keys=True), flush=True)
     print("12/12 named real cases and 6 explicit controls passed; 4 label and 2 seam-region controls passed", flush=True)
+
+
+def verify_fit_basis(root, out):
+    """Compare actual generated full-mesh bytes, not just metadata declarations."""
+    expected = {
+        "preview-zero": ("preview_shape", 0.0, 0.0),
+        "preview-authored": ("preview_shape", 0.65, 0.65),
+        "target-neutral": ("target_neutral", 0.65, 0.0),
+    }
+    cases = {}
+    for name, (basis, authored, effective) in expected.items():
+        case, hashes = read_case(root / name)
+        values = {
+            "case": name, "side": "L", "mannequin": REFERENCE_BODIES["standard"],
+            "pose": "HighHeel", "cut_type": "ThighHigh", "body_source": "bundled_cc0",
+            "fit_basis": basis, "authored_thigh_squish": authored, "effective_thigh_squish": effective,
+        }
+        if any(case.get(key) != value for key, value in values.items()):
+            raise RuntimeError(f"fit basis probe {name} has inconsistent native metadata")
+        cases[name] = {"case": case, "input_sha256": hashes}
+
+    baseline = cases["preview-zero"]["input_sha256"]
+    preview = cases["preview-authored"]["input_sha256"]
+    neutral = cases["target-neutral"]["input_sha256"]
+    for filename in ("body.obj", "stocking.obj"):
+        if neutral[filename] != baseline[filename] or preview[filename] == baseline[filename]:
+            raise RuntimeError(f"{filename} did not respond correctly to the actual fit basis")
+
+    # Verify that old or inconsistent provenance cannot be used for a fit.
+    # Exercise the same validator used by every input, not a second parser.
+    source = cases["preview-authored"]["case"]
+    corruptions = {
+        "old_schema": {"schema": 1},
+        "external_body": {"body_source": "external_mesh"},
+        "different_basis": {"fit_basis": "target_neutral"},
+        "different_effective": {"effective_thigh_squish": 0.0},
+        "invalid_authored": {"authored_thigh_squish": "unknown"},
+    }
+    for name, alteration in corruptions.items():
+        try:
+            validate_case_provenance({**source, **alteration})
+        except ValueError:
+            pass
+        else:
+            raise RuntimeError(f"inconsistent fit provenance {name} was accepted")
+    report = {
+        "schema": 1,
+        "status": "pass",
+        "limitation": "Full posed-mesh hash comparison of the selected analytical geometry basis; not material compression, pressure, or fit validation.",
+        "cases": cases,
+        "neutral_equals_preview_zero": ["body.obj", "stocking.obj"],
+        "authored_preview_differs_from_preview_zero": ["body.obj", "stocking.obj"],
+        "rejected_provenance_controls": sorted(corruptions),
+    }
+    (out / "fit_basis_report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print("FIT_BASIS_PASS", json.dumps({
+        "neutral_equals_preview_zero": {
+            filename: neutral[filename] for filename in ("body.obj", "stocking.obj")
+        },
+        "authored_preview": {
+            filename: preview[filename] for filename in ("body.obj", "stocking.obj")
+        },
+        "rejected_provenance_controls": len(corruptions),
+    }, sort_keys=True), flush=True)
 
 
 def main(argv):
@@ -540,9 +661,12 @@ def main(argv):
     group.add_argument("--hash-input", type=Path)
     parser.add_argument("--spec", type=Path)
     parser.add_argument("--fixtures", type=Path)
+    parser.add_argument("--fit-basis-root", type=Path, help="optional native three-case fit-basis probe with reference replay")
     parser.add_argument("--liner", type=Path)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
+    if args.fit_basis_root and not args.reference_root:
+        parser.error("--fit-basis-root requires --reference-root")
     if args.hash_input:
         case, hashes = read_case(args.hash_input)
         print(json.dumps({"case": case, "input_sha256": hashes}, indent=2))
@@ -553,6 +677,8 @@ def main(argv):
         if args.fixtures is None or args.spec or args.liner:
             parser.error("reference replay requires --fixtures, not --spec or --liner")
         replay_reference(args.reference_root, args.fixtures, args.out)
+        if args.fit_basis_root:
+            verify_fit_basis(args.fit_basis_root, args.out)
         return
     if args.spec is None or args.fixtures:
         parser.error("single input requires --spec, not --fixtures")
