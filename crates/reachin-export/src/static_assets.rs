@@ -141,6 +141,7 @@ pub(crate) fn validate_recipe(recipe: &Recipe) -> Result<(), String> {
         ),
         ("specular_weight_override", recipe.textile.specular_weight_override),
         ("coat_roughness_override", recipe.textile.coat_roughness_override),
+        ("specular_anisotropy_override", recipe.textile.specular_anisotropy_override),
     ] {
         if value.is_some_and(|value| !(0.0..=1.0).contains(&value)) {
             return Err(format!("{field} must be null or a finite number in 0..=1"));

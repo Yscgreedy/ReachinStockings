@@ -50,6 +50,31 @@ jobs:
         env:
           REACHIN_REQUIRE_TEST_GPU: "1"
         run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib specular_weight_changes_only_primary_lobes -- --nocapture
+      - name: Verify independent specular anisotropy and exact isotropic zero
+        id: anisotropy_acceptance
+        env:
+          REACHIN_REQUIRE_TEST_GPU: "1"
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib independent_primary_anisotropy_is_zero_and_rotationally_isotropic -- --nocapture
+      # Temporary PR #136 investigation, never a replacement for the preceding hard gate.
+      - name: Investigate composed primary lobes (PR 136 attribution only)
+        if: >-
+          ${{ !cancelled() &&
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.number == 136 &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              github.head_ref == 'dot/spec-anisotropy95d1-live' &&
+              (steps.anisotropy_acceptance.outcome == 'failure' ||
+               steps.anisotropy_acceptance.outcome == 'success') }}
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $qa = 'renderer::anisotropy_attribution::photoreal_primary_anisotropy_attribution'
+          $listed = @(cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib $qa -- --ignored --exact --list)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $listed | Write-Host
+          if ($listed -notcontains "${qa}: test") { throw 'Expected exact attribution test not listed' }
+          cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib $qa -- --ignored --exact --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify static contact fixtures and gap diagnostic controls
         env:
           REACHIN_REQUIRE_TEST_GPU: "1"

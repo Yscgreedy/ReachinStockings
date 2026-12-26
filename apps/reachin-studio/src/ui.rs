@@ -1962,6 +1962,9 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
         let c_specular_mode = ctx.clone();
         let c_specular_weight = ctx.clone();
         let r_specular = ctx.recipe;
+        let c_anisotropy_mode = ctx.clone();
+        let c_anisotropy_strength = ctx.clone();
+        let r_anisotropy = ctx.recipe;
         let r1 = ctx.recipe;
         let r2 = ctx.recipe;
         let r3 = ctx.recipe;
@@ -2282,6 +2285,47 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                                     edit.mutate(|rc| {
                                         if let Some(weight) = &mut rc.textile.specular_weight_override {
                                             *weight = v;
+                                        }
+                                    })
+                                },
+                            )
+                        },
+                    )),
+            )
+            .child(
+                card()
+                    .child(card_title("主镜面各向异性"))
+                    .child(switch_row(
+                        "独立各向异性强度",
+                        move || r_anisotropy.get().textile.specular_anisotropy_override.is_some(),
+                        move || {
+                            c_anisotropy_mode.mutate(|rc| {
+                                rc.textile.specular_anisotropy_override =
+                                    if rc.textile.specular_anisotropy_override.is_some() {
+                                        None
+                                    } else {
+                                        Some(OpenPbrSurface::from_recipe(rc).specular_roughness_anisotropy)
+                                    };
+                            });
+                        },
+                    ))
+                    .child(subtle_label("0 为各向同性主高光；保留涂层、透肤及艺术软箱，NPR 不受影响"))
+                    .child(when(
+                        move || r_anisotropy.get().textile.specular_anisotropy_override.is_some(),
+                        move || {
+                            let edit = c_anisotropy_strength.clone();
+                            components::stepper_slider(
+                                "主镜面各向异性强度",
+                                "",
+                                0.0,
+                                1.0,
+                                0.02,
+                                move || r_anisotropy.get().textile.specular_anisotropy_override.unwrap_or_default(),
+                                |v| format!("{:.0}%", v * 100.0),
+                                move |v| {
+                                    edit.mutate(|rc| {
+                                        if let Some(strength) = &mut rc.textile.specular_anisotropy_override {
+                                            *strength = v;
                                         }
                                     })
                                 },

@@ -33,6 +33,8 @@ Studio「材质 → 主高光粗糙度覆写」可独立设置共享基底粗糙
 
 独立基础涂层粗糙度：Studio「基础涂层覆写」、配方 `textile.coat_roughness_override` 或 CLI `--coat-roughness <auto|0..1>`，自动态恢复既有随油光及织法推导的数值，显式 0 与自动不同。它只改变共享涂层粗糙度；涂层权重、主粗糙度、主镜面权重和所有贴图保持不变。Studio 保留局部张力调制、GGX 采样下限和旧软箱混合粗糙度；Blender 与 GLB 使用 Coat Roughness / clearcoatRoughnessFactor；UE Substrate 映射为第二粗糙度而非真正独立表面涂层，兼容路径不支持涂层，不能期待相同视觉。0 即最低输入值，不表示宿主支持理想 δ 镜面。
 
+独立主镜面各向异性强度：Studio「主镜面各向异性」、配方 `textile.specular_anisotropy_override` 或 CLI `--specular-anisotropy <auto|0..1>`；自动态完全保留原织法与张力模型。显式 0 为各向同性 GGX 主反射，Studio 不再叠加张力各向异性、柱状纤维定向反射或定向微闪光；非零值保留局部一致性调制，透射预算不重新分配。灯光软箱、艺术轮廓光、NPR、涂层和绒光不在此控制范围。Blender 原生各向异性强度经可选针织方向场一致性调制、GLB/MaterialX 和 UE 现有强度映射继续使用共享 IR；各宿主方向和高光分布近似仍不同。本项只控制强度，不改变线圈方向场或用户旋转偏置。
+
 ## 导出
 
 ```sh

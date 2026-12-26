@@ -496,6 +496,13 @@ pub struct TextileParams {
         deserialize_with = "deserialize_coat_roughness_override"
     )]
     pub coat_roughness_override: Option<f32>,
+    /// Independent primary specular anisotropy strength; None retains the weave/tension model.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_specular_anisotropy_override"
+    )]
+    pub specular_anisotropy_override: Option<f32>,
     /// Exponent controlling how strongly stretch increases transmittance.
     pub stretch_power: f32,
     pub reinforced_toe: bool,
@@ -535,6 +542,12 @@ fn deserialize_coat_roughness_override<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<f32>, D::Error> {
     deserialize_unit_override(deserializer, "coat_roughness_override")
+}
+
+fn deserialize_specular_anisotropy_override<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f32>, D::Error> {
+    deserialize_unit_override(deserializer, "specular_anisotropy_override")
 }
 
 fn deserialize_unit_override<'de, D: serde::Deserializer<'de>>(
@@ -582,6 +595,7 @@ impl Default for TextileParams {
             specular_roughness_override: None,
             specular_weight_override: None,
             coat_roughness_override: None,
+            specular_anisotropy_override: None,
             stretch_power: 1.35,
             reinforced_toe: true,
             reinforced_heel: true,
@@ -1107,6 +1121,10 @@ impl Recipe {
             .coat_roughness_override
             .filter(|value| value.is_finite())
             .map(|value| value.clamp(0.0, 1.0));
+        tex.specular_anisotropy_override = tex
+            .specular_anisotropy_override
+            .filter(|value| value.is_finite())
+            .map(|value| value.clamp(0.0, 1.0));
         self.textile.denier = self.textile.denier.clamp(5.0, 180.0);
         self.textile.sheen = self.textile.sheen.clamp(0.0, 1.0);
         self.textile.oiliness = self.textile.oiliness.clamp(0.0, 1.0);
@@ -1490,6 +1508,44 @@ mod tests {
             edited.textile.coat_roughness_override = Some(raw);
             edited.sanitize();
             assert_eq!(edited.textile.coat_roughness_override, expected);
+        }
+    }
+
+    #[test]
+    fn specular_anisotropy_override_preserves_auto_and_explicit_zero() {
+        let recipe = Recipe::default();
+        let legacy = recipe.to_json_pretty().unwrap();
+        assert!(!legacy.contains("specular_anisotropy_override"));
+        let with_strength = |value: &str| {
+            legacy.replace(
+                "\"textile\": {",
+                &format!("\"textile\": {{\n    \"specular_anisotropy_override\": {value},"),
+            )
+        };
+        let auto = Recipe::from_json(&with_strength("null")).unwrap();
+        assert_eq!(auto, recipe);
+        assert_eq!(auto.to_json_pretty().unwrap(), legacy);
+        for value in [0.0_f32, 0.2, 0.5, 0.8, 1.0] {
+            let edited = Recipe::from_json(&with_strength(&value.to_string())).unwrap();
+            let mut expected = recipe.clone();
+            expected.textile.specular_anisotropy_override = Some(value);
+            assert_eq!(edited, expected);
+            assert_eq!(Recipe::from_json(&edited.to_json_pretty().unwrap()).unwrap(), edited);
+        }
+        for invalid in ["-0.000000001", "1.000000001", "1e999", "\"0.5\"", "true", "[]"] {
+            assert!(Recipe::from_json(&with_strength(invalid)).is_err(), "{invalid}");
+        }
+        let mut edited = recipe;
+        for (raw, expected) in [
+            (-0.25, Some(0.0)),
+            (1.25, Some(1.0)),
+            (f32::NAN, None),
+            (f32::INFINITY, None),
+            (f32::NEG_INFINITY, None),
+        ] {
+            edited.textile.specular_anisotropy_override = Some(raw);
+            edited.sanitize();
+            assert_eq!(edited.textile.specular_anisotropy_override, expected);
         }
     }
 
