@@ -9,6 +9,7 @@ pub mod contact;
 pub mod dynamics;
 pub mod foot_frame;
 pub mod mesher;
+pub mod render_subdivision;
 pub mod yarn;
 pub mod strain;
 pub mod style_topology;
