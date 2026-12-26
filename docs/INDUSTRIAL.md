@@ -9,6 +9,7 @@ Studio 在「材质」面板（侧栏加宽至 404 px）将工业参数重组为
 所有工业参数采用单一物理来源耦合：`OpenPbrSurface::from_recipe()` 统一计入聚合物/DPF/包覆/织物纱线长度密度光学修正（`stocking.wgsl` 与 `baker.rs` 同步读取，不重复叠加）；`effective_tension_profile()` 仅对 `Source::Nominal` 施加弹性刚度耦合，保持 `Source::Measured` 标定曲线逐位不变。
 
 切换预设或重新载入配方会重建草稿。预设保留设计旦数，改变成纱估算值时联动更新。导入时如果保存的光学旦数与成纱估算不同，Studio 会保留手动覆盖。
+样例、织法默认及重新载入配方若减少组分数，纱线面板会将失效的组分选择恢复为主纱 / 芯丝。Windows / macOS 可运行 `cargo test -p reachin-studio industrial_panel_`：测试挂载实际材质面板，向其控件派发按下、文本更改与提交事件，并核对实时配方、单位/DPF 显示、组分选择及光学联动；不启动原生窗口或 GPU 渲染，也不证明实物标定结果。
 
 ## 全预设统一工业管线
 
