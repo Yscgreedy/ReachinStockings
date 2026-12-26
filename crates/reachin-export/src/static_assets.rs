@@ -124,12 +124,16 @@ pub(crate) fn validate_recipe(recipe: &Recipe) -> Result<(), String> {
     }
 
     validate_optics_v1_resolution(&recipe.export)?;
-    if recipe
-        .textile
-        .coat_weight_override
-        .is_some_and(|value| !(0.0..=1.0).contains(&value))
-    {
-        return Err("coat_weight_override must be null or a finite number in 0..=1".to_owned());
+    for (field, value) in [
+        ("coat_weight_override", recipe.textile.coat_weight_override),
+        (
+            "specular_roughness_override",
+            recipe.textile.specular_roughness_override,
+        ),
+    ] {
+        if value.is_some_and(|value| !(0.0..=1.0).contains(&value)) {
+            return Err(format!("{field} must be null or a finite number in 0..=1"));
+        }
     }
 
     Ok(())

@@ -727,7 +727,8 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
             let nny = (if flip_y { -ny } else { ny }) * inv_len;
             let nnz = nz * inv_len;
 
-            // `pbr.specular_roughness` already includes `industrial.optical_profile()` (polymer + DPF + covering).
+            // Use the already-compiled base roughness (automatic or overridden),
+            // then apply the same local strain and textile modulation.
             let roughness = (pbr.specular_roughness * (1.06 - 0.30 * tension)
                 + 0.03 * (1.0 - weave_mask)
                 + roughness_mod)

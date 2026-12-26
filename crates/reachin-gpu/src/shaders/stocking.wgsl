@@ -2013,8 +2013,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // Fold the variance of unresolved fiber normals into the highlight
     // width so the relief control still works without resolving stitches.
     let fiber_variance = silk * (1.0 - overlay) * sqr(0.14 * u.top_dye.w) / stretch;
-    // `u.pbr_spec.y` and `u.pbr_fuzz.w` already carry polymer, DPF, and covering
-    // modifiers from `OpenPbrSurface::from_recipe()` so do not apply `dpf_delta` twice.
+    // The shared IR already resolves automatic industrial modifiers or an
+    // explicit base roughness. Apply only the local textile modulation here.
     let rough = u.pbr_spec.y * (1.06 - 0.30 * tension) + 0.06 * grain + winding_roughness
         + 0.03 * (1.0 - weave_alpha) + 0.05 * pat;
     let spec_rough = clamp(sqrt(sqr(rough) + fiber_variance), 0.12, 0.92);

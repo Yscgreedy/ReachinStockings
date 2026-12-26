@@ -1,0 +1,46 @@
+{
+  "schema": "reachin.optical-coupon-scene.v1",
+  "units": "meter_degree",
+  "coordinate_frame": "+Z coupon normal, +Y cylinder axis, azimuth from +X toward +Y",
+  "recipe": "validation/asset-v1/black.rsk.json",
+  "resolution": 48,
+  "center_roi_half_width_px": 3,
+  "camera_distance_m": 3.0,
+  "ortho_width_m": 0.60,
+  "light_distance_m": 2.0,
+  "light_side_m": 0.16,
+  "blender_light_power_w": 25.0,
+  "reference_gray_albedo_linear": 0.18,
+  "backplane_z_m": -0.82,
+  "layer_separation_m": 0.045,
+  "flat_side_m": 2.0,
+  "curved_radius_m": 0.35,
+  "fixture_uv_center_bottom_left": [0.4365234375, 0.2080078125],
+  "fixture_uv_half_span": 0.002,
+  "curved_segments": 96,
+  "synthetic_material": {
+    "optics_rgb8": [121,66,0],
+    "openpbr": {
+      "base_color": [0.055,0.05,0.062],
+      "base_diffuse_roughness": 0.45,
+      "specular_roughness": 0.35,
+      "specular_roughness_anisotropy": 0.6,
+      "specular_ior": 1.54,
+      "coat_weight": 0.035,
+      "coat_roughness": 0.29,
+      "fuzz_weight": 0.12,
+      "fuzz_roughness": 0.52,
+      "geometry_opacity": 0.21568627450980393,
+      "stocking_ext": {"fresnel_beta": 1.05}
+    }
+  },
+  "reference_tolerances": {"synthetic_planar_underlying_gain_abs": 0.018},
+  "series": [
+    {"id":"plane_view", "shape":"plane", "layers":1, "sweep":"view", "azimuth_deg":0, "fixed_angle_deg":30, "angles_deg":[-60,-45,-30,-15,0,30,60,75]},
+    {"id":"plane_light_u", "shape":"plane", "layers":1, "sweep":"light", "azimuth_deg":0, "fixed_angle_deg":-30, "angles_deg":[-30,-15,0,10,20,30,40,50,60,75]},
+    {"id":"plane_light_v", "shape":"plane", "layers":1, "sweep":"light", "azimuth_deg":90, "fixed_angle_deg":-30, "angles_deg":[-30,-15,0,10,20,30,40,50,60,75]},
+    {"id":"plane_stack", "shape":"plane", "layers":2, "sweep":"view", "azimuth_deg":0, "fixed_angle_deg":30, "angles_deg":[0,60,75]},
+    {"id":"cylinder_view", "shape":"cylinder", "layers":1, "sweep":"view", "azimuth_deg":0, "fixed_angle_deg":30, "angles_deg":[-45,0,45]},
+    {"id":"sphere_view", "shape":"sphere", "layers":1, "sweep":"view", "azimuth_deg":0, "fixed_angle_deg":30, "angles_deg":[-45,0,45]}
+  ]
+}
