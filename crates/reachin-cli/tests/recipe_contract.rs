@@ -137,6 +137,57 @@ fn weighted_gltf_sheen_opt_in_replays_and_legacy_resets_without_writes_on_invali
 }
 
 #[test]
+fn specular_roughness_flag_roundtrips_and_reset_restores_default_package() {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("reachin-cli-roughness-{}-{nonce}", process::id()));
+    fs::create_dir(&root).unwrap();
+    let mut recipe = find_preset("sheer_20d_black").unwrap();
+    recipe.export.optics_v1 = true;
+    recipe.export.macro_resolution = 256;
+    recipe.export.micro_resolution = 64;
+    let input = root.join("input.rsk.json");
+    fs::write(&input, recipe.to_json_pretty().unwrap()).unwrap();
+    let auto = root.join("auto");
+    assert!(export_recipe(&input, &auto).status.success());
+
+    let export_with_roughness = |input: &Path, out: &Path, value: &str| {
+        cli()
+            .args(["export", "--recipe"]).arg(input)
+            .args(["--specular-roughness", value, "--out"]).arg(out)
+            .output().unwrap()
+    };
+    let manual = root.join("manual");
+    let output = export_with_roughness(&input, &manual, "0");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let saved = manual.join("recipe.rsk.json");
+    let effective = Recipe::from_json(&fs::read_to_string(&saved).unwrap()).unwrap();
+    assert_eq!(effective.textile.specular_roughness_override, Some(0.0));
+    let orm = Path::new("textures/ORM.png");
+    assert_ne!(fs::read(auto.join(orm)).unwrap(), fs::read(manual.join(orm)).unwrap());
+
+    let replay = root.join("replay");
+    assert!(export_recipe(&saved, &replay).status.success());
+    let reset = root.join("reset");
+    assert!(export_with_roughness(&saved, &reset, "auto").status.success());
+    for (a, b) in [(&auto, &reset), (&manual, &replay)] {
+        let files = relative_files(a, a);
+        assert_eq!(files, relative_files(b, b));
+        for path in files {
+            assert!(fs::read(a.join(&path)).unwrap() == fs::read(b.join(&path)).unwrap(), "{path:?}");
+        }
+    }
+
+    let missing = root.join("missing");
+    for bad in ["-0.01", "1.01", "1e999", "NaN", "inf", "bad"] {
+        let output = export_with_roughness(&input, &missing, bad);
+        assert!(!output.status.success(), "{bad}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--specular-roughness"));
+        assert!(!missing.exists());
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn base_coat_override_roundtrips_and_resets_without_writes_on_invalid_input() {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
