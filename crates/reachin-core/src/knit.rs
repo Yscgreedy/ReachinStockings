@@ -338,12 +338,13 @@ impl KnitAtlas {
             std::array::from_fn(|k| a[k] + w.fract() * (b[k] - a[k]))
         };
         let [x, y, z, coverage] = read(0);
-        let mass = read(STEPS)[2] * 4.0;
+        let [a, b, density, _] = read(STEPS);
         Stitch {
             normal: [x, y].map(|c| (c * 255.0 - 128.0) / 127.0),
             height: z - 0.5 * coverage,
             coverage,
-            mass,
+            mass: density * 4.0,
+            axis2: [a, b].map(|c| (c * 255.0 - 128.0) / 127.0),
         }
     }
 }
@@ -353,6 +354,8 @@ pub struct Stitch {
     pub height: f32,
     pub coverage: f32,
     pub mass: f32,
+    /// Filtered, coverage-weighted (cos 2theta, sin 2theta) in the loop plane.
+    pub axis2: [f32; 2],
 }
 
 #[cfg(test)]
