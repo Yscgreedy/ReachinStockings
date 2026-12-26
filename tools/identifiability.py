@@ -19,6 +19,13 @@ def sensitivity(jac, sigma, held):
     """Local linear propagation with independent equal-variance observations."""
     if not np.isfinite(sigma) or sigma <= 0:
         raise ValueError("Expected positive measurement SD")
+    jac, held = np.asarray(jac, float), np.asarray(held, float)
+    if (
+        jac.ndim != 2 or held.ndim != 2
+        or min(jac.shape) == 0 or held.shape[1] != jac.shape[1]
+        or not np.isfinite(jac).all() or not np.isfinite(held).all()
+    ):
+        raise ValueError("Expected finite nonempty training Jacobian and matching prediction columns")
     _, s, vt = np.linalg.svd(jac, full_matrices=False)
     rank = int(np.sum(s > s[0] * 1e-9))
     result = {
@@ -97,7 +104,10 @@ def fit_optics(degrees, values, sigma):
         raise ValueError(
             "Expected finite front-facing angles and nonnegative transmission"
         )
-    # Hold out both signs and all repeats of the same angle.
+    if not np.isfinite(sigma) or sigma <= 0:
+        raise ValueError("Expected positive measurement SD")
+    # CSV angles are nominal acquisition-condition labels. Hold out both
+    # signs and all repeats of the exact 60-degree condition.
     test = x == 60
     train = ~test
     if not test.any() or len(np.unique(x[train])) < 3:
@@ -116,12 +126,23 @@ def fit_optics(degrees, values, sigma):
     if result.active_mask.any():
         info.pop("parameter_sd", None)
         info.pop("prediction_sd", None)
+    train_residual = transmit(x[train], p) - y[train]
+    # Radiance ratios can exceed one because of measurement noise or geometry.
+    # Keep these observations (do not clip or discard), and disclose them.
     return {
+        "parameter_names": ["coverage", "beer_normal", "ior"],
         "parameters": p.tolist(),
         "bound_active": result.active_mask.tolist(),
         "train_deg": x[train].tolist(),
         "sigma_T": sigma,
         "sensitivity": info,
+        "train_mae_T": float(np.mean(abs(train_residual))),
+        "train_rmse_T": float(np.sqrt(np.mean(train_residual**2))),
+        "observations_above_one": {
+            "train": int(np.sum(y[train] > 1)),
+            "holdout": int(np.sum(y[test] > 1)),
+        },
+        "holdout_deg": x[test].tolist(),
         "holdout_T": y[test].tolist(),
         "prediction_T": float(transmit(60, p)),
         "holdout_mae": float(np.mean(abs(transmit(60, p) - y[test]))),
@@ -154,7 +175,15 @@ def rust_probe():
         and r["scan"] == "view"
         and float(r["hoop"]) == float(r["axial"]) == 1
     ]
-    t = {float(r["angle_deg"]): float(r["hole"]) + float(r["yarn"]) for r in rows}
+    t = {}
+    for r in rows:
+        angle = float(r["angle_deg"])
+        value = float(r["hole"]) + float(r["yarn"])
+        if angle in t or not np.isfinite(angle) or not np.isfinite(value) or not 0 <= value <= 1:
+            raise ValueError("Invalid or duplicate Rust optical reference sample")
+        t[angle] = value
+    if set(t) != set(np.arange(-89, 89.5, 0.5)):
+        raise ValueError("Incomplete Rust optical reference view sweep")
     angles = np.array([0, 15, 30, 45, 60, 70, 80])
     values = [t[a] for a in angles]
     result = fit_optics(angles, values, 0.002)
@@ -189,15 +218,20 @@ def main():
         parser.error("Store reports outside the source tree")
     if (args.optics is None) != (args.sigma_t is None):
         parser.error("Supply --optics and --sigma-t together")
+    if args.sigma_t is not None and (not np.isfinite(args.sigma_t) or args.sigma_t <= 0):
+        parser.error("Supply a finite positive --sigma-t")
+    target = out / "identifiability.json"
+    if target.exists() or target.is_symlink():
+        parser.error("Existing report: choose another output folder")
+    folder = args.optics.resolve() if args.optics else None
+    if folder is not None and (folder.is_relative_to(ROOT) or out.is_relative_to(folder)):
+        parser.error("Use an external sample and a separate report folder")
     report = {
         "status": "uncalibrated",
         "mechanics": mechanics(),
         "optical": rust_probe(),
     }
-    if args.optics:
-        folder = args.optics.resolve()
-        if folder.is_relative_to(ROOT) or out.is_relative_to(folder):
-            parser.error("Use an external sample and a separate report folder")
+    if folder is not None:
         data = optics(folder, out)
         rows = data["observations"]
         data["fit"] = fit_optics(
@@ -206,11 +240,12 @@ def main():
             args.sigma_t,
         )
         report["sample_diagnostic"] = data
+    encoded = json.dumps(report, indent=2, allow_nan=False, ensure_ascii=False)
     out.mkdir(exist_ok=True, parents=True)
-    (out / "identifiability.json").write_text(
-        json.dumps(report, indent=2, allow_nan=False, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    # Exclusive creation also protects against a pre-existing symlink or
+    # another writer between the preflight and completion of this report.
+    with target.open("x", encoding="utf-8") as fp:
+        fp.write(encoded)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ uv run --python 3.14 tools/identifiability.py --out ../reports/design
 uv run --python 3.14 tools/identifiability.py --optics ../measurements/optics --sigma-t 0.002 --out ../reports/design-sample
 ```
 
-第二条命令可选。输入沿用下文光学观测目录，要求同一拉伸状态下的配对背光观测，角度为相对法线的视角，绝对值小于 90°。传入透过率的绝对标准差，示例 0.002 仅为设计假设。所有 ±60° 观测和重复值整组留出，其余至少三个互异绝对角度用于拟合。亮度比受照明与背景影响，使用前须确认测量几何与模型匹配。报告保留原始元数据和观测，始终标为 `uncalibrated`。
+第二条命令可选。输入沿用下文光学观测目录，要求同一拉伸状态下的配对背光观测。这里的 `angle_deg` 是相对法线的标称采集条件标签（绝对值小于 90°），同组重复采用同一标签；实际角度误差另记入元数据。传入透过率的绝对标准差，示例 0.002 仅为设计假设。所有 ±60° 观测和重复值整组留出，其余至少三个互异绝对角度用于拟合。亮度比受照明与背景影响，使用前须确认测量几何与模型匹配。报告保留原始元数据和观测，始终标为 `uncalibrated`；`train_mae_T`/`train_rmse_T` 记录模型与训练数据的偏差，`observations_above_one` 单列超过物理单位区间的亮度比（可能来自噪声或几何，不静默裁剪或删除）。已有 `identifiability.json` 不覆盖，复跑请选择新的输出目录。
 
 ### 如何读 identifiability.json
 

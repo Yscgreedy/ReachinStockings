@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import calibrate
 import filament_reference
@@ -31,6 +32,12 @@ class IdentifiabilityTests(unittest.TestCase):
         other = ident.fit_optics(x, y, .002)
         self.assertEqual(fit["parameters"], other["parameters"])
         self.assertAlmostEqual(other["holdout_mae"], .1)
+        y[-1] = 1.01
+        noisy = ident.fit_optics(x, y, .002)
+        self.assertEqual(fit["parameters"], noisy["parameters"])
+        self.assertEqual(noisy["observations_above_one"], {"train": 0, "holdout": 1})
+        self.assertEqual(noisy["holdout_deg"], [60., 60., 60.])
+        self.assertLess(noisy["train_mae_T"], 1e-6)
 
     def test_invalid_measurements(self):
         for angles in [[0, 15, 30, 70], [0, 60, -60, 15], [0, 15, 60, 90]]:
@@ -38,6 +45,28 @@ class IdentifiabilityTests(unittest.TestCase):
                 ident.fit_optics(angles, [.5]*4, .002)
         with self.assertRaises(ValueError):
             ident.sensitivity(np.eye(2), 0, np.eye(2))
+        for jac, held in [
+            (np.empty((0, 2)), np.eye(2)),
+            (np.eye(2), np.eye(3)),
+            (np.array([[np.nan]]), np.ones((1, 1))),
+        ]:
+            with self.assertRaises(ValueError):
+                ident.sensitivity(jac, .01, held)
+
+    def test_covariance_matches_diagonal_jacobian(self):
+        result = ident.sensitivity(np.diag([2., 4.]), .2, [[1., 1.]])
+        np.testing.assert_allclose(result["parameter_sd"], [.1, .05])
+        np.testing.assert_allclose(result["prediction_sd"], [np.hypot(.1, .05)])
+
+    def test_cli_preserves_existing_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "identifiability.json"
+            target.write_text("existing report", encoding="utf-8")
+            with patch("sys.argv", ["identifiability.py", "--out", tmp]), \
+                    patch.object(ident, "mechanics", side_effect=AssertionError("should fail preflight")):
+                with self.assertRaises(SystemExit):
+                    ident.main()
+            self.assertEqual(target.read_text(encoding="utf-8"), "existing report")
 
     def test_unloading_breaks_loading_ambiguity(self):
         basis = calibrate.spring_basis(np.r_[100:121, 119:99:-1],
