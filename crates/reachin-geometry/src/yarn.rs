@@ -3,6 +3,7 @@ use glam::DVec3;
 use reachin_core::{covered::Bundle, knit};
 use std::f64::consts::TAU;
 
+pub mod compression;
 pub mod visibility;
 
 pub struct Strand {
@@ -32,6 +33,17 @@ fn swatch_at(
     path: Option<&knit::LoopPath>,
     phase_mm: f64,
 ) -> Result<Vec<Strand>, String> {
+    resolved_swatch(bundle, loop_mm, stretch, path, phase_mm, 1)
+}
+
+fn resolved_swatch(
+    bundle: &Bundle,
+    loop_mm: Option<f64>,
+    stretch: f64,
+    path: Option<&knit::LoopPath>,
+    phase_mm: f64,
+    refinement: usize,
+) -> Result<Vec<Strand>, String> {
     let aspect = path.map_or(1., |p| f64::from(p.aspect));
     let length = loop_mm.unwrap_or(bundle.reference_mm);
     let max_cycles = bundle
@@ -40,7 +52,9 @@ fn swatch_at(
         .map(|l| length / l.pitch(1.))
         .fold(0.0_f64, f64::max);
     let total_fibers: usize = bundle.layers.iter().map(|l| l.fibers.len()).sum();
-    let n = ((max_cycles * 64.).ceil() as usize).max(if loop_mm.is_some() { 384 } else { 16 });
+    let n = ((max_cycles * 64.).ceil() as usize)
+        .max(if loop_mm.is_some() { 384 } else { 16 })
+        .saturating_mul(refinement);
     if !(0.75..=2.75).contains(&stretch)
         || !length.is_finite()
         || length <= 0.
