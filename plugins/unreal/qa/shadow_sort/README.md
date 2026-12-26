@@ -105,9 +105,20 @@ residual 0.09320 / 0.11782 (Charcoal / Mist), versus 0.07668 / 0.05989 with
 stockings. This establishes localization and an independent contribution not
 requiring the stocking actor; residuals can include real high-contrast geometry
 edges. It cannot identify a renderer subsystem, attribute temporal noise,
-or prove transparent sorting. Current QA worker is staged, **not yet built or
-executed in UE**.
+or prove transparent sorting.
 
-**Status**: portable diagnostics are exercised by synthetic controls; the
-worker and PowerShell runner still require a real UE build/device run before
-#101 can be considered complete. #101 remains open.
+**Status**: portable diagnostics are exercised by synthetic controls.
+A bounded isolated Unreal Engine 5.9 build exposed a real C2672 capture
+actor construction incompatibility (the initial worker used an unsupported
+single-argument FTransform template overload). The corrected worker explicitly
+copies source actor location, rotation and scale; incremental UBT completed
+4/4 actions, Result Succeeded (8.62 s local executor). Worker blob:
+`a717f90dda0222ffb4dd1b898c0d369d826dfc74`. Initial build log SHA-256:
+`86ab7a1f6d21172b08a7189054d2ed8735f7e3cc6e135d836c4f9e2dc809f9a0`;
+corrected build log SHA-256:
+`fa01733412cba4a91ecf12ea2d7b849993d8acd95396fef20ec4251bbb3dd35d`.
+This is C++ compilation only, using the existing frozen lookdev project,
+not a fresh production rebuild. No native editor render or base-profile
+capture was launched in the bounded window. The worker and PowerShell
+runner still require real device execution before #101 can be considered
+complete. #101 remains open.

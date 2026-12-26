@@ -256,9 +256,10 @@ private:
         auto* Source = Original->GetCaptureComponent2D();
         Source->bCaptureEveryFrame = false;
         Source->bCaptureOnMovement = false;
-        Capture = W->SpawnActor<ASceneCapture2D>(Original->GetActorTransform());
+        Capture = W->SpawnActor<ASceneCapture2D>(Original->GetActorLocation(), Original->GetActorRotation());
         if (!Capture)
             return false;
+        Capture->SetActorScale3D(Original->GetActorScale3D());
         auto* C = Capture->GetCaptureComponent2D();
         C->PostProcessSettings = Source->PostProcessSettings;
         C->ProjectionType = Source->ProjectionType;
