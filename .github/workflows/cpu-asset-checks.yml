@@ -80,6 +80,8 @@ jobs:
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
       - run: cargo +stable test --locked -p reachin-gpu --example optical_diagnostic
       - run: cargo +stable test --locked -p reachin-gpu --example optical_parity -- --nocapture
+      - name: Verify CPU filament microglint reference and fault controls
+        run: cargo +stable test --locked -p reachin-gpu --example filament_glint -- cpu_
       - name: Export the CPU optical parity report
         run: >-
           cargo +stable run --locked -p reachin-gpu --example optical_parity --
