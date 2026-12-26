@@ -2,11 +2,20 @@
 
 [路线图](ROADMAP.md) · [当前使用说明](../README.md) · [三端总任务](https://github.com/Yscgreedy/ReachinStockings/issues/59)
 
-ReachinStockings 用一套 Rust 算法定义丝袜的版型、织物和材料响应。Studio 用于验证，Blender 和 Unreal Engine 插件承担生产。共同的判断标准是同一输入能否得到一致的资产数据和可解释的材料响应。成片由各宿主独立评审。
+ReachinStockings 以现有薄丝袜的 Rust 版型、织物和材料响应为基础，长期目标是支持更多常见针织袜类。Studio 用于工程验证，Blender 和 Unreal Engine 插件面向生产工作流，目前已具备静态原生生成的初版能力。共同的判断标准是同一输入能否得到一致的资产数据和可解释的材料响应。成片由各宿主独立评审。
+
+## 针织袜类的设计边界
+
+[产品路线图](ROADMAP.md#针织袜类产品范围)规定了扩展目标。共享核心的目标数据职责如下，不代表各品类或接口已经实现；具体接口由 [#168](https://github.com/Yscgreedy/ReachinStockings/issues/168) 与 [#157](https://github.com/Yscgreedy/ReachinStockings/issues/157) 跟踪。
+
+- **产品** 保存纤维与用纱、针织组织、工艺分区、松弛版型、尺码及材料用量。目标是让棉氨罗纹袜和透明包覆纱丝袜共用产品模型，各自选择合适的力学与光学参数。
+- **穿着实例** 引用产品并保存人体、侧别、高度、扭转、锚点、层序及外部载荷。下拉时保留松弛长度，求解材料在伸缩、滑移与折叠之间的分配。
+- **求解结果** 记录应变、接触、厚度、轮廓与可见性。单件自接触和不同穿戴件的层间接触独立验证。诊断结果不回写产品定义。
+- **宿主集成** 接收骨架、人体表面与鞋履等外部边界，交付袜体资产和响应数据。通用人体生成、鞋履建模、场景布光与最终渲染由宿主或外部工具负责。
 
 ## 当前代码边界
 
-已有 Studio、CLI、[Rust 静态资产内存接口](STATIC_ASSETS.md)、[版本化 C ABI](C_ABI.md)、导出包内的 Blender 导入脚本和引擎材质模板。两个可安装宿主插件仍为规划。旧版设计中的技术选型、扩品类设想和阶段目标见[历史版本](https://github.com/Yscgreedy/ReachinStockings/blob/7cc2fd17c3f6e933d9024992ee9c4f006c6126fd/docs/ARCHITECTURE.md)。
+已有 Studio、CLI、[Rust 静态资产内存接口](STATIC_ASSETS.md)、[版本化 C ABI](C_ABI.md)、导出包内的 Blender 导入脚本和引擎材质模板。[Blender 原生插件](../plugins/blender/README.md)与 [UE 编辑器插件](../plugins/unreal/README.md)已有可本地构建安装的静态生成初版，另有原生材质适配；完整宿主交付、动态能力、视觉对照和各规划品类仍需分别验证。旧版设计中的技术选型、扩品类设想和阶段目标见[历史版本](https://github.com/Yscgreedy/ReachinStockings/blob/7cc2fd17c3f6e933d9024992ee9c4f006c6126fd/docs/ARCHITECTURE.md)。
 
 | 现有模块 | 真实职责与复用点 |
 | --- | --- |
