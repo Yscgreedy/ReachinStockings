@@ -2084,7 +2084,7 @@ mod tests {
         }
     }
 
-    fn test_fixture(region: DynamicRegion) -> (StockingAssetSet, Skeleton, Recipe) {
+    pub(super) fn test_fixture(region: DynamicRegion) -> (StockingAssetSet, Skeleton, Recipe) {
         let mut recipe = find_preset("sheer_20d_black").unwrap();
         let mut spec =
             IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
@@ -2304,3 +2304,6 @@ mod tests {
         assert_eq!(off.metrics.return_residual_mean_mm, 0.0);
     }
 }
+
+#[cfg(test)]
+mod audit;
