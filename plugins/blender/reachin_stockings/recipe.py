@@ -140,8 +140,10 @@ def parse_recipe_json(text: str) -> dict[str, Any]:
     return data
 
 
-def effective_body_recipe(recipe: dict[str, Any], body_mode: str) -> dict[str, Any]:
-    """The host selection, not a loaded file's body path/axes, controls input."""
+def effective_body_recipe(
+    recipe: dict[str, Any], body_mode: str, *, allow_selected_preview_indentation: bool = False
+) -> dict[str, Any]:
+    """Resolve the host input without mutating the authored design."""
     out = copy.deepcopy(recipe)
     if body_mode == "SELECTED_MESH":
         out.pop("body_mesh_path", None)
@@ -149,6 +151,14 @@ def effective_body_recipe(recipe: dict[str, Any], body_mode: str) -> dict[str, A
         # geometry.extract_static_body_mesh has already converted Blender units
         # to metres. Object-local front is -Y and up is +Z.
         out["body_input"] = {"orientation": "z_up_negative_y", "units": "m"}
+        export = out.setdefault("export", {})
+        basis = export.get("fit_basis", "preview_shape")
+        if basis not in ("preview_shape", "target_neutral"):
+            raise ValueError(f"Unsupported fit basis: {basis!r}")
+        if not allow_selected_preview_indentation:
+            # Use the supplied surface as-is. The ABI suppresses thigh_squish
+            # for this basis, while the authored recipe value stays intact.
+            export["fit_basis"] = "target_neutral"
     else:
         if "body_mesh_path" in out:
             out["body_mesh_path"] = None

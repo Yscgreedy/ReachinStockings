@@ -58,6 +58,14 @@ class ReachinAddonPreferences(bpy.types.AddonPreferences):
 
 
 class ReachinObjectLink(bpy.types.PropertyGroup):
+    allow_preview_indentation: BoolProperty(
+        name="Allow Preview Indentation",
+        description=(
+            "On a known neutral reference only, allow the recipe's Preview Shape "
+            "to indent the stocking. Leave off for already-shaped bodies"
+        ),
+        default=False,
+    )
     source_object: PointerProperty(
         name="Source Body",
         type=bpy.types.Object,
@@ -175,7 +183,7 @@ class ReachinSceneSettings(bpy.types.PropertyGroup):
         name="Fit Basis",
         items=[
             ("preview_shape", "Preview Shape", "Use paired indentation fit basis"),
-            ("target_neutral", "Target Neutral", "Disable thigh indentation for external bodies"),
+            ("target_neutral", "Target Neutral", "Do not add recipe-driven thigh indentation"),
         ],
         default="preview_shape",
         update=_on_recipe_prop_changed,
@@ -207,7 +215,7 @@ class ReachinSceneSettings(bpy.types.PropertyGroup):
     )
     use_exact_recipe_json: BoolProperty(
         name="Use Exact Recipe JSON",
-        description="Send the selected or bundled recipe verbatim until a panel control changes",
+        description="Keep authored fields until a panel edit, subject to host source and fit settings",
         default=True,
     )
     last_abi_status: StringProperty(
