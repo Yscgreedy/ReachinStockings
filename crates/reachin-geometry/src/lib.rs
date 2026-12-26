@@ -5,6 +5,7 @@ pub mod accessories;
 mod conformal_clearance;
 mod conformal_cut;
 mod toe_box;
+pub mod toe_closure;
 pub mod contact;
 pub mod dynamics;
 pub mod foot_frame;
@@ -19,5 +20,5 @@ pub use accessories::{
 };
 pub use mesher::{
     GarmentVertex, GeneratedMesh, StockingAssetSet, generate_stocking_assets,
-    generate_stocking_assets_for_body,
+    generate_stocking_assets_for_body, generate_stocking_assets_with_toe_closure_diagnostic,
 };

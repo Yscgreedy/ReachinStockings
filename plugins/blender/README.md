@@ -55,6 +55,14 @@ uv run tools/asset_contract.py --report target/blender-addon-v1-report.json
 - 原生 UV 保持核心的左下原点；#60 报告换算为文件的 (u, 1−v)。有切线时原生网格同时保留本地坐标的 `reachin_tangent` 和 `reachin_tangent_sign` 点属性，不以 Blender 自动生成的切线代替原始数据。
 - 设置好新几何及材质后才替换旧网格。回归用主动注入的构建错误验证原对象、数据块和关联仍在。完整复跑见 `.github/workflows/blender-native.yml`，使用已打包的共享库（无偏好和环境变量覆盖）、Blender 4.3.2 及十处冻结样本。另以独立 Y-up 米制 ABI 调用比对非等比缩放、厘米场景中的全部顶点及绕序。
 
+## 实验性静态 LOD0 渲染密度（#109）
+
+侧栏 Static Render Density 提供 Legacy / Off（默认）、Original、4×、16× 与 Custom。三角面数统计整个袜体，不包含人台或配饰。Custom 可输入 1–131072；核心按 1×/4×/16× 的完整细分档位生成，反馈目标、实际面数与未达目标原因。Original 请求原始面数的可验证回执，Legacy / Off 则完全沿用旧行为。配方中对应 export.render_triangle_budget 字段，未设置或 null 都视为关闭。
+
+显式预算要求核心库提供可选 reachin_assets_get_render_budget_json_v1 符号，并且回执必须匹配实际 LOD0 网格和请求。旧核心缺少符号、忽略请求、回执不一致或目标超出范围时，生成会明确失败且保留旧对象/材质；升级核心，或自行切回 Legacy / Off 继续使用旧网格。不会静默降级。对象元数据与关联配方保存验证后的回执和请求，显示实际生成面数；关闭时不新增预算字段。旧 ABI 1.0 固定结构保持兼容。
+
+该功能仅控制导入 Blender 的静态袜体 LOD0 采样密度，不恢复曲率，不提升物理求解精度，也不保证视觉质量。现有安装 ZIP 的后台测试覆盖原档、4×/16×、自定义档位、真实原生网格面数、回执不符和旧库缺失时的回滚、材质保留及撤销，不代表高密度场景已完成视觉测试。
+
 ## 袜口与已塑形人体（#49）
 
 选择静态人体时，默认按提供的网格拟合，不叠加配方的 `thigh_squish`。因此已建模的袜口压痕不会再被同一个参数压一次。已载入/保存的设计配方不改；生成物保存实际的 `target_neutral` 拟合配方，并保留设计参数数值。侧栏在该模式显示“Fit: supplied body”，暂不开放不生效的压痕和拟合选项。
