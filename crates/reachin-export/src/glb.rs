@@ -807,6 +807,11 @@ pub(crate) struct GlbDocument {
 }
 
 impl GlbDocument {
+    pub(crate) fn with_single_leg_identity(mut self, identity: serde_json::Value) -> Self {
+        self.gltf["meshes"][0]["extras"]["reachin_single_leg_v1"] = identity;
+        self
+    }
+
     pub(crate) fn with_material_delivery(
         mut self,
         pbr: &OpenPbrSurface,

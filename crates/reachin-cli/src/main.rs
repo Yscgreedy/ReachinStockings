@@ -10,10 +10,12 @@ use reachin_export::{DisplayCamera, export_package_with_camera};
 
 mod mechanics;
 mod product_commands;
+mod single_leg;
 
 fn print_usage() {
     eprintln!("ReachinStockings CLI 0.1.0");
     eprintln!("Usage:");
+    eprintln!("  reachin-cli single-leg --wardrobe <wardrobe.json> --overrides <leg_overrides.json> --out <new-dir>");
     eprintln!("  reachin-cli list-presets");
     eprintln!("  reachin-cli list-accessory-kits");
     eprintln!("  reachin-cli migrate-product --recipe <path.rsk.json> --namespace <id>");
@@ -671,6 +673,10 @@ fn main() -> ExitCode {
                 }
             }
         }
+        "single-leg" => match single_leg::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => { eprintln!("Single-leg export: {e}"); ExitCode::FAILURE }
+        },
         "yarn-sample" => match yarn_sample(&args[1..]){
             Ok(())=>ExitCode::SUCCESS,
             Err(e)=>{eprintln!("{e}");ExitCode::FAILURE}

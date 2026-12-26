@@ -350,6 +350,154 @@ pub fn generate_stocking_assets_with_toe_closure_diagnostic(
     (assets, diagnostic)
 }
 
+/// The compact source domain is selected from the original bundled reference rig
+/// before garment offset, toe construction, clipping or LOD processing. IDs are
+/// zero-based vertices and triangle ordinals in the loaded neutral reference body,
+/// not post-clip garment IDs or a calibrated anatomical/corner chart.
+#[derive(Debug, Clone)]
+pub struct SingleLegSource {
+    pub side: reachin_core::leg_override::LegSide,
+    pub body_vertex_ids: Vec<u32>,
+    pub body_triangle_ids: Vec<u32>,
+    pub toe_ridge_vertices: usize,
+    pub toe_cap_vertices: usize,
+}
+
+fn bind_leg(v: &GarmentVertex) -> Option<LegSide> {
+    let mut left = false;
+    let mut right = false;
+    for (&joint, &weight) in v.joints.iter().zip(&v.weights) {
+        if !weight.is_finite() || weight < 0.0 || usize::from(joint) > bones::BALL_R {
+            return None;
+        }
+        if weight > 0.0 {
+            left |= (bones::THIGH_L..=bones::BALL_L).contains(&usize::from(joint));
+            right |= (bones::THIGH_R..=bones::BALL_R).contains(&usize::from(joint));
+        }
+    }
+    match (left, right) {
+        (true, false) => Some(LegSide::Left),
+        (false, true) => Some(LegSide::Right),
+        _ => None,
+    }
+}
+
+/// Generate exactly one independent stocking from a bundled neutral reference.
+/// No arbitrary/supplied body, pose, shared waist, or accessory is admitted here.
+/// Existing bilateral APIs remain unchanged; this is an opt-in geometry path.
+pub fn generate_single_leg_assets(
+    recipe: &Recipe,
+    side: reachin_core::leg_override::LegSide,
+) -> Result<(StockingAssetSet, SingleLegSource), String> {
+    use reachin_core::{BuiltinMannequin, CutType, ExportFitBasis, GarmentClass, PosePreset};
+    recipe.validate_industrial()?;
+    if recipe.garment_class != GarmentClass::Stocking || !recipe.uses_bundled_cc0()
+        || !matches!(recipe.pose.mannequin, BuiltinMannequin::Cc0FemaleStandard | BuiltinMannequin::Cc0FemaleAthletic)
+        || recipe.export.fit_basis != ExportFitBasis::TargetNeutral
+        || recipe.pose.preset != PosePreset::Relaxed
+        || recipe.pose.knee_bend != 0.0 || recipe.pose.hip_shift != 0.0
+        || recipe.pose.heel_arch != 0.0 || recipe.pose.animate_walk
+        || recipe.silhouette.cut_type == CutType::Pantyhose
+        || !recipe.accessories.is_empty() {
+        return Err("single-leg generation requires the standard or athletic bundled neutral reference and an independent stocking without accessories".into());
+    }
+    let (side, requested) = (side, match side {
+        reachin_core::leg_override::LegSide::Left => LegSide::Left,
+        reachin_core::leg_override::LegSide::Right => LegSide::Right,
+    });
+    let mut neutral = recipe.clone();
+    neutral.silhouette.thigh_squish = 0.0;
+    let authored = &neutral.silhouette;
+    if !(0.0..=0.9).contains(&authored.s_start) || !(0.0..=1.0).contains(&authored.s_end)
+        || authored.s_end < (authored.s_start + 0.08).min(1.0) {
+        return Err("invalid authored single-leg coverage; no implicit clamping".into());
+    }
+    let [s_start, s_end] = authored.coverage_bounds();
+    if !s_start.is_finite() || !s_end.is_finite() || s_start >= s_end
+        || (!neutral.silhouette.open_toe && s_start != 0.0) {
+        return Err("unsupported single-leg coverage; closed toes must start at zero".into());
+    }
+    let body = BodySource::Bundled(neutral.pose.mannequin).load()?;
+    let (p, n, i, j, w) = body.preview_mesh_override_with_squish_bands(&[])
+        .ok_or("single-leg production requires a triangulated bundled reference body")?;
+    let body_preview = build_override_body_mesh("ImportedBody_Preview", p, n, i, j, w);
+    let min_y = body_preview.vertices.iter().map(|v| v.position[1]).fold(f32::INFINITY, f32::min);
+    let max_y = body_preview.vertices.iter().map(|v| v.position[1]).fold(f32::NEG_INFINITY, f32::max);
+    let height = (max_y - min_y).max(0.2);
+    let tags: Vec<_> = body_preview.vertices.iter().map(bind_leg).collect();
+    let mut receipt = SingleLegSource { side, body_vertex_ids: Vec::new(), body_triangle_ids: Vec::new(),
+        toe_ridge_vertices: 0, toe_cap_vertices: 0 };
+    let mut domain = GeneratedMesh { name: "SingleLegSource".into(), vertices: Vec::new(),
+        quads: Vec::new(), indices: Vec::new(), squish_morph_deltas: Vec::new() };
+    let mut used = vec![false; tags.len()];
+    for (ti, tri) in body_preview.indices.as_chunks::<3>().0.iter().enumerate() {
+        let sides = tri.map(|id| tags[id as usize]);
+        if sides.iter().all(|&t| t == Some(requested)) {
+            receipt.body_triangle_ids.push(ti as u32);
+            for &id in tri { used[id as usize] = true; }
+        } else if !sides.iter().all(|&t| t == Some(if requested == LegSide::Left { LegSide::Right } else { LegSide::Left })) {
+            let ys = tri.map(|id| (body_preview.vertices[id as usize].position[1] - min_y) / height);
+            let low = ys.into_iter().fold(f32::INFINITY, f32::min);
+            let high = ys.into_iter().fold(f32::NEG_INFINITY, f32::max);
+            if high >= s_start && low <= s_end {
+                return Err(format!("shared or unresolved source triangle {ti} intersects single-leg coverage"));
+            }
+        }
+    }
+    let mut compact = vec![u32::MAX; tags.len()];
+    for (id, use_vertex) in used.into_iter().enumerate() {
+        if use_vertex {
+            compact[id] = domain.vertices.len() as u32;
+            domain.vertices.push(body_preview.vertices[id]);
+            receipt.body_vertex_ids.push(id as u32);
+        }
+    }
+    for &ti in &receipt.body_triangle_ids {
+        let tri = body_preview.indices.as_chunks::<3>().0[ti as usize];
+        domain.indices.extend(tri.map(|id| compact[id as usize]));
+    }
+    if domain.indices.is_empty() { return Err("no source triangles for selected side".into()); }
+    let mut trace = BuildTrace::default();
+    let lod0 = build_conformal_stocking_selected("Stocking_LOD0", &domain, None,
+        s_start, s_end, 0.0014, neutral.silhouette.has_welt().then_some(s_end),
+        Some(&mut trace), Some((requested, min_y, height)));
+    if s_start < 0.05 {
+        use crate::toe_closure::ConstructorSide;
+        let expected = if requested == LegSide::Left { ConstructorSide::PositiveX } else { ConstructorSide::NegativeX };
+        let [ridge] = trace.ridges.as_slice() else { return Err("selected closed toe has no unique constructed ridge".into()); };
+        if ridge.side != expected || !ridge.source_chain_edges_present || ridge.vertices.len() < 2 || ridge.cap_vertices.is_empty() {
+            return Err("selected toe ridge is incomplete or has the wrong source side".into());
+        }
+        receipt.toe_ridge_vertices = ridge.vertices.len();
+        receipt.toe_cap_vertices = ridge.cap_vertices.len();
+    }
+    let surface = BodySurface::new(&body_preview);
+    let envelope = PosedClearance::envelope(body.as_ref(), &body_preview, &lod0);
+    let target1 = conformal_lod_target(lod0.tri_count(), 0.60);
+    let target2 = conformal_lod_target(lod0.tri_count(), 0.35);
+    let plan = plan_conformal_decimation_in_domain(&lod0, &surface, &envelope,
+        [s_start, s_end], target2, true);
+    let steps = lod0.tri_count().saturating_sub(target1).div_ceil(2).min(plan.len());
+    let lod1 = apply_conformal_decimation(&lod0, "Stocking_LOD1", &plan[..steps], None);
+    let lod2 = apply_conformal_decimation(&lod0, "Stocking_LOD2", &plan, None);
+    let mut assets = StockingAssetSet { contact: None, lod0, lod1, lod2, body_preview,
+        accessories_lod0: Vec::new(), accessories_lod1: Vec::new(), accessories_lod2: Vec::new() };
+    solve_assets_contact(&neutral, &mut assets);
+    for mesh in [&assets.lod0, &assets.lod1, &assets.lod2] {
+        if mesh.indices.is_empty() || !mesh.indices.len().is_multiple_of(3)
+            || mesh.indices.iter().any(|&id| id as usize >= mesh.vertices.len())
+            || mesh.vertices.iter().any(|v| bind_leg(v) != Some(requested)
+                || !v.position.iter().chain(&v.normal).chain(&v.tangent).chain(&v.uv).all(|x| x.is_finite())
+                || !v.s_param.is_finite() || !v.stretch.is_finite()
+                || (v.weights.iter().sum::<f32>() - 1.0).abs() > 1e-4) {
+            return Err(format!("{} contains unresolved ownership or invalid geometry", mesh.name));
+        }
+        let topology = crate::style_topology::inspect_single_leg_style_topology(mesh, &neutral.silhouette);
+        if !topology.matches_style() { return Err(format!("{} invalid single-leg topology: {topology:?}", mesh.name)); }
+    }
+    Ok((assets, receipt))
+}
+
 pub(crate) fn solve_assets_contact(recipe: &Recipe, assets: &mut StockingAssetSet) {
     if let Some(p) = recipe.industrial.effective_tension_profile()
         && p.contact
@@ -548,7 +696,22 @@ fn build_conformal_stocking_from_override(
     s_end: f32,
     normal_offset: f32,
     squish_s_end: Option<f32>,
+    trace: Option<&mut BuildTrace>,
+) -> GeneratedMesh {
+    build_conformal_stocking_selected(name, body_preview, unsquished_positions, s_start, s_end,
+        normal_offset, squish_s_end, trace, None)
+}
+
+fn build_conformal_stocking_selected(
+    name: &str,
+    body_preview: &GeneratedMesh,
+    unsquished_positions: Option<&[Vec3]>,
+    s_start: f32,
+    s_end: f32,
+    normal_offset: f32,
+    squish_s_end: Option<f32>,
     mut trace: Option<&mut BuildTrace>,
+    selected: Option<(LegSide, f32, f32)>,
 ) -> GeneratedMesh {
     let ref_pos = |i: usize| -> Vec3 {
         unsquished_positions
@@ -562,7 +725,12 @@ fn build_conformal_stocking_from_override(
         min_y = min_y.min(p.y);
         max_y = max_y.max(p.y);
     }
-    let height = (max_y - min_y).max(0.2);
+    let height = if let Some((_, full_min_y, full_height)) = selected {
+        min_y = full_min_y;
+        full_height
+    } else {
+        (max_y - min_y).max(0.2)
+    };
 
     // Estimate per-Y-slice leg centerlines (cx(y), cz(y)) across 32 vertical buckets
     // using the unsquished rest body so UVs, s_param, and clipped topology match
@@ -576,10 +744,10 @@ fn build_conformal_stocking_from_override(
         let p = ref_pos(i);
         let s = ((p.y - min_y) / height).clamp(0.0, 0.999_99);
         let b = (s * UV_BUCKETS as f32) as usize;
-        if p.x > 0.005 {
+        if selected.map_or(p.x > 0.005, |(side, _, _)| side == LegSide::Left) {
             sum_l[b] += p;
             cnt_l[b] += 1;
-        } else if p.x < -0.005 {
+        } else if selected.map_or(p.x < -0.005, |(side, _, _)| side == LegSide::Right) {
             sum_r[b] += p;
             cnt_r[b] += 1;
         }
@@ -626,7 +794,7 @@ fn build_conformal_stocking_from_override(
         let n = Vec3::from_array(v.normal).normalize_or(Vec3::Y);
         let s = ((rp.y - min_y) / height).clamp(0.0, 1.0);
 
-        let is_left = rp.x >= 0.0;
+        let is_left = selected.map_or(rp.x >= 0.0, |(side, _, _)| side == LegSide::Left);
         let [cx, cz] = if is_left {
             sample_center(&centers_l, s)
         } else {
@@ -677,7 +845,7 @@ fn build_conformal_stocking_from_override(
         .collect();
     let (wrapped_verts, wrapped_indices) = if s_start < 0.05 {
         if let Some(trace) = trace.as_deref_mut() { trace.attempted_wrap = true; }
-        crate::toe_box::wrap_forefoot_toe_box(
+        crate::toe_box::wrap_forefoot_toe_box_in_domain(
             &base_verts,
             &ref_positions,
             &body_preview.indices,
@@ -685,6 +853,7 @@ fn build_conformal_stocking_from_override(
             height,
             normal_offset,
             trace.as_deref_mut().map(|trace| &mut trace.ridges),
+            selected.map(|(side, _, _)| side),
         )
     } else {
         (base_verts, body_preview.indices.clone())
@@ -736,6 +905,17 @@ fn plan_conformal_decimation(
     pose_envelope: &[PosedClearance],
     bounds: [f32; 2],
     target_tris: usize,
+) -> Vec<(u32, u32)> {
+    plan_conformal_decimation_in_domain(mesh, body, pose_envelope, bounds, target_tris, false)
+}
+
+fn plan_conformal_decimation_in_domain(
+    mesh: &GeneratedMesh,
+    body: &BodySurface,
+    pose_envelope: &[PosedClearance],
+    bounds: [f32; 2],
+    target_tris: usize,
+    single_side: bool,
 ) -> Vec<(u32, u32)> {
     let vcount = mesh.vertices.len();
     let tcount = mesh.tri_count();
@@ -822,7 +1002,7 @@ fn plan_conformal_decimation(
         // Prevent merging across leg sides.
         let p_drop = Vec3::from_array(mesh.vertices[drop_v as usize].position);
         let p_keep = Vec3::from_array(mesh.vertices[keep_v as usize].position);
-        if (p_drop.x > 1e-4) != (p_keep.x > 1e-4) && p_drop.x.abs() > 1e-4 && p_keep.x.abs() > 1e-4
+        if !single_side && (p_drop.x > 1e-4) != (p_keep.x > 1e-4) && p_drop.x.abs() > 1e-4 && p_keep.x.abs() > 1e-4
         {
             continue;
         }
@@ -1593,6 +1773,36 @@ mod tests {
         assert_eq!(a.squish_morph_deltas, b.squish_morph_deltas);
         assert_eq!(bytemuck::cast_slice::<GarmentVertex, u8>(&a.vertices),
                    bytemuck::cast_slice::<GarmentVertex, u8>(&b.vertices));
+    }
+
+    #[test]
+    fn single_source_side_is_independent_of_current_position_and_keeps_full_reference() {
+        use reachin_core::{ExportFitBasis, leg_override::LegSide as ProductSide};
+        let mut recipe = Recipe::default();
+        recipe.silhouette.cut_type = CutType::OverKnee;
+        recipe.silhouette.s_end = 0.62;
+        recipe.silhouette.thigh_squish = 0.0;
+        recipe.export.fit_basis = ExportFitBasis::TargetNeutral;
+        let legacy = generate_stocking_assets(&recipe);
+        let (single, source) = generate_single_leg_assets(&recipe, ProductSide::Left).unwrap();
+        assert_same_generated_mesh(&legacy.body_preview, &single.body_preview);
+        assert_eq!(source.side, ProductSide::Left);
+        let mut point = single.lod0.vertices[0];
+        assert_eq!(bind_leg(&point), Some(LegSide::Left));
+        // Identification is the neutral source's bind identity, not its
+        // transformed coordinates or an accidental coincident/mirrored UV.
+        point.position = [-point.position[0] - 2.0, point.position[2], point.position[1]];
+        point.uv = [0.5, 0.5];
+        assert_eq!(bind_leg(&point), Some(LegSide::Left));
+        point.joints = [bones::THIGH_L as u16, bones::THIGH_R as u16, 0, 0];
+        point.weights = [0.5, 0.5, 0.0, 0.0];
+        assert_eq!(bind_leg(&point), None);
+        // Calling the new path cannot mutate the previously loaded source or
+        // the default bilateral entry point.
+        let legacy_after = generate_stocking_assets(&recipe);
+        assert_same_generated_mesh(&legacy.lod0, &legacy_after.lod0);
+        assert_same_generated_mesh(&legacy.lod1, &legacy_after.lod1);
+        assert_same_generated_mesh(&legacy.lod2, &legacy_after.lod2);
     }
 
     #[test]

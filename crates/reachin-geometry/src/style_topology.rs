@@ -201,6 +201,15 @@ pub fn inspect_style_topology(
     inspect_welded_style_topology(mesh, silhouette, &welded, &remap)
 }
 
+/// A selected independent garment has one piece, not a bilateral pair. The
+/// same welded boundary/face checks apply; a shared-waist cut is never admitted
+/// by the single-leg producer.
+pub fn inspect_single_leg_style_topology(mesh: &GeneratedMesh, silhouette: &StockingSilhouette) -> StyleTopology {
+    let mut report = inspect_style_topology(mesh, silhouette);
+    report.expected_pieces = 1;
+    report
+}
+
 fn source_weld(mesh: &GeneratedMesh) -> (Weld, Vec<Option<usize>>) {
     let mut welded = Weld::default();
     let mut remap = vec![None; mesh.vertices.len()];

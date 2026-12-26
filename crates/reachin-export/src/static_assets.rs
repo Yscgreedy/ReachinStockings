@@ -207,6 +207,32 @@ pub(crate) fn compile(
     });
     let fit_recipe = neutral_recipe.as_ref().unwrap_or(recipe);
     let assets = generate_stocking_assets_for_body(fit_recipe, body);
+    compile_assets(recipe, fit_recipe, body, external, assets, false)
+}
+
+pub(crate) fn compile_single_leg(
+    recipe: &Recipe,
+    side: reachin_core::leg_override::LegSide,
+) -> Result<(StaticAssets, reachin_geometry::SingleLegSource), String> {
+    validate_recipe(recipe)?;
+    if recipe.export.render_triangle_budget.is_some() || recipe.export.display_scene {
+        return Err("single-leg export does not yet support render subdivision or display scenes".into());
+    }
+    let (assets, receipt) = reachin_geometry::generate_single_leg_assets(recipe, side)?;
+    let mut neutral = recipe.clone();
+    neutral.silhouette.thigh_squish = 0.0;
+    let body = BodySource::Bundled(neutral.pose.mannequin).load()?;
+    Ok((compile_assets(recipe, &neutral, body.as_ref(), false, assets, true)?, receipt))
+}
+
+fn compile_assets(
+    recipe: &Recipe,
+    fit_recipe: &Recipe,
+    body: &dyn BodyProfile,
+    external: bool,
+    assets: StockingAssetSet,
+    single_leg: bool,
+) -> Result<StaticAssets, String> {
     if assets.lod0.indices.is_empty()
         || (recipe.export.export_lods
             && (assets.lod1.indices.is_empty() || assets.lod2.indices.is_empty()))
@@ -231,20 +257,22 @@ pub(crate) fn compile(
     let lods = &lods[..lod_count];
     let topology: Vec<_> = lods
         .iter()
-        .map(|&(name, mesh)| (name, inspect_style_topology(mesh, &fit_recipe.silhouette)))
+        .map(|&(name, mesh)| (name, if single_leg {
+            reachin_geometry::style_topology::inspect_single_leg_style_topology(mesh, &fit_recipe.silhouette)
+        } else { inspect_style_topology(mesh, &fit_recipe.silhouette) }))
         .collect();
     let topology_warnings: Vec<_> = topology
         .iter()
         .filter(|(_, status)| !status.matches_style())
         .map(|(name, status)| style_topology_warning(name, status))
         .collect();
-    if recipe.export.require_style_topology && !topology_warnings.is_empty() {
+    if (single_leg || recipe.export.require_style_topology) && !topology_warnings.is_empty() {
         return Err(format!(
             "Style topology mismatch: {}",
             topology_warnings.join("; ")
         ));
     }
-    let release_assets = if recipe.export.export_body_squish_morph
+    let release_assets = if !single_leg && recipe.export.export_body_squish_morph
         && !external
         && lods
             .iter()

@@ -20,6 +20,6 @@ pub use accessories::{
     AccessoryLod, AccessoryPartMesh, collect_squish_bands, generate_accessories_for_body,
 };
 pub use mesher::{
-    GarmentVertex, GeneratedMesh, StockingAssetSet, generate_stocking_assets,
+    GarmentVertex, GeneratedMesh, StockingAssetSet, SingleLegSource, generate_single_leg_assets, generate_stocking_assets,
     generate_stocking_assets_for_body, generate_stocking_assets_with_toe_closure_diagnostic,
 };

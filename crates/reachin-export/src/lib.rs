@@ -8,6 +8,7 @@ pub mod dynamics;
 pub mod glb;
 pub mod glb_material;
 pub mod materialx;
+pub mod single_leg;
 pub mod obj;
 pub mod templates;
 pub mod yarn;
