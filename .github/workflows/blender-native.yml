@@ -183,8 +183,17 @@ jobs:
           set -euo pipefail
           export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-legacy-home"
           mkdir -p "$BLENDER_USER_RESOURCES"
-          cargo run --locked --release -p reachin-cli -- export \
-            --recipe validation/asset-v1/black.rsk.json --out "$RUNNER_TEMP/blender-legacy-asset"
+          cargo build --locked --release -p reachin-cli
+          cli=target/release/reachin-cli
+          "$cli" export --recipe validation/asset-v1/black.rsk.json --out "$RUNNER_TEMP/blender-recipe-control"
+          "$cli" migrate-product --recipe validation/asset-v1/black.rsk.json --namespace fixtures/asset-v1 > "$RUNNER_TEMP/blender-product-v1.json"
+          "$cli" export-product --document "$RUNNER_TEMP/blender-product-v1.json" --out "$RUNNER_TEMP/blender-legacy-asset" > "$RUNNER_TEMP/blender-product-v1-export.json"
+          python3 -m unittest discover -s tools -p test_check_product_export.py -v
+          parity_receipt="$RUNNER_TEMP/blender-product-v1-parity.log"
+          python3 tools/check_product_export.py \
+            --legacy "$RUNNER_TEMP/blender-recipe-control" --product "$RUNNER_TEMP/blender-legacy-asset" \
+            --report "$RUNNER_TEMP/blender-product-v1-export.json" | tee "$parity_receipt"
+          test "$(grep -c '^PRODUCT_EXPORT_BYTE_PARITY_PASS ' "$parity_receipt")" -eq 1
           python3 -m unittest discover -s tools -p test_check_blender53_exchange.py -v
           inventory="$RUNNER_TEMP/blender53-exchange.log"
           python3 tools/check_blender53_exchange.py "$RUNNER_TEMP/blender-legacy-asset" | tee "$inventory"
