@@ -1,0 +1,169 @@
+{
+  "version": 1,
+  "body_table": {
+    "key": {"id": "demo-legs", "revision": 1},
+    "data": {
+      "source": "synthetic nominal inputs, not measured from meshes",
+      "bodies": [
+        {
+          "key": {"id": "builtin_cc0_female_lower", "revision": 1},
+          "data": [
+            {"region": "foot", "start_mm": 0, "length_mm": 240, "circumference_mm": 220},
+            {"region": "ankle", "start_mm": 240, "length_mm": 60, "circumference_mm": 214},
+            {"region": "calf", "start_mm": 300, "length_mm": 235, "circumference_mm": 355},
+            {"region": "knee", "start_mm": 535, "length_mm": 80, "circumference_mm": 370},
+            {"region": "shaft", "start_mm": 615, "length_mm": 160, "circumference_mm": 460},
+            {"region": "cuff", "start_mm": 775, "length_mm": 55, "circumference_mm": 498}
+          ]
+        },
+        {
+          "key": {"id": "builtin_cc0_female_generic_lower", "revision": 1},
+          "data": [
+            {"region": "foot", "start_mm": 0, "length_mm": 225, "circumference_mm": 202},
+            {"region": "ankle", "start_mm": 225, "length_mm": 55, "circumference_mm": 195},
+            {"region": "calf", "start_mm": 280, "length_mm": 220, "circumference_mm": 315},
+            {"region": "knee", "start_mm": 500, "length_mm": 75, "circumference_mm": 344},
+            {"region": "shaft", "start_mm": 575, "length_mm": 145, "circumference_mm": 423},
+            {"region": "cuff", "start_mm": 720, "length_mm": 50, "circumference_mm": 457}
+          ]
+        },
+        {
+          "key": {"id": "builtin_cc0_female_athletic_lower", "revision": 1},
+          "data": [
+            {"region": "foot", "start_mm": 0, "length_mm": 255, "circumference_mm": 234},
+            {"region": "ankle", "start_mm": 255, "length_mm": 64, "circumference_mm": 222},
+            {"region": "calf", "start_mm": 319, "length_mm": 250, "circumference_mm": 396},
+            {"region": "knee", "start_mm": 569, "length_mm": 85, "circumference_mm": 382},
+            {"region": "shaft", "start_mm": 654, "length_mm": 175, "circumference_mm": 490},
+            {"region": "cuff", "start_mm": 829, "length_mm": 60, "circumference_mm": 524}
+          ]
+        }
+      ]
+    }
+  },
+  "sizes": [
+    {
+      "key": {"id": "demo-rest/S", "revision": 1},
+      "data": {
+        "label": "S",
+        "body_table": {"id": "demo-legs", "revision": 1},
+        "heel_position_mm": 205,
+        "toe_allowance_mm": 3,
+        "regions": [
+          {
+            "dimensions": {"region": "foot", "start_mm": 0, "length_mm": 215, "circumference_mm": 183},
+            "needles": 220,
+            "courses": 516
+          },
+          {
+            "dimensions": {"region": "ankle", "start_mm": 215, "length_mm": 50, "circumference_mm": 172},
+            "needles": 206,
+            "courses": 120
+          },
+          {
+            "dimensions": {"region": "calf", "start_mm": 265, "length_mm": 200, "circumference_mm": 287},
+            "needles": 344,
+            "courses": 480
+          },
+          {
+            "dimensions": {"region": "knee", "start_mm": 465, "length_mm": 72, "circumference_mm": 302},
+            "needles": 362,
+            "courses": 173
+          },
+          {
+            "dimensions": {"region": "shaft", "start_mm": 537, "length_mm": 132, "circumference_mm": 371},
+            "needles": 445,
+            "courses": 317
+          },
+          {
+            "dimensions": {"region": "cuff", "start_mm": 669, "length_mm": 45, "circumference_mm": 392},
+            "needles": 470,
+            "courses": 108
+          }
+        ]
+      }
+    },
+    {
+      "key": {"id": "demo-rest/M", "revision": 1},
+      "data": {
+        "label": "M",
+        "body_table": {"id": "demo-legs", "revision": 1},
+        "heel_position_mm": 218,
+        "toe_allowance_mm": 4,
+        "regions": [
+          {
+            "dimensions": {"region": "foot", "start_mm": 0, "length_mm": 230, "circumference_mm": 198},
+            "needles": 238,
+            "courses": 552
+          },
+          {
+            "dimensions": {"region": "ankle", "start_mm": 230, "length_mm": 55, "circumference_mm": 186},
+            "needles": 223,
+            "courses": 132
+          },
+          {
+            "dimensions": {"region": "calf", "start_mm": 285, "length_mm": 217, "circumference_mm": 315},
+            "needles": 378,
+            "courses": 521
+          },
+          {
+            "dimensions": {"region": "knee", "start_mm": 502, "length_mm": 76, "circumference_mm": 325},
+            "needles": 390,
+            "courses": 182
+          },
+          {
+            "dimensions": {"region": "shaft", "start_mm": 578, "length_mm": 148, "circumference_mm": 402},
+            "needles": 482,
+            "courses": 355
+          },
+          {
+            "dimensions": {"region": "cuff", "start_mm": 726, "length_mm": 50, "circumference_mm": 430},
+            "needles": 516,
+            "courses": 120
+          }
+        ]
+      }
+    },
+    {
+      "key": {"id": "demo-rest/L", "revision": 1},
+      "data": {
+        "label": "L",
+        "body_table": {"id": "demo-legs", "revision": 1},
+        "heel_position_mm": 231,
+        "toe_allowance_mm": 5,
+        "regions": [
+          {
+            "dimensions": {"region": "foot", "start_mm": 0, "length_mm": 245, "circumference_mm": 214},
+            "needles": 257,
+            "courses": 588
+          },
+          {
+            "dimensions": {"region": "ankle", "start_mm": 245, "length_mm": 60, "circumference_mm": 202},
+            "needles": 242,
+            "courses": 144
+          },
+          {
+            "dimensions": {"region": "calf", "start_mm": 305, "length_mm": 233, "circumference_mm": 347},
+            "needles": 416,
+            "courses": 559
+          },
+          {
+            "dimensions": {"region": "knee", "start_mm": 538, "length_mm": 82, "circumference_mm": 349},
+            "needles": 419,
+            "courses": 197
+          },
+          {
+            "dimensions": {"region": "shaft", "start_mm": 620, "length_mm": 164, "circumference_mm": 431},
+            "needles": 517,
+            "courses": 394
+          },
+          {
+            "dimensions": {"region": "cuff", "start_mm": 784, "length_mm": 55, "circumference_mm": 465},
+            "needles": 558,
+            "courses": 132
+          }
+        ]
+      }
+    }
+  ]
+}

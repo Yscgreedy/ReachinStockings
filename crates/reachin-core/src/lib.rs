@@ -14,6 +14,7 @@ pub mod presets;
 pub mod product;
 pub mod recipe;
 pub mod render_budget;
+pub mod sizing;
 pub mod strain;
 pub mod tension;
 pub mod yarn_count;
