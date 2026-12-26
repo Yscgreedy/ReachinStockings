@@ -214,25 +214,33 @@ pub(crate) fn compile_single_leg(
     recipe: &Recipe,
     side: reachin_core::leg_override::LegSide,
     chart_map: Option<&crate::chart_reference::ChartMap>,
-) -> Result<(StaticAssets, reachin_geometry::SingleLegSource, Option<Vec<reachin_geometry::SourceFaceReference>>), String> {
+    retained_lods: bool,
+) -> Result<(StaticAssets, reachin_geometry::SingleLegSource, Option<Vec<reachin_geometry::SourceFaceReference>>, Option<reachin_geometry::RetainedLodReference>), String> {
     validate_recipe(recipe)?;
     if recipe.export.render_triangle_budget.is_some() || recipe.export.display_scene {
         return Err("single-leg export does not yet support render subdivision or display scenes".into());
     }
-    let (assets, receipt, faces) = if let Some(map)=chart_map {
-        let (assets, receipt, faces) = reachin_geometry::generate_single_leg_assets_with_reference(recipe, side)?;
+    let (assets, receipt, faces, retained) = if let Some(map)=chart_map {
+        let (assets, receipt, faces, retained)=if retained_lods {
+            let (assets,receipt,faces,retained)=reachin_geometry::generate_single_leg_assets_with_retained_reference(recipe,side)?;
+            (assets,receipt,faces,Some(retained))
+        } else {
+            let (assets,receipt,faces)=reachin_geometry::generate_single_leg_assets_with_reference(recipe,side)?;
+            (assets,receipt,faces,None)
+        };
         // Reject missing, wrong-side or stale authored data before the costly
         // render/tangent preparation and material bake.
         map.validate_source(&assets.body_preview,&faces)?;
-        (assets, receipt, Some(faces))
+        (assets, receipt, Some(faces), retained)
     } else {
+        if retained_lods { return Err("retained LOD chart requires a chart map".into()); }
         let (assets, receipt) = reachin_geometry::generate_single_leg_assets(recipe, side)?;
-        (assets, receipt, None)
+        (assets, receipt, None, None)
     };
     let mut neutral = recipe.clone();
     neutral.silhouette.thigh_squish = 0.0;
     let body = BodySource::Bundled(neutral.pose.mannequin).load()?;
-    Ok((compile_assets(recipe, &neutral, body.as_ref(), false, assets, true)?, receipt, faces))
+    Ok((compile_assets(recipe, &neutral, body.as_ref(), false, assets, true)?, receipt, faces, retained))
 }
 
 fn compile_assets(

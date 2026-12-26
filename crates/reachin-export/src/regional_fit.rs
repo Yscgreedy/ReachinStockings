@@ -14,6 +14,19 @@ use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,HashSet},fs::{self,File,OpenOptions},io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicU64,Ordering}};
 use glam::DVec3;
 
+/// Read back exact emitted GLB position and index streams against the prepared
+/// mesh, using the same strict generated-body reader as the LOD0 consumer.
+/// The existing read-only V1 regional-fit path still admits only LOD0.
+pub(crate) fn verify_packed_selected_lod(bytes:&[u8],side:LegSide,expected:&reachin_body::Skeleton,lod:usize,
+    prepared:&reachin_geometry::GeneratedMesh)->Result<Value,String>{
+    let decoded=mesh::read_lod(bytes,side,expected,lod)?;
+    if decoded.positions.len()!=prepared.vertices.len() || decoded.triangles.as_slice()!=prepared.indices.as_chunks::<3>().0
+        || decoded.positions.iter().zip(&prepared.vertices).any(|(position,vertex)|position.map(f32::to_bits)!=vertex.position.map(f32::to_bits)) {
+        return Err(format!("packed LOD{lod} position/index stream differs from prepared mesh"));
+    }
+    Ok(decoded.identity)
+}
+
 const VERSION:u32=1;
 const MAX_JSON:usize=64*1024*1024;
 const MAX_REQUEST:usize=4*1024*1024;

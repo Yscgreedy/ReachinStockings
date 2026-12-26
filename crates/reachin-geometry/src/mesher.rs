@@ -389,7 +389,7 @@ pub fn generate_single_leg_assets(
     recipe: &Recipe,
     side: reachin_core::leg_override::LegSide,
 ) -> Result<(StockingAssetSet, SingleLegSource), String> {
-    generate_single_leg_assets_observed(recipe, side, None)
+    generate_single_leg_assets_observed(recipe, side, None, None)
 }
 
 /// Source-face reference for an actual emitted LOD0 triangle. Both arrays use
@@ -409,14 +409,42 @@ pub fn generate_single_leg_assets_with_reference(
     side: reachin_core::leg_override::LegSide,
 ) -> Result<(StockingAssetSet, SingleLegSource, Vec<SourceFaceReference>), String> {
     let mut faces = Vec::new();
-    let (assets, source) = generate_single_leg_assets_observed(recipe, side, Some(&mut faces))?;
+    let (assets, source) = generate_single_leg_assets_observed(recipe, side, Some(&mut faces), None)?;
     Ok((assets, source, faces))
+}
+
+/// Ordered LOD0 triangle fate during an actual edge-collapse replay. A
+/// retained triangle keeps every original source root in its original corner
+/// order. Replacement and collapse expose no destination chart address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaceRetention {
+    Retained { output_triangle: u32 },
+    LostCollapsed,
+    LostReplaced,
+}
+
+/// Additional opt-in LOD1/2 correspondence in LOD0 triangle order. Existing
+/// LOD0 reference and ordinary mesh generation remain unchanged.
+pub struct RetainedLodReference {
+    pub lod1: Vec<FaceRetention>,
+    pub lod2: Vec<FaceRetention>,
+}
+
+pub fn generate_single_leg_assets_with_retained_reference(
+    recipe: &Recipe,
+    side: reachin_core::leg_override::LegSide,
+) -> Result<(StockingAssetSet, SingleLegSource, Vec<SourceFaceReference>, RetainedLodReference), String> {
+    let mut faces=Vec::new();
+    let mut lods=RetainedLodReference{lod1:Vec::new(),lod2:Vec::new()};
+    let (assets,source)=generate_single_leg_assets_observed(recipe,side,Some(&mut faces),Some(&mut lods))?;
+    Ok((assets,source,faces,lods))
 }
 
 fn generate_single_leg_assets_observed(
     recipe: &Recipe,
     side: reachin_core::leg_override::LegSide,
     reference: Option<&mut Vec<SourceFaceReference>>,
+    retained: Option<&mut RetainedLodReference>,
 ) -> Result<(StockingAssetSet, SingleLegSource), String> {
     use reachin_core::{BuiltinMannequin, CutType, ExportFitBasis, GarmentClass, PosePreset};
     recipe.validate_industrial()?;
@@ -527,8 +555,14 @@ fn generate_single_leg_assets_observed(
     let plan = plan_conformal_decimation_in_domain(&lod0, &surface, &envelope,
         [s_start, s_end], target2, true);
     let steps = lod0.tri_count().saturating_sub(target1).div_ceil(2).min(plan.len());
-    let lod1 = apply_conformal_decimation(&lod0, "Stocking_LOD1", &plan[..steps], None);
-    let lod2 = apply_conformal_decimation(&lod0, "Stocking_LOD2", &plan, None);
+    let (lod1,lod2)=if let Some(retained)=retained {
+        let lod1=apply_conformal_decimation_observed(&lod0,"Stocking_LOD1",&plan[..steps],None,Some(&mut retained.lod1));
+        let lod2=apply_conformal_decimation_observed(&lod0,"Stocking_LOD2",&plan,None,Some(&mut retained.lod2));
+        (lod1,lod2)
+    } else {
+        (apply_conformal_decimation(&lod0,"Stocking_LOD1",&plan[..steps],None),
+            apply_conformal_decimation(&lod0,"Stocking_LOD2",&plan,None))
+    };
     let mut assets = StockingAssetSet { contact: None, lod0, lod1, lod2, body_preview,
         accessories_lod0: Vec::new(), accessories_lod1: Vec::new(), accessories_lod2: Vec::new() };
     solve_assets_contact(&neutral, &mut assets);
@@ -1180,10 +1214,22 @@ fn plan_conformal_decimation_in_domain(
 /// Replay a deterministic edge-collapse plan on `mesh`, compacting surviving
 /// vertices while leaving their positions on the same fitted surface.
 fn apply_conformal_decimation(mesh: &GeneratedMesh, name: &str, plan: &[(u32, u32)], map: Option<&mut Vec<Option<LodDestination>>>) -> GeneratedMesh {
+    apply_conformal_decimation_observed(mesh,name,plan,map,None)
+}
+
+fn apply_conformal_decimation_observed(mesh: &GeneratedMesh, name: &str, plan: &[(u32, u32)],
+    map: Option<&mut Vec<Option<LodDestination>>>, mut face_map:Option<&mut Vec<FaceRetention>>,
+) -> GeneratedMesh {
     if plan.is_empty() {
         if let Some(map) = map {
             map.resize(mesh.vertices.len(), None);
             for &vertex in &mesh.indices { map[vertex as usize] = Some(LodDestination { vertex, exact: true }); }
+        }
+        if let Some(faces)=face_map {
+            faces.extend(mesh.indices.as_chunks::<3>().0.iter().enumerate().map(|(i,tri)|{
+                if tri[0]==tri[1]||tri[1]==tri[2]||tri[2]==tri[0]{FaceRetention::LostCollapsed}
+                else{FaceRetention::Retained{output_triangle:i as u32}}
+            }));
         }
         return GeneratedMesh {
             name: name.into(),
@@ -1214,9 +1260,14 @@ fn apply_conformal_decimation(mesh: &GeneratedMesh, name: &str, plan: &[(u32, u3
         let a = resolve(tri[0], &parent);
         let b = resolve(tri[1], &parent);
         let c = resolve(tri[2], &parent);
-        if a == b || b == c || c == a {
-            continue;
+        let collapsed=a==b||b==c||c==a;
+        if let Some(faces)=face_map.as_deref_mut(){
+            let fate=if collapsed{FaceRetention::LostCollapsed}
+                else if [a,b,c]==*tri{FaceRetention::Retained{output_triangle:(indices.len()/3) as u32}}
+                else{FaceRetention::LostReplaced};
+            faces.push(fate);
         }
+        if collapsed {continue;}
         for orig in [a, b, c] {
             let new_idx = *remap.entry(orig).or_insert_with(|| {
                 let id = vertices.len() as u32;
@@ -1826,6 +1877,30 @@ mod tests {
         assert_eq!(a.squish_morph_deltas, b.squish_morph_deltas);
         assert_eq!(bytemuck::cast_slice::<GarmentVertex, u8>(&a.vertices),
                    bytemuck::cast_slice::<GarmentVertex, u8>(&b.vertices));
+    }
+
+    #[test]
+    fn retained_face_replay_distinguishes_identity_collapse_replacement_and_accidental_match() {
+        let vertex=|position: [f32;3]|GarmentVertex{position,normal:[0.0,0.0,1.0],tangent:[1.0,0.0,0.0,1.0],
+            uv:[position[0],position[1]],stretch:1.0,s_param:position[1],joints:[bones::THIGH_L as u16,0,0,0],weights:[1.0,0.0,0.0,0.0]};
+        let mesh=GeneratedMesh{name:"synthetic ordered face replay".into(),
+            vertices:[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.2,0.2,0.],[1.,1.,0.],[0.3,0.2,0.]].map(vertex).to_vec(),
+            // Face 1 will be replaced into the exact same ordered vertex
+            // triple as face 0. Its original source identity is still lost.
+            indices:vec![0,1,2,3,1,2,0,3,2,0,2,4,5,3,4],quads:Vec::new(),squish_morph_deltas:vec![[0.;3];6]};
+        let mut no_op=Vec::new();
+        let original=apply_conformal_decimation_observed(&mesh,&mesh.name,&[],None,Some(&mut no_op));
+        assert_same_generated_mesh(&mesh,&original);
+        assert_eq!(no_op,(0..5u32).map(|output_triangle|FaceRetention::Retained{output_triangle}).collect::<Vec<_>>());
+        let plan=[(5,3),(3,0)];
+        let unobserved=apply_conformal_decimation(&mesh,"reduced",&plan,None);
+        let mut observed=Vec::new();
+        let actual=apply_conformal_decimation_observed(&mesh,"reduced",&plan,None,Some(&mut observed));
+        assert_same_generated_mesh(&unobserved,&actual);
+        assert_eq!(observed,[FaceRetention::Retained{output_triangle:0},FaceRetention::LostReplaced,
+            FaceRetention::LostCollapsed,FaceRetention::Retained{output_triangle:2},FaceRetention::LostCollapsed]);
+        assert_eq!(&actual.indices[..3],&actual.indices[3..6],"post-hoc ordered index equality must not preserve replaced face 1");
+        assert_eq!(actual.indices.len(),9);
     }
 
     #[test]

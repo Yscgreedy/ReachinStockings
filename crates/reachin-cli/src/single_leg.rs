@@ -6,8 +6,13 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let mut overrides = None;
     let mut out = None;
     let mut chart_map = None;
+    let mut retained_lods=false;
     let mut i = 0;
     while i < args.len() {
+        if args[i]=="--chart-retained-lods" {
+            if retained_lods {return Err("duplicate single-leg option --chart-retained-lods".into());}
+            retained_lods=true;i+=1;continue;
+        }
         let slot = match args[i].as_str() {
             "--wardrobe" => &mut wardrobe,
             "--overrides" => &mut overrides,
@@ -20,6 +25,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         *slot = Some(PathBuf::from(value));
         i += 2;
     }
+    if retained_lods && chart_map.is_none() {return Err("--chart-retained-lods requires --chart-map".into());}
     let read = |path: Option<PathBuf>, flag: &str| {
         fs::read_to_string(path.ok_or_else(|| format!("missing {flag}"))?).map_err(|e|format!("read {flag}: {e}"))
     };
@@ -28,7 +34,11 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let out=out.ok_or("missing --out")?;
     if let Some(path)=chart_map {
         let bytes=read_chart_map(path)?;
-        reachin_export::single_leg::export_single_leg_package_with_chart_map(&wardrobe,&edits,&out,&bytes)
+        if retained_lods {
+            reachin_export::single_leg::export_single_leg_package_with_retained_lods(&wardrobe,&edits,&out,&bytes)
+        } else {
+            reachin_export::single_leg::export_single_leg_package_with_chart_map(&wardrobe,&edits,&out,&bytes)
+        }
     } else {
         reachin_export::single_leg::export_single_leg_package(&wardrobe,&edits,&out)
     }

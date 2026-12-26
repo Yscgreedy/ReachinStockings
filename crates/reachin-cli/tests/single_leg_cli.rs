@@ -592,8 +592,11 @@ fn actual_generated_source_path_regional_fit_preserves_reference_and_material() 
         "faces":[{"source_triangle":5943,"source_vertices":[2687,3351,2690],"corners":[coord(120,55),coord(100,110),coord(100,0)]},
                  {"source_triangle":5750,"source_vertices":[2743,3351,3352],"corners":[coord(100,220),coord(100,110),coord(120,150)]}]});
     fs::write(root.join("chart_map.json"),serde_json::to_vec_pretty(&map).unwrap()).unwrap();
-    let package=root.join("open-chart");let generated=run_chart(&root,&package);
+    // The existing V1 ledger must consume the same LOD0 receipt even when the
+    // package carries the separate optional retained-LOD receipt.
+    let package=root.join("open-chart");let generated=run_chart_retained(&root,&package);
     assert!(generated.status.success(),"actual selected source path fixture: {}",String::from_utf8_lossy(&generated.stderr));
+    assert!(package.join("chart_retained_lods.json").exists());
     let chart_path=package.join("chart_samples.json");
     let glb_path=package.join("stocking_lod0.glb");
     let sidecar:Value=serde_json::from_slice(&fs::read(&chart_path).unwrap()).unwrap();
@@ -776,5 +779,191 @@ fn actual_generated_source_path_regional_fit_preserves_reference_and_material() 
     write(&request);let previous=fs::read(&output).unwrap();let occupied=run_regional_fit(&package,&input,&output);
     assert!(!occupied.status.success()&&fs::read(&output).unwrap()==previous);
     for (file,hash) in originals{assert_eq!(sha_file(&file),hash,"changed original package file {}",file.display());}
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn run_chart_retained(path:&Path,out:&Path)->std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_reachin-cli"))
+        .arg("single-leg").arg("--wardrobe").arg(path.join("wardrobe.json"))
+        .arg("--overrides").arg(path.join("leg_overrides.json"))
+        .arg("--chart-map").arg(path.join("chart_map.json")).arg("--chart-retained-lods")
+        .arg("--out").arg(out).output().unwrap()
+}
+
+// Compare actual serialized JSON subtrees, not parsed f64 Values. Suppress
+// insignificant whitespace outside quoted strings but keep decimal tokens
+// byte-for-byte; a second decimal parse must not hide a one-ULP change.
+fn raw_chart_fields(text:&str,key:&str)->Vec<Vec<u8>>{
+    let marker=format!("\"{key}\":");
+    text.match_indices(marker.as_str()).map(|(start,_)|{
+        let tail=text[start+marker.len()..].trim_start();
+        assert!(tail.starts_with('{')||tail.starts_with('['));
+        let (mut depth,mut quoted,mut escaped)=(0usize,false,false);
+        let mut output=Vec::new();
+        for b in tail.bytes(){
+            if quoted {
+                output.push(b);
+                if escaped{escaped=false;}else if b==b'\\'{escaped=true;}else if b==b'"'{quoted=false;}
+            } else {
+                if b.is_ascii_whitespace(){continue;}
+                output.push(b);
+                match b {
+                    b'"'=>quoted=true,
+                    b'{'|b'['=>depth+=1,
+                    b'}'|b']'=>{depth-=1;if depth==0{return output;}},
+                    _=>{},
+                }
+            }
+        }
+        panic!("unterminated generated {key} field");
+    }).collect()
+}
+
+#[test]
+fn actual_retained_lod_faces_keep_exact_v1_reference_and_explicit_losses() {
+    use std::collections::{BTreeMap,BTreeSet};
+    let root=root();
+    let fixture:Value=serde_json::from_str(include_str!("../../../validation/chart-retained-lods-v1/interior-faces.json")).unwrap();
+    for side in [LegSide::Left,LegSide::Right] {
+        let mut map=open_chart_inputs(&root,side);
+        let side_label=if side==LegSide::Left{"left"}else{"right"};
+        map["faces"].as_array_mut().unwrap().extend(fixture[side_label].as_array().unwrap().iter().cloned());
+        // Explicit synthetic local source fans and the existing seam fixture.
+        // The chart values are authored, not projected onto the actual body.
+        fs::write(root.join("chart_map.json"),serde_json::to_vec(&map).unwrap()).unwrap();
+        let out=root.join(format!("retained-{side:?}"));
+        let result=run_chart_retained(&root,&out);
+        assert!(result.status.success(),"{side:?}: {}",String::from_utf8_lossy(&result.stderr));
+        let v1_text=fs::read_to_string(out.join("chart_samples.json")).unwrap();
+        let receipt_text=fs::read_to_string(out.join("chart_retained_lods.json")).unwrap();
+        let v1:Value=serde_json::from_str(&v1_text).unwrap();
+        let receipt:Value=serde_json::from_str(&receipt_text).unwrap();
+        let v1_samples=raw_chart_fields(&v1_text,"sample");
+        let v1_bary=raw_chart_fields(&v1_text,"barycentric");
+        let kept_samples=raw_chart_fields(&receipt_text,"sample");
+        let kept_bary=raw_chart_fields(&receipt_text,"barycentric");
+        let raw_ordinal:BTreeMap<_,_>=v1["lods"][0]["triangles"].as_array().unwrap().iter().enumerate()
+            .map(|(i,t)|(uint(&t["output_triangle"]),i)).collect();
+        let mut kept_corner_ordinal=0;
+        let manifest:Value=serde_json::from_slice(&fs::read(out.join("single_leg_manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["chart_reference"]["lod0_only"],true);
+        assert_eq!(manifest["chart_retained_lods"]["file"],"chart_retained_lods.json");
+        assert_eq!(receipt["version"],1);
+        for field in ["piece_id","product","body_asset","rest_pattern","side","body_topology_sha256","chart_map_sha256"] {assert_eq!(receipt[field],v1[field]);}
+        assert_eq!(receipt["chart_samples_sha256"],sha_file(&out.join("chart_samples.json")));
+        assert_eq!(receipt["chart_map_sha256"],sha_file(&out.join("chart_map.json")));
+        assert_eq!(receipt["lod0_glb_sha256"],sha_file(&out.join("stocking_lod0.glb")));
+        let authored: BTreeMap<_,_>=v1["lods"][0]["triangles"].as_array().unwrap().iter().map(|t|(uint(&t["output_triangle"]),t)).collect();
+        assert!(authored.len()>150);
+        let (doc0,bin0)=glb_read(&out.join("stocking_lod0.glb"));
+        let primitive0=&doc0["meshes"][0]["primitives"][0];
+        let (indices0,count0)=accessor(&doc0,&bin0,&primitive0["indices"],4,5125);
+        let mut total_retained=0;let mut total_lost=0;
+        for (j,lod) in receipt["lods"].as_array().unwrap().iter().enumerate() {
+            let level=j+1;
+            assert_eq!(uint(&lod["lod"]),level);
+            assert_eq!(v1["lods"][level]["status"],"unavailable_lod");
+            assert_eq!(v1["lods"][level]["mapped_triangles"],0);
+            assert!(v1["lods"][level].get("triangles").is_none());
+            let file=format!("stocking_lod{level}.glb");
+            assert_eq!(lod["file"],file);
+            let path=out.join(&file);
+            assert_eq!(lod["glb_sha256"],sha_file(&path));
+            glb_check(&path,side,level,&manifest["lods"][level]);
+            let (doc,bin)=glb_read(&path);
+            let primitive=&doc["meshes"][0]["primitives"][0];
+            let (indices,count)=accessor(&doc,&bin,&primitive["indices"],4,5125);
+            let mut source_seen=BTreeSet::new();let mut dest_seen=BTreeSet::new();
+            let mut collapsed=0;let mut replaced=0;
+            for face in lod["faces"].as_array().unwrap(){
+                let source_triangle=uint(&face["lod0_triangle"]);
+                assert!(source_seen.insert(source_triangle));
+                let original=authored[&source_triangle];
+                assert_eq!(face["source_triangle"],original["source_triangle"]);
+                assert_eq!(face["source_vertices"],original["source_vertices"]);
+                match face["status"].as_str().unwrap(){
+                    "retained"=>{
+                        let output_triangle=uint(&face["output_triangle"]);
+                        assert!(dest_seen.insert(output_triangle));assert!(output_triangle<count/3 && source_triangle<count0/3);
+                        let corners=face["corners"].as_array().unwrap();assert_eq!(corners.len(),3);
+                        for (k,corner) in corners.iter().enumerate(){
+                            let original=&original["corners"][k];
+                            let a=uint(&corner["lod0_vertex"]);let b=uint(&corner["output_vertex"]);
+                            assert_eq!(a,uint(&original["output_vertex"]));
+                            assert_eq!(a,u32le(&indices0[(source_triangle*3+k)*4..(source_triangle*3+k+1)*4]));
+                            assert_eq!(b,u32le(&indices[(output_triangle*3+k)*4..(output_triangle*3+k+1)*4]));
+                            assert_eq!(corner["barycentric"],original["barycentric"]);
+                            assert_eq!(corner["sample"],original["sample"],"address, winding, phase and rest identity must be exact");
+                            let original_corner=raw_ordinal[&source_triangle]*3+k;
+                            assert_eq!(kept_samples[kept_corner_ordinal],v1_samples[original_corner],"retained sample decimal tokens differ");
+                            assert_eq!(kept_bary[kept_corner_ordinal],v1_bary[original_corner],"retained barycentric decimal tokens differ");
+                            kept_corner_ordinal+=1;
+                            // Actual contact-off fixture: POSITION as well as
+                            // immutable UV and skin streams are byte-identical
+                            // for a retained original corner. Normals/tangents
+                            // may legitimately differ after LOD processing.
+                            for (attribute,width,component) in [("POSITION",12,5126),("TEXCOORD_0",8,5126),("JOINTS_0",8,5123),("WEIGHTS_0",16,5126)] {
+                                let (before,n0)=accessor(&doc0,&bin0,&primitive0["attributes"][attribute],width,component);
+                                let (after,n)=accessor(&doc,&bin,&primitive["attributes"][attribute],width,component);
+                                assert!(a<n0&&b<n);
+                                assert_eq!(&before[a*width..(a+1)*width],&after[b*width..(b+1)*width]);
+                            }
+                        }
+                    }
+                    "lost_collapsed"=>{collapsed+=1;assert!(face.get("output_triangle").is_none()&&face.get("corners").is_none());}
+                    "lost_replaced"=>{replaced+=1;assert!(face.get("output_triangle").is_none()&&face.get("corners").is_none());}
+                    status=>panic!("unexpected actual face fate {status}"),
+                }
+            }
+            assert_eq!(source_seen.len(),authored.len());
+            assert_eq!(uint(&lod["authored_lod0_triangles"]),authored.len());
+            assert_eq!(uint(&lod["lost_collapsed"]),collapsed);
+            assert_eq!(uint(&lod["lost_replaced"]),replaced);
+            assert_eq!(uint(&lod["retained_triangles"]),dest_seen.len());
+            assert_eq!(dest_seen.len()+collapsed+replaced,authored.len());
+            assert_eq!(uint(&lod["total_triangles"]),count/3);
+            assert_eq!(uint(&lod["unmapped_output_triangles"]),count/3-dest_seen.len());
+            assert_eq!(lod["unprovided_lod0_triangles"],v1["lods"][0]["unprovided_triangles"]);
+            // A lower LOD may retain none of a sparse authored map; report
+            // that exact outcome rather than relaxing or fabricating a map.
+            eprintln!("{side:?} LOD{level}: authored={} retained={} collapsed={collapsed} replaced={replaced} output={}",authored.len(),dest_seen.len(),count/3);
+            total_retained+=dest_seen.len();total_lost+=collapsed+replaced;
+        }
+        assert_eq!(v1_samples.len(),authored.len()*3);
+        assert_eq!(v1_bary.len(),v1_samples.len());
+        assert_eq!(kept_samples.len(),kept_corner_ordinal);
+        assert_eq!(kept_bary.len(),kept_corner_ordinal);
+        assert!(total_retained>0,"no actual exact retained face in broad sparse fixture");
+        assert!(total_lost>0,"no actual collapsed/replaced face in broad sparse fixture");
+        if side==LegSide::Left {
+            let prior=root.join("ordinary-chart-v1");
+            let baseline=run_chart(&root,&prior);assert!(baseline.status.success(),"{}",String::from_utf8_lossy(&baseline.stderr));
+            assert!(!prior.join("chart_retained_lods.json").exists());
+            for file in ["chart_samples.json","chart_map.json","stocking_lod0.glb","stocking_lod1.glb","stocking_lod2.glb","body_preview.obj","wardrobe.json","leg_overrides.json"]{
+                assert_eq!(fs::read(prior.join(file)).unwrap(),fs::read(out.join(file)).unwrap());
+            }
+            let mut current=manifest.clone();current.as_object_mut().unwrap().remove("chart_retained_lods");
+            let original:Value=serde_json::from_slice(&fs::read(prior.join("single_leg_manifest.json")).unwrap()).unwrap();
+            assert_eq!(original,current);
+        }
+        if side==LegSide::Right {
+            let replay=root.join("retained-replay");let replay_result=run_chart_retained(&out,&replay);
+            assert!(replay_result.status.success(),"{}",String::from_utf8_lossy(&replay_result.stderr));
+            for file in ["chart_retained_lods.json","chart_samples.json","chart_map.json","stocking_lod0.glb","stocking_lod1.glb","stocking_lod2.glb","single_leg_manifest.json"]{
+                assert_eq!(fs::read(replay.join(file)).unwrap(),fs::read(out.join(file)).unwrap());
+            }
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn retained_lod_option_requires_chart_map_and_disallows_duplicate_switch() {
+    let root=root();let out=root.join("must-not-exist");
+    for (switches,expected) in [(vec!["--chart-retained-lods"],"requires --chart-map"),
+        (vec!["--chart-retained-lods","--chart-retained-lods"],"duplicate single-leg option")]{
+        let result=Command::new(env!("CARGO_BIN_EXE_reachin-cli")).arg("single-leg").args(switches).arg("--out").arg(&out).output().unwrap();
+        assert!(!result.status.success()&&!out.exists());assert!(String::from_utf8_lossy(&result.stderr).contains(expected));
+    }
     fs::remove_dir_all(root).unwrap();
 }
