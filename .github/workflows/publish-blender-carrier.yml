@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - 'ci/blender/release-*.json'
+      - '.github/workflows/publish-blender-carrier.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -112,11 +113,21 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Require one verified artifact ID
+        env:
+          VERIFIED_ARTIFACT_ID: ${{ needs['verify-main'].outputs['artifact-id'] }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERIFIED_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
       - name: Download exact verified artifact from this workflow run
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           artifact-ids: ${{ needs['verify-main'].outputs['artifact-id'] }}
           path: ${{ runner.temp }}/blender-verified-artifact
+          # In the pinned action, ID-based downloads use a named subdirectory
+          # unless merge-multiple is true. The guard above allows exactly one ID.
+          merge-multiple: true
       - name: Recheck same-run artifact and build only inert carrier (never execute Blender)
         shell: bash
         run: |

@@ -22,7 +22,7 @@ trusted-main read-only verifier. Only after its fresh source-approved verificati
 secret, package visibility change or direct-main write is needed. A successful
 publish must report and read back the registry manifest digest; only then may a
 separate consumer PR set `carrier.lock.json` to its exact digest and archive hash.
-A missing/incorrect digest or archive must fail rather than silently substitute a tag. Consumer-lock-only changes do not trigger a fresh source archive download or another publication; a reviewed release-lock change on main (or explicit main dispatch) is the publication trigger.
+A missing/incorrect digest or archive must fail rather than silently substitute a tag. Consumer-lock-only changes do not trigger a fresh source archive download or another publication; a reviewed release-lock or producer-workflow change on main (or explicit main dispatch) is the publication trigger. A producer workflow repair must re-run trusted verification from scratch rather than reuse an earlier attempt artifact.
 
 Blender 5.3.0 supplies the same-version plain source and complete dependency
 source archive. The official source links are:
