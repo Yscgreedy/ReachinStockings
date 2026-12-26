@@ -225,6 +225,16 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                         "optics_v1": handle.texture_u8(abi.REACHIN_TEXTURE_OPTICS_V1),
                         "displacement_u16": handle.displacement_u16(),
                     }
+                    if settings.micro_knit_axis and lod0["has_tangents"]:
+                        try:
+                            axis = handle.texture_u8(abi.REACHIN_TEXTURE_MICRO_KNIT_AXIS)
+                        except abi.ReachinAbiError as exc:
+                            if exc.status != abi.REACHIN_STATUS_OUT_OF_RANGE:
+                                raise
+                            axis = None  # Older ABI 1.x libraries lack texture kind 7.
+                        if axis is None:
+                            self.report({"WARNING"}, "Knit axis unavailable, using UV tangent")
+                        raw_textures["micro_knit_axis"] = axis
         except Exception as exc:
             kind = exc.kind if isinstance(exc, abi.ReachinAbiError) else "error"
             if isinstance(exc, abi.ReachinAbiError) and exc.kind in (
