@@ -9,7 +9,7 @@ public class ReachinStockingsEditor : ModuleRules
         PrivateDependencyModuleNames.AddRange(new[] {
             "Core", "CoreUObject", "Engine", "UnrealEd", "Projects", "MeshDescription",
             "StaticMeshDescription", "AssetRegistry", "ContentBrowser", "DesktopPlatform",
-            "ToolMenus", "Slate", "SlateCore", "Json"
+            "ToolMenus", "Slate", "SlateCore", "Json", "MaterialEditor", "RenderCore", "RHI"
         });
 
         string include = Path.Combine(PluginDirectory, "ThirdParty", "Reachin", "include");

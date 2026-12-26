@@ -21,8 +21,9 @@ use reachin_body::{
 use reachin_core::{
     PoseParams, PosePreset, Recipe,
     dynamics::{
-        DynamicConfig, DynamicExperimentReport, DynamicRegion, DynamicRunMetrics, KeyframeSummary,
-        MarkerSample, MotionPhase, RefinementMetrics, SurfaceContactSummary,
+        DynamicConfig, DynamicExperimentReport, DynamicRegion, DynamicRunMetrics,
+        HistoryComparison, KeyframeSummary, MarkerSample, MotionPhase, RefinementMetrics,
+        SurfaceContactSummary,
     },
     strain::Reference,
     tension::{Profile, Tension},
@@ -68,9 +69,35 @@ pub fn sequence_pose(
     region: DynamicRegion,
     time_sec: f32,
 ) -> (PoseParams, MotionPhase) {
+    motion_pose(base, region, time_sec, Loading::Direct)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Loading {
+    Direct,
+    Reload,
+    Stationary,
+}
+
+fn motion_pose(
+    base: &PoseParams,
+    region: DynamicRegion,
+    time_sec: f32,
+    loading: Loading,
+) -> (PoseParams, MotionPhase) {
     let t = time_sec.clamp(0.0, SEQUENCE_DURATION_SEC);
     let (amount, phase) = if t < 0.25 {
         (0.0, MotionPhase::Extend)
+    } else if loading == Loading::Reload && t < 0.85 {
+        // Partial unload within the original flex window. Match both ends at rest.
+        let amount = if t < 0.50 {
+            0.6 * smoothstep((t - 0.25) / 0.25)
+        } else if t < 0.60 {
+            0.6 - 0.2 * smoothstep((t - 0.50) / 0.10)
+        } else {
+            0.4 + 0.6 * smoothstep((t - 0.60) / 0.25)
+        };
+        (amount, MotionPhase::Flex)
     } else if t < 0.85 {
         (smoothstep((t - 0.25) / 0.60), MotionPhase::Flex)
     } else if t < 1.15 {
@@ -81,6 +108,11 @@ pub fn sequence_pose(
         (0.0, MotionPhase::Return)
     };
 
+    let amount = if loading == Loading::Stationary {
+        0.
+    } else {
+        amount
+    };
     let mut pose = base.clone();
     pose.preset = PosePreset::APose;
     pose.animate_walk = false;
@@ -1015,6 +1047,10 @@ impl LocalDynamicSolver {
 
     /// Advance the simulation from `self.time_sec` by `dt_sec` along the sequence.
     pub fn step(&mut self, dt_sec: f32) -> MotionPhase {
+        self.step_loading(dt_sec, Loading::Direct)
+    }
+
+    fn step_loading(&mut self, dt_sec: f32, loading: Loading) -> MotionPhase {
         self.step_penetration = 0.;
         let remaining = f64::from(SEQUENCE_DURATION_SEC) - self.time_sec;
         if remaining <= 0. {
@@ -1036,7 +1072,8 @@ impl LocalDynamicSolver {
         for step_idx in 0..substeps {
             let t_curr = (t_start + dt * f64::from(step_idx + 1) / f64::from(substeps))
                 .min(f64::from(SEQUENCE_DURATION_SEC));
-            let (pose, phase) = sequence_pose(&self.base_pose, self.config.region, t_curr as f32);
+            let (pose, phase) =
+                motion_pose(&self.base_pose, self.config.region, t_curr as f32, loading);
             last_phase = phase;
             self.last_palette = evaluate_motion(&self.skeleton, &pose);
             let mats = palette_mat4s(&self.last_palette);
@@ -1267,10 +1304,32 @@ impl LocalDynamicSolver {
             .collect()
     }
 
-    /// Compute current quantitative summary for the active region.
-    pub fn summarize(&self, label: &str, phase: MotionPhase) -> KeyframeSummary {
+    // Signed local lift retains the location and polarity of a fold across runs.
+    fn compression_lifts(&self) -> impl Iterator<Item = f32> + '_ {
         let [s_lo, s_hi] = self.config.region.free_s_bounds();
         let s_mid = 0.5 * (s_lo + s_hi);
+        let mut neighbors = vec![(0_f32, 0_u32); self.nodes.len()];
+        for edge in &self.stretch_edges {
+            for (i, j) in [(edge.a, edge.b), (edge.b, edge.a)] {
+                if self.nodes[j].free {
+                    neighbors[i].0 += self.nodes[j].gap;
+                    neighbors[i].1 += 1;
+                }
+            }
+        }
+        self.nodes.iter().enumerate().filter_map(move |(i, n)| {
+            // Compression side: posterior knee popliteal crease / anterior ankle instep.
+            let is_compression = match self.config.region {
+                DynamicRegion::Knee => n.theta.cos() < -0.25 && (n.s_param - s_mid).abs() < 0.12,
+                DynamicRegion::Ankle => n.theta.cos() > 0.25 && (n.s_param - s_mid).abs() < 0.10,
+            };
+            let (sum, count) = neighbors[i];
+            (n.free && is_compression && count > 0).then(|| n.gap - sum / count as f32)
+        })
+    }
+
+    /// Compute current quantitative summary for the active region.
+    pub fn summarize(&self, label: &str, phase: MotionPhase) -> KeyframeSummary {
         let mut slip_sum = 0.0_f32;
         let mut max_slip = 0.0_f32;
         let mut slip_n = 0usize;
@@ -1281,16 +1340,7 @@ impl LocalDynamicSolver {
         let mut res_sum = 0.0_f32;
         let mut res_n = 0usize;
 
-        let mut neighbors = vec![(0_f32, 0_u32); self.nodes.len()];
-        for edge in &self.stretch_edges {
-            for (i, j) in [(edge.a, edge.b), (edge.b, edge.a)] {
-                if self.nodes[j].free {
-                    neighbors[i].0 += self.nodes[j].gap;
-                    neighbors[i].1 += 1;
-                }
-            }
-        }
-        for (i, n) in self.nodes.iter().enumerate() {
+        for n in &self.nodes {
             if !n.free {
                 continue;
             }
@@ -1302,19 +1352,12 @@ impl LocalDynamicSolver {
             let res = n.pos.distance(n.kin_pos);
             res_sum += res;
             res_n += 1;
-
-            // Compression side: posterior knee popliteal crease / anterior ankle instep.
-            let is_compression = match self.config.region {
-                DynamicRegion::Knee => n.theta.cos() < -0.25 && (n.s_param - s_mid).abs() < 0.12,
-                DynamicRegion::Ankle => n.theta.cos() > 0.25 && (n.s_param - s_mid).abs() < 0.10,
-            };
-            let (sum, count) = neighbors[i];
-            if is_compression && count > 0 {
-                let wrinkle = (n.gap - sum / count as f32).abs();
-                wrinkle_sq_sum += wrinkle * wrinkle;
-                wrinkle_max = wrinkle_max.max(wrinkle);
-                wrinkle_n += 1;
-            }
+        }
+        for lift in self.compression_lifts() {
+            let wrinkle = lift.abs();
+            wrinkle_sq_sum += wrinkle * wrinkle;
+            wrinkle_max = wrinkle_max.max(wrinkle);
+            wrinkle_n += 1;
         }
         KeyframeSummary {
             label: label.to_owned(),
@@ -1421,7 +1464,15 @@ pub fn run_sequence(
     capture_meshes: bool,
 ) -> SequenceRunOutput {
     let solver = LocalDynamicSolver::new(assets, skeleton, recipe, config);
-    run_prepared_sequence(assets, solver, label, dt_sec, capture_meshes)
+    run_prepared_sequence(
+        assets,
+        solver,
+        label,
+        dt_sec,
+        capture_meshes,
+        Loading::Direct,
+        |_, _| {},
+    )
 }
 
 fn run_prepared_sequence(
@@ -1430,6 +1481,8 @@ fn run_prepared_sequence(
     label: &str,
     dt_sec: f32,
     capture_meshes: bool,
+    loading: Loading,
+    mut observe: impl FnMut(&str, &LocalDynamicSolver),
 ) -> SequenceRunOutput {
     let config = solver.config;
     let mut total_frames = 0;
@@ -1454,7 +1507,7 @@ fn run_prepared_sequence(
     let start = Instant::now();
     while solver.time_sec < f64::from(SEQUENCE_DURATION_SEC) {
         total_frames += 1;
-        let phase = solver.step(dt_sec);
+        let phase = solver.step_loading(dt_sec, loading);
         let sample_markers = solver.sample_markers(solver.time_sec(), phase);
         for m in &sample_markers {
             peak_max_slip_mm = peak_max_slip_mm.max(m.slip_mm);
@@ -1477,6 +1530,7 @@ fn run_prepared_sequence(
                         }
             {
                 captured[i] = true;
+                observe(kf_label, &solver);
                 let mut keyframe = solver.summarize(kf_label, phase);
                 keyframe.surface_contact = solver.surface_contact(&assets.lod0);
                 keyframes.push(keyframe);
@@ -1598,6 +1652,76 @@ fn compare_refinement(
     })
 }
 
+struct HistoryField {
+    label: String,
+    time_sec: f32,
+    positions: Vec<Vec3>,
+    lifts: Vec<f32>,
+}
+
+impl HistoryField {
+    fn capture(label: &str, solver: &LocalDynamicSolver) -> Self {
+        Self {
+            label: label.into(),
+            time_sec: solver.time_sec(),
+            positions: solver
+                .nodes
+                .iter()
+                .filter(|n| n.free)
+                .map(|n| n.pos)
+                .collect(),
+            lifts: solver.compression_lifts().collect(),
+        }
+    }
+
+    fn subtract(mut self, other: &Self) -> Self {
+        assert_eq!(self.label, other.label);
+        assert!((self.time_sec - other.time_sec).abs() < 1e-6);
+        assert_eq!(self.positions.len(), other.positions.len());
+        assert_eq!(self.lifts.len(), other.lifts.len());
+        for (p, q) in self.positions.iter_mut().zip(&other.positions) {
+            *p -= *q;
+        }
+        for (x, y) in self.lifts.iter_mut().zip(&other.lifts) {
+            *x -= *y;
+        }
+        self
+    }
+
+    fn position_rms(&self) -> f32 {
+        let sum: f64 = self
+            .positions
+            .iter()
+            .map(|p| f64::from(p.length_squared()))
+            .sum();
+        1000. * (sum / self.positions.len() as f64).sqrt() as f32
+    }
+
+    fn wrinkle_rms(&self) -> Option<f32> {
+        let sum: f64 = self.lifts.iter().map(|x| f64::from(*x).powi(2)).sum();
+        (!self.lifts.is_empty()).then(|| 1000. * (sum / self.lifts.len() as f64).sqrt() as f32)
+    }
+
+    fn compare(self, coarse: &Self, alternative: &str) -> HistoryComparison {
+        let position_rms_mm = self.position_rms();
+        let wrinkle_rms_mm = self.wrinkle_rms();
+        let change = self.subtract(coarse);
+        HistoryComparison {
+            alternative: alternative.into(),
+            keyframe: change.label.clone(),
+            time_sec: change.time_sec,
+            coarse_hz: 480,
+            fine_hz: 960,
+            free_nodes: change.positions.len(),
+            compression_nodes: change.lifts.len(),
+            position_rms_mm,
+            position_refinement_rms_mm: change.position_rms(),
+            wrinkle_rms_mm,
+            wrinkle_refinement_rms_mm: change.wrinkle_rms(),
+        }
+    }
+}
+
 /// Run the full baseline + ablation + timestep sweep report for Issue #24.
 pub fn run_experiment_suite(
     assets: &StockingAssetSet,
@@ -1641,12 +1765,21 @@ pub fn run_experiment_suite(
     )
     .metrics;
 
-    let primary_out =
-        run_prepared_sequence(assets, solver, "default_dynamic", base_dt_sec, true);
+    let primary_out = run_prepared_sequence(
+        assets,
+        solver,
+        "default_dynamic",
+        base_dt_sec,
+        true,
+        Loading::Direct,
+        |_, _| {},
+    );
 
     let mut ablations = Vec::new();
     let mut timestep_sweep = Vec::new();
     let mut refinement = Vec::new();
+    let mut history_comparison = Vec::new();
+    let mut history_runs = Vec::new();
     if run_ablation {
         for (label, friction, hysteresis, damping) in [
             ("low_friction", 0.05, true, 0.02),
@@ -1663,6 +1796,7 @@ pub fn run_experiment_suite(
             );
         }
         let mut previous = None;
+        let mut coarse_fields = [Vec::new(), Vec::new()];
         for (label, dt) in [
             ("dt_1_60s", 1.0 / 60.0),
             ("dt_1_120s", 1.0 / 120.0),
@@ -1670,7 +1804,53 @@ pub fn run_experiment_suite(
             ("dt_1_480s", 1.0 / 480.0),
             ("dt_1_960s", 1.0 / 960.0),
         ] {
-            let run = run_sequence(assets, skeleton, recipe, primary_cfg, label, dt, false);
+            let run = if dt <= 1. / 480. {
+                // At both rates even the maximum configured substeps give one step/frame.
+                let sample = |name: &str, loading| {
+                    let mut fields = Vec::new();
+                    let solver = LocalDynamicSolver::new(assets, skeleton, recipe, primary_cfg);
+                    let out = run_prepared_sequence(
+                        assets,
+                        solver,
+                        name,
+                        dt,
+                        false,
+                        loading,
+                        |key, solver| fields.push(HistoryField::capture(key, solver)),
+                    );
+                    (out, fields)
+                };
+                let (direct, reference) = sample(label, Loading::Direct);
+                for ((name, loading), coarse) in [
+                    ("reload", Loading::Reload),
+                    ("stationary", Loading::Stationary),
+                ]
+                .into_iter()
+                .zip(&mut coarse_fields)
+                {
+                    let (alternative, fields) = sample(&format!("{name}_{label}"), loading);
+                    history_runs.push(alternative.metrics);
+                    // The stationary control only shares the two straight poses.
+                    let differences = fields
+                        .into_iter()
+                        .zip(&reference)
+                        .filter(|(a, _)| {
+                            loading != Loading::Stationary
+                                || matches!(a.label.as_str(), "extend" | "return_end")
+                        })
+                        .map(|(a, b)| a.subtract(b));
+                    if dt == 1. / 480. {
+                        coarse.extend(differences);
+                    } else {
+                        history_comparison.extend(
+                            differences.zip(coarse).map(|(fine, c)| fine.compare(c, name)),
+                        );
+                    }
+                }
+                direct
+            } else {
+                run_sequence(assets, skeleton, recipe, primary_cfg, label, dt, false)
+            };
             if let Some(coarse) = previous.as_ref()
                 && let Some(delta) = compare_refinement(coarse, &run)
             {
@@ -1699,6 +1879,8 @@ pub fn run_experiment_suite(
         ablations,
         timestep_sweep,
         refinement,
+        history_comparison,
+        history_runs,
         limits: vec![
             "Implicit vertex block descent. Refinement compares matched marker positions at 120 Hz.".into(),
             "Local knee/ankle band only; rest of garment is kinematically pinned to LBS.".into(),
@@ -1717,6 +1899,74 @@ pub fn run_experiment_suite(
 mod tests {
     use super::*;
     use reachin_core::{find_preset, industrial::IndustrialSpec};
+
+    #[test]
+    fn reload_changes_only_the_loading_window() {
+        let base = find_preset("sheer_20d_black").unwrap().pose;
+        for region in [DynamicRegion::Knee, DynamicRegion::Ankle] {
+            for tick in 0..=1920 {
+                let t = tick as f32 / 960.;
+                let direct = sequence_pose(&base, region, t);
+                let reload = motion_pose(&base, region, t, Loading::Reload);
+                let still = motion_pose(&base, region, t, Loading::Stationary);
+                assert_eq!(still.0, sequence_pose(&base, region, 0.).0);
+                assert_eq!(direct.1, reload.1);
+                if t <= 0.25 || t >= 0.85 {
+                    assert_eq!(direct.0, reload.0);
+                }
+                if tick == 480 || tick == 576 {
+                    let amount = reload.0.knee_bend + reload.0.heel_arch;
+                    let expected = if tick == 480 { 0.6 } else { 0.4 };
+                    assert!((amount - expected).abs() < 1e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kinematic_control_has_no_memory_at_matched_poses() {
+        let (assets, skeleton, recipe) = test_fixture(DynamicRegion::Knee);
+        let cfg = DynamicConfig::default();
+        assert!(!cfg.enabled);
+        let sample = |loading| {
+            let solver = LocalDynamicSolver::new(&assets, &skeleton, &recipe, cfg);
+            let mut fields = Vec::new();
+            run_prepared_sequence(
+                &assets, solver, "control", 1. / 60., false, loading,
+                |key, solver| fields.push(HistoryField::capture(key, solver)),
+            );
+            fields
+        };
+        let direct = sample(Loading::Direct);
+        assert_eq!(direct.len(), 4);
+        for (a, b) in sample(Loading::Reload).into_iter().zip(&direct) {
+            let delta = a.subtract(b);
+            assert_eq!(delta.position_rms(), 0.);
+            assert_eq!(delta.wrinkle_rms(), Some(0.));
+        }
+        for (a, b) in sample(Loading::Stationary).into_iter().zip(&direct) {
+            let straight = matches!(a.label.as_str(), "extend" | "return_end");
+            assert_eq!(a.subtract(b).position_rms() == 0., straight);
+        }
+    }
+
+    #[test]
+    fn history_refinement_compares_fields_before_taking_norms() {
+        let field = |sign: f32| HistoryField {
+            label: "hold_end".into(),
+            time_sec: 1.15,
+            positions: vec![Vec3::X * sign * 0.001],
+            lifts: vec![sign * 0.002, -sign * 0.002],
+        };
+        let result = field(1.).compare(&field(-1.), "reload");
+        assert_eq!(result.position_rms_mm, 1.);
+        assert_eq!(result.position_refinement_rms_mm, 2.);
+        assert_eq!(result.wrinkle_rms_mm, Some(2.));
+        assert_eq!(result.wrinkle_refinement_rms_mm, Some(4.));
+        let mut missing = field(0.);
+        missing.lifts.clear();
+        assert_eq!(missing.wrinkle_rms(), None);
+    }
 
     #[test]
     fn primitive_contacts_reject_untrusted_body_and_degenerate_welded_faces() {
@@ -1834,7 +2084,7 @@ mod tests {
         }
     }
 
-    fn test_fixture(region: DynamicRegion) -> (StockingAssetSet, Skeleton, Recipe) {
+    pub(super) fn test_fixture(region: DynamicRegion) -> (StockingAssetSet, Skeleton, Recipe) {
         let mut recipe = find_preset("sheer_20d_black").unwrap();
         let mut spec =
             IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
@@ -2054,3 +2304,6 @@ mod tests {
         assert_eq!(off.metrics.return_residual_mean_mm, 0.0);
     }
 }
+
+#[cfg(test)]
+mod audit;

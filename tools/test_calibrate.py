@@ -2,10 +2,77 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import calibrate
 import filament_reference
+import identifiability as ident
 import numpy as np
+
+
+class IdentifiabilityTests(unittest.TestCase):
+    def test_observation_design_and_noise(self):
+        p = [.62, .38, 1.54]
+        j = ident.optical_jacobian([0, 15, 30, 45, 70, 80, 60], p)
+        normal = ident.sensitivity(np.repeat(j[:1], 6, axis=0), .002, j[-1:])
+        self.assertEqual(normal["rank"], 1)
+        self.assertNotIn("parameter_sd", normal)
+        one = ident.sensitivity(j[:-1], .002, j[-1:])
+        two = ident.sensitivity(j[:-1], .004, j[-1:])
+        self.assertEqual(one["rank"], 3)
+        self.assertAlmostEqual(two["prediction_sd"][0], 2 * one["prediction_sd"][0])
+
+    def test_optical_recovery_excludes_signed_repeats(self):
+        x = np.array([0, 15, 30, 45, 70, 80, 60, -60, 60])
+        p = [.62, .38, 1.54]
+        y = ident.transmit(x, p)
+        fit = ident.fit_optics(x, y, .002)
+        np.testing.assert_allclose(fit["parameters"], p, atol=1e-6)
+        y[-3:] += .1
+        other = ident.fit_optics(x, y, .002)
+        self.assertEqual(fit["parameters"], other["parameters"])
+        self.assertAlmostEqual(other["holdout_mae"], .1)
+        y[-1] = 1.01
+        noisy = ident.fit_optics(x, y, .002)
+        self.assertEqual(fit["parameters"], noisy["parameters"])
+        self.assertEqual(noisy["observations_above_one"], {"train": 0, "holdout": 1})
+        self.assertEqual(noisy["holdout_deg"], [60., 60., 60.])
+        self.assertLess(noisy["train_mae_T"], 1e-6)
+
+    def test_invalid_measurements(self):
+        for angles in [[0, 15, 30, 70], [0, 60, -60, 15], [0, 15, 60, 90]]:
+            with self.assertRaises(ValueError):
+                ident.fit_optics(angles, [.5]*4, .002)
+        with self.assertRaises(ValueError):
+            ident.sensitivity(np.eye(2), 0, np.eye(2))
+        for jac, held in [
+            (np.empty((0, 2)), np.eye(2)),
+            (np.eye(2), np.eye(3)),
+            (np.array([[np.nan]]), np.ones((1, 1))),
+        ]:
+            with self.assertRaises(ValueError):
+                ident.sensitivity(jac, .01, held)
+
+    def test_covariance_matches_diagonal_jacobian(self):
+        result = ident.sensitivity(np.diag([2., 4.]), .2, [[1., 1.]])
+        np.testing.assert_allclose(result["parameter_sd"], [.1, .05])
+        np.testing.assert_allclose(result["prediction_sd"], [np.hypot(.1, .05)])
+
+    def test_cli_preserves_existing_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "identifiability.json"
+            target.write_text("existing report", encoding="utf-8")
+            with patch("sys.argv", ["identifiability.py", "--out", tmp]), \
+                    patch.object(ident, "mechanics", side_effect=AssertionError("should fail preflight")):
+                with self.assertRaises(SystemExit):
+                    ident.main()
+            self.assertEqual(target.read_text(encoding="utf-8"), "existing report")
+
+    def test_unloading_breaks_loading_ambiguity(self):
+        basis = calibrate.spring_basis(np.r_[100:121, 119:99:-1],
+                                       np.full(3, 100.), np.array([1., .5, .1]))
+        self.assertEqual(np.linalg.matrix_rank(basis[:21]), 1)
+        self.assertEqual(np.linalg.matrix_rank(basis), 3)
 
 
 class CalibrationTests(unittest.TestCase):

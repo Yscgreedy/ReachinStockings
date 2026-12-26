@@ -234,6 +234,23 @@ pub struct RefinementMetrics {
     pub return_residual_delta_mm: f32,
 }
 
+/// Alternative motion minus direct flexion, paired by welded node at the same pose.
+/// Refinement measures RMS change of the difference field, not a difference of norms.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryComparison {
+    pub alternative: String,
+    pub keyframe: String,
+    pub time_sec: f32,
+    pub coarse_hz: u32,
+    pub fine_hz: u32,
+    pub free_nodes: usize,
+    pub compression_nodes: usize,
+    pub position_rms_mm: f32,
+    pub position_refinement_rms_mm: f32,
+    pub wrinkle_rms_mm: Option<f32>,
+    pub wrinkle_refinement_rms_mm: Option<f32>,
+}
+
 /// Full report emitted by `reachin-cli dynamic-experiment`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DynamicExperimentReport {
@@ -249,6 +266,10 @@ pub struct DynamicExperimentReport {
     pub timestep_sweep: Vec<DynamicRunMetrics>,
     #[serde(default)]
     pub refinement: Vec<RefinementMetrics>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history_comparison: Vec<HistoryComparison>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history_runs: Vec<DynamicRunMetrics>,
     pub limits: Vec<String>,
 }
 

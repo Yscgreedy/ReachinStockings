@@ -69,11 +69,8 @@ def errors(predicted, observed):
     }
 
 
-def fit_tension(length, force, start, low, high, left, right):
-    """Nonnegative spring bundle. Only displacement history enters the state."""
-    knots = np.array([0, 0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 0.975, 0.99])
-    slack, gain = np.meshgrid(low + (high - low) * knots, [1.0, 0.8, 0.5, 0.25, 0.1, 0.04])
-    slack, gain = slack.ravel(), gain.ravel()
+def spring_basis(length, slack, gain):
+    """Unit stiffness responses in mm. Always replay displacement in acquisition order."""
     # A spring can slip at its extension-dependent limit, but never push.
     basis = np.empty((len(length), len(slack)))
     state = np.maximum(length[0] - slack, 0) * gain
@@ -83,6 +80,15 @@ def fit_tension(length, force, start, low, high, left, right):
         state = np.minimum(np.maximum(state + (x - previous), 0), cap)
         basis[i] = state
         previous = x
+    return basis
+
+
+def fit_tension(length, force, start, low, high, left, right):
+    """Nonnegative spring bundle. Only displacement history enters the state."""
+    knots = np.array([0, 0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 0.975, 0.99])
+    slack, gain = np.meshgrid(low + (high - low) * knots, [1.0, 0.8, 0.5, 0.25, 0.1, 0.04])
+    slack, gain = slack.ravel(), gain.ravel()
+    basis = spring_basis(length, slack, gain)
     train = (np.arange(len(length)) < start) & ((length <= left) | (length >= right))
 
     def solve(mask):
