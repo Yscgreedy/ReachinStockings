@@ -5,23 +5,25 @@ use std::{
     time::Duration,
 };
 
-use nsh_core::prelude::*;
+use nsh_core::{element::input, prelude::*};
 use nsh_gpu::GpuViewExt;
 use reachin_core::{
     AccessoryKit, BodyInputOrientation, BodyInputUnits, BuiltinMannequin, CutType, DebugViewMode,
     ExportFitBasis, ExportProfile, ExternalBodyInput, GarmentCutTemplate, LightingPreset,
     MannequinFinish, NormalConvention, OpenPbrSurface, PRESETS, PatternType, PosePreset,
     PresetCutDefaults, Recipe, StyleProfile, WeaveType, create_design, create_design_for_body,
+    render_budget::RenderTriangleBudget,
 };
 use reachin_export::{DisplayCamera, export_package_with_camera, validate_optics_v1_resolution};
 use reachin_gpu::{SharedViewportState, ViewportState};
 
 use crate::accessories_ui::build_accessories_tab;
-use crate::industrial::Draft;
 use crate::body_input::{
     BodyInputDraft, external_selected, has_external_path, scan_local_mannequins, select_builtin,
     set_external_path,
 };
+use crate::export_budget;
+use crate::industrial::Draft;
 use crate::viewport::{NshStockingAdapter, WakerHandle};
 
 // ── Refined Studio Dark Palette ───────────────────────────────────────────────
@@ -339,6 +341,8 @@ pub(super) struct StudioCtx {
     pub(super) denier_linked: Signal<bool>,
     pub(super) export_status: Signal<String>,
     pub(super) exporting: Signal<bool>,
+    render_budget_target: Signal<String>,
+    render_budget_error: Signal<Option<String>>,
 }
 
 impl StudioCtx {
@@ -358,6 +362,7 @@ impl StudioCtx {
         };
 
         let draft_initial = BodyInputDraft::from_recipe(&initial);
+        let budget_target = export_budget::custom_target_text(initial.export.render_triangle_budget);
         Self {
             shared,
             waker,
@@ -376,6 +381,8 @@ impl StudioCtx {
             body_input_draft: signal(draft_initial),
             export_status: signal("就绪：选择文件夹后一键导出工程资产。".to_string()),
             exporting: signal(false),
+            render_budget_target: signal(budget_target),
+            render_budget_error: signal(None),
         }
     }
 
@@ -428,6 +435,34 @@ impl StudioCtx {
         self.schedule_stats_refresh();
     }
 
+    fn set_render_budget(&self, budget: Option<RenderTriangleBudget>) {
+        if self.exporting.get() {
+            self.render_budget_error.set(Some("正在导出；请在当前资产包完成后修改预算。".into()));
+            return;
+        }
+        let next = {
+            let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .set_export_render_triangle_budget(budget)
+                .then(|| guard.recipe.clone())
+        };
+        if let Some(next) = next {
+            self.recipe.set(next);
+        }
+        if matches!(budget, Some(RenderTriangleBudget::Custom { .. })) {
+            self.render_budget_target
+                .set(export_budget::custom_target_text(budget));
+        }
+        self.render_budget_error.set(None);
+    }
+
+    fn apply_custom_render_budget(&self, target: &str) {
+        match export_budget::parse_custom_target(target) {
+            Ok(budget) => self.set_render_budget(Some(budget)),
+            Err(err) => self.render_budget_error.set(Some(err)),
+        }
+    }
+
     fn set_loaded_recipe(&self, recipe: Recipe) {
         let next = {
             let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -438,6 +473,9 @@ impl StudioCtx {
         self.active_preset.set(None);
         self.body_input_draft.set(BodyInputDraft::from_recipe(&next));
         self.industrial_draft.set(Draft::new(&next.industrial));
+        self.render_budget_target
+            .set(export_budget::custom_target_text(next.export.render_triangle_budget));
+        self.render_budget_error.set(None);
         self.recipe.set(next);
         self.waker.wake();
         self.schedule_stats_refresh();
@@ -2748,6 +2786,94 @@ fn optics_export_hint(profile: &ExportProfile) -> String {
     }
 }
 
+fn build_render_budget_controls(ctx: StudioCtx) -> impl IntoElement {
+    let recipe = ctx.recipe;
+    let mut modes = segmented_well().w_full();
+    for (name, request) in [
+        ("关闭", None),
+        ("原始", Some(RenderTriangleBudget::Original {})),
+        ("4×", Some(RenderTriangleBudget::Fourfold {})),
+        ("16×", Some(RenderTriangleBudget::Sixteenfold {})),
+    ] {
+        let select = ctx.clone();
+        modes = modes.child(seg_item(
+            name,
+            move || recipe.get().export.render_triangle_budget == request,
+            move || select.set_render_budget(request),
+        ));
+    }
+    let target = ctx.render_budget_target;
+    let error = ctx.render_budget_error;
+    let submit = ctx.clone();
+    let apply = ctx.clone();
+
+    view()
+        .flex_col()
+        .gap(px(5.0))
+        .child(subtle_label("静态 LOD0 面数预算"))
+        .child(modes)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .child(
+                    view()
+                        .flex_1()
+                        .child(
+                            input()
+                                .w(px(118.0))
+                                .h(px(26.0))
+                                .px(px(5.0))
+                                .rounded(px(5.0))
+                                .bg(bg_well())
+                                .border(px(1.0))
+                                .border_color(border_subtle())
+                                .text_size(px(11.0))
+                                .text_color(text_primary())
+                                .value(move || target.get())
+                                .on_change(move |txt: &str| {
+                                    target.set(txt.to_owned());
+                                    error.set(None);
+                                })
+                                .on_submit(move |txt: &str| submit.apply_custom_render_budget(txt)),
+                        ),
+                )
+                .child(action_button(
+                    "应用自定义",
+                    move || matches!(
+                        recipe.get().export.render_triangle_budget,
+                        Some(RenderTriangleBudget::Custom { .. })
+                    ),
+                    move || apply.apply_custom_render_budget(&target.get()),
+                )),
+        )
+        .child(
+            text(move || format!(
+                "当前已应用：{}",
+                export_budget::selection_label(recipe.get().export.render_triangle_budget)
+            ))
+            .text_size(px(10.5))
+            .text_color(text_secondary()),
+        )
+        .child(when(
+            move || error.get().is_some(),
+            move || text(move || error.get().unwrap_or_default())
+                .text_size(px(10.5))
+                .text_color(rgb(0xe3b36f)),
+        ))
+        .child(
+            text("仅导出整套袜体的 LOD0 三角面（不含人台与配饰）。自定义输入 1–131072；是否可达以实际导出网格及回执为准。")
+                .text_size(px(10.5))
+                .text_color(text_muted()),
+        )
+        .child(
+            text("实时预览、原始拟合、贴图、低阶 LOD 与动态解算不变；线性细分不恢复曲率或保证拟真质量。")
+                .text_size(px(10.5))
+                .text_color(text_muted()),
+        )
+}
+
 fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
     let mut panel = view().flex_col().gap(px(10.0));
 
@@ -2890,6 +3016,7 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
                     .text_size(px(10.5))
                     .text_color(text_muted()),
             )
+            .child(build_render_budget_controls(ctx.clone()))
             .child(subtle_label("版型拓扑校验"))
             .child(
                 segmented_well()
@@ -2935,6 +3062,7 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
                             return;
                         }
                         let recipe = c_exp.recipe.get();
+                        let requested_budget = recipe.export.render_triangle_budget;
                         let st = c_exp.export_status;
                         if validate_optics_v1_resolution(&recipe.export).is_err() {
                             st.set(format!("导出失败：{}", optics_export_hint(&recipe.export)));
@@ -2969,6 +3097,23 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
                                                 report.files.len(),
                                                 report.lod0_tris
                                             );
+                                            match export_budget::checked_receipt_summary(
+                                                requested_budget,
+                                                report.lod0_tris,
+                                                report.render_triangle_budget,
+                                            ) {
+                                                Ok(Some(summary)) => {
+                                                    message.push('\n');
+                                                    message.push_str(&summary);
+                                                }
+                                                Ok(None) => {}
+                                                Err(err) => {
+                                                    st.set(format!(
+                                                        "资产已写出，但面数预算回执校验失败：{err}；请勿将其视为预算验收。"
+                                                    ));
+                                                    return;
+                                                }
+                                            }
                                             if let Some(warning) = report.topology_warnings.first() {
                                                 message.push_str(&format!(
                                                     "\n版型拓扑提示：{}（{} 项，完整记录见 manifest.json）",

@@ -63,6 +63,16 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
         col.prop(settings, "macro_resolution")
         col.prop(settings, "require_style_topology")
 
+        density = layout.box()
+        density.label(text="Static Render Density")
+        density.prop(settings, "render_triangle_budget_mode")
+        if settings.render_triangle_budget_mode == "custom":
+            density.prop(settings, "render_triangle_target")
+        density.label(text="Whole stocking pair · LOD0 only")
+        if settings.last_render_budget_summary:
+            for part in settings.last_render_budget_summary.split(" · "):
+                density.label(text=part)
+
         layout.separator()
         layout.prop(settings, "rebuild_material")
         if settings.rebuild_material:
