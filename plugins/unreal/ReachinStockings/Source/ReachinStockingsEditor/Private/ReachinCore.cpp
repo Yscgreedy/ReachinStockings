@@ -179,7 +179,7 @@ bool ValidateAbi(const ReachinAbiVersion& Version, FString& Error)
 }
 
 bool GenerateCoreMesh(const FString& Recipe, const TArray<float>& Positions,
-    const TArray<uint32>& Indices, bool bExplicitBody, FCoreMesh& Output, FString& Error, bool bCaptureMaterial, bool bEnableMicroNormal)
+    const TArray<uint32>& Indices, bool bExplicitBody, FCoreMesh& Output, FString& Error, bool bCaptureMaterial, bool bEnableMicroNormal, bool bEnableKnitDirection)
 {
     const FTCHARToUTF8 Bytes(*Recipe);
     if (Bytes.Length() <= 0 || Bytes.Length() > MaxRecipeBytes)
@@ -275,7 +275,7 @@ bool GenerateCoreMesh(const FString& Recipe, const TArray<float>& Positions,
                 Why = Library.Failure(TEXT("Could not read core texture"), Result);
             return Result;
         };
-        if (!CaptureNativeMaterial(Info, Surface, Candidate.bHasTangents, Read, Material, Error, Recipe, bEnableMicroNormal))
+        if (!CaptureNativeMaterial(Info, Surface, Candidate.bHasTangents, Read, Material, Error, Recipe, bEnableMicroNormal, bEnableKnitDirection))
             return false;
         Candidate.Material = MoveTemp(Material);
     }
