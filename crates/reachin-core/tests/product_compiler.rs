@@ -20,8 +20,8 @@ fn legacy(document: &ProductDocument) -> (Recipe, CompilerReport) {
     assert_eq!(report.geometry_input, Capability::LegacyInputAvailable);
     assert_eq!(report.material_input, Capability::LegacyInputAvailable);
     assert!(report.diagnostics.is_empty());
+    assert_eq!(report.hosts.cli_product_document, Capability::LegacyInputAvailable);
     for host in [
-        report.hosts.cli_product_document,
         report.hosts.studio_product_document,
         report.hosts.blender_product_document,
         report.hosts.unreal_product_document,
@@ -35,6 +35,7 @@ fn unsupported(document: &ProductDocument) -> CompilerReport {
     let Compilation::Unsupported(report) = compile_product(document).unwrap() else {
         panic!("unsupported product must not yield a Recipe")
     };
+    assert_eq!(report.hosts.cli_product_document, report.solver_input);
     report
 }
 
