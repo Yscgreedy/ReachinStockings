@@ -1347,6 +1347,84 @@ mod tests {
     }
 
     #[test]
+    fn independent_coat_roughness_changes_only_coating_and_recipe() {
+        let root = std::env::temp_dir().join(format!(
+            "reachin_coat_roughness_parity_{}", std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        recipe.export.optics_v1 = true;
+        recipe.textile.coat_weight_override = Some(0.3);
+        recipe.textile.specular_weight_override = Some(0.4);
+        recipe.textile.specular_roughness_override = Some(0.55);
+
+        let auto_dir = root.join("auto");
+        let baseline = export_package(&recipe, &auto_dir).unwrap();
+        let compiled = OpenPbrSurface::from_recipe(&recipe);
+        let coat_input = |roughness: f32| format!(
+            "<input name=\"coat_roughness\" type=\"float\" value=\"{roughness:.3}\" />"
+        );
+        for roughness in [0.0, 0.2, 0.5, 0.8, 1.0] {
+            recipe.textile.coat_roughness_override = Some(roughness);
+            let dest = root.join(roughness.to_string());
+            export_package(&recipe, &dest).unwrap();
+            let mut expected = compiled.clone();
+            expected.coat_roughness = roughness;
+            for path in &baseline.files {
+                let rel = path.strip_prefix(&auto_dir).unwrap();
+                let before = fs::read(path).unwrap();
+                let after = fs::read(dest.join(rel)).unwrap();
+                match rel.to_str().unwrap() {
+                    "recipe.rsk.json" => {
+                        let auto: serde_json::Value = serde_json::from_slice(&before).unwrap();
+                        let mut actual: serde_json::Value = serde_json::from_slice(&after).unwrap();
+                        let exported = actual["textile"].as_object_mut().unwrap()
+                            .remove("coat_roughness_override").unwrap();
+                        assert_eq!(serde_json::from_value::<f32>(exported).unwrap(), roughness);
+                        assert_eq!(actual, auto);
+                    }
+                    "openpbr_material.json" => {
+                        let actual: OpenPbrSurface = serde_json::from_slice(&after).unwrap();
+                        assert_eq!(actual, expected);
+                    }
+                    "stocking.mtlx" => {
+                        let original = std::str::from_utf8(&before).unwrap();
+                        assert_eq!(original.matches(&coat_input(compiled.coat_roughness)).count(), 1);
+                        assert_eq!(std::str::from_utf8(&after).unwrap(), original.replace(
+                            &coat_input(compiled.coat_roughness), &coat_input(roughness)
+                        ));
+                    }
+                    name if name.ends_with(".glb") => {
+                        let (original, old_bin) = read_glb_json(&before);
+                        let (mut actual, new_bin) = read_glb_json(&after);
+                        assert_eq!(old_bin, new_bin, "GLB binary payload changed");
+                        let coat = &mut actual["materials"][0]["extensions"]["KHR_materials_clearcoat"];
+                        assert_eq!(serde_json::from_value::<f32>(coat["clearcoatRoughnessFactor"].clone()).unwrap(), roughness);
+                        coat["clearcoatRoughnessFactor"] = original["materials"][0]["extensions"]
+                            ["KHR_materials_clearcoat"]["clearcoatRoughnessFactor"].clone();
+                        let surface = &mut actual["materials"][0]["extras"][glb_material::KEY]["openpbr_surface"];
+                        assert_eq!(serde_json::from_value::<OpenPbrSurface>(surface.clone()).unwrap(), expected);
+                        surface["coat_roughness"] = original["materials"][0]["extras"]
+                            [glb_material::KEY]["openpbr_surface"]["coat_roughness"].clone();
+                        assert_eq!(actual, original);
+                    }
+                    name => assert!(before == after, "{name} changed"),
+                }
+            }
+        }
+        let missing = root.join("invalid");
+        for invalid in [-0.1, 1.1, f32::INFINITY, f32::NAN] {
+            recipe.textile.coat_roughness_override = Some(invalid);
+            let error = export_package(&recipe, &missing).unwrap_err();
+            assert!(error.contains("coat_roughness_override"), "{error}");
+            assert!(!missing.exists());
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn invalid_programmatic_coat_override_is_rejected_before_writes() {
         let mut recipe = Recipe::default();
         let root = std::env::temp_dir()
