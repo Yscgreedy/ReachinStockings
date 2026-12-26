@@ -2906,6 +2906,8 @@ impl StockingRenderer {
 }
 
 #[cfg(test)]
+mod anisotropy_attribution;
+#[cfg(test)]
 mod filament_tests;
 #[cfg(test)]
 mod strain_tests;

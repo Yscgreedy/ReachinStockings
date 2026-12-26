@@ -11,11 +11,13 @@ from bpy.props import (
     EnumProperty,
     FloatProperty,
     FloatVectorProperty,
+    IntProperty,
     PointerProperty,
     StringProperty,
 )
 
 from .recipe import apply_ui_overrides, default_recipe_json, parse_recipe_json
+from .render_budget import DEFAULT_CUSTOM_TARGET, MAX_TRIANGLES
 
 _SYNCING = False
 
@@ -208,6 +210,26 @@ class ReachinSceneSettings(bpy.types.PropertyGroup):
         default="512",
         update=_on_recipe_prop_changed,
     )
+    render_triangle_budget_mode: EnumProperty(
+        name="Render Density (LOD0)",
+        description="Static render-only triangle count for the entire stocking pair",
+        items=[
+            ("legacy", "Legacy / Off", "Use original geometry with no explicit budget request"),
+            ("original", "Original", "Request the original density with a verified receipt"),
+            ("4x", "4×", "Request four times the original triangle count"),
+            ("16x", "16×", "Request sixteen times the original triangle count"),
+            ("custom", "Custom", "Highest supported complete uniform level at or below target"),
+        ],
+        default="legacy",
+        update=_on_recipe_prop_changed,
+    )
+    render_triangle_target: IntProperty(
+        name="Target Triangles (Pair)",
+        min=1,
+        max=MAX_TRIANGLES,
+        default=DEFAULT_CUSTOM_TARGET,
+        update=_on_recipe_prop_changed,
+    )
     recipe_json: StringProperty(
         name="Recipe JSON",
         description="Full ReachinStockings recipe JSON",
@@ -224,6 +246,10 @@ class ReachinSceneSettings(bpy.types.PropertyGroup):
     )
     last_generation_summary: StringProperty(
         name="Last Summary",
+        default="",
+    )
+    last_render_budget_summary: StringProperty(
+        name="Last LOD0 Budget Result",
         default="",
     )
     last_warnings: StringProperty(
