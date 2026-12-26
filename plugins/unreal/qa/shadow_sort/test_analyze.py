@@ -1,6 +1,8 @@
 import hashlib
 import json
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 import zlib
@@ -121,7 +123,8 @@ class Diagnostics(unittest.TestCase):
                         for name in (f"{look}.json", f"{look}_baseline.rsk.json", f"{look}_mat.rsk.json")],
             "map": [f"Content/RSLookdev/final/{look}/Lookdev.umap" for look in ("charcoal", "mist")],
             "material_and_mesh_asset": [f"Content/RSLookdev/final/{look}/Native_baseline.uasset" for look in ("charcoal", "mist")],
-            "engine_coupon_asset": ["Engine/Content/BasicShapes/Plane.uasset", "Engine/Content/EngineMaterials/DefaultMaterial.uasset"],
+            "engine_coupon_asset": ["Engine/Content/BasicShapes/Plane.uasset", "Engine/Content/EngineMaterials/DefaultMaterial.uasset",
+                                    "Engine/Content/EngineMaterials/WorldGridMaterial.uasset"],
         }
         raw = json.dumps({"schema": "reachin-shadow-inputs-v1", "entries": [
             dict(kind=kind, path=name, sha256="a"*64) for kind, names in entries.items() for name in names
@@ -136,6 +139,59 @@ class Diagnostics(unittest.TestCase):
             for name, (vsm, aa) in NATIVE_PROFILES.items()
         }
         return entries
+
+    def test_worker_ledger_encodings_preserve_unicode_and_identity(self):
+        self.add_frame("look", "mist", "bare-on", [.1]*3)
+        self.d["frames"][0]["label"] = "测试"
+        for encoding in ("utf-8", "utf-8-sig", "utf-16"):
+            self.ledger_path.write_bytes(json.dumps(self.d, ensure_ascii=False).encode(encoding))
+            _, by = read_ledger(self.ledger_path, "synthetic")
+            self.assertEqual(by["look", "base", "mist", "bare-on"][0][0]["label"], "测试")
+
+    def test_baseline_mode_never_satisfies_full_native_or_missing_samples(self):
+        self.native_manifest()
+        self.d["profiles"] = {"base": self.d["profiles"]["base"]}
+        self.add_frame("look", "mist", "bare-on", [.1]*3)
+        self.ledger_path.write_bytes(json.dumps(self.d).encode("utf-16"))
+        read_ledger(self.ledger_path, "native-base")
+        with self.assertRaisesRegex(ValueError, "independent VSM/TAA"):
+            read_ledger(self.ledger_path, "native")
+        with self.assertRaisesRegex(ValueError, "incomplete native"):
+            analyze(self.ledger_path, {}, "native-base")
+
+    def test_worldgrid_manifest_required_even_with_matching_digest(self):
+        self.native_manifest()
+        self.add_frame("look", "mist", "bare-on", [.1]*3)
+        path = self.root / "run-inputs.json"
+        d = json.loads(path.read_bytes())
+        d["entries"] = [e for e in d["entries"] if not e["path"].endswith("WorldGridMaterial.uasset")]
+        path.write_text(json.dumps(d), encoding="utf-8")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        for profile in self.d["profiles"].values():
+            profile["inputs_sha256"] = digest
+        self.save()
+        with self.assertRaisesRegex(ValueError, "coupon engine assets"):
+            read_ledger(self.ledger_path, "native")
+
+    def test_base_combiner_accepts_utf16_receipt_but_not_full_profile(self):
+        self.native_manifest()
+        self.d["profiles"] = {"base": self.d["profiles"]["base"]}
+        self.add_frame("look", "mist", "bare-on", [.1]*3)
+        (self.root / "base.json").write_bytes(json.dumps(self.d).encode("utf-16"))
+        report = self.root / "base-automation"
+        report.mkdir()
+        (report / "index.json").write_bytes(json.dumps({
+            "tests": [{"fullTestPath": "ReachinStockings.Lookdev.ShadowSort101", "state": "Success", "errors": 0}],
+            "devices": [{"gPU": self.d["profiles"]["base"]["adapter_name"], "renderMode": "D3D12_SM6"}]
+        }).encode("utf-16"))
+        cmd = [sys.executable, str(Path(__file__).with_name("combine_runs.py")), str(self.root)]
+        self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+        self.assertFalse(self.ledger_path.exists())
+        result = subprocess.run(cmd + ["--base-only"], capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        read_ledger(self.ledger_path, "native-base")
+        with self.assertRaisesRegex(ValueError, "independent VSM/TAA"):
+            read_ledger(self.ledger_path, "native")
 
     def test_strict_native_incomplete_fails_closed(self):
         self.native_manifest()
@@ -171,8 +227,7 @@ class Diagnostics(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "input manifest"):
             read_ledger(self.ledger_path, "native")
 
-    def test_alignment_checks_actual_sweep_poses_and_flags(self):
-        groups = self.native_manifest()
+    def native_alignment_rows(self, profiles):
         def pose(z=0, x=0):
             return dict(location_cm=[x,0,z], rotation_pitch_yaw_roll_deg=[0,0,0], scale=[1,1,1])
         engine_plane = "/Engine/BasicShapes/Plane.Plane"
@@ -183,7 +238,7 @@ class Diagnostics(unittest.TestCase):
             return dict(**pose(z), kind="mesh", label=label, mesh=engine_plane, materials=[mat],
                         hidden=hidden, cast_shadow=shadow, sort_priority=0)
         by = {}
-        for p in NATIVE_PROFILES:
+        for p in profiles:
             for d, units, cases in (("look", ("charcoal", "mist"), LOOK_CELLS),
                                     ("sort", ("front", "swept"), LAYERS)):
                 for u in units:
@@ -207,6 +262,11 @@ class Diagnostics(unittest.TestCase):
                             rows.append((dict(sample=i, camera=camera, scene_actors=scene,
                                               taa_show_flag=True, taa_pass="not_instrumented"), None))
                         by[d,p,u,case] = rows
+        return by
+
+    def test_alignment_checks_actual_sweep_poses_and_flags(self):
+        groups = self.native_manifest()
+        by = self.native_alignment_rows(NATIVE_PROFILES)
         verify_native_alignment(by, groups)
         bad = by["sort", "noaa", "swept", "pair-ba"][3][0]["camera"]
         bad["location_cm"][0] += 1
@@ -216,6 +276,54 @@ class Diagnostics(unittest.TestCase):
         by["look", "base", "charcoal", "bare-off"][3][0]["scene_actors"][2]["cast_shadow"] = True
         with self.assertRaisesRegex(ValueError, "shadow state"):
             verify_native_alignment(by, groups)
+
+    def test_native_baseline_complete_receipt_and_automation_required(self):
+        self.native_manifest()
+        self.d["profiles"] = {"base": self.d["profiles"]["base"]}
+        for (domain, profile, unit, case), seq in self.native_alignment_rows(["base"]).items():
+            for row, _ in seq:
+                sample = row["sample"]
+                file = f"{domain}-{unit}-{case}-{sample}.exr"
+                write_exr(self.root / file, np.full((256, 256, 3), .25))
+                self.d["frames"].append(dict(**row, domain=domain, profile=profile, unit=unit,
+                                              case=case, file=file, engine_frame=sample+1))
+        self.assertEqual(len(self.d["frames"]), 72)
+        raw = self.root / "base.json"
+        raw.write_bytes(json.dumps(self.d).encode("utf-16"))
+        self.save()
+        cfg = {"size": [256, 256], "boxes": {"center": [1, 1, 8, 8]}}
+        regions = {"look": {"charcoal": cfg, "mist": cfg}, "sort": {"front": cfg, "swept": cfg}}
+        with self.assertRaisesRegex(ValueError, "combined ledger"):
+            analyze(raw, regions, "native-base")
+        with self.assertRaises(FileNotFoundError):
+            analyze(self.ledger_path, regions, "native-base")
+        report = self.root / "base-automation"
+        report.mkdir()
+        index = {"tests": [{"fullTestPath": "ReachinStockings.Lookdev.ShadowSort101", "state": "Fail", "errors": 1}],
+                 "devices": [{"gPU": self.d["profiles"]["base"]["adapter_name"], "renderMode": "D3D12_SM6"}]}
+        receipt = report / "index.json"
+        receipt.write_bytes(json.dumps(index).encode("utf-16"))
+        with self.assertRaisesRegex(ValueError, "missing native receipt"):
+            analyze(self.ledger_path, regions, "native-base")
+        index["tests"][0].update(state="Success", errors=0)
+        index["devices"][0]["gPU"] = "Unexpected adapter"
+        receipt.write_bytes(json.dumps(index).encode("utf-16"))
+        with self.assertRaisesRegex(ValueError, "missing native receipt"):
+            analyze(self.ledger_path, regions, "native-base")
+        index["devices"][0]["gPU"] = self.d["profiles"]["base"]["adapter_name"]
+        receipt.write_bytes(json.dumps(index).encode("utf-16"))
+        report = analyze(self.ledger_path, regions, "native-base")
+        self.assertEqual(report["status"], "observed_baseline_not_full_profile")
+        self.assertEqual(len(report["sets"]), 18)
+        self.assertEqual(sum(v["frames"] for v in report["sets"].values()), 72)
+        self.assertEqual(report["missing"], [])
+        with self.assertRaisesRegex(ValueError, "independent VSM/TAA"):
+            analyze(self.ledger_path, regions, "native")
+        # Full valid frames but a changed ledger is not the worker's combined receipt.
+        self.d["frames"][0]["capture_and_readback_wall_ms"] = 1.0
+        self.save()
+        with self.assertRaisesRegex(ValueError, "combined ledger differs"):
+            analyze(self.ledger_path, regions, "native-base")
 
     def test_localized_order_difference_survives_equal_medians(self):
         for case, rgb in (("bare", [.125]*3), ("near", [.25,.125,.125]), ("far", [.125,.125,.25]),
