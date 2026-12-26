@@ -1,6 +1,6 @@
 # 单件产品交换 V1
 
-[#194](https://github.com/Yscgreedy/ReachinStockings/issues/194) 的 Rust 入口为 [reachin_core::product](../../crates/reachin-core/src/product.rs)。每份 JSON 封装一个产品、一次穿着和全部引用的资源。现有 CLI 和宿主继续读取 Recipe。
+[#194](https://github.com/Yscgreedy/ReachinStockings/issues/194) 的 Rust 入口为 [reachin_core::product](../../crates/reachin-core/src/product.rs)。每份 JSON 封装一个产品、一次穿着和全部引用的资源。既有 CLI 命令和宿主继续读取 Recipe；另有 [显式 CLI 迁移和产品文档导出入口](../product-compiler-v1/README.md#直接-cli-生产入口)。
 
 - 文档 `version` 固定为 1。每个资源用 `key.id` 标识，不能含空白或控制字符，文档内唯一。`revision` 从 1 开始。引用必须命中对应角色的 ID 和具体修订号。相同产品或材料可按原 ID 和修订号复用于另一份文档。修改资源时递增其修订号并更新引用。
 - 产品引用材料、组织、工艺和松弛版型。实例引用产品、人体、姿态和穿着状态。场景保存风格和人台表面效果，导出选项独立。人体路径、姿态、穿着高度、扭转与场景变化均不改写松弛尺寸。
