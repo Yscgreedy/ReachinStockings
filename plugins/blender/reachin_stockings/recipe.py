@@ -139,6 +139,9 @@ def parse_recipe_json(text: str) -> dict[str, Any]:
     for name in ("silhouette", "textile", "export"):
         if name in data and not isinstance(data[name], dict):
             raise ValueError(f"Recipe {name} must be an object")
+    tex = data.get("textile", {})
+    if "base_color" in tex:
+        canonical_recipe_rgb(tex["base_color"])
     render_budget.request_from_recipe(data)
     return data
 
@@ -239,6 +242,25 @@ def compute_micro_normal_scale(
     return (float(u_tiles), float(courses / 12.0), 1.0)
 
 
+def canonical_recipe_rgb(
+    rgb: Any, *, tolerance: float = 0.0, label: str = "Canonical linear Rec.709 RGB",
+) -> tuple[float, float, float]:
+    """Validate normalized RGB; only callers handling float matrix roundoff may tolerate it."""
+    try:
+        if (isinstance(rgb, (str, bytes, bytearray)) or len(rgb) != 3
+                or any(type(c) not in (int, float) for c in rgb)):
+            raise ValueError
+        values = tuple(float(c) for c in rgb)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{label} must contain three finite numeric channels") from exc
+    if any(not math.isfinite(c) or c < -tolerance or c > 1.0 + tolerance for c in values):
+        raise ValueError(f"{label} is outside [0, 1]; use a color within the supported gamut")
+    if tolerance:
+        # Suppress only the tiny excursions of a round-trip through float32 matrices.
+        values = tuple(min(1.0, max(0.0, c)) for c in values)
+    return values
+
+
 def apply_ui_overrides(recipe: dict[str, Any], props: Any) -> dict[str, Any]:
     """Return a copy of recipe updated with interactive Blender panel controls."""
     out = copy.deepcopy(recipe)
@@ -253,7 +275,8 @@ def apply_ui_overrides(recipe: dict[str, Any], props: Any) -> dict[str, Any]:
     tex["denier"] = float(props.denier)
     tex["oiliness"] = float(props.oiliness)
     tex["sheen"] = float(props.sheen)
-    tex["base_color"] = [float(c) for c in props.base_color]
+    # The stored panel property is canonical core RGB, not the scene-space color picker.
+    tex["base_color"] = list(canonical_recipe_rgb(props.base_color))
     tex["weave_type"] = props.weave_type
 
     exp["fit_basis"] = props.fit_basis
@@ -285,8 +308,8 @@ def sync_props_from_recipe(props: Any, recipe: dict[str, Any]) -> None:
         props.oiliness = float(tex["oiliness"])
     if "sheen" in tex:
         props.sheen = float(tex["sheen"])
-    if isinstance(tex.get("base_color"), list) and len(tex["base_color"]) == 3:
-        props.base_color = tuple(float(c) for c in tex["base_color"])
+    if "base_color" in tex:
+        props.base_color = canonical_recipe_rgb(tex["base_color"])
     if tex.get("weave_type") in ("plain_sheer_nylon", "micro_rib", "fishnet", "opaque_velvet"):
         props.weave_type = tex["weave_type"]
 

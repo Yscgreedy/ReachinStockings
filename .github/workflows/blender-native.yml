@@ -114,6 +114,15 @@ jobs:
           mkdir -p "$BLENDER_USER_RESOURCES"
           blender --background --factory-startup --threads 1 --python-exit-code 1 \
             --python tools/check_openpbr_mapping_blender.py
+      - name: Verify canonical Rec.709 recipe, working-space sockets and unchanged texture data
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-color-space-home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          blender --background --factory-startup --threads 1 --python-exit-code 1 \
+            --python plugins/blender/test_color_space.py -- --lib target/release/libreachin_ffi.so
       - name: Install ZIP, generate on selected body, check rollback, undo and reopen
         shell: bash
         run: |

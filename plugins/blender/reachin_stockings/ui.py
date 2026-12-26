@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import bpy
 
+from .color_space import working_space_id
+
 
 class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
     bl_label = "ReachinStockings"
@@ -55,7 +57,14 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
         col.prop(settings, "denier")
         col.prop(settings, "oiliness")
         col.prop(settings, "sheen")
-        col.prop(settings, "base_color")
+        try:
+            working_space_id()
+        except ValueError as exc:
+            col.label(text=str(exc), icon="ERROR")
+        else:
+            col.prop(settings, "base_color_picker")
+        if settings.base_color_error:
+            col.label(text=settings.base_color_error, icon="ERROR")
         fit = col.row()
         fit.enabled = recipe_fit_enabled
         fit.prop(settings, "fit_basis")
