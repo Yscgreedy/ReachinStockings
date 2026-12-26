@@ -103,6 +103,23 @@ struct EdgeWitness {
     third_side:i8,
     uses:u8,
 }
+/// The V1 receipt's original in-memory values and their exact serialized
+/// bytes stay together. Consumers inside this export must never decode the
+/// serialized receipt to obtain an already-computed floating-point address.
+pub(crate) struct ChartSamples {
+    value: Value,
+    bytes: Vec<u8>,
+}
+impl ChartSamples {
+    pub(crate) fn from_value(value:Value)->Result<Self,String>{
+        let bytes=serde_json::to_vec_pretty(&value).map_err(|e|e.to_string())?;
+        Ok(Self{value,bytes})
+    }
+    pub(crate) fn value(&self)->&Value{&self.value}
+    pub(crate) fn bytes(&self)->&[u8]{&self.bytes}
+    pub(crate) fn into_bytes(self)->Vec<u8>{self.bytes}
+}
+
 pub(crate) struct ChartMap {
     input: Vec<u8>,
     product: AssetRef,
@@ -247,7 +264,7 @@ impl ChartMap {
     }
 
     pub(crate) fn samples(&self,body:&GeneratedMesh,raw:&GeneratedMesh,prepared:&GeneratedMesh,faces:&[SourceFaceReference],
-        glb:&[u8],wardrobe:&[u8],overrides:&[u8],map_bytes:&[u8],other_lods:[(&str,usize);2])->Result<Vec<u8>,String>{
+        glb:&[u8],wardrobe:&[u8],overrides:&[u8],map_bytes:&[u8],other_lods:[(&str,usize);2])->Result<ChartSamples,String>{
         let digest=self.validate_source(body,faces)?;
         if faces.len()!=raw.tri_count() || raw.indices.len()!=prepared.indices.len() || raw.indices.len()%3!=0 {
             return Err("chart face reference count does not match actual prepared corner stream".into());
@@ -283,9 +300,9 @@ impl ChartMap {
         for (i,(file,total)) in other_lods.into_iter().enumerate(){
             lods.push(json!({"lod":i+1,"file":file,"status":"unavailable_lod","reason":"lod_collapse_reference_not_implemented","total_triangles":total,"mapped_triangles":0}));
         }
-        serde_json::to_vec_pretty(&json!({"version":1,"piece_id":self.chart.identity().piece_id,"product":self.product,"body_asset":self.body_asset,
+        ChartSamples::from_value(json!({"version":1,"piece_id":self.chart.identity().piece_id,"product":self.product,"body_asset":self.body_asset,
             "rest_pattern":self.rest_pattern,"side":self.chart.identity().side,"body_topology_sha256":digest,"chart":self.chart,
-            "wardrobe_sha256":sha256(wardrobe),"leg_overrides_sha256":sha256(overrides),"chart_map_sha256":sha256(map_bytes),"lods":lods})).map_err(|e|e.to_string())
+            "wardrobe_sha256":sha256(wardrobe),"leg_overrides_sha256":sha256(overrides),"chart_map_sha256":sha256(map_bytes),"lods":lods}))
     }
 }
 fn hex(bytes:&[u8])->String{bytes.iter().map(|v|format!("{v:02x}")).collect()}
