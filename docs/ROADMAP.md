@@ -1,6 +1,6 @@
 # 三端交付路线图
 
-[#59](https://github.com/Yscgreedy/ReachinStockings/issues/59) 跟踪进度与关闭证据。[架构](ARCHITECTURE.md)定义边界，此处只维护交付顺序与验收规则。Studio 与 CLI 目前可用，两个原生插件尚待开发。
+[#59](https://github.com/Yscgreedy/ReachinStockings/issues/59) 跟踪进度与关闭证据。[架构](ARCHITECTURE.md)定义边界，此处维护交付顺序与验收规则。Studio 与 CLI 目前可用，[Blender 原生插件](../plugins/blender/README.md)和 [UE 编辑器插件](../plugins/unreal/README.md)均已具备可本地构建安装的静态生成初版，原生材质、宿主交付与三端视觉对照仍需持续验收。下列阶段既记录既有基础，也约定未完成工作；不代表规划品类、动态及运行时能力已交付。
 
 ## 针织袜类产品范围
 

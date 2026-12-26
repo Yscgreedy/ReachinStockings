@@ -1,6 +1,9 @@
 //! Material-only CPU references. V1 opacity and the WGSL filament probe
 //! are alternative models. Their transmissions must never be multiplied.
 
+pub mod bundle;
+pub mod layers;
+
 /// Evaluate a linear Optics V1 footprint (filtered or unpacked RGB8).
 /// Missing/invalid V1 data uses the static alpha even at grazing incidence.
 /// A non-finite fallback alpha is treated as opaque.

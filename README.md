@@ -7,8 +7,10 @@ ReachinStockings 用 Rust 生成程序化丝袜网格、织物和材质。项目
 | 入口 | 当前状态 |
 | --- | --- |
 | Studio 与 CLI | 已有。macOS 和 Windows 上使用 NSH 与 wgpu 实时预览，CLI 可从配方生成 GLB、OBJ、MaterialX 和 PBR 贴图。 |
-| Blender | 已有导出包导入脚本。原生插件规划中，首轮覆盖选取人体、生成静态网格、可编辑节点与 Cycles 验证。 |
-| Unreal Engine | 已有材质参考和手动适配指南。编辑器插件规划在 Blender 基准之后，先验证静态资产与原生材质。 |
+| Blender | 已有导出包导入脚本，以及可本地构建安装的[原生插件初版](plugins/blender/README.md)：调用共享 C ABI，选取人体、生成可撤销的静态 LOD0 网格和可编辑材质；Cycles 及保存重开按指定版本回归。 |
+| Unreal Engine | 已有材质参考和手动适配指南，以及可构建安装的 [Win64 UE 5.9 编辑器插件初版](plugins/unreal/README.md)，调用共享 C ABI 生成静态网格资产，并有显式启用的[原生材质候选路径](plugins/unreal/docs/NATIVE_MATERIAL_V1.md)。 |
+
+两款原生插件的现有路径以静态生成、原生材质及指定环境的阶段验证为主；宿主交付与完整视觉对照仍在推进。不代表所有规划品类、动态求解、角色重绑定、Chaos 或运行时已交付。
 
 [架构与职责](docs/ARCHITECTURE.md) · [里程碑与验收](docs/ROADMAP.md) · [GitHub 总路线图 #59](https://github.com/Yscgreedy/ReachinStockings/issues/59)
 

@@ -193,7 +193,7 @@ impl Reference {
         Some(reference)
     }
 
-    fn build(strands: &[Strand], masses: &[f64], stretch: f64) -> Option<Self> {
+    pub(super) fn build(strands: &[Strand], masses: &[f64], stretch: f64) -> Option<Self> {
         let mut faces = Vec::new();
         let mut surfaces = Vec::new();
         let mut cdf = Vec::new();
@@ -290,6 +290,16 @@ impl Reference {
     }
     /// Both directions point away from the same surface point.
     pub fn query(&self, light: V, view: V, n: usize) -> Option<Record> {
+        self.query_with_base(light, view, n, 2)
+    }
+
+    pub(super) fn query_with_base(
+        &self,
+        light: V,
+        view: V,
+        n: usize,
+        base: usize,
+    ) -> Option<Record> {
         let light = light.try_normalize()?;
         let view = view.try_normalize()?;
         if !(1..=1_048_576).contains(&n) {
@@ -305,7 +315,7 @@ impl Reference {
             }
             let w = surface.mass / n as f64;
             for i in 1..=n {
-                let area = radical(i, 2) * cdf.last()?;
+                let area = radical(i, base) * cdf.last()?;
                 let f = self.faces[surface.start + cdf.partition_point(|&x| x <= area)];
                 let t = radical(i, 3).sqrt();
                 let u = radical(i, 5);
