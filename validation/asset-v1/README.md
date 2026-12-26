@@ -48,3 +48,24 @@ uv run tools/test_asset_contract.py
 | 其余 | 精确相等 | 版本、坐标约定、离散采样身份和拓扑变化必须显式处理 |
 
 此基准检查指定样本的少量点与索引序列。它不能证明全部顶点、贴图或材质等价。通用查看器使用标准 PBR 与 KHR 扩展的子集。完整 OpenPBR 同时随包单列，并写入工程 GLB 的[材质 extras V1](../../docs/GLB_MATERIAL_V1.md)。
+
+## #97: selected-body tangent precision regression
+
+`crates/reachin-export/tests/tangent_precision.rs` reconstructs the neutral
+selected meshes from the bundled CC0 mannequin OBJs and the frozen face
+diagonal choices used by the input fixtures. It includes the f32 centimetre
+round trip of an Unreal Engine 5.9 source mesh, but requires neither Unreal nor
+Blender, a posed display mesh, user reference imagery or an external asset.
+
+`cargo test --release -p reachin-export --test tangent_precision`
+
+The MIST 55D fixture (position/index CRC32 `4ba76cbc`) reproduced the shared
+C ABI 1.0 status 5 with `Stocking_LOD1: ... invalid tangent frame`. The zero
+came from a valid sliver corner: geometric cross-product length
+`2.688e-9 m²`, exported UV determinant `9.454e-7`, projected edge cosine
+rounded to 1 in f32 although the projected angle was `4.553e-4 rad`.
+Only such a zero tangent can be rebuilt from a nondegenerate face derivative
+and its UV orientation; other invalid or missing tangent frames are not
+masked. The test requires all three LODs, proper UV/tangent frames and
+byte-identical LOD0 to the same selected body in LOD0-only mode. CHARCOAL
+82D (CRC32 `57406fcb`) is the unchanged full-LOD control.

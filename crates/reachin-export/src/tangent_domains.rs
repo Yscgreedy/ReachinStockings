@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use bevy_mikktspace::{Geometry, TangentSpace};
-use glam::Vec3;
+use glam::{DVec3, Vec3};
 use reachin_geometry::{GarmentVertex, GeneratedMesh};
 
 /// The GLB's vertex domain follows corner tangents, not the preview mesh's
@@ -88,6 +88,61 @@ fn validate_triangle(
         return Err("triangle has inconsistent tangent handedness");
     }
     Ok(())
+}
+
+fn repair_acute_corner_tangent(
+    mesh: &GeneratedMesh,
+    face: usize,
+    corner: usize,
+    raw: [f32; 4],
+) -> Option<[f32; 4]> {
+    let [0.0, 0.0, 0.0, sign @ (-1.0 | 1.0)] = raw else {
+        return None;
+    };
+    let indices = mesh.indices.as_chunks::<3>().0[face];
+    let vertices = indices.map(|i| &mesh.vertices[i as usize]);
+    let positions = vertices.map(|v| Vec3::from_array(v.position));
+    let n = Vec3::from_array(vertices[corner].normal).normalize();
+    let adjacent = [(corner + 1) % 3, (corner + 2) % 3];
+    let projected = adjacent.map(|i| {
+        let edge = positions[i] - positions[corner];
+        (edge - n * n.dot(edge)).normalize_or_zero()
+    });
+
+    // MikkTSpace weights projected corner angles with acos in f32.
+    // An acute but nonzero angle can round to cos=1 and leave a zero
+    // tangent. Do not replace zeros from any other MikkTSpace failure.
+    if projected[0].dot(projected[1]).clamp(-1.0, 1.0) != 1.0 {
+        return None;
+    }
+
+    let positions = vertices.map(|v| DVec3::from(Vec3::from_array(v.position)));
+    let normal = DVec3::from(Vec3::from_array(vertices[corner].normal)).try_normalize()?;
+    let [a, b] = adjacent.map(|i| {
+        let edge = positions[i] - positions[corner];
+        edge - normal * normal.dot(edge)
+    });
+    let projected_area = a.cross(b);
+    if !projected_area.is_finite() || projected_area == DVec3::ZERO || a.dot(b) <= 0.0 {
+        return None;
+    }
+
+    let [[u0, v0], [u1, v1], [u2, v2]] = vertices.map(|v| mikk_uv(v.uv).map(f64::from));
+    let determinant = (u1 - u0) * (v2 - v0) - (u2 - u0) * (v1 - v0);
+    if !determinant.is_finite() || determinant == 0.0 || determinant.signum() != f64::from(sign) {
+        return None;
+    }
+
+    // Reconstruct this corner from its actual face derivative, keeping
+    // the UV orientation. No geometry changes or arbitrary tangent axes.
+    let [e1, e2] = [positions[1] - positions[0], positions[2] - positions[0]];
+    if e1.cross(e2).dot(normal) <= 0.0 {
+        return None;
+    }
+    let dp_du = (e1 * (v2 - v0) - e2 * (v1 - v0)) * f64::from(sign);
+    let tangent = (dp_du - normal * normal.dot(dp_du)).try_normalize()?;
+    let [x, y, z] = tangent.as_vec3().to_array();
+    Some([x, y, z, sign])
 }
 
 fn incomplete_uv_basis(
@@ -177,9 +232,19 @@ fn inspect_corner_tangents(mesh: &GeneratedMesh) -> Result<CornerTangents, Strin
             .map_err(fail);
     }
 
-    let corners: Vec<_> = geometry.corners.into_iter().flatten().collect();
-    for (face, tangents) in corners.as_chunks::<3>().0.iter().enumerate() {
-        validate_triangle(mesh, face, *tangents).map_err(fail)?;
+    let mut corners: Vec<_> = geometry.corners.into_iter().flatten().collect();
+    for (face, tangents) in corners.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        for (corner, tangent) in tangents.iter_mut().enumerate() {
+            if let Some(repaired) = repair_acute_corner_tangent(mesh, face, corner, *tangent) {
+                *tangent = repaired;
+            }
+        }
+        validate_triangle(mesh, face, *tangents).map_err(|reason| {
+            format!(
+                "{}: cannot build GLB tangent domains: {reason} at face {face}",
+                mesh.name
+            )
+        })?;
     }
     Ok(CornerTangents::Complete(corners))
 }
@@ -483,6 +548,55 @@ mod tests {
                 .unwrap_err()
                 .contains("entire UV primitive")
         );
+    }
+
+    fn acute_sliver(mirrored: bool) -> GeneratedMesh {
+        let mut mesh = self::mirrored();
+        mesh.vertices.truncate(3);
+        mesh.indices = vec![0, 1, 2];
+        mesh.squish_morph_deltas.clear();
+        mesh.vertices[0].position = [0.0, 0.0, 0.0];
+        mesh.vertices[1].position = [1.0, 0.0, 0.0];
+        mesh.vertices[2].position = [1.0, 0.0002, 0.0];
+        let u = if mirrored { -1.0 } else { 1.0 };
+        mesh.vertices[0].uv = [0.0, 0.0];
+        mesh.vertices[1].uv = [u, 0.0];
+        mesh.vertices[2].uv = [u, 1.0];
+        mesh
+    }
+
+    #[test]
+    fn repairs_only_zero_angle_underflow_and_preserves_mirrored_sign() {
+        for mirrored in [false, true] {
+            let mesh = acute_sliver(mirrored);
+            let sign = if mirrored { -1.0 } else { 1.0 };
+            let mut raw = CornerGeometry {
+                mesh: &mesh,
+                corners: vec![None; mesh.indices.len()],
+            };
+            bevy_mikktspace::generate_tangents(&mut raw).unwrap();
+            assert_eq!(raw.corners[0], Some([0.0, 0.0, 0.0, sign]));
+            let fixed = corner_tangents(&mesh).unwrap();
+            assert_eq!(fixed[0], [sign, 0.0, 0.0, sign]);
+            for corner in [1, 2] {
+                assert_eq!(
+                    fixed[corner].map(f32::to_bits),
+                    raw.corners[corner].unwrap().map(f32::to_bits)
+                );
+            }
+            assert!(repair_acute_corner_tangent(&mesh, 0, 0, [0.0, 0.0, 0.0, -sign]).is_none());
+            assert!(repair_acute_corner_tangent(&mesh, 0, 0, [f32::NAN, 0.0, 0.0, sign]).is_none());
+            assert!(repair_acute_corner_tangent(&mesh, 0, 1, [0.0, 0.0, 0.0, sign]).is_none());
+
+            let mut collapsed = mesh.clone();
+            collapsed.vertices[2].uv = collapsed.vertices[1].uv;
+            assert!(repair_acute_corner_tangent(&collapsed, 0, 0, [0.0, 0.0, 0.0, sign]).is_none());
+            assert!(corner_tangents(&collapsed).is_err());
+
+            let mut collinear = mesh;
+            collinear.vertices[2].position[1] = 0.0;
+            assert!(repair_acute_corner_tangent(&collinear, 0, 0, [0.0, 0.0, 0.0, sign]).is_none());
+        }
     }
 
     #[test]
