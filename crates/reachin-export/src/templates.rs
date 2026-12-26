@@ -35,8 +35,15 @@ openpbr_path = os.path.join(here, "openpbr_material.json")
 
 openpbr = {}
 if os.path.exists(openpbr_path):
-    with open(openpbr_path, "r", encoding="utf-8") as f:
-        openpbr = json.load(f)
+    try:
+        with open(openpbr_path, "r", encoding="utf-8") as f:
+            parsed_openpbr = json.load(f)
+        if isinstance(parsed_openpbr, dict):
+            openpbr = parsed_openpbr
+        else:
+            print("ReachinStockings: non-object material metadata; keeping imported transmission/refraction policy.")
+    except (OSError, ValueError):
+        print("ReachinStockings: unreadable material metadata; keeping imported transmission/refraction policy.")
 
 def reachin_thin_wall(material):
     """Read only the explicit Reachin material contract; absent/malformed stays legacy."""
@@ -49,6 +56,10 @@ def reachin_thin_wall(material):
                    for key in ("denier", "stretch_power", "fresnel_beta", "absorption_k")):
             return None
     except OverflowError:
+        return None
+    # Match the core stocking surface contract, not merely finite JSON numbers.
+    if (ext["denier"] <= 0 or ext["stretch_power"] <= 0
+            or ext["fresnel_beta"] < 0 or ext["absorption_k"] < 0):
         return None
     return flag
 
@@ -333,8 +344,9 @@ output = next((n for n in nodes if n.type == "OUTPUT_MATERIAL"), None)
 if bsdf is not None:
     # Wire OpenPBR 1.0 parameters directly onto Blender 5.3+ Principled BSDF.
     def set_input(name, value):
-        if name in bsdf.inputs:
-            bsdf.inputs[name].default_value = value
+        if name not in bsdf.inputs:
+            raise RuntimeError("Blender 5.3 Principled socket contract missing: " + name)
+        bsdf.inputs[name].default_value = value
 
     set_input("Diffuse Roughness", float(openpbr.get("base_diffuse_roughness", 0.45)))
     set_input("Anisotropic", float(openpbr.get("specular_roughness_anisotropy", 0.65)))
@@ -353,14 +365,17 @@ if bsdf is not None:
         for link in list(transmission.links):
             links.remove(link)
         transmission.default_value = 0.0
+        # The raw glTF transmission extension may have enabled EEVEE ray tracing.
+        # Only the validated Reachin sheet policy may clear that imported state.
+        mat.use_raytrace_refraction = False
     fuzz_color = openpbr.get("fuzz_color")
-    if isinstance(fuzz_color, list) and len(fuzz_color) == 3 and "Sheen Tint" in bsdf.inputs:
-        bsdf.inputs["Sheen Tint"].default_value = (
+    if isinstance(fuzz_color, list) and len(fuzz_color) == 3:
+        set_input("Sheen Tint", (
             float(fuzz_color[0]),
             float(fuzz_color[1]),
             float(fuzz_color[2]),
             1.0,
-        )
+        ))
 
     manifest = read_export_manifest()
     alpha = bsdf.inputs["Alpha"]
