@@ -18,9 +18,21 @@ import uuid
 
 import bpy
 
-sys.path.insert(0,str(Path(__file__).resolve().parent))
-from reachin_single_leg_package import (BONES, PARENTS, ID_ATTR, SCHEMA, inspect_package,
-    oriented_key, require, sha, verified_clone)
+if __package__:
+    # In the installed ZIP, both canonical modules are siblings. Never add
+    # the addon directory or checkout to Blender's global module search path.
+    from .reachin_single_leg_package import (BONES, PARENTS, ID_ATTR, SCHEMA, inspect_package,
+        oriented_key, require, sha, verified_clone)
+else:
+    # Blender --python does not always add the script's directory. Retain the
+    # standalone entry point, restoring its temporary search-path change.
+    _tool_dir=str(Path(__file__).resolve().parent)
+    sys.path.insert(0,_tool_dir)
+    try:
+        from reachin_single_leg_package import (BONES, PARENTS, ID_ATTR, SCHEMA, inspect_package,
+            oriented_key, require, sha, verified_clone)
+    finally:
+        sys.path.remove(_tool_dir)
 
 OWNER="reachin_single_leg_owner"
 META="reachin_single_leg_text"

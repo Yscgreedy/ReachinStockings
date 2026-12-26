@@ -22,6 +22,16 @@ def platform_lib_subpath() -> tuple[str, str]:
 
 def build_zip(out_zip: Path, lib_path: Path | None = None) -> Path:
     addon_dir = Path(__file__).resolve().parent / "reachin_stockings"
+    tools_dir = Path(__file__).resolve().parents[2] / "tools"
+    # Canonical sources are shared with the standalone handoff. Packaging
+    # those actual files under the addon namespace avoids a second version
+    # of the validator/importer and requires no checkout on the Blender host.
+    shared_sources = tuple(tools_dir / name for name in (
+        "reachin_single_leg_package.py", "import_single_leg_blender.py",
+    ))
+    for source in shared_sources:
+        if not source.is_file() or (addon_dir / source.name).exists():
+            raise ValueError(f"Missing or duplicate canonical single-leg module: {source.name}")
     out_zip = out_zip.resolve()
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -32,6 +42,8 @@ def build_zip(out_zip: Path, lib_path: Path | None = None) -> Path:
                 continue
             arcname = Path("reachin_stockings") / file_path.relative_to(addon_dir)
             zf.write(file_path, arcname.as_posix())
+        for source in shared_sources:
+            zf.write(source, f"reachin_stockings/{source.name}")
         if lib_path is not None:
             plat_dir, lib_name = platform_lib_subpath()
             zf.write(lib_path.resolve(), f"reachin_stockings/lib/{plat_dir}/{lib_name}")
