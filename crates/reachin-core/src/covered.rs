@@ -4,6 +4,8 @@ use crate::industrial::{Covering, IndustrialSpec};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
 
+pub mod directions;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub enum Hand {
     S,
@@ -205,6 +207,17 @@ pub struct CoverLayer {
     pub entangle_amp_mm: f64,
 }
 
+// Each cover's period is the represented f64 reference pitch. Keep the common
+// origin and local distance separate so a long origin cannot erase a short arc.
+fn helical_phase_from_parts(signed_pitch: f64, origin_mm: f64, local_mm: f64) -> Option<f64> {
+    let pitch = signed_pitch.abs();
+    if !(pitch > 0. && pitch.is_finite() && origin_mm.is_finite() && local_mm.is_finite()) {
+        return None;
+    }
+    let turns = ((origin_mm % pitch) / pitch + (local_mm % pitch) / pitch) % 1.;
+    Some(signed_pitch.signum() * TAU * turns)
+}
+
 impl CoverLayer {
     pub fn is_air_covered(&self) -> bool {
         self.nips_per_m > 0.
@@ -216,6 +229,17 @@ impl CoverLayer {
         } else {
             1000. * stretch / self.turns_per_m
         }
+    }
+
+    /// Bounded helical phase at a common reference-axis origin plus a local
+    /// distance (mm). The represented f64 pitch defines the period. This does
+    /// not recover distance already rounded away before the call.
+    /// Non-helical layers and nonfinite inputs return None.
+    pub fn helical_phase_at(&self, origin_mm: f64, local_mm: f64) -> Option<f64> {
+        if self.is_air_covered() || self.sign.abs() != 1. || !(self.turns_per_m > 0.) {
+            return None;
+        }
+        helical_phase_from_parts(self.sign * self.pitch(1.), origin_mm, local_mm)
     }
 
     pub fn phase(&self, reference_distance: f64) -> f64 {

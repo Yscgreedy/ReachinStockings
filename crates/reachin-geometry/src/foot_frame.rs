@@ -1,5 +1,5 @@
-//! Experimental neutral-mesh foot shape diagnostics. Nothing in the mesher
-//! consumes these observations, and a measured shoulder is not a toe joint.
+//! Neutral-mesh foot shape diagnostics. The opt-in toe contact pass uses
+//! these observations. A measured shoulder is not a toe joint.
 use std::collections::{BTreeMap, BTreeSet};
 
 type Vec3 = [f64; 3];

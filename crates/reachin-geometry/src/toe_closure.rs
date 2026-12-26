@@ -80,6 +80,7 @@ pub struct RidgeLod {
 
 #[derive(Debug)]
 pub(crate) struct SourceRidge {
+    pub cap_vertices: std::ops::Range<u32>,
     pub side: ConstructorSide,
     pub vertices: Vec<u32>,
     pub source_chain_edges_present: bool,
@@ -333,6 +334,7 @@ mod tests {
             ridges: vec![SourceRidge {
                 side: ConstructorSide::PositiveX,
                 vertices: vec![10, 11, 12, 13],
+                cap_vertices: 10..14,
                 source_chain_edges_present: true,
             }],
             clip_origins: vec![

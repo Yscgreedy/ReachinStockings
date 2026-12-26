@@ -345,12 +345,12 @@ pub fn generate_stocking_assets_with_toe_closure_diagnostic(
     recipe: &Recipe, body: &dyn BodyProfile,
 ) -> (StockingAssetSet, ToeClosureDiagnostic) {
     let mut diagnostic = ToeClosureDiagnostic::default();
-    let mut assets = build_unsolved_observed(recipe, body, Some(&mut diagnostic));
+    let mut assets = build_unsolved_observed(recipe, body, Some(&mut diagnostic), None);
     solve_assets_contact(recipe, &mut assets);
     (assets, diagnostic)
 }
 
-fn solve_assets_contact(recipe: &Recipe, assets: &mut StockingAssetSet) {
+pub(crate) fn solve_assets_contact(recipe: &Recipe, assets: &mut StockingAssetSet) {
     if let Some(p) = recipe.industrial.effective_tension_profile()
         && p.contact
         && let Some(r)=reachin_core::strain::Reference::from_recipe(recipe)
@@ -364,10 +364,13 @@ fn solve_assets_contact(recipe: &Recipe, assets: &mut StockingAssetSet) {
 }
 
 fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
-    build_unsolved_observed(recipe, body, None)
+    build_unsolved_observed(recipe, body, None, None)
 }
 
-fn build_unsolved_observed(recipe: &Recipe, body: &dyn BodyProfile, diagnostic: Option<&mut ToeClosureDiagnostic>) -> StockingAssetSet {
+pub(crate) fn build_unsolved_observed(
+    recipe: &Recipe, body: &dyn BodyProfile, diagnostic: Option<&mut ToeClosureDiagnostic>,
+    cap: Option<&mut crate::toe_contact::CapMap>,
+) -> StockingAssetSet {
     let sil = &recipe.silhouette;
     let [s_start, s_end] = sil.coverage_bounds();
     let cap_closed_toe = !sil.open_toe && s_start <= 1e-4;
@@ -462,6 +465,9 @@ fn build_unsolved_observed(recipe: &Recipe, body: &dyn BodyProfile, diagnostic: 
         let lod2 = apply_conformal_decimation(&lod0, "Stocking_LOD2", &plan, lod2_map.as_mut());
         if let (Some(diagnostic), Some(trace), Some(lod1_map), Some(lod2_map)) =
             (diagnostic, trace, lod1_map, lod2_map) {
+            if let Some(cap) = cap {
+                cap.capture(&trace, [&lod1_map, &lod2_map]);
+            }
             *diagnostic = crate::toe_closure::observe(trace, [&lod0.indices, &lod1.indices, &lod2.indices],
                 [&lod1_map, &lod2_map]);
         }

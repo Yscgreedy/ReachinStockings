@@ -6,6 +6,9 @@
 
 use crate::{GarmentVertex, GeneratedMesh};
 
+mod contact_surface;
+pub use contact_surface::{ContactSurface, SurfaceReport};
+
 const MAX_LEVELS: u8 = 3;
 const MAX_DIVISIONS: usize = 1 << MAX_LEVELS;
 const MAX_FACE_POINTS: usize = (MAX_DIVISIONS + 1) * (MAX_DIVISIONS + 2) / 2;

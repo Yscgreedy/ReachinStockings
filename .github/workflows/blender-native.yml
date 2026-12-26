@@ -22,6 +22,25 @@ jobs:
           shared-key: linux-blender-release
       - name: Build the actual shared core
         run: cargo build --locked --release -p reachin-ffi
+      - name: Verify independent contact-surface motion audit
+        run: python3 -m unittest discover -s tools -p test_contact_surface_audit.py -v
+      - name: Verify the connected static contact surface pose envelope
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/contact-surface-poses.log"
+          cargo test --locked --release -p reachin-geometry --lib \
+            render_subdivision::contact_surface::tests::connected_pose_envelope -- \
+            --ignored --exact --nocapture 2>&1 | tee "$receipt"
+          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$receipt"
+          test "$(grep -c 'SurfaceReport {' "$receipt")" -eq 12
+          test "$(grep -c 'min area ratio' "$receipt")" -eq 12
+          for mannequin in Cc0FemaleStandard Cc0FemaleGeneric Cc0FemaleAthletic; do
+            for pose in APose Squat SeatedCrossed HighHeel; do
+              test "$(grep -cE "$mannequin $pose .*SurfaceReport \{" "$receipt")" -eq 1
+            done
+          done
       - name: Install checksum-verified Blender 4.3.2
         shell: bash
         run: |
@@ -121,3 +140,16 @@ jobs:
             --lib target/release/libreachin_ffi.so --out "$RUNNER_TEMP/native-coupons" --seed 1 --samples 8
           python3 tools/measure_optical_coupon.py "$RUNNER_TEMP/native-coupons/observations.json" \
             --require-native-blender --out "$RUNNER_TEMP/native-coupon-summary.json"
+      - name: Verify covered-yarn direction and visibility examples
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/covered-yarn-examples.log"
+          cargo test --locked --release -p reachin-geometry \
+            --example yarn_directions --example yarn_visibility 2>&1 | tee "$receipt"
+          test "$(grep -Ec '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$receipt")" -eq 1
+          test "$(grep -Ec '^test result: ok\. 3 passed; 0 failed; 0 ignored;' "$receipt")" -eq 1
+          for name in compare_all_chords covered_budget_and_reciprocity single_cover_phase_and_fallback large_signed_phase_matches_single_cover_reduced_geometry; do
+            test "$(grep -cE "^test $name \.\.\. ok$" "$receipt")" -eq 1
+          done

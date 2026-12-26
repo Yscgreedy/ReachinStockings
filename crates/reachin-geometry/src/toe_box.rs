@@ -347,9 +347,9 @@ fn process_single_foot(
     min_y: f32,
     height: f32,
     normal_offset: f32,
-) -> Option<(Vec<u32>, Vec<u32>)> {
+) -> Option<(Vec<u32>, Vec<u32>, std::ops::Range<u32>)> {
     let foot_band_y = min_y + 0.11 * height;
-    let mut new_verts_start = vertices.len();
+    let new_verts_start = vertices.len();
     let mut kept_indices = Vec::with_capacity(indices.len());
     let mut crossing_cache: HashMap<EdgeKey, u32> = HashMap::new();
     let mut cut_edges: Vec<(u32, u32)> = Vec::new();
@@ -586,8 +586,7 @@ fn process_single_foot(
     let base_s: Vec<f32> = ring.iter().map(|&idx| vertices[idx as usize].s_param).collect();
     let mut ring_ids: Vec<Vec<u32>> = Vec::with_capacity(r_count + 1);
     ring_ids.push(ring);
-    new_verts_start = vertices.len();
-    let _ = new_verts_start;
+    let cap_start = vertices.len() as u32;
     for r in 0..r_count {
         let frac = (r + 1) as f32 / (r_count + 1) as f32;
         let mut ids = Vec::with_capacity(m);
@@ -740,7 +739,7 @@ fn process_single_foot(
     stitch_strip(&mut kept_indices, vertices, &arc_a, &ridge);
     stitch_strip(&mut kept_indices, vertices, &arc_b, &ridge);
 
-    Some((kept_indices, ridge))
+    Some((kept_indices, ridge, cap_start..vertices.len() as u32))
 }
 
 /// Replace individual five-toe forefoot geometry with a smooth watertight toe-box envelope.
@@ -765,7 +764,7 @@ pub(crate) fn wrap_forefoot_toe_box(
     let mut out_indices = indices.to_vec();
 
     for plan in [left_plan, right_plan].into_iter().flatten() {
-        if let Some((updated, ridge)) = process_single_foot(
+        if let Some((updated, ridge, cap_vertices)) = process_single_foot(
             &mut out_verts,
             &mut out_refs,
             &out_indices,
@@ -781,6 +780,7 @@ pub(crate) fn wrap_forefoot_toe_box(
                     side: if plan.is_left { ConstructorSide::PositiveX } else { ConstructorSide::NegativeX },
                     source_chain_edges_present: false,
                     vertices: ridge,
+                    cap_vertices,
                 });
             }
             out_indices = updated;

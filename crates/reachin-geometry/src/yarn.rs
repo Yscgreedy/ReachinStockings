@@ -3,6 +3,8 @@ use glam::DVec3;
 use reachin_core::{covered::Bundle, knit};
 use std::f64::consts::TAU;
 
+pub mod visibility;
+
 pub struct Strand {
     pub layer: usize,
     pub points: Vec<[f64; 3]>,
@@ -19,6 +21,16 @@ pub fn swatch_with_path(
     loop_mm: Option<f64>,
     stretch: f64,
     path: Option<&knit::LoopPath>,
+) -> Result<Vec<Strand>, String> {
+    swatch_at(bundle, loop_mm, stretch, path, 0.)
+}
+
+fn swatch_at(
+    bundle: &Bundle,
+    loop_mm: Option<f64>,
+    stretch: f64,
+    path: Option<&knit::LoopPath>,
+    phase_mm: f64,
 ) -> Result<Vec<Strand>, String> {
     let aspect = path.map_or(1., |p| f64::from(p.aspect));
     let length = loop_mm.unwrap_or(bundle.reference_mm);
@@ -64,6 +76,21 @@ pub fn swatch_with_path(
         aspect,
     }];
     for (layer_idx, layer) in bundle.layers.iter().enumerate() {
+        // Preserve the historical zero-origin/ACY swatch path. A nonzero
+        // visibility origin uses the common reference coordinate, reduced
+        // separately per helical cover, before adding each short local arc.
+        let phases = if phase_mm == 0. {
+            None
+        } else {
+            Some(
+                arc.iter()
+                    .map(|a| layer.helical_phase_at(phase_mm, a * scale))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| {
+                        "Nonzero swatch phase requires a finite helical cover".to_owned()
+                    })?,
+            )
+        };
         for (fib_idx, &f) in layer.fibers.iter().enumerate() {
             let mut points = Vec::with_capacity(n + 1);
             for i in 0..=n {
@@ -74,7 +101,11 @@ pub fn swatch_with_path(
                 };
                 let normal = DVec3::Z.cross(tangent).normalize();
                 let binormal = tangent.cross(normal);
-                let [y, z] = layer.filament_offset_at(fib_idx, f, arc[i] * scale);
+                let [y, z] = if let Some(phases) = &phases {
+                    f.offset(phases[i])
+                } else {
+                    layer.filament_offset_at(fib_idx, f, arc[i] * scale + phase_mm)
+                };
                 points.push(
                     (spine[i] + (normal * y + binormal * (z * aspect)) / (stretch * aspect).sqrt())
                         .to_array(),
@@ -175,6 +206,56 @@ mod tests {
     }
 
     #[test]
+    fn split_large_common_phase_preserves_unequal_cover_winding() {
+        let s = IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
+        let mut b = Bundle::from_spec(&s).unwrap();
+        b.covering = Covering::DCY;
+        let mut outer = b.layers[0].clone();
+        b.layers[0].turns_per_m = 900.;
+        b.layers[0].sign = -1.;
+        outer.turns_per_m = 1800.;
+        outer.sign = 1.;
+        b.layers.push(outer);
+        let large = 2_f64.powi(56);
+        assert_ne!(large % b.layers[0].pitch(1.), large % b.layers[1].pitch(1.));
+        for origin in [-large, -0.137, 0., 0.137, large] {
+            for stretch in [1., 1.5] {
+                let strands = swatch_at(&b, None, stretch, None, origin).unwrap();
+                let core = &strands[0];
+                let mut strand_idx = 1;
+                for layer in &b.layers {
+                    let pitch = layer.pitch(1.);
+                    let reduced = if origin.abs() < 1e6 {
+                        origin
+                    } else {
+                        origin % pitch
+                    };
+                    for &f in &layer.fibers {
+                        let strand = &strands[strand_idx];
+                        for (p, c) in strand.points.iter().zip(&core.points) {
+                            let local = c[0] / stretch;
+                            let [y, z] = f.offset(layer.sign * TAU * (reduced + local) / pitch);
+                            assert!((p[1] - y / stretch.sqrt()).abs() < 1e-10);
+                            assert!((p[2] - z / stretch.sqrt()).abs() < 1e-10);
+                        }
+                        let turns: f64 = strand
+                            .points
+                            .windows(2)
+                            .map(|w| {
+                                let [a, c] = [w[0], w[1]];
+                                (a[1] * c[2] - a[2] * c[1]).atan2(a[1] * c[1] + a[2] * c[2])
+                            })
+                            .sum::<f64>()
+                            / TAU;
+                        assert!((turns - layer.sign * b.reference_mm / pitch).abs() < 1e-9);
+                        strand_idx += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn dcy_and_acy_swatches_produce_valid_finite_geometry() {
         let mut dcy =
             IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
@@ -201,7 +282,11 @@ mod tests {
         assert_eq!(strands[0].layer, 0);
         assert_eq!(strands[1].layer, 1);
         assert_eq!(strands[8].layer, 2);
-        assert!(strands.iter().all(|st| st.rings().flatten().flatten().all(f64::is_finite)));
+        assert!(
+            strands
+                .iter()
+                .all(|st| st.rings().flatten().flatten().all(f64::is_finite))
+        );
 
         let mut acy =
             IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap();
@@ -219,6 +304,10 @@ mod tests {
         let b_acy = Bundle::from_spec(&acy).unwrap();
         let strands_acy = swatch(&b_acy, Some(acy.loop_length_mm), 1.5).unwrap();
         assert_eq!(strands_acy.len(), 1 + 10);
-        assert!(strands_acy.iter().all(|st| st.rings().flatten().flatten().all(f64::is_finite)));
+        assert!(
+            strands_acy
+                .iter()
+                .all(|st| st.rings().flatten().flatten().all(f64::is_finite))
+        );
     }
 }
