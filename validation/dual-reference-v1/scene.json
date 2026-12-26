@@ -1,0 +1,628 @@
+{
+  "schema": "reachin.dual-reference-scene.v1",
+  "source_kind": "synthetic_parameter_reconstruction_not_exact_scene_replay",
+  "reference_note": "12/26 synthetic QA parameter summary, not private photos; exact original posed mesh, prop construction, light aiming and effective recipe byte hashes absent. Adapter must author new redistributable stage and freeze hashes before declaring measured baseline.",
+  "recipe_base": {
+    "path": "validation/asset-v1/black.rsk.json",
+    "sha256": "23e001e62c1ed5915ea4d2472e760e08f8cda83106caa7cf12fa4ca180826f15"
+  },
+  "coordinate_frame": {
+    "camera_light": "Blender RH Z-up meters",
+    "body": "core RH Y-up metres",
+    "blender_from_core": "(x,-z,y) after normalization",
+    "ue_from_core": "(z,-x,y)*100; LH Z-up cm",
+    "normalization": "center x and floor y; selected neutral body supplied before separate display warp"
+  },
+  "samples": [
+    {
+      "id": "CHARCOAL82D",
+      "body": {
+        "path": "crates/reachin-body/assets/mannequins/cc0_female_lower.obj",
+        "sha256": "382e0bb7be331b40f95e9e203bf219b665accd4a36f9710c3edd354b4d663463"
+      },
+      "generation_pose": "neutral_target",
+      "display_pose": "standing_frozen_display_warp",
+      "image_size_px": [
+        792,
+        1000
+      ],
+      "camera": {
+        "position_m": [
+          0.29,
+          -2.14,
+          0.555
+        ],
+        "forward": [
+          -0.133423,
+          0.989477,
+          -0.055982
+        ],
+        "up": [
+          -0.007481,
+          0.055479,
+          0.998432
+        ],
+        "projection": "perspective",
+        "horizontal_fov_deg": 19.963658
+      },
+      "area_lights": [
+        {
+          "position_m": [
+            0.61,
+            -0.6,
+            1.31
+          ],
+          "blender_power_w": 32,
+          "area_size_m": [
+            0.54,
+            0.63
+          ],
+          "color_linear": [
+            1,
+            0.865,
+            0.79
+          ]
+        },
+        {
+          "position_m": [
+            -0.84,
+            -0.57,
+            0.62
+          ],
+          "blender_power_w": 4.5,
+          "area_size_m": [
+            0.82,
+            1.03
+          ],
+          "color_linear": [
+            0.86,
+            0.92,
+            1
+          ]
+        },
+        {
+          "position_m": [
+            -0.31,
+            0.52,
+            0.69
+          ],
+          "blender_power_w": 5,
+          "area_size_m": [
+            0.15,
+            0.96
+          ],
+          "color_linear": [
+            0.89,
+            0.91,
+            1
+          ]
+        },
+        {
+          "position_m": [
+            -0.18,
+            0.29,
+            0.52
+          ],
+          "blender_power_w": 18,
+          "area_size_m": [
+            0.42,
+            0.73
+          ],
+          "color_linear": [
+            0.82,
+            0.88,
+            1
+          ]
+        }
+      ],
+      "props": {
+        "synthetic_objects": [
+          "pleated skirt",
+          "high heels",
+          "round podium",
+          "blue seamless backdrop"
+        ],
+        "podium_radius_m": 0.4
+      },
+      "recipe_patch": {
+        "textile": {
+          "weave_type": "plain_sheer_nylon",
+          "stretch_power": 1.35,
+          "reinforced_toe": false,
+          "reinforced_heel": false,
+          "reinforced_gusset": false,
+          "pattern": "none",
+          "damage_runs": 0,
+          "denier": 82,
+          "base_color": [
+            0.036,
+            0.035,
+            0.038
+          ],
+          "skin_color": [
+            0.8,
+            0.585,
+            0.525
+          ],
+          "fiber_relief": 1,
+          "yarn_variation": 0.25,
+          "oiliness": 0.085,
+          "coat_weight_override": 0.035,
+          "sheen": 0.22
+        },
+        "industrial": {
+          "fabric_source": "nominal",
+          "covering": "SCY",
+          "loop_length_mm": 1.8,
+          "relaxed_length_mm": 600,
+          "wales_per_cm": 26,
+          "relaxed_circumference_mm": 235,
+          "courses_per_cm": 44,
+          "components": [
+            {
+              "material": "PU",
+              "linear_density": 18,
+              "unit": "D",
+              "filaments": 1
+            },
+            {
+              "material": "PA",
+              "linear_density": 55.7402,
+              "unit": "D",
+              "filaments": 24
+            }
+          ]
+        },
+        "silhouette": {
+          "cut_type": "pantyhose",
+          "s_start": 0,
+          "open_toe": false,
+          "thigh_squish": 0,
+          "lod0_rings": 96,
+          "s_end": 0.9,
+          "lod0_segments": 56,
+          "welt_height": 0.068
+        },
+        "export": {
+          "macro_resolution": 768,
+          "micro_resolution": 256,
+          "optics_v1": true,
+          "normal_convention": "direct_x",
+          "export_lods": true
+        }
+      },
+      "historical_ue_roi_center_px_top_left": {
+        "thigh": [
+          437,
+          214
+        ],
+        "knee": [
+          368,
+          423
+        ],
+        "calf": [
+          442,
+          613
+        ],
+        "ankle": [
+          509,
+          792
+        ],
+        "skirt_shadow": [
+          320,
+          150
+        ]
+      },
+      "pose_reconstruction_parameters": {
+        "frame": "Blender_Z_up_m",
+        "levels_z": [
+          0,
+          0.1,
+          0.25,
+          0.44,
+          0.51,
+          0.61,
+          0.7,
+          0.78,
+          0.88,
+          1.2
+        ],
+        "shift_positive_x": [
+          [
+            -0.04,
+            -0.075,
+            0.004
+          ],
+          [
+            -0.044,
+            -0.077,
+            0.011
+          ],
+          [
+            -0.075,
+            -0.09,
+            0.015
+          ],
+          [
+            -0.106,
+            -0.143,
+            0.012
+          ],
+          [
+            -0.105,
+            -0.142,
+            0.01
+          ],
+          [
+            -0.071,
+            -0.1,
+            0.006
+          ],
+          [
+            -0.025,
+            -0.056,
+            0.003
+          ],
+          [
+            -0.002,
+            -0.019,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ]
+        ],
+        "shift_negative_x": [
+          [
+            0.046,
+            0.112,
+            0
+          ],
+          [
+            0.046,
+            0.109,
+            0.004
+          ],
+          [
+            0.06,
+            0.103,
+            0.006
+          ],
+          [
+            0.06,
+            0.086,
+            0.009
+          ],
+          [
+            0.048,
+            0.063,
+            0.007
+          ],
+          [
+            0.031,
+            0.039,
+            0.003
+          ],
+          [
+            0.011,
+            0.015,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ]
+        ],
+        "interpolation": "PCHIP Hermite internal harmonic slope 2qr/(q+r) for equal nonzero sign secants; otherwise 0; endpoints 0",
+        "foot": "fore=1-smoothstep(.06,.26,z); theta=(-16deg positive x, -10deg negative x)*fore; pivot (sign(x)*.174,-.045); y relative scaled lerp(1,.92,fore); pitch=.083*smoothstep(-.183,.008,y)*fore",
+        "blend": "w=lerp(smoothstep(0,.025,abs(x)),1,1-smoothstep(.67,.80,z)); apply w*shift and pitch"
+      }
+    },
+    {
+      "id": "MIST55D",
+      "body": {
+        "path": "crates/reachin-body/assets/mannequins/cc0_female_generic_lower.obj",
+        "sha256": "e143b4fabfaa48baa9209f6ddbc00a65076097d46d54fdb953b0270a2125040d"
+      },
+      "generation_pose": "neutral_target",
+      "display_pose": "seated_frozen_display_warp",
+      "image_size_px": [
+        790,
+        856
+      ],
+      "camera": {
+        "position_m": [
+          -2.524,
+          -4.104,
+          1.472042
+        ],
+        "forward": [
+          0.551318,
+          0.805772,
+          -0.216286
+        ],
+        "up": [
+          0.122133,
+          0.178502,
+          0.97633
+        ],
+        "projection": "orthographic",
+        "horizontal_width_m": 0.96442753
+      },
+      "area_lights": [
+        {
+          "position_m": [
+            -1.69,
+            -2.25,
+            2.38
+          ],
+          "blender_power_w": 192,
+          "area_size_m": [
+            2.6,
+            2.3
+          ],
+          "color_linear": [
+            1,
+            0.95,
+            0.93
+          ]
+        },
+        {
+          "position_m": [
+            2.7,
+            -2.5,
+            2.35
+          ],
+          "blender_power_w": 79,
+          "area_size_m": [
+            3,
+            2.5
+          ],
+          "color_linear": [
+            0.94,
+            0.96,
+            1
+          ]
+        },
+        {
+          "position_m": [
+            0,
+            2.2,
+            3.72
+          ],
+          "blender_power_w": 462,
+          "area_size_m": [
+            3.1,
+            3.1
+          ],
+          "color_linear": [
+            1,
+            0.99,
+            0.97
+          ]
+        }
+      ],
+      "props": {
+        "synthetic_objects": [
+          "pleated skirt",
+          "black loafers",
+          "stool",
+          "white seamless floor"
+        ],
+        "stool_seat_height_m": 0.610475
+      },
+      "recipe_patch": {
+        "textile": {
+          "weave_type": "plain_sheer_nylon",
+          "stretch_power": 1.35,
+          "reinforced_toe": false,
+          "reinforced_heel": false,
+          "reinforced_gusset": false,
+          "pattern": "none",
+          "damage_runs": 0,
+          "denier": 55,
+          "base_color": [
+            0.32,
+            0.244,
+            0.269
+          ],
+          "skin_color": [
+            0.738,
+            0.606,
+            0.556
+          ],
+          "fiber_relief": 0.82,
+          "yarn_variation": 0.17,
+          "oiliness": 0.045,
+          "coat_weight_override": null,
+          "sheen": 0.23
+        },
+        "industrial": {
+          "fabric_source": "nominal",
+          "covering": "SCY",
+          "loop_length_mm": 1.8,
+          "relaxed_length_mm": 600,
+          "wales_per_cm": 26,
+          "relaxed_circumference_mm": 240,
+          "courses_per_cm": 43,
+          "components": [
+            {
+              "material": "PU",
+              "linear_density": 17,
+              "unit": "dtex",
+              "filaments": 1
+            },
+            {
+              "material": "PA66",
+              "linear_density": 40.83,
+              "unit": "D",
+              "filaments": 36
+            }
+          ]
+        },
+        "silhouette": {
+          "cut_type": "pantyhose",
+          "s_start": 0,
+          "open_toe": false,
+          "thigh_squish": 0,
+          "lod0_rings": 96,
+          "s_end": 0.965,
+          "lod0_segments": 64,
+          "welt_height": 0.015
+        },
+        "export": {
+          "macro_resolution": 1024,
+          "micro_resolution": 256,
+          "optics_v1": true,
+          "normal_convention": "direct_x",
+          "export_lods": true
+        }
+      },
+      "known_generation_limitation": "Original full LOD1 error; separate explicit export_lods=false workaround, not successful original.",
+      "historical_ue_roi_center_px_top_left": {
+        "thigh": [
+          293,
+          257
+        ],
+        "knee": [
+          360,
+          306
+        ],
+        "calf": [
+          290,
+          436
+        ],
+        "ankle": [
+          229,
+          550
+        ],
+        "skirt_shadow": [
+          330,
+          222
+        ]
+      },
+      "pose_reconstruction_parameters": {
+        "frame": "Blender_Z_up_m",
+        "joint_pose_bands_m": {
+          "hip": [
+            0.88,
+            0.022
+          ],
+          "knee": [
+            0.51,
+            0.03
+          ],
+          "ankle": [
+            0.105,
+            0.022
+          ]
+        },
+        "hip_x_magnitude": 0.1,
+        "thigh_target_direction_near": [
+          0.24,
+          -0.9,
+          -0.39
+        ],
+        "thigh_target_direction_far": [
+          0.24,
+          -0.74,
+          -0.63
+        ],
+        "shin_target_direction_near": [
+          -0.52,
+          0.07,
+          -0.85
+        ],
+        "shin_target_direction_far": [
+          0.28,
+          -0.16,
+          -0.95
+        ],
+        "near_foot_rotation_z_x_rad": [
+          0.49,
+          0.34
+        ],
+        "far_foot_rotation_z_x_rad": [
+          0.58,
+          0
+        ],
+        "hip_blend_offsets_m": [
+          -0.09,
+          0.135
+        ],
+        "knee_blend_offsets_m": [
+          -0.086,
+          0.077
+        ],
+        "ankle_blend_offsets_m": [
+          -0.039,
+          0.055
+        ],
+        "approx_ground_z_offset_m": -0.107916,
+        "note": "Derive median joints by signed side and preserve original bone lengths. Near is negative x. Slerp adjacent transforms about target joints; original exact source mesh and props still needed."
+      }
+    }
+  ],
+  "lanes": {
+    "baseline": {},
+    "bare": {
+      "hide_stocking": true
+    },
+    "low_oil_no_coat": {
+      "textile": {
+        "oiliness": 0,
+        "coat_weight_override": 0
+      }
+    },
+    "shadow_off": {
+      "skirt_cast_shadow": false
+    },
+    "roughness_override": {
+      "textile": {
+        "specular_roughness_override": 0.55
+      },
+      "capability": "#95"
+    },
+    "micro_normal_toggle": {
+      "micro_normal": true,
+      "capability": "#98"
+    },
+    "near": {
+      "camera_distance_scale": 0.7
+    },
+    "far": {
+      "camera_distance_scale": 1.5
+    }
+  },
+  "regions": [
+    "thigh",
+    "knee",
+    "calf",
+    "ankle",
+    "skirt_shadow"
+  ],
+  "provisional_comparison_tolerance": {
+    "display_yprime_abs": 0.02,
+    "linear_luma_abs": 0.02,
+    "profile_width_px_abs": 2
+  },
+  "historical_roi_note": "Historical 11 x 11 centers, corresponding to measured UE final view only. For new reconstruction, project same named anatomical surfaces/anchor IDs to actual frame; require valid mask and alignment. Never blindly reuse old pixels."
+}
