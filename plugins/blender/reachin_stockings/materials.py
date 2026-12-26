@@ -322,6 +322,52 @@ def _dx_to_opengl_node(
     return conv.outputs["Vector"]
 
 
+def _link_knit_axis(tree, resources, name, tex, vector, bsdf):
+    """Decode a filtered UV line field after texture sampling, never interpolate angles."""
+    def node(kind, label, x, y):
+        n = tree.nodes.new(kind)
+        n.label = label
+        n.location = (x, y)
+        return n
+
+    link = tree.links.new
+    image = node("ShaderNodeTexImage", "Knit axis (Non-Color)", -1390, -1250)
+    image.image = _new_packed_image(
+        resources, f"{name}_KnitAxis", int(tex["width"]), int(tex["height"]),
+        _u8_to_blender_rgba(tex), colorspace="Non-Color",
+    )
+    link(vector, image.inputs["Vector"])
+    decode = node("ShaderNodeVectorMath", "Decode double angle", -1080, -1250)
+    decode.operation = "MULTIPLY_ADD"
+    link(image.outputs["Color"], decode.inputs[0])
+    decode.inputs[1].default_value = (255 / 127, 255 / 127, 0)
+    decode.inputs[2].default_value = (-128 / 127, -128 / 127, 0)
+
+    xy = node("ShaderNodeSeparateXYZ", "Loop moment", -860, -1250)
+    link(decode.outputs["Vector"], xy.inputs[0])
+    angle = node("ShaderNodeMath", "Twice the axis angle", -650, -1250)
+    angle.operation = "ARCTAN2"
+    link(xy.outputs["Y"], angle.inputs[0])
+    link(xy.outputs["X"], angle.inputs[1])
+    turns = node("ShaderNodeMath", "Axis in turns", -440, -1250)
+    turns.operation = "MULTIPLY_ADD"
+    link(angle.outputs[0], turns.inputs[0])
+    turns.inputs[1].default_value = 0.5 / math.tau
+    turns.inputs[2].default_value = 0.5  # Half a turn is the same axis. Keep rotation positive.
+    link(turns.outputs[0], bsdf.inputs["Anisotropic Rotation"])
+
+    # Keep the coverage weighting so pores and conflicting orientations lose directionality.
+    length = node("ShaderNodeVectorMath", "Covered coherence", -850, -1530)
+    length.operation = "LENGTH"
+    link(decode.outputs["Vector"], length.inputs[0])
+    strength = node("ShaderNodeMath", "Knit anisotropy", -620, -1530)
+    strength.operation = "MULTIPLY"
+    strength.use_clamp = True
+    link(length.outputs["Value"], strength.inputs[0])
+    strength.inputs[1].default_value = bsdf.inputs["Anisotropic"].default_value
+    link(strength.outputs[0], bsdf.inputs["Anisotropic"])
+
+
 def _build_material_nodes(
     mat: bpy.types.Material,
     resources: list,
@@ -517,6 +563,12 @@ def _build_material_nodes(
         mapping.location = (-780, -600)
         mapping.inputs["Scale"].default_value = micro_normal_scale
         links.new(uv_node.outputs["UV"], mapping.inputs["Vector"])
+        axis = textures.get("micro_knit_axis")
+        if axis is not None and all(
+            key in bsdf.inputs for key in ("Anisotropic", "Anisotropic Rotation", "Tangent")
+        ):
+            _link_knit_axis(tree, resources, mat_name, axis, mapping.outputs["Vector"], bsdf)
+            tangent_mode = "micro_knit_axis"
         micro_node = nodes.new("ShaderNodeTexImage")
         micro_node.label = "MicroDetail_Normal (Non-Color)"
         micro_node.image = micro_img

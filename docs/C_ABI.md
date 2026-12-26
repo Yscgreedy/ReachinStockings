@@ -29,6 +29,7 @@
 - 几何位置、法线与切线均为核心规范空间（右手系、Y 向上、米）。显式人体可通过 `reachin_assets_get_alignment()` 获取 `canonical_from_positions` 及其逆矩阵。
 - 顶点 `uv` 保持核心左下原点，对照 glTF 与 [#60 契约](../validation/asset-v1/README.md) 时使用 `(uv[0], 1.0 - uv[1])`。
 - 副切线方向 `B = tangent[3] * cross(N, T)`。
+- `reachin_assets_get_texture_u8` 的可选类型 7（`REACHIN_TEXTURE_MICRO_KNIT_AXIS`）与微法线同尺寸、同平铺。线性 RGBA8 中 `m = (RG - 128) / 127` 是覆盖加权的双角向量，B 为线圈图集覆盖率，A 恒为 255。先过滤再用 `atan2(m.y, m.x) / 2` 求 UV 平面方向，零向量无方向。DX 法线标记不影响该图。非平纹尼龙和微罗纹返回 `NOT_AVAILABLE`，旧库可能返回 `OUT_OF_RANGE`。
 - 法线贴图约定通过 `REACHIN_RESULT_NORMAL_DX` 标记；`base_color` 的 RGB 为 sRGB、A 为线性；其余贴图与 Optics V1 均为线性字节。
 - `reachin_eval_opacity_v1`、`reachin_filament_from_v1_rgb8` 与 `reachin_sample_filament` 直接复用 `reachin_textile::optics`，其中单丝分解入口 `reachin_filament_from_v1_rgb8` 对静态加固或无效通道组合（如 `B != 0` 或 `G > R`）返回 `REACHIN_STATUS_NOT_AVAILABLE`，不影响遮挡率入口的静态回退。
 

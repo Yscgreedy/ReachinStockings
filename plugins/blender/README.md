@@ -2,6 +2,12 @@
 
 对应路线图 [#65](https://github.com/Yscgreedy/ReachinStockings/issues/65)。本插件直接通过 Python `ctypes` 调用共享 Rust C ABI（`libreachin_ffi`，[docs/C_ABI.md](../../docs/C_ABI.md)），在 Blender 进程内生成可撤销的静态丝袜网格（LOD0），全程无需启动 Studio 或中转 GLB。
 
+## 可选线圈方向（#95）
+
+勾选 **Rebuild Material → Follow Knit Direction** 并重新生成。平纹尼龙与微罗纹将微法线的平铺坐标用于方向图，以过滤后的双角向量长度缩放 Principled 各向异性，以半角控制旋转。材质摘要显示 `micro_knit_axis`。此选项默认关闭，仅影响 Blender 材质。旧库或不支持的织法沿用 UV 切线，缺少切线时沿用各向同性。
+
+该方向取自单位拉伸的重复线圈和包覆角，未跟随姿势逐点更新。它近似纱线反射方向，不包含单丝散射或闪光。方向图的覆盖率不额外乘入透明度。
+
 ## 模块结构
 
 | 文件 | 职责 |

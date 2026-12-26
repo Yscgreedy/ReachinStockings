@@ -101,6 +101,9 @@ extern "C" {
 #define REACHIN_TEXTURE_MICRO_DETAIL_NORMAL 4u
 #define REACHIN_TEXTURE_BODY_OCCLUSION_MASK 5u
 #define REACHIN_TEXTURE_OPTICS_V1 6u
+/* Optional linear RGBA8, tiled like micro normal. RG = 128 + 127 * coverage-weighted
+ * (cos 2theta, sin 2theta), B = loop coverage, A = 255. UV convention even for DX. */
+#define REACHIN_TEXTURE_MICRO_KNIT_AXIS 7u
 
 /* Texture color space markers on ReachinImageView.color_space. */
 #define REACHIN_COLORSPACE_LINEAR 0u
