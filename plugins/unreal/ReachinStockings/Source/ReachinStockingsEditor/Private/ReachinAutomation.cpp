@@ -7,6 +7,7 @@
 #include "Engine/StaticMesh.h"
 #include "HAL/FileManager.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInstanceConstant.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Crc.h"
 #include "Misc/CommandLine.h"
@@ -260,7 +261,7 @@ bool LoadReferenceBody(FMeshDescription& Mesh, const FVector& Scale)
     return Ids.Num() > 0 && Mesh.Triangles().Num() > 0;
 }
 
-bool CheckSelected(FAutomationTestBase& Test, const FString& Fixture)
+bool CheckSelected(FAutomationTestBase& Test, const FString& Fixture, bool bNativeMaterial = false)
 {
     const FVector Scale(2, 0.5, 4);
     const FVector BuildScale(0.5, 4, 2);
@@ -315,7 +316,9 @@ bool CheckSelected(FAutomationTestBase& Test, const FString& Fixture)
     Input.Body = Body.Get();
     Input.ComponentScale = Scale;
     Input.Recipe = Foreign;
-    Input.DestinationPackage = TEXT("/Game/ReachinStockingsQA/SelectedStockings");
+    Input.DestinationPackage = bNativeMaterial ? TEXT("/Game/ReachinMaterialQA/SelectedStockings")
+        : TEXT("/Game/ReachinStockingsQA/SelectedStockings");
+    Input.bGenerateNativeMaterial = bNativeMaterial;
     FString Error;
     UStaticMesh* Stockings = nullptr;
     if (!Reachin::GenerateAsset(Input, Stockings, Error))
@@ -329,6 +332,9 @@ bool CheckSelected(FAutomationTestBase& Test, const FString& Fixture)
     {
         return false;
     }
+
+    if (bNativeMaterial && !Test.TestNotNull(TEXT("Selected body has distinct native material instance"),
+        Cast<UMaterialInstanceConstant>(Stockings->GetMaterial(0)))) return false;
 
     TArray<float> ReferencePositions;
     TArray<uint32> ReferenceIndices;
@@ -419,6 +425,14 @@ bool CheckSelected(FAutomationTestBase& Test, const FString& Fixture)
     return Test.TestTrue(TEXT("Selected body positive scale/alignment/placement"), WorstCm <= 0.001)
         && Test.TestTrue(TEXT("Mirrored component rejected without replacing mesh"),
             bRejected && Nope == nullptr && Stockings->GetMeshDescription(0) == Dest);
+}
+}
+
+namespace Reachin
+{
+bool CheckSelectedWithNativeMaterial(FAutomationTestBase& Test, const FString& Fixture)
+{
+    return CheckSelected(Test, Fixture, true);
 }
 }
 

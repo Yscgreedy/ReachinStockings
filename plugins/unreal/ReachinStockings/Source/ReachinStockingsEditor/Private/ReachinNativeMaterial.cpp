@@ -36,6 +36,7 @@
 #include "MaterialShared.h"
 #include "RHI.h"
 #include "Misc/App.h"
+#include "Misc/PackageName.h"
 
 #include <limits>
 
@@ -142,18 +143,22 @@ namespace
         return I.Width > 0 && I.Width <= 4096 && I.Height == I.Width &&
             I.BGRA.Num() == int64(I.Width) * I.Height * 4;
     }
-    bool NewTransient(const UObject* O)
+    bool NewBuildTarget(const UObject* O, bool bUnregistered)
     {
-        return O && O->HasAnyFlags(RF_Transient) &&
-            O->GetOutermost() == GetTransientPackage() && !O->IsAsset();
+        if (!O || O->HasAnyFlags(RF_Public | RF_Standalone) || O->IsAsset()) return false;
+        if (O->HasAnyFlags(RF_Transient) && O->GetOutermost() == GetTransientPackage()) return true;
+        return bUnregistered && !O->HasAnyFlags(RF_Transient)
+            && O->GetOuter() == O->GetOutermost()
+            && O->GetOutermost()->GetName().StartsWith(TEXT("/Game/"))
+            && !FPackageName::DoesPackageExist(O->GetOutermost()->GetName());
     }
-    bool InitTexture(const TOptional<FNativeImage>& Data, UTexture2D* Texture)
+    bool InitTexture(const TOptional<FNativeImage>& Data, UTexture2D* Texture, bool bUnregistered)
     {
         if (!Data.IsSet())
         {
             return Texture == nullptr;
         }
-        if (!NewTransient(Texture) || !PreparedImageValid(Data.GetValue()) ||
+        if (!NewBuildTarget(Texture, bUnregistered) || !PreparedImageValid(Data.GetValue()) ||
             Texture->Source.IsValid())
         {
             return false;
@@ -178,15 +183,15 @@ namespace
     }
 }
 
-bool FinishNativeTextures(TArrayView<UTexture2D* const> Textures, FString& Error)
+bool FinishNativeTextures(TArrayView<UTexture2D* const> Textures, FString& Error, bool bUnregistered)
 {
     TArray<UTexture*> Pending;
     for (UTexture2D* Texture : Textures)
     {
         if (!Texture) continue;
-        if (!NewTransient(Texture) || !Texture->Source.IsValid())
+        if (!NewBuildTarget(Texture, bUnregistered) || !Texture->Source.IsValid())
         {
-            Error = TEXT("Expected a valid, staged transient texture");
+            Error = TEXT("Expected a valid unregistered staging texture");
             return false;
         }
         Pending.Add(Texture);
@@ -489,7 +494,7 @@ namespace
         for (const UObject* O : Objects)
         {
             if (!O) continue;
-            if (!NewTransient(O) || Seen.Contains(O)) return false;
+            if (!NewBuildTarget(O, S.bAllowUnregisteredPackages) || Seen.Contains(O)) return false;
             Seen.Add(O);
         }
         return true;
@@ -513,7 +518,7 @@ bool BuildNativeMaterialStage(const FNativeMaterialPayload& P,
         (S.OpticsFunction && !S.OpticsFunction->GetExpressionCollection().Expressions.IsEmpty()) ||
         (P.Normal.IsSet() && !P.bHasTangents))
     {
-        Error = TEXT("Expected new, distinct transient assets and valid material payload");
+        Error = TEXT("Expected new, distinct unregistered staging assets and valid material payload");
         return false;
     }
     auto ValidateTarget = [](const TOptional<FNativeImage>& Data,
@@ -542,14 +547,16 @@ bool BuildNativeMaterialStage(const FNativeMaterialPayload& P,
     }
     FNativeMaterialReceipt Receipt;
     Receipt.Limitations=P.Warnings;
-    if (!InitTexture(P.BaseColor,S.BaseColor) || !InitTexture(P.Normal,S.Normal) ||
-        !InitTexture(P.ORM,S.ORM) || !InitTexture(P.Optics,S.Optics))
+    if (!InitTexture(P.BaseColor,S.BaseColor,S.bAllowUnregisteredPackages) ||
+        !InitTexture(P.Normal,S.Normal,S.bAllowUnregisteredPackages) ||
+        !InitTexture(P.ORM,S.ORM,S.bAllowUnregisteredPackages) ||
+        !InitTexture(P.Optics,S.Optics,S.bAllowUnregisteredPackages))
     {
         Error=TEXT("Could not initialize a staging texture");
         return false;
     }
     UTexture2D* Textures[]{S.BaseColor,S.Normal,S.ORM,S.Optics};
-    if (!FinishNativeTextures(MakeArrayView(Textures), Error))
+    if (!FinishNativeTextures(MakeArrayView(Textures), Error, S.bAllowUnregisteredPackages))
         return false;
     if (S.OpticsFunction && !BuildOpticsFunction(S.OpticsFunction))
     {

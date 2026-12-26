@@ -1,9 +1,11 @@
 #include "ReachinStaticMesh.h"
+#include "ReachinMaterialAssets.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Dom/JsonObject.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialInstanceConstant.h"
 #include "Misc/PackageName.h"
 #include "ScopedTransaction.h"
 #include "Serialization/JsonReader.h"
@@ -346,9 +348,12 @@ bool BuildRenderMesh(UStaticMesh& Mesh, const FMeshDescription& Description, boo
     return bBuilt && Mesh.HasValidRenderData(true, 0) && Mesh.GetMeshDescription(0);
 }
 
-bool GenerateAsset(const FGenerateInput& Input, UStaticMesh*& Output, FString& Error)
+bool GenerateAsset(const FGenerateInput& Input, UStaticMesh*& Output, FString& Error,
+    FNativeMaterialReceipt* MaterialReceipt)
 {
     Output = nullptr;
+    Error.Reset();
+    if (MaterialReceipt) *MaterialReceipt = {};
     if (!IsInGameThread() || !ValidDestPackage(Input.DestinationPackage)
         || !PositiveScale(Input.ComponentScale))
     {
@@ -387,6 +392,31 @@ bool GenerateAsset(const FGenerateInput& Input, UStaticMesh*& Output, FString& E
         }
     }
 
+    TArray<FStaticMaterial> Materials;
+    if (Existing)
+        Materials = Existing->GetStaticMaterials();
+    int32 StockingSlot = INDEX_NONE;
+    for (int32 Index = 0; Index < Materials.Num(); ++Index)
+    {
+        if (Materials[Index].ImportedMaterialSlotName != StockingMaterialSlot) continue;
+        if (StockingSlot != INDEX_NONE && Input.bGenerateNativeMaterial)
+        {
+            Error = TEXT("The destination has ambiguous stocking material slots; no asset was modified.");
+            return false;
+        }
+        StockingSlot = Index;
+    }
+    if (StockingSlot == INDEX_NONE && Existing && Input.bGenerateNativeMaterial)
+    {
+        Error = TEXT("The destination's imported stocking slot is missing. Restore the slot before opting into native material; no asset was modified.");
+        return false;
+    }
+    if (StockingSlot == INDEX_NONE)
+        StockingSlot = Materials.Emplace(UMaterial::GetDefaultMaterial(MD_Surface), StockingMaterialSlot, StockingMaterialSlot);
+    if (Input.bGenerateNativeMaterial && !FNativeMaterialAssets::AllowsReplacement(
+        Input.DestinationPackage, Materials[StockingSlot].MaterialInterface, Error))
+        return false;
+
     TArray<float> Positions;
     TArray<uint32> Indices;
     FString Recipe = Input.Recipe;
@@ -396,7 +426,7 @@ bool GenerateAsset(const FGenerateInput& Input, UStaticMesh*& Output, FString& E
         return false;
     }
     FCoreMesh Core;
-    if (!GenerateCoreMesh(Recipe, Positions, Indices, Input.Body != nullptr, Core, Error))
+    if (!GenerateCoreMesh(Recipe, Positions, Indices, Input.Body != nullptr, Core, Error, Input.bGenerateNativeMaterial))
     {
         return false;
     }
@@ -409,17 +439,16 @@ bool GenerateAsset(const FGenerateInput& Input, UStaticMesh*& Output, FString& E
     // Finish loading/converting/building before editing any user asset or creating its package.
     TStrongObjectPtr<UStaticMesh> Candidate(NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient));
     SetStockingBuildSettings(*Candidate);
-    TArray<FStaticMaterial> Materials;
-    if (Existing)
+    FNativeMaterialAssets Native;
+    if (Input.bGenerateNativeMaterial)
     {
-        Materials = Existing->GetStaticMaterials();
-    }
-    if (!Materials.ContainsByPredicate([](const FStaticMaterial& Mat)
+        if (!Core.Material || !Native.Prepare(Input.DestinationPackage, Core.Material.GetValue(),
+            Materials[StockingSlot].MaterialInterface, Error))
         {
-            return Mat.ImportedMaterialSlotName == StockingMaterialSlot;
-        }))
-    {
-        Materials.Emplace(UMaterial::GetDefaultMaterial(MD_Surface), StockingMaterialSlot, StockingMaterialSlot);
+            if (Error.IsEmpty()) Error = TEXT("The requested native material payload is unavailable.");
+            return false;
+        }
+        Materials[StockingSlot].MaterialInterface = Native.GetInstance();
     }
     Candidate->SetStaticMaterials(Materials);
     if (!BuildRenderMesh(*Candidate, Description, false))
@@ -450,6 +479,11 @@ bool GenerateAsset(const FGenerateInput& Input, UStaticMesh*& Output, FString& E
             return false;
         }
         Package->GetMetaData().SetValue(NewMesh, OwnerField, *Owner);
+        if (Input.bGenerateNativeMaterial)
+        {
+            Native.Publish();
+            if (MaterialReceipt) *MaterialReceipt = Native.GetReceipt();
+        }
         FAssetRegistryModule::AssetCreated(NewMesh);
         NewMesh->MarkPackageDirty();
         Output = NewMesh;
@@ -479,6 +513,11 @@ bool GenerateAsset(const FGenerateInput& Input, UStaticMesh*& Output, FString& E
             : TEXT("Unreal could not rebuild or restore render data. Do not save the destination.");
 
         return false;
+    }
+    if (Input.bGenerateNativeMaterial)
+    {
+        Native.Publish();
+        if (MaterialReceipt) *MaterialReceipt = Native.GetReceipt();
     }
     Existing->MarkPackageDirty();
     Output = Existing;
