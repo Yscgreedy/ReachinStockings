@@ -110,3 +110,14 @@ jobs:
             --out "$RUNNER_TEMP/shoe-contact-result"
           cat "$RUNNER_TEMP/shoe-contact-result/reference_summary.json"
           cat "$RUNNER_TEMP/shoe-contact-result/fit_basis_report.json"
+      - name: Measure native ABI optical coupons (staged single-host response)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-coupon-home"
+          python3 -m unittest discover -s tools -p test_measure_optical_coupon.py -v
+          blender --background --factory-startup --threads 1 --python-exit-code 1 \
+            --python tools/render_optical_coupon_blender.py -- \
+            --lib target/release/libreachin_ffi.so --out "$RUNNER_TEMP/native-coupons" --seed 1 --samples 8
+          python3 tools/measure_optical_coupon.py "$RUNNER_TEMP/native-coupons/observations.json" \
+            --require-native-blender --out "$RUNNER_TEMP/native-coupon-summary.json"
