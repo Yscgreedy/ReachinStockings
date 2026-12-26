@@ -145,6 +145,17 @@ jobs:
           mkdir -p "$BLENDER_USER_RESOURCES"
           blender --background --factory-startup --threads 2 --python-exit-code 1 \
             --python plugins/blender/test_knit_axis.py
+      - name: Verify native specular tint and standard GLB UV-axis response
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-material-response-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          receipt="$RUNNER_TEMP/blender-material-response.log"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_material_response.py 2>&1 | tee "$receipt"
+          test "$(grep -c '^BLENDER53_MATERIAL_RESPONSE_PASS ' "$receipt")" -eq 1
       - name: Compare neutral and pre-indented selected-body cuffs
         shell: bash
         run: |
@@ -166,7 +177,7 @@ jobs:
             --python plugins/blender/render_cycles_optics.py -- \
             --lib target/release/libreachin_ffi.so --out "$RUNNER_TEMP/blender-cycles-optics"
           cat "$RUNNER_TEMP/blender-cycles-optics/cycles_optics_report.json"
-      - name: Verify the unchanged legacy GLB import/material path
+      - name: Verify legacy GLB import, fit and managed UV-axis contract
         shell: bash
         run: |
           set -euo pipefail
@@ -174,11 +185,20 @@ jobs:
           mkdir -p "$BLENDER_USER_RESOURCES"
           cargo run --locked --release -p reachin-cli -- export \
             --recipe validation/asset-v1/black.rsk.json --out "$RUNNER_TEMP/blender-legacy-asset"
+          python3 -m unittest discover -s tools -p test_check_blender53_exchange.py -v
+          inventory="$RUNNER_TEMP/blender53-exchange.log"
+          python3 tools/check_blender53_exchange.py "$RUNNER_TEMP/blender-legacy-asset" | tee "$inventory"
+          test "$(grep -c '^BLENDER53_EXCHANGE_INVENTORY_PASS ' "$inventory")" -eq 1
           blender --background --factory-startup --threads 2 --python-exit-code 1 \
             --python tools/test_blender_import_fit.py -- "$RUNNER_TEMP/blender-legacy-asset" \
             crates/reachin-body/assets/mannequins/cc0_female_lower.obj
           blender --background --factory-startup --threads 2 --python-exit-code 1 \
             --python tools/test_blender_micro_normal.py -- "$RUNNER_TEMP/blender-legacy-asset"
+          axis_receipt="$RUNNER_TEMP/blender-managed-axis.log"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_managed_axis.py -- "$RUNNER_TEMP/blender-legacy-asset" 2>&1 | tee "$axis_receipt"
+          test "$(grep -c '^BLENDER53_MANAGED_AXIS_SYNTHETIC_PASS ' "$axis_receipt")" -eq 1
+          test "$(grep -c '^BLENDER53_MANAGED_AXIS_PACKAGE_PASS ' "$axis_receipt")" -eq 1
       - name: Replay static foot-local contact and fit-basis probes
         shell: bash
         run: |
