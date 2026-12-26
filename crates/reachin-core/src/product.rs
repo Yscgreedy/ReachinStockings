@@ -297,6 +297,15 @@ impl ProductDocument {
             }
             _ => return Err("incompatible product and wear resources".into()),
         }
+        // Direct Rust construction must obey the same field rules as JSON.
+        // Use the raw wire type to avoid recursing through ProductDocument serde.
+        let wire = Wire::serialize(self, serde_json::value::Serializer)
+            .map_err(|error| format!("invalid product wire data: {error}"))?;
+        let restored = Wire::deserialize(&wire)
+            .map_err(|error| format!("invalid product wire data: {error}"))?;
+        if &restored != self {
+            return Err("lossy product wire data".into());
+        }
         Ok(Capabilities {
             product_version: PRODUCT_VERSION,
             legacy_recipe_roundtrip: matches!(self.knit.data, Knit::Legacy(_)),
@@ -527,8 +536,14 @@ fn check_keys(input: &Value, output: &Value, path: &str) -> Result<(), String> {
             }
         }
         Value::Array(values) => {
-            for (i, value) in values.iter().enumerate() {
-                check_keys(value, &output[i], &format!("{path}/{i}"))?;
+            let Some(items) = output.as_array() else {
+                return Err(format!("unexpected positional array at {path}"));
+            };
+            if values.len() != items.len() {
+                return Err(format!("changed array length at {path}"));
+            }
+            for (i, (value, next)) in values.iter().zip(items).enumerate() {
+                check_keys(value, next, &format!("{path}/{i}"))?;
             }
         }
         Value::Number(_) if output.is_null() => return Err(format!("non-finite number at {path}")),
