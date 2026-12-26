@@ -1,0 +1,114 @@
+{
+  "schema": 1,
+  "description": "Explicit nominal custom-last panels: three bundled CC0 mannequins, two static poses, each foot. No parameter search during replay.",
+  "cases": {
+    "athletic-heel-L": {
+      "panel_bounds_m": [
+        0.014085303805768494,
+        0.04408530380576849,
+        0.04636926949024199,
+        0.086369269490242
+      ],
+      "authored_interference_m": 0.0008
+    },
+    "athletic-heel-R": {
+      "panel_bounds_m": [
+        -0.04766811475157738,
+        -0.017668114751577382,
+        0.045960399508476246,
+        0.08596039950847625
+      ],
+      "authored_interference_m": 0.0008
+    },
+    "athletic-seated-L": {
+      "panel_bounds_m": [
+        0.006336904905736445,
+        0.030336904905736446,
+        0.05293840119242668,
+        0.08493840119242668
+      ],
+      "authored_interference_m": 0.00055
+    },
+    "athletic-seated-R": {
+      "panel_bounds_m": [
+        -0.047668111622333524,
+        -0.017668111622333525,
+        0.048938408344984044,
+        0.08893840834498405
+      ],
+      "authored_interference_m": 0.00055
+    },
+    "generic-heel-L": {
+      "panel_bounds_m": [
+        0.006568911515176298,
+        0.030568911515176298,
+        0.050875686943531034,
+        0.08287568694353104
+      ],
+      "authored_interference_m": 0.00055
+    },
+    "generic-heel-R": {
+      "panel_bounds_m": [
+        -0.04491611455380917,
+        -0.020916114553809168,
+        0.050459801495075216,
+        0.08245980149507522
+      ],
+      "authored_interference_m": 0.00035
+    },
+    "generic-seated-L": {
+      "panel_bounds_m": [
+        0.006568912595510481,
+        0.03056891259551048,
+        0.05301130467653274,
+        0.08501130467653274
+      ],
+      "authored_interference_m": 0.0008
+    },
+    "generic-seated-R": {
+      "panel_bounds_m": [
+        -0.04491611611843109,
+        -0.020916116118431093,
+        0.0530113241970539,
+        0.0850113241970539
+      ],
+      "authored_interference_m": 0.00035
+    },
+    "standard-heel-L": {
+      "panel_bounds_m": [
+        0.006626896627247334,
+        0.030626896627247335,
+        0.05115127885341644,
+        0.08315127885341644
+      ],
+      "authored_interference_m": 0.00055
+    },
+    "standard-heel-R": {
+      "panel_bounds_m": [
+        -0.05095810859650374,
+        -0.014958108596503737,
+        0.042739856004714964,
+        0.09073985600471496
+      ],
+      "authored_interference_m": 0.0008
+    },
+    "standard-seated-L": {
+      "panel_bounds_m": [
+        0.003626895323395725,
+        0.033626895323395724,
+        0.049740908443927756,
+        0.08974090844392776
+      ],
+      "authored_interference_m": 0.0008
+    },
+    "standard-seated-R": {
+      "panel_bounds_m": [
+        -0.04495809995383024,
+        -0.02095809995383024,
+        0.0537408889234066,
+        0.0857408889234066
+      ],
+      "authored_interference_m": 0.00035
+    }
+  }
+}

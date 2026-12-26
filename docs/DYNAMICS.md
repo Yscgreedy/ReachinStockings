@@ -180,3 +180,122 @@ Studio 每次绘制最多推进 1/60 秒仿真时间。渲染较慢时播放也�
 - 首版仅求解膝部或脚踝局部带，未覆盖整件连裤袜的跨区域耦合与织物自碰撞。
 - 当前为单线程 CPU 求解。启用面接触后，本轮膝部主实验约 22 ms/帧，脚踝约 12 ms/帧（60 Hz 输出，两区并行运行）。如需评估整件实时求解，应在固定硬件上单独测量。
 - 摩擦系数、弯曲刚度与阻尼为标称值，需在 `#19` 补充目标丝袜的动态弯折与摩擦实测数据后重新标定。
+
+## Offline nominal inner-shoe panel feasibility
+
+The separate `shoe_contact_inputs` example and
+`tools/shoe_contact_diagnostic.py` require Blender's Python BVH. They
+experiment with a **local positioned inner shoe panel** over an actual
+bundled CC0 mannequin and the actual stocking mesh, not a whole shoe, body
+deformation, or pressure simulation. Neither tool runs in Studio, modifies
+any garment file, or changes the runtime solver/export path. The experimental
+output is in the selected fresh diagnostic directory only, in posed foot-local
+XYZ metres. The OBJ vt records store anatomical side and source longitudinal
+coordinates, **not texture UVs**. Never substitute these diagnostic OBJs for
+the engineering asset or export rig.
+
+The generator uses the selected recipe's bundled CC0 mannequin, static pose,
+cut and side. It also honors the selected `export.fit_basis`: `preview_shape`
+keeps the sanitized analytical thigh-squish control, while `target_neutral`
+sets that control to zero before generating both body and stocking meshes,
+matching the static export fit-basis policy. The schema-2 `case.json` records
+`body_source`, `mannequin`, `pose`, `cut_type`, `side`, `fit_basis`,
+`authored_thigh_squish` and `effective_thigh_squish` (the latter is the bounded
+input to geometry, not a measured displacement). Both meshes and this metadata
+are bound by the input hashes. Schema-1 diagnostic inputs lack fit provenance
+and must be regenerated. The generator rejects externally supplied mannequins
+and dynamic poses; it does not claim to reproduce a host mesh or rig.
+
+The completely specified reference experiment uses 12 real posed feet
+(three bundled CC0 mannequins, HighHeel and SeatedCrossed, both sides):
+
+```sh
+mkdir -p qa
+cargo run --locked --release -p reachin-geometry --example shoe_contact_inputs -- \
+  --reference-suite qa/foot-inputs
+cargo run --locked --release -p reachin-geometry --example shoe_contact_inputs -- \
+  --fit-basis-suite qa/foot-fit-basis
+blender --background --factory-startup --python-exit-code 1 \
+  --python tools/shoe_contact_diagnostic.py -- \
+  --reference-root qa/foot-inputs \
+  --fixtures tools/fixtures/shoe_contact_reference_v1.json \
+  --fit-basis-root qa/foot-fit-basis \
+  --out qa/foot-reference-results
+```
+
+The 12 named feet retain the Pantyhose/PreviewShape fixture with zero thigh
+squish. The separate three-case ThighHigh probe retains a welt to exercise the
+geometry control: PreviewShape with 0 vs 0.65 and TargetNeutral with authored
+0.65. The actual complete posed body and stocking OBJ hashes must match
+between zero-preview and neutral, while both authored-preview meshes must
+differ. Five inconsistent provenance controls must reject. This hash comparison
+is a basis-selection guard, not a measurement of shoe contact or tissue
+compression; it does not apply the shoe projection to the fit-basis probe.
+The results are recorded in the isolated `fit_basis_report.json`. The native
+reference replay writes `reference_summary.json` with observed bounded travel,
+minimum signed vertical clearances, changed-vertex distances, and the explicitly checked control counts.
+All 12 source hashes must remain unchanged, rejected geometry attempts must
+not create candidates, and a mismatched input hash must fail before creating
+its output directory. Both reports describe geometry only.
+
+This is a replay of named authored nominal custom-last rectangles and
+interference values; it does not search for a successful solution at run time.
+The replay also verifies a separately provided liner mesh and rejects loose,
+invalid, interfering, unsupported or mismatched-input-hash controls. Canonical
+reference labels require matching declared mannequin, pose and side; coincident
+seam copies cannot move outside the selected foot region. The reference parameters were selected in a development experiment and are not
+independent retail shoe measurements.
+
+For another input, explicitly select a static HighHeel/SeatedCrossed bundled
+CC0 recipe and side. Author its desired `export.fit_basis` before generating
+the diagnostic input (the legacy default is `preview_shape`):
+
+```sh
+cargo run --locked --release -p reachin-geometry --example shoe_contact_inputs -- \
+  --recipe design.rsk.json --side left --out qa/input
+blender --background --factory-startup --python-exit-code 1 \
+  --python tools/shoe_contact_diagnostic.py -- --hash-input qa/input
+```
+
+Supply a separate JSON specification with `schema: 1`, `mode:
+"nominal_custom_last"`, the exact `input_sha256` object returned above,
+`panel_bounds_m: [xmin, xmax, zmin, zmax]` in foot-local metres, and
+`authored_interference_m` (0.0001–0.0015). Bounds must be authored for the
+selected foot and pose; the reference fixture is not a universal cavity.
+Run Blender with `--input qa/input --spec panel.json --out qa/fit`.
+
+For an explicitly authored independent inner panel, choose `mode:
+"provided_liner"`, omit `authored_interference_m`, and provide
+`liner_sha256` plus the command argument `--liner inner_panel.obj`.
+The panel must be a nondegenerate, downward-facing local surface in the
+same coordinate system. This path consumes the named file, and does not
+derive it from a decorative upper or synthesize a lining thickness.
+
+The coarse geometric projection uses the actual triangulated body/stocking
+and liner, preserves coincident seam positions, and rejects unsupported
+regions. Maximum inward travel is 3 mm; the local skin/liner vertical
+clearances are 0.2/0.25 mm, checked again after seam propagation and face
+projection (1 µm numerical tolerance), and the actual nearest
+changed-vertex-to-triangle distance must be at least 0.2 mm for both. The
+reference replay separately rejects insufficient positive and buried negative
+skin-gap control values; these controls test the signed gate, not a physical fit. Residual liner intersections, any
+new body contact or body intersection in affected triangles, face reversal,
+and affected-edge length ratios outside 0.8–1.2 are rejected. Face projection
+is bounded to 20 steps of 0.12 mm; a rejected attempt emits a report without
+candidate geometry. The panel bounds describe the initial selection footprint;
+neighboring cloth triangles and coincident seam copies can move beyond it, but
+all moved vertices must remain on the selected foot with longitudinal s ≤ 0.14.
+These are fixed-pose static checks. Cloth self-collision is not tested.
+Vertex-distance minima are samples, not continuous triangle-to-triangle
+clearance guarantees; unrelated pre-existing intersections outside the affected
+area are not claimed resolved.
+
+An accepted directory contains `report.json` (including input hashes,
+exact vertex displacements, before/after geometric metrics and limitations),
+`inner_last.obj`, and `candidate_stocking.obj`. The nominal interference is
+an authored geometric design target, not a measured pressure, stiffness or
+fabric response. No stress, force, friction, hysteresis, dynamic collision,
+rest material strain, mass or calibrated physical pressure is inferred.
+Production integration requires a separately authored physical shoe
+cavity/last, cloth rest correspondence and a validated force/constraint
+model. Do not apply these diagnostic positions in an export by default.

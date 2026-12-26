@@ -84,3 +84,21 @@ jobs:
             crates/reachin-body/assets/mannequins/cc0_female_lower.obj
           blender --background --factory-startup --threads 2 --python-exit-code 1 \
             --python tools/test_blender_micro_normal.py -- "$RUNNER_TEMP/blender-legacy-asset"
+      - name: Replay static foot-local contact and fit-basis probes
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-shoe-contact-home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          cargo build --locked --release -p reachin-geometry --example shoe_contact_inputs
+          target/release/examples/shoe_contact_inputs --reference-suite "$RUNNER_TEMP/shoe-reference-inputs"
+          target/release/examples/shoe_contact_inputs --fit-basis-suite "$RUNNER_TEMP/shoe-fit-basis"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/shoe_contact_diagnostic.py -- \
+            --reference-root "$RUNNER_TEMP/shoe-reference-inputs" \
+            --fixtures tools/fixtures/shoe_contact_reference_v1.json \
+            --fit-basis-root "$RUNNER_TEMP/shoe-fit-basis" \
+            --out "$RUNNER_TEMP/shoe-contact-result"
+          cat "$RUNNER_TEMP/shoe-contact-result/reference_summary.json"
+          cat "$RUNNER_TEMP/shoe-contact-result/fit_basis_report.json"
