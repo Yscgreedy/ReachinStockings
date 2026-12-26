@@ -22,6 +22,73 @@ fn close(actual: &[f32], expected: &Value, tolerance: f64) {
 }
 
 #[test]
+fn independent_specular_roughness_changes_only_orm_green_and_material_scalar() {
+    let mut recipe = black();
+    recipe.export.macro_resolution = 256;
+    recipe.export.micro_resolution = 64;
+    let baseline = generate_static_assets(&recipe, StaticBody::Bundled).unwrap();
+    let mut previous = None;
+    for roughness in [0.0, 0.2, 0.5, 0.8, 1.0] {
+        recipe.textile.specular_roughness_override = Some(roughness);
+        let asset = generate_static_assets(&recipe, StaticBody::Bundled).unwrap();
+        let mut material = baseline.pbr.clone();
+        material.specular_roughness = roughness;
+        assert_eq!(asset.pbr, material);
+        assert_eq!(asset.lods.len(), baseline.lods.len());
+        assert_eq!(asset.tangent_warnings, baseline.tangent_warnings);
+        assert_eq!(asset.topology_warnings, baseline.topology_warnings);
+        for (actual, expected) in asset.lods.iter().zip(&baseline.lods) {
+            let (actual, expected) = (actual.mesh(), expected.mesh());
+            assert_eq!(actual.indices, expected.indices);
+            assert_eq!(
+                bytemuck::cast_slice::<_, u8>(&actual.vertices),
+                bytemuck::cast_slice::<_, u8>(&expected.vertices)
+            );
+        }
+
+        let (got, auto) = (&asset.textures, &baseline.textures);
+        for (actual, expected) in [
+            (&got.base_color, &auto.base_color),
+            (&got.normal, &auto.normal),
+            (&got.micro_detail_normal, &auto.micro_detail_normal),
+            (&got.denier_stretch_alpha, &auto.denier_stretch_alpha),
+            (&got.body_occlusion_mask, &auto.body_occlusion_mask),
+        ] {
+            assert_eq!((actual.width, actual.height), (expected.width, expected.height));
+            assert!(actual.pixels == expected.pixels);
+        }
+        assert!(got.displacement_u16 == auto.displacement_u16);
+        assert!(asset.optical_footprint.unwrap().pixels_rgb
+            == baseline.optical_footprint.as_ref().unwrap().pixels_rgb);
+        assert_eq!(got.orm.pixels.len(), auto.orm.pixels.len());
+        let green: Vec<_> = got.orm.pixels.chunks_exact(4).zip(auto.orm.pixels.chunks_exact(4))
+            .map(|(actual, expected)| {
+                assert_eq!([actual[0], actual[2], actual[3]], [expected[0], expected[2], expected[3]]);
+                assert!((31..=235).contains(&actual[1]), "expected the existing sampled clamp");
+                actual[1]
+            })
+            .collect();
+        if roughness == 0.5 {
+            assert!(green.iter().min() < green.iter().max(), "local roughness was flattened");
+        }
+        if let Some(prior) = previous {
+            let prior: Vec<u8> = prior;
+            assert!(green.iter().zip(&prior).all(|(a, b)| a >= b));
+            assert!(green.iter().zip(&prior).any(|(a, b)| a > b));
+        }
+        previous = Some(green);
+    }
+
+    for invalid in [-0.01, 1.01, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        recipe.textile.specular_roughness_override = Some(invalid);
+        let Err(error) = generate_static_assets(&recipe, StaticBody::Bundled) else {
+            panic!("invalid programmatic roughness accepted: {invalid}");
+        };
+        assert!(error.contains("specular_roughness_override"), "{error}");
+    }
+}
+
+#[test]
 fn bind_pose_matches_asset_v1_without_glb_or_png() {
     let recipe = black();
     let expected: Value =
