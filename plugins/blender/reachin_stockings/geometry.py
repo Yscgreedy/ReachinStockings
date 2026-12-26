@@ -132,7 +132,7 @@ def build_native_mesh(
         for loop in mesh.loops:
             u, v = core_uvs[loop.vertex_index]
             uv_flat.extend((u, v))
-        uv_layer.data.foreach_set("uv", uv_flat)
+        uv_layer.uv.foreach_set("vector", uv_flat)
 
         # Preserve custom vertex normals without a legacy auto-smooth flag in Blender 5.3.
         mesh.normals_split_custom_set_from_vertices(normals)

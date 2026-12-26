@@ -209,6 +209,14 @@ jobs:
           test "$(find "$RUNNER_TEMP/native-coupons" -type f -name '*.exr' | wc -l)" -eq 222
           python3 tools/measure_optical_coupon.py "$RUNNER_TEMP/native-coupons/observations.json" \
             --require-native-blender --out "$RUNNER_TEMP/native-coupon-summary.json"
+      - name: Verify Blender 5.3 engine capability receipts and per-corner UV/legacy controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-engine-capabilities-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          blender --background --factory-startup --threads 1 --python-exit-code 1 \
+            --python tools/check_blender_engine_capabilities.py
       - name: Verify covered-yarn direction and visibility examples
         timeout-minutes: 5
         shell: bash

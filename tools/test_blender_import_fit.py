@@ -111,7 +111,8 @@ def thin_wall_state(garment):
     material, = [slot.material for slot in garment.material_slots]
     bsdf, = [node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED"]
     thin, transmission = bsdf.inputs["Thin Wall"], bsdf.inputs["Transmission Weight"]
-    return (thin.default_value, transmission.default_value, thin.is_linked, transmission.is_linked)
+    return (thin.default_value, transmission.default_value, thin.is_linked, transmission.is_linked,
+            material.use_raytrace_refraction)
 
 
 def transmission_mutant(source, target):
@@ -146,19 +147,28 @@ def thin_wall_controls(package, source_rest):
         bpy.ops.wm.read_factory_settings(use_empty=True)
         assert "FINISHED" in bpy.ops.import_scene.gltf(filepath=str(mutant))
         raw_state = thin_wall_state(stocking())
-        assert abs(raw_state[1] - 0.42) < 1e-6 and not raw_state[3], raw_state
+        assert abs(raw_state[1] - 0.42) < 1e-6 and not raw_state[3] and raw_state[4], raw_state
         p = variant / "openpbr_material.json"
         wrong_ext = {**metadata["stocking_ext"], "denier": True}
         rows = []
         for label, value, expected in (
-            ("authored_true", {**metadata, "geometry_thin_walled": True}, (True, 0.0, False, False)),
-            ("authored_false", {**metadata, "geometry_thin_walled": False}, (False, 0.0, False, False)),
+            ("authored_true", {**metadata, "geometry_thin_walled": True}, (True, 0.0, False, False, False)),
+            ("authored_false", {**metadata, "geometry_thin_walled": False}, (False, 0.0, False, False, False)),
             ("invalid_integer_flag", {**metadata, "geometry_thin_walled": 1}, raw_state),
             ("invalid_extension", {**metadata, "stocking_ext": wrong_ext}, raw_state),
+            ("invalid_denier", {**metadata, "stocking_ext": {**metadata["stocking_ext"], "denier": -20.0}}, raw_state),
+            ("invalid_stretch", {**metadata, "stocking_ext": {**metadata["stocking_ext"], "stretch_power": 0.0}}, raw_state),
+            ("invalid_beta", {**metadata, "stocking_ext": {**metadata["stocking_ext"], "fresnel_beta": -0.1}}, raw_state),
+            ("invalid_absorption", {**metadata, "stocking_ext": {**metadata["stocking_ext"], "absorption_k": -0.001}}, raw_state),
+            ("valid_zero_beta_absorption", {**metadata, "geometry_thin_walled": True, "stocking_ext": {**metadata["stocking_ext"], "fresnel_beta": 0.0, "absorption_k": 0.0}}, (True, 0.0, False, False, False)),
+            ("non_object_metadata", [], raw_state),
+            ("malformed_json", "{invalid", raw_state),
             ("absent_metadata", None, raw_state),
         ):
             if value is None:
                 p.unlink()
+            elif label == "malformed_json":
+                p.write_text(value, encoding="utf-8")
             else:
                 p.write_text(json.dumps(value), encoding="utf-8")
             bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -167,7 +177,7 @@ def thin_wall_controls(package, source_rest):
             state = thin_wall_state(garment)
             assert state == expected, (label, state, expected)
             assert evaluated_mesh(garment) == source_rest
-            rows.append({"case": label, "Thin Wall": state[0], "Transmission Weight": state[1]})
+            rows.append({"case": label, "Thin Wall": state[0], "Transmission Weight": state[1], "use_raytrace_refraction": state[4]})
         print("BLENDER_LEGACY_THIN_WALL_PASS " + json.dumps({"control": raw_state, "cases": rows}))
 
 
@@ -195,7 +205,7 @@ def main():
     assert all(material_links(imported)), "Material bridge must still wire color, opacity, normals and displacement"
     material = json.loads((package / "openpbr_material.json").read_text(encoding="utf-8"))
     assert type(material["geometry_thin_walled"]) is bool
-    expected_sheet = (material["geometry_thin_walled"], 0.0, False, False)
+    expected_sheet = (material["geometry_thin_walled"], 0.0, False, False, False)
     assert thin_wall_state(imported) == expected_sheet
     with tempfile.TemporaryDirectory() as temporary:
         scene = str(Path(temporary) / "fit.blend")

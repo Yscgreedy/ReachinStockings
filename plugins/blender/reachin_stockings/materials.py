@@ -18,6 +18,7 @@ from .color_space import (
     CORE_RGB_SPACE, core_rgba_to_scene_linear, check_texture_colorspace,
     set_texture_colorspace, working_space_id,
 )
+from .engine_capabilities import engine_capability_receipt, require_principled_contract
 
 UNSUPPORTED_OR_APPROXIMATED = [
     "cylindrical_filament_lobe",
@@ -484,24 +485,21 @@ def _build_material_nodes(
     bsdf.location = (260, 0)
     links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
 
+    require_principled_contract(bsdf)
+
     def set_input(name: str, value: Any) -> None:
-        if name in bsdf.inputs:
-            bsdf.inputs[name].default_value = value
+        bsdf.inputs[name].default_value = value
 
     bsdf.inputs["Diffuse Roughness"].default_value = float(material_data.get("base_diffuse_roughness", 0.45))
     set_input("IOR", float(material_data.get("specular_ior", 1.54)))
     # Match Blender's glTF specular mapping: 0.5 is the authored IOR's
     # normal reflectivity; 0 is the lowest host level, with host-specific grazing behavior.
     specular_level = 0.5 * float(material_data.get("specular_weight", 1.0))
-    specular_mode = "unsupported_no_ior_level_socket"
-    if "Specular IOR Level" in bsdf.inputs:
-        set_input("Specular IOR Level", specular_level)
-        specular_mode = "principled_ior_level_half_weight"
+    set_input("Specular IOR Level", specular_level)
+    specular_mode = "principled_ior_level_half_weight"
     set_input("Coat Weight", float(material_data.get("coat_weight", 0.0)))
-    coat_roughness_mode = "unsupported_no_coat_roughness_socket"
-    if "Coat Roughness" in bsdf.inputs:
-        set_input("Coat Roughness", float(material_data.get("coat_roughness", 0.25)))
-        coat_roughness_mode = "principled_coat_roughness"
+    set_input("Coat Roughness", float(material_data.get("coat_roughness", 0.25)))
+    coat_roughness_mode = "principled_coat_roughness"
     set_input("Coat IOR", float(material_data.get("coat_ior", 1.50)))
     set_input("Sheen Weight", float(material_data.get("fuzz_weight", 0.0)))
     set_input("Sheen Roughness", float(material_data.get("fuzz_roughness", 0.55)))
@@ -533,8 +531,7 @@ def _build_material_nodes(
         tangent_node.uv_map = "UVMap"
         tangent_node.location = (-200, -450)
         set_input("Anisotropic", float(material_data.get("specular_roughness_anisotropy", 0.0)))
-        if "Tangent" in bsdf.inputs:
-            links.new(tangent_node.outputs["Tangent"], bsdf.inputs["Tangent"])
+        links.new(tangent_node.outputs["Tangent"], bsdf.inputs["Tangent"])
         tangent_mode = "uv_tangent_anisotropic"
     else:
         set_input("Anisotropic", 0.0)
@@ -665,9 +662,7 @@ def _build_material_nodes(
         mapping.inputs["Scale"].default_value = micro_normal_scale
         links.new(uv_node.outputs["UV"], mapping.inputs["Vector"])
         axis = textures.get("micro_knit_axis")
-        if _valid_knit_axis(axis, micro_tex_data) and all(
-            key in bsdf.inputs for key in ("Anisotropic", "Anisotropic Rotation", "Tangent")
-        ):
+        if _valid_knit_axis(axis, micro_tex_data):
             _link_knit_axis(
                 tree, resources, mat_name, axis, mapping.outputs["Vector"],
                 tangent_node.outputs["Tangent"], bsdf,
@@ -755,6 +750,12 @@ def _build_material_nodes(
         "fresnel_beta": fresnel_beta,
         "unsupported_or_approximated": UNSUPPORTED_OR_APPROXIMATED,
         "texture_resolution": int(asset_info.get("texture_resolution", 0)),
+        "engine_capabilities": engine_capability_receipt(
+            mat, bsdf, out_node, material_data, has_tangents=has_tangents,
+            tangent_mode=tangent_mode, normal_mode=normal_mode, optics_mode=optics_mode,
+            host_version=tuple(bpy.app.version), build_hash=bpy.app.build_hash.decode("ascii", errors="replace"),
+            active_engine=bpy.context.scene.render.engine,
+        ),
     }
     capabilities["color_management"] = {
         "canonical_rgb": CORE_RGB_SPACE, "build_working_space": build_working_space,
@@ -764,10 +765,6 @@ def _build_material_nodes(
         f"{optics_mode} · {tangent_mode} · {normal_mode} "
         f"· approx={len(UNSUPPORTED_OR_APPROXIMATED)}"
     )
-    if specular_mode == "unsupported_no_ior_level_socket":
-        summary += " · specular weight unsupported"
-    if coat_roughness_mode == "unsupported_no_coat_roughness_socket":
-        summary += " · coat roughness unsupported"
     return summary, capabilities
 
 

@@ -76,6 +76,22 @@ def load_obj_z_up(path: Path, name: str) -> bpy.types.Object:
     return obj
 
 
+
+def engine_capability_snapshot(obj):
+    material, = [m for m in obj.data.materials if m and m.get("reachin_managed")]
+    receipt = json.loads(material["reachin_optics_capabilities"])["engine_capabilities"]
+    bsdf, = [n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"]
+    assert receipt["schema"] == 1 and receipt["build_hash"] == "02f0899d78e3"
+    assert receipt["assessment"] == "source_conditioned_not_render_measurement"
+    inputs = receipt["inputs"]
+    for name in ("Alpha", "Tangent", "Roughness", "Anisotropic", "Diffuse Roughness", "Thin Wall", "Transmission Weight"):
+        assert inputs[name]["mapped"]["mode"] == ("linked" if bsdf.inputs[name].is_linked else "constant")
+    for name in ("Diffuse Roughness", "Anisotropic", "Anisotropic Rotation", "Tangent"):
+        assert inputs[name]["effective"]["BLENDER_EEVEE"]["state"] == "ignored_by_engine"
+    assert inputs["Transmission Weight"]["mapped"]["stored_default"] == 0.0
+    assert inputs["Thin Wall"]["effective"]["CYCLES"]["state"] == "inactive_for_current_graph"
+    return receipt
+
 def read_mesh_in_canonical(obj: bpy.types.Object) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]], list[tuple[float, float]], list[int]]:
     meta = json.loads(obj["reachin_stockings_meta"])
     canon_from_local = matrix_from_rows(meta["canonical_from_local"])
@@ -460,6 +476,9 @@ def main() -> None:
 
         with abi.generate_static_assets(loaded_lib, FIXTURE_RECIPE.read_text(encoding="utf-8")) as handle:
             mat = handle.material()
+            engine_receipt = engine_capability_snapshot(bundled_obj)
+            for socket, field in (("Diffuse Roughness", "base_diffuse_roughness"), ("Anisotropic", "specular_roughness_anisotropy"), ("Thin Wall", "geometry_thin_walled")):
+                assert engine_receipt["inputs"][socket]["requested"]["value"] == mat[field]
             base_tex = handle.texture_u8(abi.REACHIN_TEXTURE_BASE_COLOR)
             opt_tex = handle.texture_u8(abi.REACHIN_TEXTURE_OPTICS_V1)
             assert base_tex is not None and opt_tex is not None
@@ -635,6 +654,7 @@ def main() -> None:
             assert actual_indices == independent["indices"], "selected mesh winding/index sequence differs"
 
         first_verts = len(stock_obj.data.vertices)
+        first_engine_receipt = engine_capability_snapshot(stock_obj)
         first_mesh_count = len([o for o in bpy.data.objects if o.name.startswith("TestBody_Stocking")])
         assert first_mesh_count == 1
 
@@ -695,6 +715,7 @@ def main() -> None:
         assert "FINISHED" in bpy.ops.ed.undo()
         restored_stock = bpy.data.objects["TestBody_Stocking"]
         assert len(restored_stock.data.vertices) == first_verts, "Undo must restore original mesh"
+        assert engine_capability_snapshot(restored_stock) == first_engine_receipt
 
         # 6. Invalid selection & error path must preserve last valid stocking
         bpy.ops.object.select_all(action="DESELECT")
@@ -720,6 +741,8 @@ def main() -> None:
         reopened_stock = reopened_body.reachin_stockings.generated_object
         assert reopened_stock is not None and reopened_stock.reachin_stockings.source_object == reopened_body
         assert len(reopened_stock.data.vertices) == first_verts
+        assert engine_capability_snapshot(reopened_stock) == first_engine_receipt
+        print("BLENDER_INSTALLED_ENGINE_CAPABILITY_RECEIPT_PASS")
 
         bpy.ops.object.select_all(action="DESELECT")
         reopened_stock.select_set(True)
