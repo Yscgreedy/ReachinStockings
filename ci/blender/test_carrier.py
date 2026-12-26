@@ -57,6 +57,8 @@ class CarrierTests(unittest.TestCase):
     def test_digest_and_consumer(self):
         p = self.root / 'consumer.json'
         obj = c.load_json(Path(c.__file__).with_name('carrier.lock.json'))
+        # Test a synthetic disabled consumer independently of the published live lock.
+        obj.update(enabled=False, manifest_digest=None, archive_sha256=None)
         p.write_text(json.dumps(obj))
         self.assertFalse(c.consumer_lock(p)['enabled'])
         obj['enabled'] = True
@@ -281,7 +283,9 @@ class CarrierTests(unittest.TestCase):
             'source_access':c.source_access_message(profile)}
         c.write_json(context/'receipt.json', receipt)
         consumer = self.root/'consumer.json'
-        consumer.write_text(Path(c.__file__).with_name('carrier.lock.json').read_text())
+        consumer_obj = c.load_json(Path(c.__file__).with_name('carrier.lock.json'))
+        consumer_obj.update(enabled=False, manifest_digest=None, archive_sha256=None)
+        consumer.write_text(json.dumps(consumer_obj))
         (self.root/'Dockerfile').write_text('FROM scratch\n')
         return profile, context, source_path, consumer
 

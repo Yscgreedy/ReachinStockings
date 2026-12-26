@@ -3,10 +3,10 @@
 This is a checked **archive carrier**, not a runtime environment. `FROM scratch`
 contains the selected, reviewed official Linux x64 archive, its receipt and bundled-license inventory.
 There is no Rust/project binary, shell, base distribution or container execution.
-The carrier producer leaves the Native Blender and knee acceptance gates intact.
-The combined version migration validates the direct official Blender 5.3 release
-before a future digest-pinned consumer extracts and executes the same Blender
-on the runner and runs every original acceptance test.
+The carrier producer and consumer leave the Native Blender and knee acceptance
+gates intact. Both same-repository workflows now require the exact digest-pinned
+Blender 5.3 archive carrier, verify its source/receipt/license data, safely extract
+and execute Blender on the runner, and run every original acceptance test.
 
 A path-filtered pull request verifies the official HTTPS checksum row, actual
 archive hash, version/build hash and stopped-container readback with read-only
@@ -20,8 +20,12 @@ Only explicitly reviewed `ReleaseProfile` records can be selected by a release l
 corresponding-source availability commitments and publication enabled can reach the
 trusted-main read-only verifier. Only after its fresh source-approved verification, a one-day same-run artifact of the exact archive and provenance is uploaded. Since this repository is public, the artifact is treated as a binary distribution and is also gated on corresponding-source access. A separate package-write job requires the verified readiness output and artifact ID; it validates that artifact against the same commit, run, attempt, archive/source locks and license inventory before building the scratch carrier, without executing Blender. If only the publication job is retried in a later run attempt, it fails rather than reuse an older attempt artifact: rerun the complete verification. No fork PR or PR verification can publish; no PAT, registry
 secret, package visibility change or direct-main write is needed. A successful
-publish must report and read back the registry manifest digest; only then may a
-separate consumer PR set `carrier.lock.json` to its exact digest and archive hash.
+publish must report and read back the registry manifest digest. The
+[trusted publication run](https://github.com/Yscgreedy/ReachinStockings/actions/runs/51976430955/job/160703688391)
+successfully pushed and pulled the exact registry manifest
+`ghcr.io/yscgreedy/reachinstockings-blender-carrier@sha256:52303134c7928c0d7461762755df8a9db5e94a73b4873b33b9e006cafcbe80b5`
+and read identical official archive bytes from a stopped container. The
+consumer lock pins that observed digest and the verified archive hash.
 A missing/incorrect digest or archive must fail rather than silently substitute a tag. Consumer-lock-only changes do not trigger a fresh source archive download or another publication; a reviewed release-lock or producer-workflow change on main (or explicit main dispatch) is the publication trigger. A producer workflow repair must re-run trusted verification from scratch rather than reuse an earlier attempt artifact.
 
 Blender 5.3.0 supplies the same-version plain source and complete dependency
@@ -78,3 +82,23 @@ stop offering the binary. Keep the source instructions and upstream licenses
 accessible to every recipient, including recipients of the short-lived transfer
 artifact. This does not change package visibility or assert that future upstream
 availability has already been verified.
+
+## Consuming the verified private carrier
+
+The Native and knee jobs request only repository content read and package read.
+They validate the lock, pull the exact manifest (never a tag), confine registry
+credentials to a freshly allocated Docker config, log out and remove that config
+before copying from a stopped container, and independently verify provenance,
+archive SHA/size, actual license inventory and Blender version/build. Only then
+add the extracted Blender directory to the runner PATH. Failure is a failed check,
+not a silent official-download fallback or skipped test.
+
+External fork pull requests preserve the existing full acceptance workflow by
+preselecting the same official Blender 5.3 source before registry access. The
+release-lock archive SHA/size, strict checksum row, safe extraction and actual
+version/build checks still apply, followed by identical native tests. No GHCR
+login or package token is injected in the fork installation steps. Main and
+same-repository pull requests always select GHCR; an auth/hash/registry failure
+never switches route. Exactly one successful installation output matching the
+preselected event is required before exposing Blender on PATH. This change does
+not alter GHCR package visibility.

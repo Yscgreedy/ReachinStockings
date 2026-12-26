@@ -11,6 +11,12 @@ on:
       - 'docs/WRINKLE_DRIVE_V1.md'
       - 'tools/check_blender_wrinkle_drive.py'
       - 'validation/asset-v1/**'
+      - 'ci/blender/carrier.lock.json'
+      - 'ci/blender/release-5.3.0-linux-x64.json'
+      - 'ci/blender/carrier.py'
+      - 'ci/blender/consume.py'
+      - 'ci/blender/pull-carrier.sh'
+      - 'ci/blender/test_consume.py'
   push:
     branches: [main]
     paths:
@@ -23,6 +29,12 @@ on:
       - 'docs/WRINKLE_DRIVE_V1.md'
       - 'tools/check_blender_wrinkle_drive.py'
       - 'validation/asset-v1/**'
+      - 'ci/blender/carrier.lock.json'
+      - 'ci/blender/release-5.3.0-linux-x64.json'
+      - 'ci/blender/carrier.py'
+      - 'ci/blender/consume.py'
+      - 'ci/blender/pull-carrier.sh'
+      - 'ci/blender/test_consume.py'
 permissions:
   contents: read
 concurrency:
@@ -31,12 +43,17 @@ concurrency:
 jobs:
   native-knee-drive:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
     timeout-minutes: 20
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_RELEASE_DEBUG: '0'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           # Distinct suite cache; avoids immutable-key reservations across native, knee and dynamics.
@@ -79,22 +96,63 @@ jobs:
           (root / "wrinkle-legacy-recipe.json").write_text(json.dumps(recipe))
           PY
           "$driver" "$RUNNER_TEMP/wrinkle-legacy-recipe.json" "$RUNNER_TEMP/wrinkle-legacy"
-      - name: Install checksum-verified Blender 5.3.0
+      - name: Preselect Blender installation route
+        id: blender-route
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s ci/blender -p test_consume.py -v
+          route=$(python3 ci/blender/consume.py route --event "$EVENT_NAME" --head-repo "$HEAD_REPO" --repository "$REPOSITORY" --ref "$GITHUB_REF")
+          printf 'route=%s\n' "$route" >> "$GITHUB_OUTPUT"
+          printf 'Preselected Blender installation: %s\n' "$route"
+      - name: Validate immutable Blender carrier lock
+        if: steps.blender-route.outputs.route == 'ghcr'
+        id: carrier
         shell: bash
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP"
-          package=blender-5.3.0-linux-x64.tar.xz
-          base=https://download.blender.org/release/Blender5.3
-          curl --fail --location --retry 3 "$base/$package" -o "$package"
-          curl --fail --location --retry 3 "$base/blender-5.3.0.sha256" -o blender.sha256
-          awk -v pkg="$package" '$2==pkg || $2=="*"pkg {print $1 "  " pkg}' blender.sha256 > selected.sha256
-          test "$(wc -l < selected.sha256)" -eq 1
-          sha256sum --check --strict selected.sha256
-          tar -xf "$package"
-          version="$("$RUNNER_TEMP/blender-5.3.0-linux-x64/blender" --version)"
-          test "${version%%$'\n'*}" = 'Blender 5.3.0'
-          echo "$RUNNER_TEMP/blender-5.3.0-linux-x64" >> "$GITHUB_PATH"
+          ref=$(python3 ci/blender/consume.py ref --release ci/blender/release-5.3.0-linux-x64.json --consumer ci/blender/carrier.lock.json)
+          printf 'ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
+      - name: Pull exact private GHCR carrier (data only)
+        if: steps.blender-route.outputs.route == 'ghcr'
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CARRIER_REF: ${{ steps.carrier.outputs.ref }}
+        run: bash ci/blender/pull-carrier.sh "$CARRIER_REF" "$RUNNER_TEMP/blender-carrier-readback"
+      - name: Verify carrier archive, provenance and actual Blender 5.3 on host
+        if: steps.blender-route.outputs.route == 'ghcr'
+        id: ghcr-install
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/blender-carrier-readback"
+          test "$(wc -l < "$root/matched-ref.txt")" -eq 1
+          installed=$(python3 ci/blender/consume.py install --release ci/blender/release-5.3.0-linux-x64.json --consumer ci/blender/carrier.lock.json --carrier-directory "$root/carrier" --pulled-ref "$(cat "$root/matched-ref.txt")" --labels "$root/labels.json" --out "$RUNNER_TEMP/blender-install")
+          printf 'installed=%s\n' "$installed" >> "$GITHUB_OUTPUT"
+      - name: Install pinned official Blender 5.3 for preselected external fork PR
+        if: steps.blender-route.outputs.route == 'official-fork'
+        id: official-install
+        shell: bash
+        run: |
+          set -euo pipefail
+          installed=$(python3 ci/blender/consume.py official-install --release ci/blender/release-5.3.0-linux-x64.json --consumer ci/blender/carrier.lock.json --out "$RUNNER_TEMP/blender-official")
+          printf 'installed=%s\n' "$installed" >> "$GITHUB_OUTPUT"
+      - name: Require exactly the preselected verified Blender installation
+        shell: bash
+        env:
+          ROUTE: ${{ steps.blender-route.outputs.route }}
+          GHCR_ROOT: ${{ steps.ghcr-install.outputs.installed }}
+          OFFICIAL_ROOT: ${{ steps.official-install.outputs.installed }}
+        run: |
+          set -euo pipefail
+          installed=$(python3 ci/blender/consume.py selected-root --route "$ROUTE" --ghcr-root "$GHCR_ROOT" --official-root "$OFFICIAL_ROOT")
+          printf 'Verified Blender installation route: %s\n' "$ROUTE"
+          echo "$installed" >> "$GITHUB_PATH"
       - name: Check native meshes, save and reopen the sample; verify negatives
         shell: bash
         run: |
