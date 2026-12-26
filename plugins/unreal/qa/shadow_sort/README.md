@@ -1,0 +1,113 @@
+# #101 staged UE shadow / translucency diagnostic
+
+This is QA-only and does not change production materials, renderer defaults, ABI,
+or garment recipes. It needs the redistributable, frozen **synthetic** Charcoal
+and Mist QA maps created by the earlier UE lookdev harness. Do not stage private
+reference images or publish captured scenes. Do not use a user or production
+project; run under an isolated copy with separate editor processes.
+
+## Run in an authorized Windows GPU slot
+
+1. In a disposable clone of the earlier `ReachinQA.uproject` QA harness, ensure
+   `/Game/RSLookdev/final/{charcoal,mist}/Lookdev` and both corresponding
+   `Native_baseline` assets exist and are unmodified, with baseline/mat actors
+   and skirt/hem casting shadow in the maps. Keep the original outputs intact.
+   Copy `ReachinShadowSortQA.cpp` from this directory into that **isolated**
+   plugin's `Source/ReachinStockingsEditor/Private` and compile that test
+   module only. Do not ship this file as part of the production plugin. Existing
+   stage provenance and exact fixture/build hashes belong in the run report.
+2. Run `pwsh -File run.ps1 -Engine <UE5.9-root> -Project <isolated-ReachinQA.uproject> -Fixtures <frozen-fixture-directory> -Output <new-output-directory>`
+   with the already-compiled disposable project and the same synthetic fixture
+   JSON and recipes. It snapshots SHA-256s for the staged worker source,
+   project/plugin/core binaries, engine executable, project config, fixtures,
+   maps and their material/mesh asset packages (plus the engine coupon plane
+   and default material), then verifies the input set after every process.
+   The resulting `run-inputs.json` identity is carried by every profile. This
+   records the built binary and frozen input provenance, not a claim that the
+   engine binary includes all source changes; compile the staged worker first.
+   It launches three fresh hidden editor processes serially and checks each
+   automation report and adapter. Baseline is DX12/SM6 with VSM+TAA requested,
+   then VSM off only, then AA off only. CVar readback must match before capture.
+   The worker reports the actual chosen RHI adapter name and PCI vendor;
+   recognized NVIDIA/AMD/Intel PCI vendor classification is required for
+   `hardware_adapter=true` (not a direct DXGI software flag measurement;
+   unknown adapters and Microsoft WARP fail closed). The combiner checks
+   the separate native automation report adapter and renderer mode.
+   Do not apply these test profiles to a user's real project.
+3. In the result directory, run `python combine_runs.py <capture-dir>`, then:
+   `python analyze.py --ledger <capture-dir>/ledger.json --regions regions.json --kind native --out <new-report.json>`.
+   NumPy is the only extra Python dependency. The parser accepts single-part
+   scanline half/float RGB EXR with uncompressed, ZIPS, or ZIP blocks, and
+   rejects truncated, unsupported, invalid-size, or nonfinite input. The native
+   analyzer fails closed on missing cells, exactly four samples per case,
+   repeated frame counters, input-manifest mismatch, missing scene asset hashes,
+   or mismatched camera/actor transforms, projections, layer controls and flags.
+   The actor and camera data are collected from actual captured frames, not
+   reconstructed from filenames. The sweep requires all four ordered positions
+   (not merely enough samples to compute a variance).
+   Inspect projected ROI overlays using the prior display PNGs; boxes with
+   `candidate` suffix need manual registration verification before interpreting
+   the associated region as contact or overlap.
+
+## Design and interpretation
+
+- Four factorial cells per look/profile: garment visible vs hidden, **only**
+  the skirt/hem shadow toggle changed. Same frozen map camera, props, lights,
+  and manual exposure. Each cell loads a fresh disposable template/shot camera
+  and warms up over eight distinct engine frames, then reads four frames in
+  that shot. The result is linear `SCS_SceneColorHDR` before display processing.
+  The profile's AA CVar and actual SceneCapture TAA show flag are recorded
+  separately. Actual TAA pass execution is explicitly `not_instrumented`:
+  even if TAA is requested and the show flag is enabled, this SceneColorHDR
+  path need not execute the TAA pass. No TAA causal verdict without pass
+  instrumentation or a separately validated final-color capture.
+- The report separates median linear luma, per-channel color, local spatial
+  high-pass residual statistics, and frame-wise variation. Spatial high-pass
+  includes real seams/texture, not just noise; compare paired boxes and the
+  factorial difference rather than overinterpreting its absolute value.
+  Wall time is capture plus flush/readback, not GPU frame time. A missing
+  timestamp query gives a null GPU cost, never a CPU estimate presented as GPU.
+- The sort coupon uses the two existing, different native garment materials on
+  parallel registered sheets, a bare board, and each single-sheet control.
+  Pair AB/BA changes registration order **without** interchanging materials,
+  depth, or sort priority. Identical materials could commute and conceal an
+  error, so the recipe pair is intentionally distinct. A front view is fixed;
+  a deterministic sweep repeats the same camera path in each case. Inspect
+  per-frame RGB differences and aligned per-pixel RGB absolute differences
+  (p95/p99/max and fraction above the floor), not only scalar luminance or
+  spatial medians. The small diagnostic
+  floor and visible-singles requirement classify observations, not determine
+  pass/fail for game rendering. No order signal does not establish correctness
+  for arbitrary meshes, view modes, self-sorting, co-planar layers, or engines.
+- A moving camera changes the scene response; its temporal variation is not
+  noise. The four-dimensional ledger preserves that case separately. The
+  fixed front control provides the repeat-variation floor for the sweep; the
+  sweep itself is not used as a noise floor.
+- Existing historical observations have only socks-on / bare-on / socks-off and
+  one frame each. `--kind historical` reports gaps, never supplies the missing
+  bare-off, temporal, sorting, or cost measurements. Production results still
+  showed NO-GO visually in UE. None of these tests determines appearance parity,
+  material calibration, body contact, or the cause of every dark edge.
+
+Local portable checks: `python -B -m unittest -v test_analyze` (run in this
+directory). True renderer/device tests require separately compiling and running
+the isolated UE worker. No generated assets or EXRs are committed here.
+
+## Historical readback sanity check
+
+Author readback: six existing UE 5.9 full-resolution linear EXRs decoded with
+this parser (no new RHI launch; not an independent native/cloud rerun): the 11×11 skirt-under region with stockings
+climbed from 0.03757 to 0.47573 in Charcoal and 0.08850 to 0.43803 in Mist
+when the skirt shadow was disabled. In the unobstructed Charcoal thigh region
+it barely changed (0.37676→0.37618). The same skirt-under region already has
+high-pass structure when the stockings actor is hidden: p95 absolute
+residual 0.09320 / 0.11782 (Charcoal / Mist), versus 0.07668 / 0.05989 with
+stockings. This establishes localization and an independent contribution not
+requiring the stocking actor; residuals can include real high-contrast geometry
+edges. It cannot identify a renderer subsystem, attribute temporal noise,
+or prove transparent sorting. Current QA worker is staged, **not yet built or
+executed in UE**.
+
+**Status**: portable diagnostics are exercised by synthetic controls; the
+worker and PowerShell runner still require a real UE build/device run before
+#101 can be considered complete. #101 remains open.
