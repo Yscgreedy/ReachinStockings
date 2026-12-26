@@ -57,6 +57,17 @@ FString BundleDigest(const FNativeMaterialPayload& P)
         Hash.Update(reinterpret_cast<const uint8*>(Shape), sizeof(Shape));
         Hash.Update(I.BGRA.GetData(), I.BGRA.Num());
     }
+    if (P.MicroNormal)
+    {
+        constexpr ANSICHAR LayeredVersion[]="ReachinUE98LayeredNormalsV2";
+        Hash.Update(reinterpret_cast<const uint8*>(LayeredVersion),sizeof(LayeredVersion));
+        const auto& I=P.MicroNormal.GetValue();
+        const uint32 Shape[]{uint32(I.Width),uint32(I.Height),uint32(I.bSRGB),uint32(I.BGRA.Num())};
+        const float Tile[]{P.MicroTileScale.X,P.MicroTileScale.Y};
+        Hash.Update(reinterpret_cast<const uint8*>(Shape),sizeof(Shape));
+        Hash.Update(reinterpret_cast<const uint8*>(Tile),sizeof(Tile));
+        Hash.Update(I.BGRA.GetData(),I.BGRA.Num());
+    }
     Hash.Final();
     uint8 Bytes[20];
     Hash.GetHash(Bytes);
@@ -89,16 +100,21 @@ TArray<FItem> Items(const FNativeMaterialPayload& P)
         {TEXT("TF_OpticsV1"), UTexture2D::StaticClass(), P.Optics.IsSet()},
         {TEXT("MF_OpticsV1"), UMaterialFunction::StaticClass(), P.Optics.IsSet()},
         {TEXT("M_Stocking"), UMaterial::StaticClass(), true},
-        {TEXT("MI_Stocking"), UMaterialInstanceConstant::StaticClass(), true}
+        {TEXT("MI_Stocking"), UMaterialInstanceConstant::StaticClass(), true},
+        {TEXT("TF_MicroNormal"), UTexture2D::StaticClass(), P.MicroNormal.IsSet()},
+        {TEXT("MF_LayeredNormals"), UMaterialFunction::StaticClass(), P.MicroNormal.IsSet()}
     };
 }
 
 FNativeMaterialStage ToStage(const TArray<UObject*>& O)
 {
-    check(O.Num() == 7);
-    return { Cast<UMaterialFunction>(O[4]), Cast<UMaterial>(O[5]),
+    check(O.Num() == 9);
+    FNativeMaterialStage Stage{ Cast<UMaterialFunction>(O[4]), Cast<UMaterial>(O[5]),
         Cast<UMaterialInstanceConstant>(O[6]), Cast<UTexture2D>(O[0]),
         Cast<UTexture2D>(O[1]), Cast<UTexture2D>(O[2]), Cast<UTexture2D>(O[3]) };
+    Stage.MicroNormal=Cast<UTexture2D>(O[7]);
+    Stage.LayeredNormalsFunction=Cast<UMaterialFunction>(O[8]);
+    return Stage;
 }
 
 UObject* FindExisting(const FString& PackageName, const FItem& Item)
