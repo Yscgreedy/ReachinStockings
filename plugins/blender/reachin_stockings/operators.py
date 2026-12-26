@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from pathlib import Path
 
 import bpy
-from bpy.props import StringProperty
+from bpy.props import BoolProperty, StringProperty
 
 from . import abi, geometry, materials, render_budget
 from .properties import set_syncing
@@ -170,6 +170,84 @@ class REACHIN_OT_load_recipe_json(bpy.types.Operator):
         settings.use_exact_recipe_json = True
 
         self.report({"INFO"}, f"Loaded recipe: {recipe.get('name', path.name)}")
+        return {"FINISHED"}
+
+
+
+def _selected_single_leg_package(filepath: str, directory: str) -> Path:
+    """Resolve an explicit local manifest or directory, not a guessed package."""
+    raw = filepath or directory
+    if not raw or "\0" in raw:
+        raise ValueError("Select single_leg_manifest.json or its package directory")
+    # Blender's // is file-relative, not process-current-directory-relative.
+    # No ambiguous expansion for an unsaved scene or network/URL reference.
+    if raw.startswith("//"):
+        if not bpy.data.filepath or not Path(bpy.data.filepath).is_absolute():
+            raise ValueError("Save the current .blend before using a Blender-relative path")
+        raw = bpy.path.abspath(raw)
+    if raw.startswith(("\\", "//")):
+        raise ValueError("Select an absolute local path, not a network path")
+    path = Path(raw)
+    if not path.is_absolute():
+        raise ValueError("Select an absolute local or saved Blender-relative path")
+    if path.is_symlink():
+        raise ValueError("A verified package manifest/directory must not be a symbolic link")
+    if path.is_dir():
+        return path
+    if path.name == "single_leg_manifest.json" and path.is_file():
+        return path.parent
+    raise ValueError("Select single_leg_manifest.json or its existing package directory")
+
+
+class REACHIN_OT_import_single_leg_package(bpy.types.Operator):
+    bl_idname = "reachin.import_single_leg_package"
+    bl_label = "Import Verified Single-Leg Package"
+    bl_description = (
+        "Import a verified selected-leg LOD0 package as new standard glTF objects; "
+        "the sparse stitch chart is metadata only"
+    )
+    # This is a separate imported owner, not a native Generate/rebuild or an
+    # operator with an advertised undo/redo contract.
+    bl_options = set()
+
+    filepath: StringProperty(
+        name="Single-leg Manifest or Directory",
+        subtype="FILE_PATH",
+        default="",
+        options={"PATH_SUPPORTS_BLEND_RELATIVE"},
+    )
+    directory: StringProperty(name="Package Directory", subtype="DIR_PATH", default="",
+                              options={"PATH_SUPPORTS_BLEND_RELATIVE"})
+    filter_glob: StringProperty(default="single_leg_manifest.json", options={"HIDDEN"})
+    filter_folder: BoolProperty(default=True, options={"HIDDEN"})
+    expected_sha256: StringProperty(
+        name="Expected LOD0 Package SHA256 (optional)",
+        description="An out-of-band trusted package digest; not an authenticity signature",
+        default="",
+    )
+
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        return bool(context.mode == "OBJECT" and context.scene is not None
+                    and context.view_layer is not None and bpy.app.version[:2] == (5, 3))
+
+    def invoke(self, context: bpy.types.Context, _event: bpy.types.Event) -> set[str]:
+        # Always let the user select a package; never re-import a previously
+        # selected path just by clicking the panel's button.
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        try:
+            path = _selected_single_leg_package(self.filepath, self.directory)
+            # Lazy relative import preserves the older source-checkout ABI
+            # generation workflow; installed ZIP contains both shared files.
+            from .import_single_leg_blender import import_package
+            collection, receipt = import_package(path, expected_sha256=self.expected_sha256 or None)
+        except Exception as exc:
+            self.report({"ERROR"}, f"Verified single-leg import failed: {exc}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Imported {collection.name} ({receipt['identity']['side']}, standard glTF; LOD0 chart metadata only)")
         return {"FINISHED"}
 
 
@@ -383,4 +461,5 @@ CLASSES = (
     REACHIN_OT_check_core_library,
     REACHIN_OT_load_recipe_json,
     REACHIN_OT_generate_stocking,
+    REACHIN_OT_import_single_leg_package,
 )
