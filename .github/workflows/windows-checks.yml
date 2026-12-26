@@ -38,6 +38,10 @@ jobs:
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
       - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example optical_diagnostic
       - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example optical_parity -- --nocapture
+      - name: Verify production filament microglint coupon
+        env:
+          REACHIN_REQUIRE_GLINT_ADAPTER: "1"
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example filament_glint -- --nocapture
       - run: cargo +stable-x86_64-pc-windows-msvc build --locked -p reachin-studio -p reachin-cli -p reachin-ffi
       - run: python crates/reachin-ffi/clients/python_client.py --lib target\debug\reachin_ffi.dll
       - run: .\Launch-Studio.cmd --help
