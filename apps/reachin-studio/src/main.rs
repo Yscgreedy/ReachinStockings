@@ -8,6 +8,8 @@ mod accessories_ui;
 #[cfg(any(test, target_os = "macos", target_os = "windows"))]
 mod body_input;
 #[cfg(any(test, target_os = "macos", target_os = "windows"))]
+mod export_budget;
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
 mod industrial;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod ui;

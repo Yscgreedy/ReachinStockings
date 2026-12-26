@@ -8,7 +8,10 @@ pub mod renderer;
 use std::sync::{Arc, Mutex};
 
 use reachin_body::BodySource;
-use reachin_core::{AccessoryGeometryKey, PoseParams, Recipe, StockingSilhouette};
+use reachin_core::{
+    AccessoryGeometryKey, PoseParams, Recipe, StockingSilhouette,
+    render_budget::RenderTriangleBudget,
+};
 
 pub(crate) type ContactMeshKey = Option<(reachin_core::tension::Profile, [f32; 2])>;
 
@@ -224,6 +227,19 @@ impl ViewportState {
         self.stats = stats;
         self.body_mesh_error = error;
         self.body_mesh_pending = false;
+        true
+    }
+
+    /// Update only the static exporter request. The preview mesh, material
+    /// revision, pose transition and running solver do not consume this field.
+    pub fn set_export_render_triangle_budget(
+        &mut self,
+        budget: Option<RenderTriangleBudget>,
+    ) -> bool {
+        if self.recipe.export.render_triangle_budget == budget {
+            return false;
+        }
+        self.recipe.export.render_triangle_budget = budget;
         true
     }
 
@@ -455,6 +471,64 @@ mod viewport_state_tests {
         assert_eq!(state.recipe_revision, 2);
         state.set_recipe(Recipe::default());
         assert_eq!(state.recipe_revision, 3);
+    }
+
+    #[test]
+    fn export_budget_edits_do_not_invalidate_preview_or_reset_solver() {
+        use reachin_core::{
+            dynamics::DynamicConfig,
+            render_budget::RenderTriangleCount,
+        };
+        let mut recipe = Recipe::default();
+        recipe.industrial.dynamics = Some(DynamicConfig {
+            enabled: true,
+            ..DynamicConfig::default()
+        });
+        let mut state = ViewportState::new(recipe.clone());
+        state.body_mesh_pending = false;
+        state.stats = MeshStats { lod0_tris: 5_306, lod1_tris: 3_000, ..Default::default() };
+        state.play_dynamic_sequence();
+        state.dynamic_time_sec = 0.73;
+        state.dynamic_status = "playing".into();
+        state.transition = PoseTransition::Running { start_sec: 0.2 };
+        let old_revisions = (
+            state.recipe_revision, state.body_revision, state.camera_revision,
+            state.dynamic_reset_rev, state.transition_id,
+        );
+        let old_stats = state.stats;
+        let old_pose = state.prev_pose.clone();
+        let old_transition = state.transition;
+        let old_contact = contact_mesh_key(&state.recipe);
+        let old_dynamics = dynamic_inputs(&state.recipe);
+        for request in [
+            Some(RenderTriangleBudget::Original {}),
+            Some(RenderTriangleBudget::Fourfold {}),
+            Some(RenderTriangleBudget::Sixteenfold {}),
+            Some(RenderTriangleBudget::Custom {
+                triangles: RenderTriangleCount::try_from(30_000).unwrap(),
+            }),
+            None,
+        ] {
+            assert!(state.set_export_render_triangle_budget(request));
+            recipe.export.render_triangle_budget = request;
+            assert_eq!(state.recipe, recipe);
+            assert!(!state.set_export_render_triangle_budget(request));
+            assert_eq!(state.stats, old_stats);
+            assert!(!state.body_mesh_pending);
+            assert!(state.body_mesh_error.is_none());
+            assert!(state.dynamic_playing && !state.dynamic_paused);
+            assert_eq!(state.dynamic_time_sec, 0.73);
+            assert_eq!(state.dynamic_status, "playing");
+            assert_eq!(state.prev_pose, old_pose);
+            assert_eq!(state.transition, old_transition);
+            assert_eq!(contact_mesh_key(&state.recipe), old_contact);
+            assert_eq!(dynamic_inputs(&state.recipe), old_dynamics);
+            assert_eq!(
+                (state.recipe_revision, state.body_revision, state.camera_revision,
+                 state.dynamic_reset_rev, state.transition_id),
+                old_revisions,
+            );
+        }
     }
 
     #[test]
