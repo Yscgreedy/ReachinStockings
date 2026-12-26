@@ -16,6 +16,8 @@ pub mod render_budget;
 pub mod strain;
 pub mod tension;
 
+pub mod wardrobe;
+
 pub use accessory::{
     ACCESSORY_KITS, AccessoryAnchor, AccessoryGeometryKey, AccessoryItem, AccessoryKind,
     AccessoryKit, AccessoryKitInfo, AccessoryMaterial, AccessoryMaterialPreset, CharmShape,
