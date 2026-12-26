@@ -1,16 +1,18 @@
-use std::{fs, path::PathBuf};
+use std::{fs, io::Read, path::PathBuf};
 use reachin_core::{leg_override::LegOverrides, wardrobe::Wardrobe};
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let mut wardrobe = None;
     let mut overrides = None;
     let mut out = None;
+    let mut chart_map = None;
     let mut i = 0;
     while i < args.len() {
         let slot = match args[i].as_str() {
             "--wardrobe" => &mut wardrobe,
             "--overrides" => &mut overrides,
             "--out" => &mut out,
+            "--chart-map" => &mut chart_map,
             flag => return Err(format!("unknown single-leg option {flag}")),
         };
         if slot.is_some() { return Err(format!("duplicate single-leg option {}", args[i])); }
@@ -23,5 +25,20 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     };
     let wardrobe = Wardrobe::from_json(&read(wardrobe,"--wardrobe")?)?;
     let edits = LegOverrides::from_json(&read(overrides,"--overrides")?)?;
-    reachin_export::single_leg::export_single_leg_package(&wardrobe, &edits, &out.ok_or("missing --out")?)
+    let out=out.ok_or("missing --out")?;
+    if let Some(path)=chart_map {
+        let bytes=read_chart_map(path)?;
+        reachin_export::single_leg::export_single_leg_package_with_chart_map(&wardrobe,&edits,&out,&bytes)
+    } else {
+        reachin_export::single_leg::export_single_leg_package(&wardrobe,&edits,&out)
+    }
+}
+
+fn read_chart_map(path:PathBuf)->Result<String,String>{
+    use reachin_export::single_leg::MAX_CHART_MAP_BYTES;
+    let file=fs::File::open(path).map_err(|e|format!("read --chart-map: {e}"))?;
+    let mut bytes=Vec::new();
+    file.take(MAX_CHART_MAP_BYTES as u64+1).read_to_end(&mut bytes).map_err(|e|format!("read --chart-map: {e}"))?;
+    if bytes.len()>MAX_CHART_MAP_BYTES {return Err("chart map exceeds input byte limit".into());}
+    String::from_utf8(bytes).map_err(|e|format!("chart map must be UTF-8: {e}"))
 }
