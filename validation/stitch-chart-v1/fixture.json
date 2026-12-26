@@ -1,0 +1,90 @@
+{
+  "schema": "reachin.stitch-chart-fixture.v1",
+  "chart": {
+    "piece_id": "piece:fixture",
+    "chart_id": "chart:calf",
+    "region": "calf",
+    "mapping_version": 7,
+    "rest_id": "size:fixture",
+    "rest_revision": 3,
+    "needle_count": 8,
+    "course_count": 16,
+    "start_mm": 40,
+    "length_mm": 160,
+    "circumference_mm": 80
+  },
+  "base_corners": [
+    {"needle_whole": 7, "needle_fraction": 0.5, "course_index": 4, "course_fraction": 0},
+    {"needle_whole": 8, "needle_fraction": 0.5, "course_index": 4, "course_fraction": 0},
+    {"needle_whole": 7, "needle_fraction": 0.75, "course_index": 6, "course_fraction": 0}
+  ],
+  "retessellated_corners": [
+    {"needle_whole": 8, "needle_fraction": 0, "course_index": 4, "course_fraction": 0},
+    {"needle_whole": 8, "needle_fraction": 0.5, "course_index": 4, "course_fraction": 0},
+    {"needle_whole": 8, "needle_fraction": 0.125, "course_index": 5, "course_fraction": 0}
+  ],
+  "positions": [[0, 0, 0], [2, 0, 1], [0, 4, 1]],
+  "point": [1.25, 1, 0.875],
+  "cases": [
+    {
+      "id": "seam_interior",
+      "side": "left", "triangle": "base", "cycle_shift": 0, "reflect_u": false,
+      "barycentric": [0.125, 0.625, 0.25],
+      "expected": {"needle_index": 0, "needle_fraction": 0.1875, "winding": 1, "course_index": 4, "course_fraction": 0.5, "uv": [0.0234375, 0.28125], "rest_mm": [1.875, 85]}
+    },
+    {
+      "id": "same_material_right",
+      "side": "right", "triangle": "base", "cycle_shift": 0, "reflect_u": false,
+      "barycentric": [0.125, 0.625, 0.25],
+      "expected": {"needle_index": 0, "needle_fraction": 0.1875, "winding": 1, "course_index": 4, "course_fraction": 0.5, "uv": [0.0234375, 0.28125], "rest_mm": [1.875, 85]}
+    },
+    {
+      "id": "positive_17_cycles",
+      "side": "left", "triangle": "base", "cycle_shift": 17, "reflect_u": false,
+      "barycentric": [0.125, 0.625, 0.25],
+      "expected": {"needle_index": 0, "needle_fraction": 0.1875, "winding": 18, "course_index": 4, "course_fraction": 0.5, "uv": [0.0234375, 0.28125], "rest_mm": [1.875, 85]}
+    },
+    {
+      "id": "negative_17_cycles",
+      "side": "left", "triangle": "base", "cycle_shift": -17, "reflect_u": false,
+      "barycentric": [0.125, 0.625, 0.25],
+      "expected": {"needle_index": 0, "needle_fraction": 0.1875, "winding": -16, "course_index": 4, "course_fraction": 0.5, "uv": [0.0234375, 0.28125], "rest_mm": [1.875, 85]}
+    },
+    {
+      "id": "large_positive_cycles",
+      "side": "left", "triangle": "base", "cycle_shift": 999998, "reflect_u": false,
+      "barycentric": [0.125, 0.625, 0.25],
+      "expected": {"needle_index": 0, "needle_fraction": 0.1875, "winding": 999999, "course_index": 4, "course_fraction": 0.5, "uv": [0.0234375, 0.28125], "rest_mm": [1.875, 85]}
+    },
+    {
+      "id": "large_negative_cycles",
+      "side": "left", "triangle": "base", "cycle_shift": -999999, "reflect_u": false,
+      "barycentric": [0.125, 0.625, 0.25],
+      "expected": {"needle_index": 0, "needle_fraction": 0.1875, "winding": -999998, "course_index": 4, "course_fraction": 0.5, "uv": [0.0234375, 0.28125], "rest_mm": [1.875, 85]}
+    },
+    {
+      "id": "retessellated_same_material",
+      "side": "left", "triangle": "child", "cycle_shift": 0, "reflect_u": false,
+      "barycentric": [0.25, 0.25, 0.5],
+      "expected": {"needle_index": 0, "needle_fraction": 0.1875, "winding": 1, "course_index": 4, "course_fraction": 0.5, "uv": [0.0234375, 0.28125], "rest_mm": [1.875, 85]}
+    },
+    {
+      "id": "mirror_only_u",
+      "side": "left", "triangle": "base", "cycle_shift": 0, "reflect_u": true,
+      "barycentric": [0.125, 0.625, 0.25],
+      "expected": {"needle_index": 7, "needle_fraction": 0.8125, "winding": -2, "course_index": 4, "course_fraction": 0.5, "uv": [0.9765625, 0.28125], "rest_mm": [78.125, 85]}
+    },
+    {
+      "id": "exact_crossing",
+      "side": "left", "triangle": "base", "cycle_shift": 0, "reflect_u": false,
+      "barycentric": [0.5, 0.5, 0],
+      "expected": {"needle_index": 0, "needle_fraction": 0, "winding": 1, "course_index": 4, "course_fraction": 0, "uv": [0, 0.25], "rest_mm": [0, 80]}
+    },
+    {
+      "id": "exact_vertex",
+      "side": "left", "triangle": "base", "cycle_shift": 0, "reflect_u": false,
+      "barycentric": [1, 0, 0],
+      "expected": {"needle_index": 7, "needle_fraction": 0.5, "winding": 0, "course_index": 4, "course_fraction": 0, "uv": [0.9375, 0.25], "rest_mm": [75, 80]}
+    }
+  ]
+}
