@@ -9,12 +9,15 @@ use reachin_core::industrial::IndustrialSpec;
 use reachin_export::{DisplayCamera, export_package_with_camera};
 
 mod mechanics;
+mod product_commands;
 
 fn print_usage() {
     eprintln!("ReachinStockings CLI 0.1.0");
     eprintln!("Usage:");
     eprintln!("  reachin-cli list-presets");
     eprintln!("  reachin-cli list-accessory-kits");
+    eprintln!("  reachin-cli migrate-product --recipe <path.rsk.json> --namespace <id>");
+    eprintln!("  reachin-cli export-product --document <product.json> --out <new-dir> [export options, except --body/--body-axes/--body-units; no --preset/--recipe/--industrial]");
     eprintln!("  reachin-cli yarn-sample --spec <spec.json> --out <dir> [--stretch <0.75..2.75>]");
     eprintln!("  reachin-cli validate-industrial (--spec <spec.json> | --recipe <path.rsk.json>) [--coupon-json]");
     eprintln!(
@@ -659,6 +662,15 @@ fn main() -> ExitCode {
     }
 
     match args[0].as_str() {
+        "migrate-product" | "export-product" => {
+            match product_commands::run(&args[0], &args[1..]) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         "yarn-sample" => match yarn_sample(&args[1..]){
             Ok(())=>ExitCode::SUCCESS,
             Err(e)=>{eprintln!("{e}");ExitCode::FAILURE}

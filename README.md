@@ -45,6 +45,15 @@ cargo run --release -p reachin-cli -- export --preset sheer_20d_black --out expo
 cargo run --release -p reachin-cli -- export --recipe exports/sheer/recipe.rsk.json --out exports/rebake
 ```
 
+单件产品交换 V1 的旧 Recipe 可以迁移并通过明确的 ProductDocument CLI 入口交付现有静态资产包（目前只支持旧袜类资源和内置 CC0 人台，其他有效产品会给出未支持诊断，不自动降级）：
+
+```sh
+cargo run --release -p reachin-cli -- migrate-product --recipe exports/sheer/recipe.rsk.json --namespace catalog/sheer > sheer.product.json
+cargo run --release -p reachin-cli -- export-product --document sheer.product.json --out exports/from-product > sheer.export-report.json
+```
+
+导出目录必须是不存在的新目录，且父目录已存在；文档和 JSON 回执保存在资产包之外。详见 [ProductDocument CLI 能力、覆盖范围及回归验证](validation/product-compiler-v1/README.md#直接-cli-生产入口)。
+
 Studio 和 CLI 使用相同的人台选择：显式指定的 OBJ/GLB 优先，其次按配方选择内置 CC0 1.0 女性素体（默认 `cc0_female_standard`，另有 `cc0_female_generic` 与 `cc0_female_athletic` 衍生自 MakeHuman / MPFB2）。旧版程序化人台已移除，历史配方中的 `pose.use_cc0_mannequin` 仍可向后兼容反序列化并自动回落到内置 CC0 素体。将本地 UE 5.9（Quinn/MetaHuman）或 Blender 导出的 `.glb`/`.obj` 放入 `local_mannequins/`（已 `.gitignore`）可在 Studio 人台面板一键切换。`manifest.json` 记录实际人台类型，不包含本地路径。
 
 外部网格的轴向和单位默认沿用原来的自动推断；轴向已知时可显式指定两者，例如：

@@ -1,5 +1,6 @@
 //! Product V1 diagnostic adapter to the existing legacy stocking Recipe.
 //! This layer resolves no body meshes, generates no assets and runs no host.
+//! The optional CLI ProductDocument route can consume its checked input.
 //! Existing Recipe entry points remain independent.
 use crate::{
     BuiltinMannequin, GarmentClass, Recipe,
@@ -193,7 +194,7 @@ pub fn compile_product(document: &ProductDocument) -> Result<Compilation, String
         },
         body_binding,
         hosts: HostCapabilities {
-            cli_product_document: Capability::NotIntegrated,
+            cli_product_document: solver_input,
             studio_product_document: Capability::NotIntegrated,
             blender_product_document: Capability::NotIntegrated,
             unreal_product_document: Capability::NotIntegrated,
