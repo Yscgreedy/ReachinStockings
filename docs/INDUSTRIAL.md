@@ -51,6 +51,10 @@ cargo run --release -p reachin-cli -- export --preset sheer_20d_black --industri
 cargo run --release -p reachin-cli -- validate-industrial --recipe exports/industrial-demo/recipe.rsk.json
 ```
 
+诊断文本将 `fabric_source` 单独标为松弛织物的输入来源，并按 SCY 螺旋、DCY 内外两层、ACY 网络点分别报告工艺；成纱旦数和螺距标为模型估计，不因输入标签为 `measured` 而成为实测结果。机台针数和针筒直径可独立显示，只有两者都有时才计算机号。缺少包覆过程时不输出假定的包覆数据。
+
+保留完整作者规格请使用导出包的 `recipe.rsk.json`。单个 GLB 的工业元数据只交付松弛织物来源、结构摘要和派生材质参数，不替代原始配方。
+
 ## 单丝光学
 
 写实 PBR 模式下（`StyleProfile::PhotorealPbr`）默认启用单丝方向散射与微闪光着色，覆盖全部四种织法（平纹、罗纹、渔网、天鹅绒）；风格化 PBR 与 `AnimeNpr` 保持各自的着色路径。`filament_optics` 开关已移除。
