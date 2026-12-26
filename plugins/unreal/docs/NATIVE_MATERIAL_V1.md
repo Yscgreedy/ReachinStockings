@@ -1,12 +1,11 @@
 # UE native material candidate (Roadmap #69)
 
-This is an **editor-side helper candidate**, not an integrated plugin milestone.
-The #68 mesh-only bridge is the prerequisite. The candidate is compiled as
-a Win64 UE5.9 editor plugin and the bounded physical GPU coupon passes.
-#69 still needs asset publication, save/reopen, and complete three-host response comparison.
-The helper does not change project settings, modify an existing asset, or write
-a package. Do not report material creation/visual acceptance based on #68 mesh
-tests alone.
+The #68 geometry-only bridge is the prerequisite. Material generation is explicitly
+opt-in using the three **+ Native Material** commands in Tools / ReachinStockings.
+The existing three geometry-only commands still preserve the assigned material.
+This editor workflow uses a rendering-enabled editor and does not change
+project settings or auto-save files. Full rendered three-host comparison and
+material response limitations remain part of #69.
 
 ## Integration seam
 
@@ -17,22 +16,33 @@ tests alone.
    bytes while the owning handle lives. The read closure copies the ABI
    error immediately; the returned FCoreMesh.Material owns its bytes.
    The existing mesh-only caller has not been changed.
-2. Allocate new strongly owned RF_Transient objects in GetTransientPackage():
-   base/normal/ORM/Optics UTexture2D only if present (zero absent pointers),
-   UMaterialFunction only if Optics is present, UMaterial, UMaterialInstanceConstant.
-   Pass them to BuildNativeMaterialStage. Keep all strongly rooted until
-   publication. A failed/exceptional stage is disposable; never update an
-   existing mesh or material in that case.
-3. The caller integrates with #68's existing asset ownership/transaction.
-   Rename **all** staged assets into unique plugin-owned package names, retaining
-   object references, and clear RF_Transient only at publish. Verify no name
-   conflicts. Attach the instance to the stocking slot; do not replace a user's
-   unrelated assigned material. Include registry announcements and save/reopen
-   for function, master, instance and every used texture. Asset replacement,
-   undo/redo and cleanup are caller responsibilities; this candidate does not
-   implement them independently in #68. The staging helper refuses non-transient
-   or pre-populated targets. A failed publication may not leave a half-created
-   user's asset. Retain arbitrary source/recipe values for unsupported mappings.
+2. Build the native graph directly in new, unregistered final packages. Texture
+   Source and material editor-only subobjects retain their original final
+   package from allocation through save; do not rename transient assets.
+   The helper still supports transient objects for controlled shader tests.
+   If the mesh or material generation fails, discard only these new objects,
+   clear their dirty package flags, and do not register them. Existing user
+   assets are untouched.
+3. Successful generation registers all material dependencies and attaches
+   the MIC to the unique stocking slot. An existing nondefault, unrelated
+   assigned material is protected: native opt-in refuses that operation. Missing
+   or ambiguous imported stocking slots likewise fail closed.
+   Geometry-only generation preserves existing assignments (including a
+   native bundle). The user can explicitly select the engine default
+   material before opting in. Other material slots are preserved.
+   Bundle paths are scoped to the generated mesh and a digest of the copied
+   ABI payload plus host graph mode. Same-payload re-generation reuses the
+   prior bundle, retaining intentional UE edits; different payloads create
+   a new bundle or reuse an older matching one. A foreign/incomplete
+   destination reserves a distinct folder, never overwrites it. The digest
+   identifies generation inputs, not user-edited graph contents. A reused
+   receipt describes the original generation and current ABI warnings, not a
+   newly compiled/validated user-edited graph.
+   Old bundles remain available for editor undo/redo and are not silently
+   deleted. Save the generated mesh and all used material dependencies via
+   the editor's normal save commands; the plugin never invokes Save All.
+   Undo/redo of regeneration restores mesh and material assignment, not
+   deletion of old or newly registered bundle packages.
 4. Unlike #68 geometry-only commandlet checks, shader compile validation must
    use rendering-enabled editor / commandlet (e.g. AllowCommandletRendering and
    actual DX12 RHI, not NullRHI). The SDK's RecompileMaterial can return an empty
@@ -78,13 +88,12 @@ do not infer render quality from graph presence.
   sampled RGB partition exercises baked-alpha fallback, and a real second
   oiliness recipe exercises linear ORM G. This is not a beauty, lit-gloss,
   normal/tangent render, or three-host equivalence test.
-- Add integration tests on #68's actual selected-body and bundled #60 path:
-  create native assets, save and reopen, replace a recipe twice, undo/redo and
-  failure preserve prior correct asset; verify each loaded Texture2D Source
-  bytewise, flags, texture parameters and native graph wiring. Test wrong RGB
-  ordering, sRGB Optics, invalid R+B/G>R, and DX/GL asymmetry; unsupported
-  geometry/texture/tangent data must fail or degrade visibly. No user material
-  edits or project-setting changes.
+- Native asset lifecycle tests exercise actual selected-body and bundled workflows:
+  default geometry-only generation, user slot protection, repeated opt-in,
+  collision-preserving generation, injected post-rebuild rollback, undo/redo
+  and A/B/A reuse. Save native packages and verify a fresh renderer process
+  reads mesh, editable graph, texture flags and each Source byte. The runner
+  requires the exact Automation reports and success markers.
 - Add controlled UE optical coupon: same frozen three calf angles, linear
   readback without tone mapping/exposure or lit shading, black 20D and light/
   narrow-gloss fixtures. Compare against shared ABI reference and measured
@@ -97,7 +106,7 @@ do not infer render quality from graph presence.
   are the shared fixture. The #62 numeric filament probe is a synthetic model,
   not a per-pixel brightness target.
 - Complete normal/tangent parity, two gloss controls, actual texture format/linear
-  sample checks, transparent ordering (front/back and overlap), asset lifecycle,
+  sample checks, transparent ordering (front/back and overlap), material modes,
   and error diagnostics before closing #69. No skeletal mesh, Chaos, skin/
   contact dynamics, or runtime shipping support in the first editor material bridge.
 
@@ -135,3 +144,36 @@ compilation and actual initialized RHI resources fixed these without
 loosening assertions. The map-free fallback also compiled. These are
 controlled **linear material input/function probes**, not a lit specular
 lobe, physical calibration, beauty render or complete plugin workflow.
+
+The lifecycle runner adds separate Generate and Reopen editor processes to
+the shader/data coupon. These verify persistent native asset contents, not
+lit appearance or upload of source imagery. The earlier coupon numbers above
+remain the measured phase-one evidence.
+
+
+### Native persistent material lifecycle evidence
+
+On Win64 UE5.9 (physical RTX 4060 Laptop, DX12 SM6 with Substrate), the
+packaged plugin passed both material data/shader tests, the independent
+Generate and Reopen editor tests, and their exact automation markers.
+The lifecycle checks use only the public frozen recipe/CC0 QA body.
+
+| Test | Result |
+|---|---:|
+| Material NativeGraphWithRenderer + PayloadAndOptics | 2/2 |
+| MaterialAssets.Generate | 1/1 |
+| MaterialAssets.Reopen (fresh process) | 1/1 |
+| Automation failures / warnings / skips | 0 / 0 / 0 |
+| Saved native dependency assets | 14 (two seven-asset bundles) |
+| Native selected-body placement error vs independent ABI | max 0.00000395 cm |
+
+Generation preserved the unrelated slot and collision fixture, rejected
+missing/ambiguous imported slots and user material overrides, preserved
+geometry + material assignment after an injected in-place rebuild failure,
+and retained both bundles through undo/redo/repeat and A/B/A reuse.
+The fresh process loaded both saved material graphs, verified four byte-exact
+native texture Sources per bundle, transfer/channel flags, MIC parameter links
+and the Optics function, and reused the persisted packages without dirtying
+the material assets. This is asset and controlled material-function acceptance;
+it is not a production lit-look/beauty, transparent-ordering, calibrated
+material, or three-host appearance acceptance.

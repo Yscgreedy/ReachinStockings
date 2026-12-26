@@ -58,7 +58,7 @@ $Args = @('"{0}"' -f $ProjectFile) + @(
     '-unattended','-d3d12','-sm6','-AllowCommandletRendering','-RenderOffscreen',
     '-NoSplash','-NoSound','-NoLiveCoding','-nop4','-ddc=ReachinQA',
     ('-LocalDataCachePath="{0}"' -f $LocalCache),
-    '-ExecCmds="Automation RunTests ReachinStockings.Material"',
+    '-ExecCmds="Automation RunTests ReachinStockings.Material."',
     '-TestExit="Automation Test Queue Empty"', ('-ABSLOG="{0}"' -f $Log),
     ('-ReportExportPath="{0}"' -f $Report)
 )
@@ -101,3 +101,43 @@ if (!($Lines | Select-String 'REACHIN_UE69_STAGE Substrate thin Slab\+Weight' -Q
 Write-Host $Adapter[0].Line
 $Lines | Select-String 'REACHIN_UE69_STAGE|REACHIN_UE69_LINEAR|Test Completed'
 Write-Host "Native material QA passed both tests and six physical GPU readbacks: $Log"
+
+
+# Run generation and reopen in different real-RHI editor processes, against
+# the same disposable project. Do not infer persistence from an in-memory object.
+foreach ($Case in @('Generate','Reopen')) {
+    $CaseLog = Join-Path $Out ("assets-" + $Case + ".log")
+    $CaseReport = Join-Path $Out ("assets-" + $Case + "-report")
+    $TestName = "ReachinStockings.MaterialAssets.$Case"
+    $CaseArgs = @('"{0}"' -f $ProjectFile) + @(
+        '-unattended','-d3d12','-sm6','-AllowCommandletRendering','-RenderOffscreen',
+        '-NoSplash','-NoSound','-NoLiveCoding','-nop4','-ddc=ReachinQA',
+        ('-LocalDataCachePath="{0}"' -f $LocalCache),
+        ('-ExecCmds="Automation RunTests {0}"' -f $TestName),
+        '-TestExit="Automation Test Queue Empty"', ('-ABSLOG="{0}"' -f $CaseLog),
+        ('-ReportExportPath="{0}"' -f $CaseReport)
+    )
+    $CaseJob = Start-Process -FilePath $Editor -ArgumentList $CaseArgs -WindowStyle Hidden -PassThru
+    if (!$CaseJob.WaitForExit($TimeoutSeconds * 1000)) {
+        $CaseJob.Kill()
+        Get-CimInstance Win32_Process -Filter "name='ShaderCompileWorker.exe'" |
+            Where-Object { $_.ParentProcessId -eq $CaseJob.Id -and $_.CommandLine -match (' ' + $CaseJob.Id + ' ') } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        throw "Native asset QA timed out: $CaseLog"
+    }
+    if ($CaseJob.ExitCode -ne 0) { throw "Native asset QA failed ($($CaseJob.ExitCode)): $CaseLog" }
+    $CaseResult = Get-Content -LiteralPath (Join-Path $CaseReport 'index.json') -Raw | ConvertFrom-Json
+    if ($CaseResult.succeeded -ne 1 -or $CaseResult.failed -ne 0 -or $CaseResult.notRun -ne 0 -or
+        $CaseResult.inProcess -ne 0 -or $CaseResult.succeededWithWarnings -ne 0 -or
+        $CaseResult.tests.Count -ne 1 -or $CaseResult.tests[0].fullTestPath -ne $TestName -or
+        $CaseResult.tests[0].state -ne 'Success' -or $CaseResult.tests[0].errors -ne 0) {
+        throw "Native asset automation did not pass $TestName; see $CaseLog"
+    }
+    $Marker = 'REACHIN_UE69_ASSETS_' + $Case.ToUpperInvariant() + '_PASS'
+    $CaseLines = Get-Content -LiteralPath $CaseLog
+    if (@($CaseLines | Select-String $Marker).Count -ne 1) {
+        throw "Missing or repeated $Marker"
+    }
+    $CaseLines | Select-String $Marker
+}
+Write-Host "Native asset lifecycle and fresh-process readback passed."

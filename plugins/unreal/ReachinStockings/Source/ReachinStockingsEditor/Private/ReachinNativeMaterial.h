@@ -46,7 +46,7 @@ namespace Reachin
     float NativeOpacityReference(TOptional<FVector3f> OpticsRGB,
         float BakedAlpha, float NdotV, float Beta);
 
-    // Caller allocates *new transient* unique assets, owns their lifetime,
+    // Caller allocates new transient or explicitly unregistered final-package assets, owns their lifetime,
     // and publishes them together with the generated mesh only after
     // compilation + validation. No AssetRegistry, package saves, project
     // settings changes, or modification of pre-existing assets in bridge.
@@ -59,6 +59,7 @@ namespace Reachin
         UTexture2D* Normal = nullptr;
         UTexture2D* ORM = nullptr;
         UTexture2D* Optics = nullptr;
+        bool bAllowUnregisteredPackages = false;
     };
     struct FNativeMaterialReceipt
     {
@@ -66,10 +67,12 @@ namespace Reachin
         FString Opacity;
         FString Normal;
         TArray<FString> Limitations;
+        bool bReused = false;
     };
     // Finish only the staged, caller-owned textures; never wait for unrelated
     // assets. A compiled shader must not sample a placeholder resource.
-    bool FinishNativeTextures(TArrayView<UTexture2D* const> Textures, FString& Error);
+    bool FinishNativeTextures(TArrayView<UTexture2D* const> Textures, FString& Error,
+        bool bAllowUnregisteredPackages = false);
     bool BuildNativeMaterialStage(const FNativeMaterialPayload& Payload,
         const FNativeMaterialStage& Stage, FNativeMaterialReceipt& Receipt,
         FString& Error);

@@ -67,7 +67,7 @@ bool ResolveBody(EBodySelection Selection, Reachin::FGenerateInput& Input, FStri
     return true;
 }
 
-void Generate(EBodySelection Selection, bool bChooseRecipe)
+void Generate(EBodySelection Selection, bool bChooseRecipe, bool bNativeMaterial)
 {
     if (!GEditor || GEditor->PlayWorld)
     {
@@ -76,6 +76,7 @@ void Generate(EBodySelection Selection, bool bChooseRecipe)
     }
 
     Reachin::FGenerateInput Input;
+    Input.bGenerateNativeMaterial = bNativeMaterial;
     FString Error;
     if (!ResolveBody(Selection, Input, Error))
     {
@@ -104,16 +105,27 @@ void Generate(EBodySelection Selection, bool bChooseRecipe)
     }
 
     UStaticMesh* Result = nullptr;
-    if (!Reachin::ReadRecipe(RecipePath, Input.Recipe, Error) || !Reachin::GenerateAsset(Input, Result, Error))
+    Reachin::FNativeMaterialReceipt Receipt;
+    if (!Reachin::ReadRecipe(RecipePath, Input.Recipe, Error) || !Reachin::GenerateAsset(Input, Result, Error, &Receipt))
     {
         FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(Error));
         return;
     }
 
-    FNotificationInfo Info(FText::Format(
+    FText Message = FText::Format(
         LOCTEXT("Generated", "Generated {0}. Save the asset when ready."),
-        FText::FromString(Input.DestinationPackage)));
-    Info.ExpireDuration = 10.0f;
+        FText::FromString(Input.DestinationPackage));
+    if (bNativeMaterial)
+    {
+        const FString Details = Receipt.Shading + TEXT("\n") + Receipt.Opacity + TEXT("\n")
+            + Receipt.Normal + TEXT("\n") + FString::Join(Receipt.Limitations, TEXT("\n"));
+        UE_LOG(LogTemp, Display, TEXT("ReachinStockings native material: %s"), *Details);
+        Message = FText::Format(LOCTEXT("GeneratedNative",
+            "Generated {0} with native material. Save the mesh and its material bundle (Save All if appropriate).\n{1}\n{2}\nDetails and limitations: Output Log."),
+            FText::FromString(Input.DestinationPackage), FText::FromString(Receipt.Shading), FText::FromString(Receipt.Opacity));
+    }
+    FNotificationInfo Info(Message);
+    Info.ExpireDuration = bNativeMaterial ? 16.0f : 10.0f;
     FSlateNotificationManager::Get().AddNotification(Info);
 }
 }
@@ -141,13 +153,22 @@ private:
         FToolMenuSection& Section = Menu->FindOrAddSection(TEXT("ReachinStockings"), LOCTEXT("Section", "ReachinStockings"));
         Section.AddMenuEntry(TEXT("ReachinBundled"), LOCTEXT("Bundled", "Generate Bundled Stockings"),
             LOCTEXT("BundledTip", "Generate a native mesh using the frozen 20D recipe and bundled reference body."),
-            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::Bundled, false)));
+            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::Bundled, false, false)));
         Section.AddMenuEntry(TEXT("ReachinSelectedAsset"), LOCTEXT("SelectedAsset", "Generate for Selected Body Asset…"),
             LOCTEXT("SelectedAssetTip", "Use the selected Content Browser Static Mesh and choose a recipe."),
-            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::ContentBrowser, true)));
+            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::ContentBrowser, true, false)));
         Section.AddMenuEntry(TEXT("ReachinSelectedActor"), LOCTEXT("SelectedActor", "Generate for Selected Body Actor…"),
             LOCTEXT("SelectedActorTip", "Fit the selected Static Mesh Actor, including its positive component scale."),
-            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::LevelActor, true)));
+            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::LevelActor, true, false)));
+        Section.AddMenuEntry(TEXT("ReachinNativeBundled"), LOCTEXT("NativeBundled", "Generate Bundled Stockings + Native Material"),
+            LOCTEXT("NativeBundledTip", "Opt in to portable material creation. Existing user material assignments are protected."),
+            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::Bundled, false, true)));
+        Section.AddMenuEntry(TEXT("ReachinNativeSelectedAsset"), LOCTEXT("NativeAsset", "Generate for Selected Body Asset + Native Material…"),
+            LOCTEXT("NativeAssetTip", "Use a selected body asset and recipe; create or reuse the native material bundle."),
+            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::ContentBrowser, true, true)));
+        Section.AddMenuEntry(TEXT("ReachinNativeSelectedActor"), LOCTEXT("NativeActor", "Generate for Selected Body Actor + Native Material…"),
+            LOCTEXT("NativeActorTip", "Fit the chosen actor and opt in to editable native material assets."),
+            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::LevelActor, true, true)));
     }
 };
 

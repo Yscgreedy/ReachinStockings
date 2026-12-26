@@ -22,6 +22,7 @@ struct FGenerateInput
     FString PlacementKey;  // optional identity for a selected actor
     FString Recipe;
     FString DestinationPackage;
+    bool bGenerateNativeMaterial = false;
 #if WITH_DEV_AUTOMATION_TESTS
     bool bFailAfterRebuildForTest = false;
 #endif
@@ -33,5 +34,6 @@ bool ReadBody(const UStaticMesh& Body, const FVector& ComponentScale,
 bool MakeMeshDescription(const FCoreMesh& Core, const FVector& ComponentScale,
     FMeshDescription& Output, FString& Error);
 bool BuildRenderMesh(UStaticMesh& Mesh, const FMeshDescription& Description, bool bMarkDirty);
-bool GenerateAsset(const FGenerateInput& Input, UStaticMesh*& Output, FString& Error);
+bool GenerateAsset(const FGenerateInput& Input, UStaticMesh*& Output, FString& Error,
+    FNativeMaterialReceipt* MaterialReceipt = nullptr);
 }
