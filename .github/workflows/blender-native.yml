@@ -19,7 +19,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          shared-key: linux-blender-release
+          # Distinct suite cache; avoids immutable-key reservations across native, knee and dynamics.
+          shared-key: linux-blender-native-release-v1
+          # PRs restore only; only successful main pushes publish dependency caches.
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Build the actual shared core
         run: cargo build --locked --release -p reachin-ffi
       - name: Verify independent contact-surface motion audit

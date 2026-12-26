@@ -39,7 +39,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          shared-key: linux-blender-release
+          # Distinct suite cache; avoids immutable-key reservations across native, knee and dynamics.
+          shared-key: linux-knee-handoff-release-v1
+          # PRs restore only; only successful main pushes publish dependency caches.
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Test and generate the actual knee handoff
         shell: bash
         run: |
