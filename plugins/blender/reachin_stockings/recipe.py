@@ -8,6 +8,8 @@ import math
 from ctypes import c_float
 from typing import Any
 
+from . import render_budget
+
 # Verbatim match with validation/asset-v1/black.rsk.json (schema 0.1.0).
 DEFAULT_RECIPE: dict[str, Any] = {
     "schema_version": "0.1.0",
@@ -137,6 +139,7 @@ def parse_recipe_json(text: str) -> dict[str, Any]:
     for name in ("silhouette", "textile", "export"):
         if name in data and not isinstance(data[name], dict):
             raise ValueError(f"Recipe {name} must be an object")
+    render_budget.request_from_recipe(data)
     return data
 
 
@@ -257,6 +260,9 @@ def apply_ui_overrides(recipe: dict[str, Any], props: Any) -> dict[str, Any]:
     exp["require_style_topology"] = bool(props.require_style_topology)
     exp["optics_v1"] = bool(props.optics_v1)
     exp["macro_resolution"] = int(props.macro_resolution)
+    render_budget.apply_panel_request(
+        exp, props.render_triangle_budget_mode, props.render_triangle_target,
+    )
     return out
 
 
@@ -293,3 +299,8 @@ def sync_props_from_recipe(props: Any, recipe: dict[str, Any]) -> None:
     res_str = str(int(exp.get("macro_resolution", 512)))
     if res_str in ("256", "512", "1024"):
         props.macro_resolution = res_str
+
+    budget = render_budget.request_from_recipe(recipe)
+    props.render_triangle_budget_mode = budget["mode"] if budget else "legacy"
+    if budget and budget["mode"] == "custom":
+        props.render_triangle_target = budget["triangles"]

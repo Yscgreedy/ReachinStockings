@@ -31,6 +31,9 @@
 #include "Materials/MaterialExpressionPower.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionSubstrate.h"
+#include "Materials/MaterialExpressionSquareRoot.h"
+#include "Materials/MaterialExpressionTransform.h"
+#include "Materials/MaterialExpressionTwoSidedSign.h"
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
@@ -74,6 +77,11 @@ namespace
             Unit(M.geometry_opacity) && M.geometry_thin_walled <= 1;
     }
 
+    bool IsPeriodicMicroMap(ENativeMap Kind)
+    {
+        return Kind==ENativeMap::MicroNormal || Kind==ENativeMap::KnitAxis;
+    }
+
     bool ValidImage(const ReachinImageView& V, const ReachinAssetsInfo& Info,
                    ENativeMap Kind, const ReachinOpenPbrSurface& Surface)
     {
@@ -82,14 +90,14 @@ namespace
         const uint32 ExpectedSpace = Kind == ENativeMap::BaseColor ?
             REACHIN_COLORSPACE_SRGB_RGB_LINEAR_A : REACHIN_COLORSPACE_LINEAR;
         if (!V.data || V.width == 0 || V.width > 4096 || V.height != V.width ||
-            V.width != (Kind == ENativeMap::MicroNormal ? Info.micro_detail_resolution : Info.texture_resolution) ||
+            V.width != (IsPeriodicMicroMap(Kind) ? Info.micro_detail_resolution : Info.texture_resolution) ||
             V.channels != ExpectedChannels ||
             V.color_space != ExpectedSpace ||
             V.byte_len != size_t(V.width) * V.height * ExpectedChannels)
         {
             return false;
         }
-        if (Kind == ENativeMap::MicroNormal)
+        if (IsPeriodicMicroMap(Kind))
             return V.width >= 64 && V.width <= 1024 && (V.width & (V.width-1)) == 0;
         return !bOptics || ((Info.result_flags & REACHIN_RESULT_HAS_OPTICS_V1) != 0 &&
             V.width >= 256 && V.width <= 1024 &&
@@ -128,7 +136,7 @@ namespace
         FString LastError;
         const int32 Status = Read(AbiKind, View, LastError);
         if (Status == REACHIN_STATUS_NOT_AVAILABLE ||
-            (Kind == ENativeMap::MicroNormal && Status == REACHIN_STATUS_OUT_OF_RANGE))
+            (IsPeriodicMicroMap(Kind) && Status == REACHIN_STATUS_OUT_OF_RANGE))
         {
             Warnings.Add(FString::Printf(TEXT("%s unavailable; use documented fallback."), Name));
             return true;
@@ -291,7 +299,7 @@ bool ResolveMicroTileScale(const FString& Recipe, const ReachinAssetsInfo& Info,
 
 bool CaptureNativeMaterial(const ReachinAssetsInfo& Info,
     const ReachinOpenPbrSurface& Surface, bool bHasTangents,
-    FReadTexture Read, FNativeMaterialPayload& Out, FString& Error, const FString& Recipe, bool bEnableMicroNormal)
+    FReadTexture Read, FNativeMaterialPayload& Out, FString& Error, const FString& Recipe, bool bEnableMicroNormal, bool bEnableKnitDirection)
 {
     Error.Reset();
     FNativeMaterialPayload Stage;
@@ -321,7 +329,7 @@ bool CaptureNativeMaterial(const ReachinAssetsInfo& Info,
     {
         Stage.Warnings.Add(TEXT("Missing valid tangents: mesh normals / isotropic fallback."));
     }
-    if (bEnableMicroNormal)
+    if (bEnableMicroNormal || bEnableKnitDirection)
     {
         if (!bHasTangents)
         {
@@ -346,6 +354,18 @@ bool CaptureNativeMaterial(const ReachinAssetsInfo& Info,
             if (Stage.MicroNormal && !ResolveMicroTileScale(Recipe, Info, Stage.MicroTileScale))
                 Stage.Warnings.Add(TEXT("Micro normal uses Blender's nominal 6x6 tile, no usable plain-sheer reference period."));
         }
+    }
+    if (bEnableKnitDirection)
+    {
+        if (!Substrate::IsSubstrateEnabled())
+            Stage.Warnings.Add(TEXT("Knit direction is supported only in the native Substrate path; retain existing macro/micro normals and legacy anisotropy."));
+        else if (!Stage.MicroNormal)
+            Stage.Warnings.Add(TEXT("Knit direction skipped: no valid matched periodic micro tile; retain existing material."));
+        else if (!ReadMap(Info, Surface, Read, REACHIN_TEXTURE_MICRO_KNIT_AXIS, ENativeMap::KnitAxis,
+            TEXT("Knit direction"), Stage.KnitAxis, Stage.Warnings, Error))
+            return false;
+        // Kind 7 is encoded in core UV axes even when ABI normal maps are DX.
+        // CopyImage must not flip its G channel, and the tile must match kind 4.
     }
     if ((Info.result_flags & REACHIN_RESULT_HAS_OPTICS_V1) != 0)
     {
@@ -488,6 +508,23 @@ namespace
         {
             auto* N = Add<UMaterialExpressionNormalize>();
             if (N) Link(N->VectorInput, P);
+            return {N};
+        }
+        FPort Sqrt(FPort P)
+        {
+            auto* N=Add<UMaterialExpressionSquareRoot>();
+            if (N) Link(N->Input,P);
+            return {N};
+        }
+        FPort World(FPort P)
+        {
+            auto* N=Add<UMaterialExpressionTransform>();
+            if (N)
+            {
+                N->TransformSourceType=TRANSFORMSOURCE_Tangent;
+                N->TransformType=TRANSFORM_World;
+                Link(N->Input,P);
+            }
             return {N};
         }
         FPort Clamp(FPort V, FPort Low, FPort High)
@@ -663,10 +700,59 @@ namespace
         return {Call,0};
     }
 
+    struct FKnitFrame
+    {
+        FPort Tangent;
+        FPort Anisotropy;
+    };
+
+    FKnitFrame KnitWorldFrame(FGraph& G,FPort RGB,FPort ShadingNormal,FPort BaseAnisotropy)
+    {
+        const FPort Zero=G.Const(0), One=G.Const(1), Half=G.Const(.5f);
+        const FPort X=G.Const3(1,0,0), Y=G.Const3(0,1,0), Z=G.Const3(0,0,1);
+        const FPort Eps=G.Const(1e-6f), Eps2=G.Const(1e-8f);
+        const auto Nonzero=[&](FPort V){return G.If(G.Dot(V,V),Eps2,One,Zero,Zero);};
+        const auto Project=[&](FPort V,FPort N){return G.Minus(V,G.Mul(N,G.Dot(V,N)));};
+
+        // Sample/interpolate the signed coverage-weighted double-angle moments
+        // first, not a decoded angle or vector. B is only an empty-coverage guard.
+        const FPort Moment=G.Div(G.Minus(G.Mul(G.Mask(RGB,true,true,false),G.Const(255)),
+            G.Const(128)),G.Const(127));
+        const FPort MomentLength=G.Sqrt(G.Max(G.Dot(Moment,Moment),Zero));
+        const FPort Cos2=G.Clamp(G.Div(G.Mask(Moment,true,false,false),G.Max(MomentLength,Eps)),
+            G.Const(-1),One);
+        const FPort U=G.Sqrt(G.Max(G.Mul(G.Plus(One,Cos2),Half),Zero));
+        const FPort VSign=G.If(G.Mask(Moment,false,true,false),Zero,One,One,G.Const(-1));
+        const FPort V=G.Mul(VSign,G.Sqrt(G.Max(G.Mul(G.Minus(One,Cos2),Half),Zero)));
+
+        // UE supplies the actual signed tangent basis. Never reconstruct a
+        // bitangent as an unsigned cross without measuring its native parity.
+        const FPort RawN=G.World(Z), RawT=G.World(X), RawB=G.World(Y);
+        const FPort N=UnitOrSurface(G,RawN,Z);
+        const FPort TP=Project(RawT,N), T=UnitOrSurface(G,TP,X);
+        const FPort BP=G.Cross(N,T), BU=UnitOrSurface(G,BP,Y);
+        const FPort Parity=G.Dot(BU,RawB);
+        const FPort B=G.Mul(BU,G.If(Parity,Zero,One,One,G.Const(-1)));
+        // Core +V is the opposite of the UE top-left UV's +V. The signed
+        // bitangent already carries mirrored UV parity; reflect V only once.
+        const FPort Axis=G.Minus(G.Mul(T,U),G.Mul(B,V));
+        const FPort Projected=Project(Axis,ShadingNormal);
+        const FPort Fallback=G.Normalize(G.Cross(ShadingNormal,
+            G.If(G.Abs(G.Dot(ShadingNormal,X)),G.Const(.9f),Y,X,X)));
+        FPort Valid=G.Mul(Nonzero(RawN),G.Mul(Nonzero(TP),Nonzero(BP)));
+        Valid=G.Mul(Valid,G.If(G.Abs(Parity),Eps,One,Zero,Zero));
+        Valid=G.Mul(Valid,G.If(MomentLength,Eps,One,Zero,Zero));
+        Valid=G.Mul(Valid,G.If(G.Mask(RGB,false,false,true),Zero,One,Zero,Zero));
+        Valid=G.Mul(Valid,Nonzero(Projected));
+        const FPort AxisWorld=G.Normalize(G.If(Valid,Zero,Projected,Fallback,Fallback));
+        const FPort Amount=G.Clamp(G.Mul(G.Mul(MomentLength,BaseAnisotropy),Valid),Zero,One);
+        return {AxisWorld,Amount};
+    }
+
     bool DistinctTargets(const FNativeMaterialStage& S)
     {
         TSet<const UObject*> Seen;
-        const UObject* Objects[]{S.OpticsFunction,S.Master,S.Instance,S.BaseColor,S.Normal,S.ORM,S.Optics,S.MicroNormal,S.LayeredNormalsFunction};
+        const UObject* Objects[]{S.OpticsFunction,S.Master,S.Instance,S.BaseColor,S.Normal,S.ORM,S.Optics,S.MicroNormal,S.LayeredNormalsFunction,S.KnitAxis};
         for (const UObject* O : Objects)
         {
             if (!O) continue;
@@ -712,6 +798,42 @@ bool BuildMicroSamplingProbeForTest(UMaterial* Mat,UTexture2D* Texture,
     }
     return true;
 }
+
+bool BuildKnitWorldProbeForTest(UMaterial* Mat,UTexture2D* Texture,
+    const FNativeImage& Data,FVector2f Tile,FString& Error)
+{
+    if (!NewBuildTarget(Mat,false) || Data.bSRGB || Data.Width<64 || Data.Width>1024 ||
+        (Data.Width & (Data.Width-1))!=0 || !InitTexture(TOptional<FNativeImage>(Data),Texture,false,true))
+    {
+        Error=TEXT("Could not initialize native knit world fixture");
+        return false;
+    }
+    UTexture2D* Textures[]{Texture};
+    if (!FinishNativeTextures(MakeArrayView(Textures),Error)) return false;
+    Mat->SetShadingModel(MSM_Unlit);
+    Mat->BlendMode=BLEND_Opaque;
+    Mat->TwoSided=true;
+    Mat->bTangentSpaceNormal=false;
+    FGraph G{Mat,nullptr};
+    const FPort Sample=G.Texture(TEXT("ProbeKnit"),Texture,MicroCoordinates(G,G.UV0(),Tile));
+    const FPort N=G.Normalize(G.World(G.Vector(TEXT("ProbeNormal"),FLinearColor(0,0,1,1))));
+    const FKnitFrame Frame=KnitWorldFrame(G,Sample,N,G.Scalar(TEXT("ProbeAnisotropy"),.8f));
+    const FPort Side{G.Add<UMaterialExpressionTwoSidedSign>()};
+    const FPort AxisRGB=G.Plus(G.Mul(G.Mul(Frame.Tangent,Side),G.Const(.5f)),G.Const(.5f));
+    const FPort NormalRGB=G.Plus(G.Mul(G.Mul(N,Side),G.Const(.5f)),G.Const(.5f));
+    const FPort View=G.Scalar(TEXT("ProbeView"),0);
+    const FPort Result=G.If(View,G.Const(1),NormalRGB,G.Mul(Frame.Anisotropy,G.Const3(1,1,1)),AxisRGB);
+    G.Link(Mat->GetEditorOnlyData()->EmissiveColor,Result);
+    if (!G.bOK) return false;
+    const auto Errors=UMaterialEditingLibrary::RecompileMaterial(Mat);
+    const FMaterialResource* Resource=Mat->GetMaterialResource(GMaxRHIShaderPlatform);
+    if (!Errors.IsEmpty() || !Resource || !Resource->GetGameThreadShaderMap() || !Resource->IsGameThreadShaderMapComplete())
+    {
+        Error=TEXT("Knit world probe compile failed: ")+FString::Join(Errors,TEXT("\n"));
+        return false;
+    }
+    return true;
+}
 #endif
 
 bool BuildNativeMaterialStage(const FNativeMaterialPayload& P,
@@ -725,6 +847,7 @@ bool BuildNativeMaterialStage(const FNativeMaterialPayload& P,
         (S.OpticsFunction && !S.OpticsFunction->GetExpressionCollection().Expressions.IsEmpty()) ||
         ((P.Normal.IsSet() || P.MicroNormal.IsSet()) && !P.bHasTangents) ||
         (P.MicroNormal.IsSet() != (S.LayeredNormalsFunction != nullptr)) ||
+        (P.KnitAxis && (!P.MicroNormal || !P.bHasTangents || !Substrate::IsSubstrateEnabled())) ||
         (S.LayeredNormalsFunction && !S.LayeredNormalsFunction->GetExpressionCollection().Expressions.IsEmpty()))
     {
         Error = TEXT("Expected new, distinct unregistered staging assets and valid material payload");
@@ -739,7 +862,8 @@ bool BuildNativeMaterialStage(const FNativeMaterialPayload& P,
     };
     if (!ValidateTarget(P.BaseColor,S.BaseColor,true) || !ValidateTarget(P.ORM,S.ORM,false) ||
         !ValidateTarget(P.Normal,S.Normal,false) || !ValidateTarget(P.Optics,S.Optics,false) ||
-        !ValidateTarget(P.MicroNormal,S.MicroNormal,false) ||
+        !ValidateTarget(P.MicroNormal,S.MicroNormal,false) || !ValidateTarget(P.KnitAxis,S.KnitAxis,false) ||
+        (P.KnitAxis && P.KnitAxis->Width!=P.MicroNormal->Width) ||
         (P.MicroNormal && (P.MicroNormal->Width<64 || P.MicroNormal->Width>1024 ||
             (P.MicroNormal->Width & (P.MicroNormal->Width-1)) != 0 ||
             !FMath::IsFinite(P.MicroTileScale.X) || !FMath::IsFinite(P.MicroTileScale.Y) ||
@@ -766,12 +890,13 @@ bool BuildNativeMaterialStage(const FNativeMaterialPayload& P,
         !InitTexture(P.Normal,S.Normal,S.bAllowUnregisteredPackages) ||
         !InitTexture(P.ORM,S.ORM,S.bAllowUnregisteredPackages) ||
         !InitTexture(P.Optics,S.Optics,S.bAllowUnregisteredPackages) ||
-        !InitTexture(P.MicroNormal,S.MicroNormal,S.bAllowUnregisteredPackages,true))
+        !InitTexture(P.MicroNormal,S.MicroNormal,S.bAllowUnregisteredPackages,true) ||
+        !InitTexture(P.KnitAxis,S.KnitAxis,S.bAllowUnregisteredPackages,true))
     {
         Error=TEXT("Could not initialize a staging texture");
         return false;
     }
-    UTexture2D* Textures[]{S.BaseColor,S.Normal,S.ORM,S.Optics,S.MicroNormal};
+    UTexture2D* Textures[]{S.BaseColor,S.Normal,S.ORM,S.Optics,S.MicroNormal,S.KnitAxis};
     if (!FinishNativeTextures(MakeArrayView(Textures), Error, S.bAllowUnregisteredPackages))
         return false;
     if (S.OpticsFunction && !BuildOpticsFunction(S.OpticsFunction))
@@ -791,7 +916,7 @@ bool BuildNativeMaterialStage(const FNativeMaterialPayload& P,
     Mat->MaterialDomain=MD_Surface;
     Mat->BlendMode=BLEND_Translucent;
     Mat->TwoSided=true;
-    Mat->bTangentSpaceNormal=true;
+    Mat->bTangentSpaceNormal=S.KnitAxis==nullptr;
     Mat->TranslucencyLightingMode=TLM_SurfacePerPixelLighting;
     Mat->bUseMaterialAttributes=false;
     UMaterialEditorOnlyData* Root=Mat->GetEditorOnlyData();
@@ -840,10 +965,11 @@ bool BuildNativeMaterialStage(const FNativeMaterialPayload& P,
     {
         Receipt.Normal=TEXT("Mesh normal; no normal map");
     }
+    FPort TiledUV;
     if (S.MicroNormal)
     {
         const float U=P.MicroTileScale.X, V=P.MicroTileScale.Y;
-        const FPort TiledUV=MicroCoordinates(G,G.UV0(),P.MicroTileScale);
+        TiledUV=MicroCoordinates(G,G.UV0(),P.MicroTileScale);
         const FPort Micro=G.Texture(TEXT("Reachin_MicroNormal"),S.MicroNormal,TiledUV);
         const FPort Baked=Normal.Node ? Normal : G.Const3(0,0,1);
         Normal=CallLayeredNormals(G,S.LayeredNormalsFunction,Baked,Micro);
@@ -852,8 +978,23 @@ bool BuildNativeMaterialStage(const FNativeMaterialPayload& P,
         Receipt.Limitations.Add(TEXT("Micro detail uses linear, wrap/wrap, trilinear averaged mip sampling; host filtering/temporal appearance and GPU cost require separate scene validation."));
     }
     const float F0=DielectricF0(M);
-    const FPort Aniso=G.Scalar(TEXT("Reachin_Anisotropy"),
+    FPort Aniso=G.Scalar(TEXT("Reachin_Anisotropy"),
         P.bHasTangents ? M.specular_roughness_anisotropy : 0.0f);
+    FPort KnitTangent;
+    if (S.KnitAxis)
+    {
+        const FPort Sample=G.Texture(TEXT("Reachin_KnitAxis"),S.KnitAxis,TiledUV);
+        // Preserve the existing layered tangent normal, expressed in the
+        // world space now required for the explicit Slab tangent. Substrate
+        // only applies TwoSidedSign automatically for tangent-space materials.
+        const FPort WorldNormal=G.Normalize(G.World(Normal));
+        const FKnitFrame Frame=KnitWorldFrame(G,Sample,WorldNormal,Aniso);
+        const FPort Side{G.Add<UMaterialExpressionTwoSidedSign>()};
+        Normal=G.Mul(WorldNormal,Side);
+        KnitTangent=G.Mul(Frame.Tangent,Side);
+        Aniso=Frame.Anisotropy;
+        Receipt.Limitations.Add(TEXT("Knit direction: nominal coverage-weighted double-angle line field on the same periodic tile; signed UE world tangent basis, zero coherence/coverage/invalid frame gives zero anisotropy. No strain-resolved yarn field or calibrated lobe equivalence."));
+    }
 
     if (Substrate::IsSubstrateEnabled())
     {
@@ -872,6 +1013,7 @@ bool BuildNativeMaterialStage(const FNativeMaterialPayload& P,
         G.Link(Slab->F0,G.Lerp(Dielectric,Base,Metallic));
         G.Link(Slab->Roughness,Roughness);
         G.Link(Slab->Anisotropy,Aniso);
+        if (KnitTangent.Node) G.Link(Slab->Tangent,KnitTangent);
         if (Normal.Node) G.Link(Slab->Normal,Normal);
         G.Link(Slab->FuzzAmount,G.Scalar(TEXT("Reachin_SheenWeight"),M.fuzz_weight));
         G.Link(Slab->FuzzColor,G.Vector(TEXT("Reachin_SheenColor"),Color(M.fuzz_color)));
