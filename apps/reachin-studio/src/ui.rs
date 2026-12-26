@@ -342,6 +342,43 @@ pub(super) struct StudioCtx {
 }
 
 impl StudioCtx {
+    fn new(initial: Recipe) -> Self {
+        let shared: SharedViewportState = Arc::new(Mutex::new(ViewportState::new(initial.clone())));
+        let waker = WakerHandle::default();
+
+        let (init_compact, init_detail) = {
+            let s = shared.lock().unwrap_or_else(|e| e.into_inner()).stats;
+            (
+                format!("LOD0 {}", format_compact_tris(s.lod0_tris)),
+                format!(
+                    "LOD0: {} tris ({} quads)  ·  LOD1: {}  ·  LOD2: {}",
+                    s.lod0_tris, s.lod0_quads, s.lod1_tris, s.lod2_tris
+                ),
+            )
+        };
+
+        let draft_initial = BodyInputDraft::from_recipe(&initial);
+        Self {
+            shared,
+            waker,
+            industrial_draft: signal(Draft::new(&initial.industrial)),
+            denier_linked: signal(true),
+            recipe: signal(initial),
+            active_preset: signal(Some("sheer_20d_black")),
+            active_tab: signal(InspectorTab::Style),
+            keep_accessories_on_preset: signal(true),
+            selected_accessory: signal(None),
+            stats_compact: signal(init_compact),
+            stats_detail: signal(init_detail),
+            body_mesh_error: signal(None),
+            body_mesh_pending: signal(true),
+            hdri_name: signal(None),
+            body_input_draft: signal(draft_initial),
+            export_status: signal("就绪：选择文件夹后一键导出工程资产。".to_string()),
+            exporting: signal(false),
+        }
+    }
+
     fn sync_stats(&self) {
         let (s, body_mesh_error, body_mesh_pending) = {
             let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -2938,40 +2975,9 @@ pub fn StudioApp() -> impl IntoElement {
     initial.style.macro_dof = 0.35;
     initial.style.bloom_strength = 0.16;
     initial.style.flyaway_fuzz = 0.35;
-    let shared: SharedViewportState = Arc::new(Mutex::new(ViewportState::new(initial.clone())));
-    let waker = WakerHandle::default();
-
-    let (init_compact, init_detail) = {
-        let s = shared.lock().unwrap_or_else(|e| e.into_inner()).stats;
-        (
-            format!("LOD0 {}", format_compact_tris(s.lod0_tris)),
-            format!(
-                "LOD0: {} tris ({} quads)  ·  LOD1: {}  ·  LOD2: {}",
-                s.lod0_tris, s.lod0_quads, s.lod1_tris, s.lod2_tris
-            ),
-        )
-    };
-
-    let draft_initial = BodyInputDraft::from_recipe(&initial);
-    let ctx = StudioCtx {
-        shared: shared.clone(),
-        waker: waker.clone(),
-        industrial_draft: signal(Draft::new(&initial.industrial)),
-        denier_linked: signal(true),
-        recipe: signal(initial),
-        active_preset: signal(Some("sheer_20d_black")),
-        active_tab: signal(InspectorTab::Style),
-        keep_accessories_on_preset: signal(true),
-        selected_accessory: signal(None),
-        stats_compact: signal(init_compact),
-        stats_detail: signal(init_detail),
-        body_mesh_error: signal(None),
-        body_mesh_pending: signal(true),
-        hdri_name: signal(None),
-        body_input_draft: signal(draft_initial),
-        export_status: signal("就绪：选择文件夹后一键导出工程资产。".to_string()),
-        exporting: signal(false),
-    };
+    let ctx = StudioCtx::new(initial);
+    let shared = ctx.shared.clone();
+    let waker = ctx.waker.clone();
 
     let active_camera: Signal<Option<usize>> = signal(Some(1));
     let reinf_open = signal(false);
