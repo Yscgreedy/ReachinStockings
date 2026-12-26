@@ -56,7 +56,9 @@ public:
             Error = TEXT("The bundled DLL does not provide the ReachinStockings versioned ABI.");
             return false;
         }
-        if (!ValidateAbi(Version(), Error))
+        const ReachinAbiVersion AbiVersion = Version();
+        Capabilities = AbiVersion.capabilities;
+        if (!ValidateAbi(AbiVersion, Error))
         {
             return false;
         }
@@ -80,6 +82,25 @@ public:
         return true;
     }
 
+    bool EnableMaterialRead(FString& Error)
+    {
+        constexpr uint32 Required = REACHIN_CAP_OPENPBR_SURFACE | REACHIN_CAP_TEXTURES_RAW;
+        if ((Capabilities & Required) != Required)
+        {
+            Error = TEXT("The core lacks native material/texture capabilities.");
+            return false;
+        }
+        GetInfo = LoadSymbol<decltype(GetInfo)>(Handle, TEXT("reachin_assets_get_info"));
+        GetMaterial = LoadSymbol<decltype(GetMaterial)>(Handle, TEXT("reachin_assets_get_material"));
+        GetTexture = LoadSymbol<decltype(GetTexture)>(Handle, TEXT("reachin_assets_get_texture_u8"));
+        if (!GetInfo || !GetMaterial || !GetTexture)
+        {
+            Error = TEXT("The core DLL lacks one or more native material getters.");
+            return false;
+        }
+        return true;
+    }
+
     FString Failure(const TCHAR* Operation, int32 Status) const
     {
         // The pointer is borrowed thread-local state. Copy it before any further fallible ABI call.
@@ -98,6 +119,10 @@ public:
     decltype(&reachin_static_assets_free) Release = nullptr;
     decltype(&reachin_assets_get_lod_mesh) GetLod = nullptr;
     decltype(&reachin_assets_get_alignment) GetAlignment = nullptr;
+    decltype(&reachin_assets_get_info) GetInfo = nullptr;
+    decltype(&reachin_assets_get_material) GetMaterial = nullptr;
+    decltype(&reachin_assets_get_texture_u8) GetTexture = nullptr;
+    uint32 Capabilities = 0;
     decltype(&reachin_last_error_message) LastError = nullptr;
     decltype(&reachin_last_error_len) LastErrorLength = nullptr;
 
@@ -154,7 +179,7 @@ bool ValidateAbi(const ReachinAbiVersion& Version, FString& Error)
 }
 
 bool GenerateCoreMesh(const FString& Recipe, const TArray<float>& Positions,
-    const TArray<uint32>& Indices, bool bExplicitBody, FCoreMesh& Output, FString& Error)
+    const TArray<uint32>& Indices, bool bExplicitBody, FCoreMesh& Output, FString& Error, bool bCaptureMaterial)
 {
     const FTCHARToUTF8 Bytes(*Recipe);
     if (Bytes.Length() <= 0 || Bytes.Length() > MaxRecipeBytes)
@@ -163,7 +188,7 @@ bool GenerateCoreMesh(const FString& Recipe, const TArray<float>& Positions,
         return false;
     }
     FCoreLibrary Library;
-    if (!Library.Open(Error))
+    if (!Library.Open(Error) || (bCaptureMaterial && !Library.EnableMaterialRead(Error)))
     {
         return false;
     }
@@ -226,6 +251,34 @@ bool GenerateCoreMesh(const FString& Recipe, const TArray<float>& Positions,
     Candidate.bHasTangents = (View.flags & REACHIN_LOD_HAS_TANGENTS) != 0;
     Candidate.Vertices.Append(View.vertices, static_cast<int32>(View.vertex_count));
     Candidate.Indices.Append(View.indices, static_cast<int32>(View.index_count));
+    if (bCaptureMaterial)
+    {
+        ReachinAssetsInfo Info{};
+        ReachinOpenPbrSurface Surface{};
+        Status = Library.GetInfo(Assets.Value, &Info);
+        if (Status != REACHIN_STATUS_OK)
+        {
+            Error = Library.Failure(TEXT("Could not read material metadata"), Status);
+            return false;
+        }
+        Status = Library.GetMaterial(Assets.Value, &Surface);
+        if (Status != REACHIN_STATUS_OK)
+        {
+            Error = Library.Failure(TEXT("Could not read material surface"), Status);
+            return false;
+        }
+        FNativeMaterialPayload Material;
+        auto Read = [&](uint32 Kind, ReachinImageView& Image, FString& Why) -> int32
+        {
+            const int32 Result = Library.GetTexture(Assets.Value, Kind, &Image);
+            if (Result != REACHIN_STATUS_OK)
+                Why = Library.Failure(TEXT("Could not read core texture"), Result);
+            return Result;
+        };
+        if (!CaptureNativeMaterial(Info, Surface, Candidate.bHasTangents, Read, Material, Error))
+            return false;
+        Candidate.Material = MoveTemp(Material);
+    }
     Output = MoveTemp(Candidate);
     return true;
 }

@@ -23,6 +23,21 @@ fn coulomb_threshold_survives_inertial_scaling() {
     }
 }
 
+// Inspect every active node, including nodes absent from the projected base graph.
+// Sampling only the comparison field at the keyframes can miss a bad fine-only node.
+fn check_finite_state(solver: &LocalDynamicSolver) {
+    assert!(solver.time_sec().is_finite());
+    assert!(solver.step_penetration.is_finite());
+    for n in solver.nodes.iter().filter(|n| n.free) {
+        assert!(
+            n.pos.is_finite() && n.vel.is_finite() && n.kin_pos.is_finite()
+                && n.skin_pos.is_finite() && n.gap.is_finite() && n.penetration.is_finite()
+                && n.slip.is_finite(),
+            "Nonfinite active-node state at {} s", solver.time_sec()
+        );
+    }
+}
+
 fn kinetic_uj(solver: &LocalDynamicSolver) -> f64 {
     solver
         .nodes
@@ -66,7 +81,9 @@ fn cycles(
         let mut penetration = 0_f32;
         for _ in 0..2 * hz {
             let phase = s.step(1. / hz as f32);
+            check_finite_state(&s);
             for m in s.sample_markers(s.time_sec(), phase) {
+                assert!(m.slip_mm.is_finite());
                 slip = slip.max(m.slip_mm);
             }
             peak = peak.max(kinetic_uj(&s));
@@ -181,10 +198,16 @@ fn mesh_pair(region: DynamicRegion, hz: usize, level: usize) {
     for tick in 1..=2 * hz {
         coarse.step(1. / hz as f32);
         fine.step(1. / hz as f32);
+        check_finite_state(&coarse);
+        check_finite_state(&fine);
+        assert!(1000. * coarse.step_penetration < 0.05);
         pen = pen.max(1000. * fine.step_penetration);
         if tick != 9 * hz / 10 && tick != 2 * hz {
             continue;
         }
+        let expected = tick as f32 / hz as f32;
+        assert!((coarse.time_sec() - expected).abs() < 1e-6);
+        assert!((fine.time_sec() - expected).abs() < 1e-6);
         // Sample the refined solution on the original graph, keeping
         // the same compression mask and physical footprint on both meshes.
         let mut sample = |source: &LocalDynamicSolver| {
@@ -211,6 +234,8 @@ fn mesh_pair(region: DynamicRegion, hz: usize, level: usize) {
         );
         assert!(dp.is_finite() && dw.is_finite() && pen < 0.05);
     }
+    assert_eq!(coarse.total_substeps as usize, 2 * hz);
+    assert_eq!(fine.total_substeps as usize, 2 * hz);
 }
 
 #[test]
