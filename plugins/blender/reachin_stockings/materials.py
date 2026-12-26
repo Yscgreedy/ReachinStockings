@@ -14,6 +14,11 @@ from typing import Any
 
 import bpy
 
+from .color_space import (
+    CORE_RGB_SPACE, core_rgba_to_scene_linear, check_texture_colorspace,
+    set_texture_colorspace, working_space_id,
+)
+
 UNSUPPORTED_OR_APPROXIMATED = [
     "cylindrical_filament_lobe",
     "coat_darkening",
@@ -48,10 +53,11 @@ def _new_packed_image(
     )
     resources.append(image)
     image[_RESOURCE] = True
-    image.colorspace_settings.name = colorspace
+    set_texture_colorspace(image, colorspace)
     image.alpha_mode = "CHANNEL_PACKED"
     image.pixels.foreach_set(pixels)
     image.pack()
+    check_texture_colorspace(image, colorspace)
     return image
 
 
@@ -461,6 +467,7 @@ def _build_material_nodes(
     micro_normal_scale: tuple[float, float, float],
 ) -> tuple[str, dict[str, Any]]:
     mat_name = mat.name
+    build_working_space = working_space_id()
 
     # Blender 5.3 initializes the node tree; do not use the legacy enable flag.
     tree = mat.node_tree
@@ -505,13 +512,13 @@ def _build_material_nodes(
 
     bc = material_data.get("base_color")
     if isinstance(bc, list) and len(bc) == 3:
-        set_input("Base Color", (float(bc[0]), float(bc[1]), float(bc[2]), 1.0))
+        set_input("Base Color", core_rgba_to_scene_linear(bc))
     cc = material_data.get("coat_color")
     if isinstance(cc, list) and len(cc) == 3:
-        set_input("Coat Tint", (float(cc[0]), float(cc[1]), float(cc[2]), 1.0))
+        set_input("Coat Tint", core_rgba_to_scene_linear(cc))
     fc = material_data.get("fuzz_color")
     if isinstance(fc, list) and len(fc) == 3:
-        set_input("Sheen Tint", (float(fc[0]), float(fc[1]), float(fc[2]), 1.0))
+        set_input("Sheen Tint", core_rgba_to_scene_linear(fc))
     set_input("Roughness", float(material_data.get("specular_roughness", 0.35)))
     set_input("Metallic", float(material_data.get("base_metalness", 0.0)))
 
@@ -748,6 +755,9 @@ def _build_material_nodes(
         "fresnel_beta": fresnel_beta,
         "unsupported_or_approximated": UNSUPPORTED_OR_APPROXIMATED,
         "texture_resolution": int(asset_info.get("texture_resolution", 0)),
+    }
+    capabilities["color_management"] = {
+        "canonical_rgb": CORE_RGB_SPACE, "build_working_space": build_working_space,
     }
     mat["reachin_optics_capabilities"] = json.dumps(capabilities)
     summary = (

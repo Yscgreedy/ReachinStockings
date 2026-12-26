@@ -8,12 +8,30 @@
 
 该方向取自单位拉伸的重复线圈和包覆角，未跟随姿势逐点更新。它近似纱线反射方向，不包含单丝散射或闪光。方向图的覆盖率不额外乘入透明度。
 
+## Blender 5.3 色彩管理
+
+核心配方与 ABI 的 RGB 仍为 **线性 Rec.709**，取值 0–1；Blender 文件的工作色域不写入
+配方。Base Color 面板提供工作色域中的临时取色器，读取不会改动配方，编辑时只转换
+一次回核心色域；已有 ID 属性 `base_color` 始终保留原线性 Rec.709 数值。原生材质生成
+时将有物理色彩含义的 RGB 输入转换到当前文件工作色域，默认 Linear Rec.709 走精确
+恒等路径。支持 Blender 内置 Linear Rec.709、ACEScg 和 Linear Rec.2020；相同 interop
+身份的自定义 OCIO 配置须提供标准纹理色彩空间。未知、缺失或失效配置明确拒绝材质重建，
+不替用户修改全局 OCIO 或色域。宽色域取色器选到超出核心可表示的颜色会保留原配方并
+显示错误；仅容许浮点矩阵转换造成的极小边界误差，不进行隐式色域压缩。
+
+BaseColor 贴图仍保持原 sRGB 编码 RGB 字节和线性 Alpha；ORM、Optics V1、法线、
+线圈方向及 16 位凹凸数据保持原编码，通过 5.3 的 interop ID 标记，不做色彩转换。
+本约定仅针对生成/重建原生材质，不改变导出的核心数据，也不重新解释用户手工修改的旧材质；
+主动变更工作色域后如有需要请重建托管材质。实际验收区分颜色/数据边界、配方往返和
+不同渲染器的最终外观，不将此修复宣称为物理材料标定。
+
 ## 模块结构
 
 | 文件 | 职责 |
 | --- | --- |
 | [`reachin_stockings/__init__.py`](reachin_stockings/__init__.py) | `bl_info` 与注册/注销入口 |
 | [`reachin_stockings/abi.py`](reachin_stockings/abi.py) | `reachin_ffi` 动态库发现、版本兼容检查、句柄生命周期与只读访问 |
+| [`reachin_stockings/color_space.py`](reachin_stockings/color_space.py) | 5.3 工作色域、核心 RGB 往返和纹理 interop 约定 |
 | [`reachin_stockings/recipe.py`](reachin_stockings/recipe.py) | `#60 sheer_20d_black` 默认配方与面板参数双向同步 |
 | [`reachin_stockings/geometry.py`](reachin_stockings/geometry.py) | 静态人体网格提取、对象变换与坐标系往返、原生 Mesh 与自定义法线/UV 构建、原位重建 |
 | [`reachin_stockings/materials.py`](reachin_stockings/materials.py) | 原生 Principled BSDF、Optics V1、分层法线、打包贴图和缺失通道降级 |

@@ -17,6 +17,7 @@ from bpy.props import (
 )
 
 from .recipe import apply_ui_overrides, default_recipe_json, parse_recipe_json
+from .color_space import core_rgb_to_scene_linear, scene_linear_to_core_rgb
 from .render_budget import DEFAULT_CUSTOM_TARGET, MAX_TRIANGLES
 
 _SYNCING = False
@@ -37,6 +38,31 @@ def _on_recipe_prop_changed(self: Any, _context: Any) -> None:
         pass
     finally:
         _SYNCING = False
+
+
+def _on_base_color_changed(self: Any, context: Any) -> None:
+    self.base_color_error = ""
+    _on_recipe_prop_changed(self, context)
+
+
+def _get_base_color_picker(self: Any) -> tuple[float, float, float]:
+    return core_rgb_to_scene_linear(self.base_color)
+
+
+def _set_base_color_picker(self: Any, value: Any) -> None:
+    # The scene-space property is a transient UI view. In particular, opening
+    # a picker or loading a blend must never rewrite canonical recipe values.
+    try:
+        candidate = tuple(value)
+        if candidate == _get_base_color_picker(self):
+            self.base_color_error = ""
+            return
+        canonical = scene_linear_to_core_rgb(candidate)
+    except (TypeError, ValueError, OverflowError) as exc:
+        self.base_color_error = str(exc)
+        return
+    self.base_color_error = ""
+    self.base_color = canonical
 
 
 def set_syncing(value: bool) -> None:
@@ -135,14 +161,33 @@ class ReachinSceneSettings(bpy.types.PropertyGroup):
         default=0.45,
         update=_on_recipe_prop_changed,
     )
+    # Preserve the historical ID property and API in canonical core space.
+    # It is not a scene color and should never be transformed by Blender's
+    # change-working-space operation. Only the transient picker is COLOR.
     base_color: FloatVectorProperty(
-        name="Base Color",
-        subtype="COLOR",
+        name="Base Color (Linear Rec.709)",
+        description="Canonical recipe RGB, independent of the blend working color space",
         size=3,
         min=0.0,
         max=1.0,
         default=(0.055, 0.05, 0.062),
-        update=_on_recipe_prop_changed,
+        update=_on_base_color_changed,
+    )
+    base_color_picker: FloatVectorProperty(
+        name="Base Color",
+        description="Scene-linear picker; wider-gamut colors outside the core Rec.709 gamut are rejected",
+        subtype="COLOR",
+        size=3,
+        soft_min=0.0,
+        soft_max=1.0,
+        options={"SKIP_SAVE"},
+        get=_get_base_color_picker,
+        set=_set_base_color_picker,
+    )
+    base_color_error: StringProperty(
+        name="Base Color Error",
+        options={"SKIP_SAVE"},
+        default="",
     )
     cut_type: EnumProperty(
         name="Cut Type",
