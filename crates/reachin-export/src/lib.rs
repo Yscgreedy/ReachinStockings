@@ -1643,10 +1643,6 @@ mod tests {
         let report = export_package(&recipe, &dir).expect("export must succeed");
 
         assert!(report.files.len() >= 15);
-        let manifest: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
-        assert_eq!(manifest.get("static_contact_lod0"), Some(&serde_json::Value::Null), "legacy opt-out must retain null report");
-
         // --- Strict glTF 2.0 / GLB Structural Validation ---
         let glb_bytes = fs::read(dir.join("stocking_lod0.glb")).unwrap();
         assert_eq!(&glb_bytes[0..4], b"glTF");
@@ -2157,6 +2153,30 @@ mod tests {
         assert_eq!(manifest["accessories"]["count"], expected_count);
         assert_eq!(manifest["accessories"]["lod0_tris"], report.accessory_lod0_tris);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_static_contact_disabled_retains_null_manifest() {
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        recipe.industrial = reachin_core::industrial::IndustrialSpec::parse(include_str!(
+            "../../../docs/tension-v1.json"
+        )).unwrap();
+        recipe.industrial.tension.as_mut().unwrap().contact = false;
+
+        let dir = std::env::temp_dir().join(format!(
+            "reachin_contact_disabled_report_{}", std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        export_package(&recipe, &dir).expect("contact-disabled package must still export");
+        let manifest: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(
+            manifest.get("static_contact_lod0"), Some(&serde_json::Value::Null),
+            "opt-out must retain the existing null field"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
