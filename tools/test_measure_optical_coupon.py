@@ -73,6 +73,21 @@ class CouponTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     coupons.summarize([p])
 
+    def test_native_receipt_required(self):
+        p=packet()
+        with self.assertRaisesRegex(ValueError,"native"):
+            coupons.require_native_blender(coupons.summarize([p]))
+        p["provenance"].update({
+            "source_kind":"native_plugin_bundled_recipe", "native_binary_sha256":"a"*64,
+            "capabilities":{"optics_mode":"optics_v1"},
+            "native_generation_receipt":{"actual_library_sha256":"a"*64,
+                "vertex_count":100,"polygon_count":99,"effective_recipe_sha256":"b"*64},
+        })
+        coupons.require_native_blender(coupons.summarize([p]))
+        p["provenance"]["native_binary_sha256"]="c"*64
+        with self.assertRaisesRegex(ValueError,"digest"):
+            coupons.require_native_blender(coupons.summarize([p]))
+
     def test_reject_duplicate_seed_and_drifted_provenance(self):
         p,q=packet(),packet(seed=2)
         q["provenance"]["version"]="other"
