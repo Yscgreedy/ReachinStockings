@@ -86,7 +86,8 @@ struct Uniforms {
     fabric: [f32; 4],
     winding: [[f32;4];9],
     loads: [[f32;4];65],
-    pbr_controls: [f32; 4], // primary specular weight; remaining components reserved
+    pbr_controls: [f32; 4],
+    groups: crate::bundle::Preview,
 }
 
 #[repr(C)]
@@ -259,6 +260,8 @@ pub struct StockingRenderer {
     knit_sampler: Option<wgpu::Sampler>,
     cached_body_profile: Option<(BodySource, u64, SharedBodyProfile)>,
     uploaded_mesh_key: Option<MeshKey>,
+    bundle_enabled: bool,
+    groups: crate::bundle::Preview,
     yarn_spec:Option<reachin_core::industrial::IndustrialSpec>,
     winding:reachin_core::covered::Table,
     loads: [[f32;4];65],
@@ -275,6 +278,14 @@ pub struct StockingRenderer {
 }
 
 impl StockingRenderer {
+    /// Enable the #146 coupon, invalidating the industrial cache on changes.
+    pub fn set_bundle_scattering(&mut self, enabled: bool) {
+        if self.bundle_enabled != enabled {
+            self.bundle_enabled = enabled;
+            self.yarn_spec = None;
+        }
+    }
+
     pub fn new(state: SharedViewportState) -> Self {
         Self {
             state,
@@ -335,6 +346,8 @@ impl StockingRenderer {
             knit_sampler: None,
             cached_body_profile: None,
             uploaded_mesh_key: None,
+            bundle_enabled: false,
+            groups: Default::default(),
             yarn_spec:None,
             winding:Default::default(),
             loads: [[0.;4];65],
@@ -468,6 +481,7 @@ impl StockingRenderer {
             pbr_coat: [0.21, 0.24, 0.46, 1.50],
             pbr_fuzz: [0.51, 0.48, 0.50, 0.25],
             pbr_ext: [0.52, 0.030, 1.05, 1.0],
+            groups: Default::default(),
             pbr_controls: [1.0, 0.0, 0.0, 0.0],
             flags: [0, 0, 0, 0],
             extra_flags: [0, 0, 42, 0],
@@ -1850,6 +1864,7 @@ impl StockingRenderer {
             pbr_coat: [0.0, 0.2, 0.2, 1.50],
             pbr_fuzz: [0.9, 0.9, 0.9, 0.0],
             pbr_ext: [0.5, 1.0, 0.0, 0.0],
+            groups: Default::default(),
             pbr_controls: [1.0, 0.0, 0.0, 0.0],
             flags: [0; 4],
             extra_flags: [0; 4],
@@ -2272,6 +2287,11 @@ impl StockingRenderer {
             [r.metres[0], r.metres[1], r.frequency[0], r.frequency[1]]
         });
         if self.yarn_spec.as_ref() != Some(&recipe.industrial) {
+            self.groups = if self.bundle_enabled {
+                crate::bundle::preview(&recipe.industrial).unwrap_or_default()
+            } else {
+                Default::default()
+            };
             self.winding = reachin_core::covered::Table::from_spec(&recipe.industrial);
             self.loads = recipe
                 .industrial
@@ -2280,6 +2300,7 @@ impl StockingRenderer {
                 .map_or([[0.; 4]; 65], |t| t.0);
             self.yarn_spec = Some(recipe.industrial.clone());
         }
+        let groups = self.groups;
         let winding_data = self.winding.0;
         let loads_data = self.loads;
         let make_uniform = |is_stocking: bool| Uniforms {
@@ -2344,6 +2365,7 @@ impl StockingRenderer {
                 pbr.stocking_ext.fresnel_beta,
                 1.0,
             ],
+            groups,
             pbr_controls: [pbr.specular_weight, 0.0, 0.0, 0.0],
             flags: [
                 recipe.textile.weave_type.as_u32(),
@@ -2493,6 +2515,7 @@ impl StockingRenderer {
                         if mat.is_lace() { 1.0 } else { 0.0 },
                         if is_sel { 1.0 } else { 0.0 },
                     ],
+                    groups: Default::default(),
                     pbr_controls: [acc_pbr.specular_weight, 0.0, 0.0, 0.0],
                     flags: [
                         0,
@@ -2902,6 +2925,8 @@ impl StockingRenderer {
 #[cfg(test)]
 mod filament_tests;
 #[cfg(test)]
+mod bundle_tests;
+#[cfg(test)]
 mod strain_tests;
 #[cfg(test)]
 mod static_chart_tests;
@@ -3156,7 +3181,7 @@ mod tests {
     #[test]
     fn uniforms_struct_is_16_byte_aligned() {
         assert_eq!(std::mem::size_of::<Uniforms>() % 16, 0);
-        assert_eq!(std::mem::size_of::<Uniforms>(), 1504);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 1600);
         assert_eq!(std::mem::offset_of!(Uniforms, pbr_controls), 1488);
         assert_eq!(std::mem::align_of::<Uniforms>(), 4);
         assert_eq!(std::mem::size_of::<SkinUniforms>() % 16, 0);

@@ -71,3 +71,27 @@ fn sweep(@builtin(global_invocation_id) id: vec3<u32>) {
     samples[index] = vec4<f32>(base + cover*fuzz, fiber + cover*fuzz, old_t, energy.x + energy.y);
     samples[index+1u] = energy;
 }
+
+@compute @workgroup_size(64)
+fn bundle_sweep(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= 357u) { return; }
+    let n = vec3<f32>(0,0,1);
+    let a = vec3<f32>(1,0,0);
+    let phi = f32(id.y / 2u) * 0.7853981634;
+    let xy = vec2<f32>(cos(phi),sin(phi));
+    let moving = direction(f32(id.x) * 0.5 - 89.0);
+    let fixed_dir = direction(30.0);
+    let ray = vec3<f32>(moving.x * xy, moving.z);
+    let fixed_ray = vec3<f32>(fixed_dir.x * xy, fixed_dir.z);
+    let v = select(ray, fixed_ray, (id.y & 1u) != 0u);
+    let l = select(fixed_ray, ray, (id.y & 1u) != 0u);
+    let table = array<vec4<f32>,6>(measured_rays[0],measured_rays[1],measured_rays[2],
+        measured_rays[3],measured_rays[4],measured_rays[5]);
+    let modes = bundle_lookup(table,a,n,v,l);
+    let cover = 121.0/255.0;
+    let tau = -log(66.0/121.0);
+    let index = 2u * (357u * id.y + id.x);
+    samples[index] = bundle_budget(bundle_lookup(table,a,n,v,reflect(-v,n)),a,n,v,cover,tau,v.z,1.54);
+    let d = cover * bundle_lobe(modes,a,n,v,l,0.35,0.048,tau,1.54);
+    samples[index+1u] = vec4<f32>(d,0,0,0);
+}
