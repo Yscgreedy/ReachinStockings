@@ -484,6 +484,13 @@ def _build_material_nodes(
 
     set_input("Diffuse Roughness", float(material_data.get("base_diffuse_roughness", 0.45)))
     set_input("IOR", float(material_data.get("specular_ior", 1.54)))
+    # Match Blender's glTF specular mapping: 0.5 is the authored IOR's
+    # normal reflectivity; 0 is the lowest host level, with host-specific grazing behavior.
+    specular_level = 0.5 * float(material_data.get("specular_weight", 1.0))
+    specular_mode = "unsupported_no_ior_level_socket"
+    if "Specular IOR Level" in bsdf.inputs:
+        set_input("Specular IOR Level", specular_level)
+        specular_mode = "principled_ior_level_half_weight"
     set_input("Coat Weight", float(material_data.get("coat_weight", 0.0)))
     set_input("Coat Roughness", float(material_data.get("coat_roughness", 0.25)))
     set_input("Coat IOR", float(material_data.get("coat_ior", 1.50)))
@@ -727,6 +734,7 @@ def _build_material_nodes(
             ("invalid_abi_v1" if optics_tex_data is not None else "disabled_or_missing")
         ),
         "tangent_mode": tangent_mode,
+        "specular_weight_mode": specular_mode,
         "normal_mode": normal_mode,
         "normal_convention": "direct_x_flipped_to_opengl" if normal_is_dx else "open_g_l",
         "displacement_mode": displacement_mode,
@@ -740,6 +748,8 @@ def _build_material_nodes(
         f"{optics_mode} · {tangent_mode} · {normal_mode} "
         f"· approx={len(UNSUPPORTED_OR_APPROXIMATED)}"
     )
+    if specular_mode == "unsupported_no_ior_level_socket":
+        summary += " · specular weight unsupported"
     return summary, capabilities
 
 
