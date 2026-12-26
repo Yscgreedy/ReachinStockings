@@ -94,7 +94,7 @@ impl MountedPanel {
         self.events.get(&id).is_some_and(|events| events.contains(event))
     }
 
-    fn press_target(&self, label: &str) -> NodeId {
+    fn press_targets(&self, label: &str) -> Vec<NodeId> {
         let mut targets = Vec::new();
         for (&id, text) in &self.text {
             if text != label || !self.attached(id) {
@@ -114,12 +114,61 @@ impl MountedPanel {
         }
         targets.sort_unstable();
         targets.dedup();
+        targets
+    }
+
+    fn press_target(&self, label: &str) -> NodeId {
+        let targets = self.press_targets(label);
         assert_eq!(targets.len(), 1, "expected one press target for {label:?}");
         targets[0]
     }
 
+    fn below(&self, mut node: NodeId, ancestor: NodeId) -> bool {
+        for _ in 0..=self.parent.len() {
+            if node == ancestor {
+                return true;
+            }
+            let Some(parent) = self.parent.get(&node) else {
+                return false;
+            };
+            node = *parent;
+        }
+        panic!("cyclic mounted ancestry");
+    }
+
+    /// Find a repeated numeric display within the nearest mounted field row.
+    fn press_target_near(&self, label: &str, field: &str) -> NodeId {
+        let anchors: Vec<_> = self.text.iter()
+            .filter_map(|(&id, value)| (value == field && self.attached(id)).then_some(id))
+            .collect();
+        assert_eq!(anchors.len(), 1, "one field label {field:?}");
+        let mut ancestor = anchors[0];
+        let candidates = self.press_targets(label);
+        while let Some(parent) = self.parent.get(&ancestor) {
+            ancestor = *parent;
+            let near: Vec<_> = candidates.iter().copied()
+                .filter(|&id| self.below(id, ancestor))
+                .collect();
+            if !near.is_empty() {
+                assert_eq!(near.len(), 1, "one {label:?} control within {field:?}");
+                return near[0];
+            }
+        }
+        panic!("no {label:?} control for {field:?}");
+    }
+
     fn shows(&self, label: &str) -> bool {
         self.text.iter().any(|(&id, value)| value == label && self.attached(id))
+    }
+
+    fn text_containing(&self, fragment: &str) -> String {
+        let matched: Vec<_> = self.text.iter()
+            .filter_map(|(&id, value)| {
+                (value.contains(fragment) && self.attached(id)).then_some(value)
+            })
+            .collect();
+        assert_eq!(matched.len(), 1, "one mounted summary containing {fragment:?}");
+        matched[0].clone()
     }
 
     fn press(&mut self, label: &str) {
@@ -129,7 +178,18 @@ impl MountedPanel {
     }
 
     fn enter_number(&mut self, shown: &str, entered: &str) {
-        self.press(shown);
+        let target = self.press_target(shown);
+        self.enter_number_at(target, shown, entered);
+    }
+
+    fn enter_number_near(&mut self, field: &str, shown: &str, entered: &str) {
+        let target = self.press_target_near(shown, field);
+        self.enter_number_at(target, shown, entered);
+    }
+
+    fn enter_number_at(&mut self, target: NodeId, shown: &str, entered: &str) {
+        assert!(self.core.component_event(target, EventKind::Press, &EventPayload::None));
+        self.flush();
         let inputs: Vec<_> = self
             .events
             .keys()
@@ -265,4 +325,44 @@ fn industrial_panel_keeps_an_editor_after_sample_reset_and_craft_preset() {
     assert_eq!(plain.covering, Covering::Plain);
     assert!(panel.shows(&plain.components[0].summary()));
     assert!(panel.shows("线密度"));
+}
+
+#[test]
+fn industrial_panel_reports_the_selected_cover_process_without_conflicting_labels() {
+    let mut panel = MountedPanel::new();
+    panel.press("纱线");
+    panel.press("填入标称示例");
+    let scy = panel.text_containing("成纱估算");
+    assert!(scy.contains("1× 螺距估算 0.556 mm"));
+    assert!(scy.contains("外层单丝 24F · 1 层"));
+    panel.press("模拟单包覆纱");
+    assert!(panel.shows("未提供 SCY 包覆工艺；无包覆成纱估算"));
+    assert!(panel.shows("—"));
+    assert!(panel.recipe().industrial.scy.is_none());
+
+    panel.press("DCY");
+    panel.enter_number_near("外层圈数", "1200/m", "2000");
+    panel.press("外包丝 2");
+    panel.enter_number("24F", "12");
+    let spec = panel.recipe().industrial;
+    let process = spec.dcy.unwrap();
+    assert_eq!(process.inner_turns_per_m, 1200.0);
+    assert_eq!(process.outer_turns_per_m, 2000.0);
+    assert_eq!(spec.components[1].filaments, 24);
+    assert_eq!(spec.components[2].filaments, 12);
+    let dcy = panel.text_containing("成纱估算");
+    assert!(dcy.contains("1× 内 / 外螺距估算 0.833 / 0.500 mm"));
+    assert!(dcy.contains("外层单丝 12F · 2 层"));
+
+    panel.press("ACY");
+    let spec = panel.recipe().industrial;
+    assert_eq!(spec.acy.unwrap().nips_per_m, 120.0);
+    let acy = panel.text_containing("成纱估算");
+    assert!(acy.contains("网络点（输入）120/m"));
+    assert!(acy.contains("外层单丝 24F · 1 层"));
+    assert!(!acy.contains("螺距"));
+    panel.press("模拟空气包覆纱");
+    assert!(panel.shows("未提供 ACY 包覆工艺；无包覆成纱估算"));
+    assert!(panel.shows("—"));
+    assert!(panel.recipe().industrial.acy.is_none());
 }
