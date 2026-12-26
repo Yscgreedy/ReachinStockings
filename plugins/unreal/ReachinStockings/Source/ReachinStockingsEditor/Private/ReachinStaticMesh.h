@@ -23,6 +23,8 @@ struct FGenerateInput
     FString Recipe;
     FString DestinationPackage;
     bool bGenerateNativeMaterial = false;
+    // Explicit editor opt-in; geometry-only and existing material actions remain unchanged.
+    bool bEnableMicroNormal = false;
 #if WITH_DEV_AUTOMATION_TESTS
     bool bFailAfterRebuildForTest = false;
 #endif
