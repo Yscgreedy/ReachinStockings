@@ -13,7 +13,7 @@
 
 ## 观测和判定
 
-每个角度写出 32-bit scene-linear EXR。每行包含同机位、同灯光中心固定 ROI 的 `bare_black`、`bare_white`、`black`、`white`、`gray`，以及可选的 `glossy_direct_black`。灰卡在平面中心，用 0.18 线性漫反射。将直接镜面通道按 Cycles 的 `GlossDir × GlossCol` **逐像素**重建后再取 ROI，避免把去色权重的原始光照通道误当作材质反射。读取黑板场景的实际线性组合颜色，不将其叫作纯高光：仍含漫反射、微结构及各着色实现差异。
+每个角度写出 32-bit scene-linear EXR。每行包含同机位、同灯光中心固定 ROI 的 `bare_black`、`bare_white`、`black`、`white`、`gray`，以及可选的 `glossy_direct_black`。灰卡在平面中心，用 0.18 线性漫反射。将直接镜面通道按 Cycles 的 `Glossy Direct × Glossy Color` **逐像素**重建后再取 ROI，避免把去色权重的原始光照通道误当作材质反射。读取黑板场景的实际线性组合颜色，不将其叫作纯高光：仍含漫反射、微结构及各着色实现差异。
 
 - **底层增益**：每色通道 `(white - black) / (bare_white - bare_black)`。背景只改变直达相机光，分母过小判无效。不夹限结果，不把代理结果叫做实物透射率。
 - **反射**：优先用直接镜面通道，除以同条件灰卡亮度。若宿主无可靠通道，严格标为 `black_response_over_gray`，不能与纯镜面数值等价；控制量是灰卡与调过曝光的线性场景，不是单个 PNG。
@@ -42,6 +42,6 @@ python3 tools/measure_optical_coupon.py \
 
 ## #100B 适配器与原生门禁（阶段性）
 
-4.x 使用旧 compositor 节点树，5.x 改为 compositor node group 与 File Output item。二者仍保存未色调映射的 32-bit float EXR，并严格检查每个独立 case 输出唯一的加权镜面 pass。**5.3 的新 API 路线仍待真机执行**（本地云端启动内存不足，不能将 API 修改视为验收）。
+现在仅维护 Blender 5.3：使用 compositor node group、File Output item 和 RGBA Multiply（Factor=1、不夹限结果），逐像素乘 `Glossy Direct` 与 `Glossy Color`，File Output 单项覆写为未色调映射的 32-bit float RGB EXR。实际工作色域读回必须为 Linear Rec.709（lin_rec709_scene），逐 EXR 检查真实 RGB 通道与 32-bit float 像素类型。额外的临时乘积控制使用已知非单位 RGB（含大于 1 的结果）验证无夹限；固定镜面角的真实加权 pass 必须非零。每个独立 case 必须输出唯一的加权镜面 pass；37 个 case 完整保留 222 个 EXR，临时控制不计入冻结样片。旧 4.x 的观测属于历史记录，不再是受支持宿主。只有实际 5.3 原生门禁复跑成功才证明迁移有效。
 
 现有 Native Blender CI 在构建本次 checkout 的 C ABI 后调用本工具 `--lib target/release/libreachin_ffi.so`，从原生生成实际网格和受管材质；读取有效配方、实际加载库、网格数量和 Optics 模式的回执。汇总使用 `--require-native-blender`，禁止以纯合成测试冒充原生路径。该检查是实际 CI 门禁设计，不表示尚未执行的运行已经通过，也不表示三端或真实光学已校准。

@@ -26,6 +26,10 @@
 
 ## 打包与安装
 
+最低宿主 Blender 5.3.0；原生插件与新导出包导入脚本不再维护 Blender 4.x。
+CI 固定 Blender 5.3.0，其他宿主版本与设备不因最低版本设置而自动获得验收。
+新导出脚本在 Reachin 材质元数据包含合法布尔 Thin Wall 与完整有限织物光学扩展时，按该布尔值接线并将 Principled Transmission Weight 置零，与原生 Alpha 织物遮挡路径一致。缺失或非法元数据保留 GLB 导入器原有透射设置；不宣称真实薄壁透射或宿主间物理等价。
+
 ```sh
 cargo build --locked --release -p reachin-ffi
 python3 plugins/blender/build_zip.py \
@@ -53,7 +57,7 @@ uv run tools/asset_contract.py --report target/blender-addon-v1-report.json
 - 首次生成不必载入配方：直接使用 #60 冻结样本。复制人台再生成会得到独立袜网；只更新与来源双向关联的结果。
 - 输入使用原始静态网格，不烘焙修改器或角色动画。支持平移、旋转、正比例或非等比缩放、场景长度单位（人台局部 +Z 向上、−Y 朝前）。选择人台后，已载入配方的磁盘人体路径及轴/单位设置不参与生成，生成对象保存有效 Z-up 米制配方；选择内置人台则忽略外部人体设置。镜像/剪切请先在副本中应用，非 Object 模式、跨场景共享或库链接对象会明确拒绝。
 - 原生 UV 保持核心的左下原点；#60 报告换算为文件的 (u, 1−v)。有切线时原生网格同时保留本地坐标的 `reachin_tangent` 和 `reachin_tangent_sign` 点属性，不以 Blender 自动生成的切线代替原始数据。
-- 设置好新几何及材质后才替换旧网格。回归用主动注入的构建错误验证原对象、数据块和关联仍在。完整复跑见 `.github/workflows/blender-native.yml`，使用已打包的共享库（无偏好和环境变量覆盖）、Blender 4.3.2 及十处冻结样本。另以独立 Y-up 米制 ABI 调用比对非等比缩放、厘米场景中的全部顶点及绕序。
+- 设置好新几何及材质后才替换旧网格。回归用主动注入的构建错误验证原对象、数据块和关联仍在。完整复跑见 `.github/workflows/blender-native.yml`，使用已打包的共享库（无偏好和环境变量覆盖）、Blender 5.3.0 及十处冻结样本。另以独立 Y-up 米制 ABI 调用比对非等比缩放、厘米场景中的全部顶点及绕序。
 
 ## 实验性静态 LOD0 渲染密度（#109）
 
@@ -82,7 +86,7 @@ blender --background --factory-startup --threads 2 --python-exit-code 1 \
 
 ## 范围边界与未测项
 
-- **首版边界**：不接管角色骨架。完整原生生成与光学测试使用 Linux Blender 4.3.2；其它宿主和设备以各自验证报告为准。
+- **首版边界**：不接管角色骨架。完整原生生成与光学门禁固定 Linux Blender 5.3.0；其它宿主和设备以各自验证报告为准。
 
 ## Cycles 光学验证（#66）
 

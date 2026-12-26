@@ -44,20 +44,30 @@ jobs:
               test "$(grep -cE "$mannequin $pose .*SurfaceReport \{" "$receipt")" -eq 1
             done
           done
-      - name: Install checksum-verified Blender 4.3.2
+      - name: Install checksum-verified Blender 5.3.0
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
-          package=blender-4.3.2-linux-x64.tar.xz
-          base=https://download.blender.org/release/Blender4.3
+          package=blender-5.3.0-linux-x64.tar.xz
+          base=https://download.blender.org/release/Blender5.3
           curl --fail --location --retry 3 "$base/$package" -o "$package"
-          curl --fail --location --retry 3 "$base/blender-4.3.2.sha256" -o blender.sha256
+          curl --fail --location --retry 3 "$base/blender-5.3.0.sha256" -o blender.sha256
           awk -v pkg="$package" '$2==pkg || $2=="*"pkg {print $1 "  " pkg}' blender.sha256 > selected.sha256
           test "$(wc -l < selected.sha256)" -eq 1
           sha256sum --check --strict selected.sha256
           tar -xf "$package"
-          echo "$RUNNER_TEMP/blender-4.3.2-linux-x64" >> "$GITHUB_PATH"
+          version="$("$RUNNER_TEMP/blender-5.3.0-linux-x64/blender" --version)"
+          test "${version%%$'\n'*}" = 'Blender 5.3.0'
+          echo "$RUNNER_TEMP/blender-5.3.0-linux-x64" >> "$GITHUB_PATH"
+      - name: Verify native Blender 5.3 OpenPBR socket mapping and optical controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-openpbr-graph-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          blender --background --factory-startup --threads 1 --python-exit-code 1 \
+            --python tools/check_openpbr_mapping_blender.py
       - name: Install ZIP, generate on selected body, check rollback, undo and reopen
         shell: bash
         run: |
@@ -141,6 +151,7 @@ jobs:
           blender --background --factory-startup --threads 1 --python-exit-code 1 \
             --python tools/render_optical_coupon_blender.py -- \
             --lib target/release/libreachin_ffi.so --out "$RUNNER_TEMP/native-coupons" --seed 1 --samples 8
+          test "$(find "$RUNNER_TEMP/native-coupons" -type f -name '*.exr' | wc -l)" -eq 222
           python3 tools/measure_optical_coupon.py "$RUNNER_TEMP/native-coupons/observations.json" \
             --require-native-blender --out "$RUNNER_TEMP/native-coupon-summary.json"
       - name: Verify covered-yarn direction and visibility examples

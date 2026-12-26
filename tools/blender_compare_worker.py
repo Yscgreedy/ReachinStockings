@@ -32,6 +32,9 @@ from typing import Any
 import bpy
 from mathutils import Matrix, Vector
 
+if bpy.app.version < (5, 3, 0):
+    raise RuntimeError("Blender/Studio comparison requires Blender 5.3 or newer")
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 AXIS_Y_UP_TO_Z_UP = Matrix.Rotation(math.pi / 2.0, 4, "X")
 AXIS_Z_UP_TO_Y_UP = AXIS_Y_UP_TO_Z_UP.inverted()
@@ -77,7 +80,6 @@ def load_normalized_body_obj(path: Path, name: str, skin_color_srgb: list[float]
     bpy.context.scene.collection.objects.link(obj)
 
     mat = bpy.data.materials.new("ReachinCompareSkinMat")
-    mat.use_nodes = True
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
     if bsdf is not None:
         r, g, b = (srgb_to_linear(c) for c in skin_color_srgb)
@@ -173,7 +175,6 @@ def setup_matched_lighting_and_world(scene: bpy.types.Scene, scene_cfg: dict[str
 
     world = bpy.data.worlds.new("ReachinCompareWorld")
     scene.world = world
-    world.use_nodes = True
     bg = world.node_tree.nodes.get("Background")
     if bg is not None:
         wc = cy["world_color_linear"]
@@ -436,7 +437,6 @@ def measure_optics_v1_transmittance_cycles(
 
     world = bpy.data.worlds.new(f"ProbeWorld_{tag}_{int(angle_deg)}")
     scene.world = world
-    world.use_nodes = True
     bg = world.node_tree.nodes.get("Background")
     if bg:
         bg.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
@@ -453,7 +453,6 @@ def measure_optics_v1_transmittance_cycles(
     scene.collection.objects.link(plane)
 
     mat = bpy.data.materials.new(f"ProbeMat_{tag}_{int(angle_deg)}")
-    mat.use_nodes = True
     nodes = mat.node_tree.nodes
     links = mat.node_tree.links
     nodes.clear()
@@ -513,7 +512,6 @@ def measure_principled_specular_coupon(
     setup_cycles(scene, 64, 64, samples=16, raw=True)
     world = bpy.data.worlds.new(f"SpecWorld_{label}")
     scene.world = world
-    world.use_nodes = True
     bg = world.node_tree.nodes.get("Background")
     if bg:
         bg.inputs["Strength"].default_value = 0.0

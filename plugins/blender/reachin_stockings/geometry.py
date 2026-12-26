@@ -134,7 +134,7 @@ def build_native_mesh(
             uv_flat.extend((u, v))
         uv_layer.data.foreach_set("uv", uv_flat)
 
-        # Preserve custom vertex normals (no legacy use_auto_smooth required in Blender 4.1+/5.x).
+        # Preserve custom vertex normals without a legacy auto-smooth flag in Blender 5.3.
         mesh.normals_split_custom_set_from_vertices(normals)
 
         # Store per-vertex engineering attributes as clean seams for #66 material nodes.

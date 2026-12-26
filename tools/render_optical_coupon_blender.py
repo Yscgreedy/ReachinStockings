@@ -7,8 +7,10 @@ import json
 import math
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
+import tempfile
 
 import bpy
 from mathutils import Vector
@@ -90,7 +92,7 @@ def locate(obj, angle, azimuth, distance):
 def node_material(name, shader):
     material = bpy.data.materials.new(name)
     if material.node_tree is None:
-        material.use_nodes = True
+        raise RuntimeError("Blender 5.3 material has no shader node tree")
     nodes = material.node_tree.nodes
     nodes.clear()
     source = nodes.new(shader)
@@ -102,7 +104,8 @@ def node_material(name, shader):
 def setup(f, seed, samples):
     scene = bpy.context.scene
     scene.world = bpy.data.worlds.new("Black fixture environment")
-    scene.world.use_nodes = True
+    if scene.world.node_tree is None:
+        raise RuntimeError("Blender 5.3 world has no shader node tree")
     scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.0
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
@@ -192,53 +195,105 @@ def stocking_material(lib, repo_recipe, f):
     return mat, json.loads(mat["reachin_optics_capabilities"]), native
 
 
+def active_socket(sockets, name, kind):
+    matches = [socket for socket in sockets
+               if socket.enabled and socket.name == name and socket.type == kind]
+    if len(matches) != 1:
+        raise RuntimeError(f"expected one active {name} {kind} Mix socket")
+    return matches[0]
+
+
 def enable_glossy_pass(scene, base_path):
     scene.view_layers[0].use_pass_glossy_direct = True
     scene.view_layers[0].use_pass_glossy_color = True
-    # Blender 5.x moved compositor state and File Output slots to a node-group
-    # interface. Keep the legacy route for the supported 4.x builds.
-    modern = not hasattr(scene, "node_tree")
-    if modern:
-        tree = bpy.data.node_groups.new("Reachin Coupon Compositor", "CompositorNodeTree")
-        tree.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
-        scene.compositing_node_group = tree
-        composite = tree.nodes.new("NodeGroupOutput")
-    else:
-        scene.use_nodes = True
-        tree = scene.node_tree
-        tree.nodes.clear()
-        composite = tree.nodes.new("CompositorNodeComposite")
+    # Blender 5.3 compositor state is a node group with a File Output item.
+    tree = bpy.data.node_groups.new("Reachin Coupon Compositor", "CompositorNodeTree")
+    tree.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+    scene.compositor_effects.clear()
+    effect = scene.compositor_effects.new("Reachin weighted glossy output")
+    effect.node_group = tree
+    effect.enable_for_render = True
+    scene.render.use_compositing = True
+    scene.render.compositor_device = "CPU"
+    composite = tree.nodes.new("NodeGroupOutput")
     layers = tree.nodes.new("CompositorNodeRLayers")
     tree.links.new(layers.outputs["Image"], composite.inputs["Image"])
     writer = tree.nodes.new("CompositorNodeOutputFile")
-    if modern:
-        writer.directory = str(base_path)
-        writer.file_name = "glossy_direct_black_"
-        while len(writer.file_output_items):
-            writer.file_output_items.remove(writer.file_output_items[0])
-        writer.file_output_items.new("RGBA", "direct")
-        writer.save_as_render = False
-    else:
-        writer.base_path = str(base_path)
+    writer.directory = str(base_path)
+    writer.file_name = "glossy_direct_black_"
+    while len(writer.file_output_items):
+        writer.file_output_items.remove(writer.file_output_items[0])
+    item = writer.file_output_items.new("RGBA", "direct")
+    # The node defaults to MULTI_LAYER_IMAGE. Switch its media type first;
+    # only the single-image branch honors an individual item's format.
+    writer.format.media_type = "IMAGE"
     writer.format.file_format = "OPEN_EXR"
     writer.format.color_depth = "32"
     writer.format.color_mode = "RGB"
+    item.override_node_format = True
+    item.format.file_format = "OPEN_EXR"
+    item.format.color_depth = "32"
+    item.format.color_mode = "RGB"
+    item.save_as_render = False
+    writer.save_as_render = False
     # Cycles' direct pass is de-colored; reapply the per-pixel shader weight
     # before measuring it. Averaging each pass before multiplication is wrong.
-    weighted = tree.nodes.new("CompositorNodeMixRGB")
+    weighted = tree.nodes.new("ShaderNodeMix")
+    weighted.data_type = "RGBA"
     weighted.blend_type = "MULTIPLY"
-    weighted.inputs[0].default_value = 1.0
-    weighted.use_clamp = False
-    tree.links.new(layers.outputs["GlossDir"], weighted.inputs[1])
-    tree.links.new(layers.outputs["GlossCol"], weighted.inputs[2])
-    tree.links.new(weighted.outputs[0], writer.inputs[0])
-    return writer, modern
+    weighted.clamp_result = False
+
+    active_socket(weighted.inputs, "Factor", "VALUE").default_value = 1.0
+    tree.links.new(layers.outputs["Glossy Direct"], active_socket(weighted.inputs, "A", "RGBA"))
+    tree.links.new(layers.outputs["Glossy Color"], active_socket(weighted.inputs, "B", "RGBA"))
+    tree.links.new(active_socket(weighted.outputs, "Result", "RGBA"), writer.inputs[0])
+    return writer, item, weighted
 
 
-def rgb(path, extent):
+def exr_channels(path):
+    """Read the actual OpenEXR header, independently of writer settings."""
+    raw = path.read_bytes()
+    if len(raw) < 8 or struct.unpack_from("<I", raw)[0] != 20000630:
+        raise RuntimeError(f"not an OpenEXR: {path}")
+    pos = 8
+    while raw[pos]:
+        end = raw.index(b"\0", pos)
+        name = raw[pos:end]
+        pos = end + 1
+        end = raw.index(b"\0", pos)
+        kind = raw[pos:end]
+        pos = end + 1
+        size, = struct.unpack_from("<I", raw, pos)
+        pos += 4
+        if name == b"channels" and kind == b"chlist":
+            data = raw[pos:pos + size]
+            channels = {}
+            i = 0
+            while data[i]:
+                end = data.index(b"\0", i)
+                channel = data[i:end].decode("ascii")
+                pixel_type, = struct.unpack_from("<I", data, end + 1)
+                if channel in channels:
+                    raise RuntimeError(f"duplicate EXR channel {channel}: {path}")
+                channels[channel] = pixel_type
+                i = end + 17
+            return channels
+        pos += size
+    raise RuntimeError(f"missing OpenEXR channel list: {path}")
+
+
+def rgb(path, extent, *, weighted=False, expected_size=None):
+    channels = exr_channels(path)
+    names = set(channels)
+    if not ({"R", "G", "B"} <= names <= {"R", "G", "B", "A"}
+            and (not weighted or names == {"R", "G", "B"})
+            and all(pixel_type == 2 for pixel_type in channels.values())):
+        raise RuntimeError(f"expected scene-linear 32-bit float RGB channels: {path}, {channels}")
     img = bpy.data.images.load(str(path), check_existing=False)
     try:
         w,h = img.size
+        if expected_size is not None and (w, h) != tuple(expected_size):
+            raise RuntimeError(f"unexpected float EXR dimensions: {(w,h)} vs {expected_size}")
         pixels = list(img.pixels)
         ids = [4*(y*w+x) for y in range(h//2-extent,h//2+extent)
                for x in range(w//2-extent,w//2+extent)]
@@ -247,7 +302,61 @@ def rgb(path, extent):
         bpy.data.images.remove(img)
 
 
+def verify_multiply(scene, writer, weighted, extent):
+    """One transient, actual compositor render with known non-unit RGB operands."""
+    tree = weighted.id_data
+    sockets = [active_socket(weighted.inputs, name, "RGBA") for name in ("A", "B")]
+    saved = [(socket, socket.links[0].from_socket) for socket in sockets]
+    operands = ((0.25, 0.5, 1.5, 1.0), (0.8, 0.6, 1.2, 1.0))
+    expected = [a*b for a, b in zip(operands[0][:3], operands[1][:3])]
+    size = (scene.render.resolution_x, scene.render.resolution_y)
+    directory = writer.directory
+    images, input_nodes = [], []
+    try:
+        for (socket, _), operand in zip(saved, operands):
+            assert len(socket.links) == 1
+            # Constant-only results have a single-value domain and File Output
+            # skips them. Feed real float images across the whole fixture.
+            image = bpy.data.images.new("Reachin Multiply Control", width=size[0], height=size[1],
+                                        alpha=True, float_buffer=True, is_data=True)
+            images.append(image)
+            image.pixels.foreach_set(list(operand) * (size[0] * size[1]))
+            image.update()
+            pixels = list(image.pixels)
+            if not image.is_float or len(pixels) != 4 * size[0] * size[1] or not all(
+                abs(value - operand[k % 4]) < 1e-6 for k, value in enumerate(pixels)
+            ):
+                raise RuntimeError("float multiply-control input did not round-trip")
+            node = tree.nodes.new("CompositorNodeImage")
+            input_nodes.append(node)
+            node.image = image
+            tree.links.remove(socket.links[0])
+            tree.links.new(node.outputs["Image"], socket)
+        with tempfile.TemporaryDirectory(prefix="reachin-multiply-") as temporary:
+            writer.directory = temporary
+            if "FINISHED" not in bpy.ops.render.render(write_still=False):
+                raise RuntimeError("glossy multiply control render failed")
+            candidates = list(Path(temporary).glob("glossy_direct_black_*.exr"))
+            if len(candidates) != 1:
+                raise RuntimeError(f"expected one float RGB multiply control: {candidates}")
+            measured = rgb(candidates[0], extent, weighted=True, expected_size=size)
+        if not all(abs(got-want) < 1e-5 for got, want in zip(measured, expected)):
+            raise RuntimeError(f"weighted glossy multiplication mismatch: {measured} vs {expected}")
+        return {"operands": operands, "expected": expected, "measured": measured, "size": size}
+    finally:
+        writer.directory = directory
+        for node in input_nodes:
+            tree.nodes.remove(node)
+        for socket, source in saved:
+            if not any(link.from_socket == source for link in socket.links):
+                tree.links.new(source, socket)
+        for image in images:
+            bpy.data.images.remove(image)
+
+
 def main():
+    if bpy.app.version < (5, 3, 0):
+        raise RuntimeError("Optical coupon capture requires Blender 5.3 or newer")
     parser = argparse.ArgumentParser()
     parser.add_argument("--lib",type=Path,help="Exact ABI library; absent selects synthetic constants")
     parser.add_argument("--out",type=Path,required=True)
@@ -284,7 +393,30 @@ def main():
     backdrop.visible_camera = True
     for kind in ("diffuse","glossy","transmission","volume_scatter","shadow"):
         setattr(backdrop,"visible_"+kind,False)
-    writer, modern = enable_glossy_pass(scene,out)
+    writer, item, weighted = enable_glossy_pass(scene,out)
+    working_space = bpy.data.colorspace.working_space
+    interop_id = bpy.data.colorspace.working_space_interop_id
+    readback = {
+        "working_space": working_space, "interop_id": interop_id,
+        "capture_space": scene.render.image_settings.linear_colorspace_settings.name,
+        "weighted_space": item.format.linear_colorspace_settings.name,
+        "weighted_format": item.format.file_format, "weighted_depth": item.format.color_depth,
+        "weighted_mode": item.format.color_mode, "weighted_save_as_render": item.save_as_render,
+        "node_media_type": writer.format.media_type, "node_format": writer.format.file_format,
+        "node_depth": writer.format.color_depth, "node_mode": writer.format.color_mode,
+        "item_override": item.override_node_format, "compositor_device": scene.render.compositor_device,
+    }
+    if (working_space != "Linear Rec.709" or interop_id != "lin_rec709_scene"
+            or readback["capture_space"] != working_space or readback["weighted_space"] != working_space
+            or readback["weighted_format"] != "OPEN_EXR" or readback["weighted_depth"] != "32"
+            or readback["weighted_mode"] != "RGB" or readback["weighted_save_as_render"]
+            or readback["node_media_type"] != "IMAGE" or readback["node_format"] != "OPEN_EXR"
+            or readback["node_depth"] != "32" or readback["node_mode"] != "RGB"
+            or not readback["item_override"] or readback["compositor_device"] != "CPU"):
+        raise RuntimeError(f"unexpected coupon color/format readback: {readback}")
+    locate(cam, -30., 0., f["camera_distance_m"])
+    locate(light, 30., 0., f["light_distance_m"])
+    multiply_control = verify_multiply(scene, writer, weighted, f["center_roi_half_width_px"])
     probes = []
     for key, series in cases.items():
         name, angle = key
@@ -296,10 +428,7 @@ def main():
                "light_m":list(light.location), "capture_files":{}}
         case_path = out / f"{name}_{angle:+04}"
         case_path.mkdir()
-        if modern:
-            writer.directory = str(case_path)
-        else:
-            writer.base_path = str(case_path)
+        writer.directory = str(case_path)
         for capture in CAPTURES:
             for label, obj in shapes.items():
                 obj.hide_render = capture not in ("black","white") or label != series["shape"]
@@ -309,23 +438,28 @@ def main():
             filename = case_path / (capture + ".exr")
             scene.render.filepath = str(filename)
             writer.mute = capture != "black"
-            if not writer.mute and not modern:
-                writer.file_slots[0].path = "glossy_direct_black_"
             bpy.ops.render.render(write_still=True)
-            row[capture] = rgb(filename,f["center_roi_half_width_px"])
+            row[capture] = rgb(filename,f["center_roi_half_width_px"],
+                               expected_size=(f["resolution"], f["resolution"]))
             row["capture_files"][capture] = str(filename.relative_to(out))
             if capture == "black":
                 # Each case has a new directory; the prefix is reserved for
-                # this one float pass. Blender versions format frame and item
-                # name differently; require exactly one emitted file.
+                # this one float pass. Require exactly one emitted file.
                 candidates = sorted(case_path.glob("glossy_direct_black_*.exr"))
                 if len(candidates) != 1:
                     raise RuntimeError(f"expected one weighted glossy EXR for {key}: {candidates}")
                 gloss_path = candidates[0]
-                row["glossy_direct_black"] = rgb(gloss_path,f["center_roi_half_width_px"])
+                row["glossy_direct_black"] = rgb(gloss_path,f["center_roi_half_width_px"], weighted=True,
+                                                 expected_size=(f["resolution"], f["resolution"]))
                 row["capture_files"]["glossy_direct_black"] = str(gloss_path.relative_to(out))
         measure(row,key)
         probes.append(row)
+    # Mirror of the fixed +30 degree key is a known-lobe positive control.
+    # An all-black weighted pass must not be accepted as a valid measurement.
+    lobe = next(row for row in probes if row["series"] == "plane_view" and row["angle_deg"] == -30)
+    lobe_gain = sum(lobe["glossy_direct_black"]) / sum(lobe["gray"])
+    if not math.isfinite(lobe_gain) or lobe_gain <= 1e-5:
+        raise RuntimeError(f"known glossy lobe absent: {lobe_gain}")
     report = {
         "schema": SCHEMA, "scene_sha256":digest, "host":"blender_cycles", "seed":args.seed,
         "color_encoding":"scene_linear_rec709", "display_transform_applied":False,
@@ -342,6 +476,8 @@ def main():
             "recipe_sha256":get_digest(recipe) if args.lib else None,
             "native_generation_receipt":native,
             "samples":args.samples, "capabilities":caps,
+            "color_format_readback":readback, "weighted_multiply_control":multiply_control,
+            "known_glossy_lobe_gain":lobe_gain,
         }, "cases":probes
     }
     (out/"observations.json").write_text(json.dumps(report,indent=2,allow_nan=False)+"\n",encoding="utf-8")

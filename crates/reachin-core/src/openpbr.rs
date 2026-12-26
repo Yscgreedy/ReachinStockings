@@ -2,7 +2,7 @@
 //!
 //! All ReachinStockings backends—real-time `wgpu` preview (`stocking.wgsl`),
 //! MaterialX 1.39 `.mtlx` export, glTF 2.0 extensions (`KHR_materials_sheen`,
-//! `KHR_materials_clearcoat`, `KHR_materials_anisotropy`), Blender 4.3+
+//! `KHR_materials_clearcoat`, `KHR_materials_anisotropy`), Blender 5.3+
 //! Principled BSDF, UE5 Substrate/Custom HLSL, Unity, and Godot—compile from
 //! this single deterministic parameter contract.
 

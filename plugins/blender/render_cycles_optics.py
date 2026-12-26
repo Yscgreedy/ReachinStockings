@@ -101,7 +101,7 @@ def make_strip_light(name: str, location: tuple[float, float, float], target: tu
 
 def shader_tree(datablock):
     if datablock.node_tree is None:
-        datablock.use_nodes = True
+        raise RuntimeError("Blender 5.3 shader node tree is unavailable")
     return datablock.node_tree
 
 

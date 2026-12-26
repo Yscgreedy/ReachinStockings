@@ -79,20 +79,22 @@ jobs:
           (root / "wrinkle-legacy-recipe.json").write_text(json.dumps(recipe))
           PY
           "$driver" "$RUNNER_TEMP/wrinkle-legacy-recipe.json" "$RUNNER_TEMP/wrinkle-legacy"
-      - name: Install checksum-verified Blender 4.3.2
+      - name: Install checksum-verified Blender 5.3.0
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
-          package=blender-4.3.2-linux-x64.tar.xz
-          base=https://download.blender.org/release/Blender4.3
+          package=blender-5.3.0-linux-x64.tar.xz
+          base=https://download.blender.org/release/Blender5.3
           curl --fail --location --retry 3 "$base/$package" -o "$package"
-          curl --fail --location --retry 3 "$base/blender-4.3.2.sha256" -o blender.sha256
+          curl --fail --location --retry 3 "$base/blender-5.3.0.sha256" -o blender.sha256
           awk -v pkg="$package" '$2==pkg || $2=="*"pkg {print $1 "  " pkg}' blender.sha256 > selected.sha256
           test "$(wc -l < selected.sha256)" -eq 1
           sha256sum --check --strict selected.sha256
           tar -xf "$package"
-          echo "$RUNNER_TEMP/blender-4.3.2-linux-x64" >> "$GITHUB_PATH"
+          version="$("$RUNNER_TEMP/blender-5.3.0-linux-x64/blender" --version)"
+          test "${version%%$'\n'*}" = 'Blender 5.3.0'
+          echo "$RUNNER_TEMP/blender-5.3.0-linux-x64" >> "$GITHUB_PATH"
       - name: Check native meshes, save and reopen the sample; verify negatives
         shell: bash
         run: |

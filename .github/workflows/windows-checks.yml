@@ -18,7 +18,7 @@ env:
   CARGO_PROFILE_DEV_OPT_LEVEL: "1"
 
 jobs:
-  windows-studio-and-exports:
+  windows-core-and-existing-gates:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -79,6 +79,25 @@ jobs:
           } finally {
             Pop-Location
           }
+
+  # Independent runner and cache for the existing required-device gate.
+  # Prebuild only, so the unchanged 8-minute test cap still measures the
+  # executable gate rather than a cold dependency build on this new runner.
+  windows-required-device-bundle:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-required-device-bundle-opt1-v1
+          # No PR cache publication in this new scope; trust successful main pushes.
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Prebuild required-device bundle test binary
+        env:
+          REACHIN_REQUIRE_TEST_GPU: "1"
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib --no-run bundle_tests
       - name: Verify covered-bundle and footprint probes on a required device
         timeout-minutes: 8
         shell: pwsh
@@ -106,3 +125,29 @@ jobs:
             $pattern = '^test ' + [regex]::Escape($name) + ' \.\.\. ok$'
             if (@(Select-String -LiteralPath $receipt -Pattern $pattern).Count -ne 1) { throw "Missing successful test $name" }
           }
+
+  # Keep the pre-existing check context, but require both actual suites.
+  windows-studio-and-exports:
+    name: windows-studio-and-exports
+    needs: [windows-core-and-existing-gates, windows-required-device-bundle]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require success of both Windows jobs
+        shell: bash
+        env:
+          CORE_RESULT: ${{ needs['windows-core-and-existing-gates'].result }}
+          DEVICE_RESULT: ${{ needs['windows-required-device-bundle'].result }}
+        run: |
+          set -euo pipefail
+          core="${CORE_RESULT:-missing}"
+          device="${DEVICE_RESULT:-missing}"
+          printf 'Windows core: %s\n' "$core"
+          printf 'Windows required device: %s\n' "$device"
+          if [[ "$core" != success || "$device" != success ]]; then
+            echo 'Both actual Windows jobs must succeed.'
+            exit 1
+          fi
+          echo 'Both actual Windows jobs succeeded.'

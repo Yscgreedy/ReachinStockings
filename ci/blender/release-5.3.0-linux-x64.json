@@ -1,0 +1,566 @@
+{
+  "schema": 1,
+  "version": "5.3.0",
+  "platform": "linux-x64",
+  "archive": "blender-5.3.0-linux-x64.tar.xz",
+  "archive_sha256": "dacb8264197a3f7fda6001285a5a506fc97ee943881261c2c3bd63c882f22e05",
+  "archive_url": "https://download.blender.org/release/Blender5.3/blender-5.3.0-linux-x64.tar.xz",
+  "checksum_url": "https://download.blender.org/release/Blender5.3/blender-5.3.0.sha256",
+  "publication_enabled": true,
+  "corresponding_source": {
+    "receipt": {
+      "schema": 1,
+      "scope": "official release source archives; package sample hashes checked; no legal approval implied",
+      "sources": [
+        {
+          "build_files_git_blob": {
+            "blender-5.3.0/GNUmakefile": "e47c9798d656ad94f3e101f66b491ed2fd76d5f8",
+            "blender-5.3.0/build_files/build_environment/cmake/versions.cmake": "e180ded4d38da48bdd652db464217348d932e9c5",
+            "blender-5.3.0/build_files/utils/make_source_archive.py": "895742100ac94e21fd51c5ff8d316e656af24273"
+          },
+          "bytes": 96142896,
+          "checksum_url": "https://download.blender.org/source/blender-5.3.0.tar.xz.md5sum",
+          "license_paths": [
+            "blender-5.3.0/COPYING",
+            "blender-5.3.0/assets/LICENSE"
+          ],
+          "official_md5": "981f210e8d38a89df03a9def9cbc8ddf",
+          "package_inventory": [],
+          "package_sample_checksums": {},
+          "sha256": "a8faedaef3e8bcf1465ec3f672733b94854ff75b8c1755dcf43424af8bcacab2",
+          "source_root": "blender-5.3.0",
+          "tag_commit": "02f0899d78e374b63e7181d9061e1f7ab03419cc",
+          "url": "https://download.blender.org/source/blender-5.3.0.tar.xz"
+        },
+        {
+          "build_files_git_blob": {
+            "blender-5.3.0/GNUmakefile": "e47c9798d656ad94f3e101f66b491ed2fd76d5f8",
+            "blender-5.3.0/build_files/build_environment/cmake/versions.cmake": "e180ded4d38da48bdd652db464217348d932e9c5",
+            "blender-5.3.0/build_files/utils/make_source_archive.py": "895742100ac94e21fd51c5ff8d316e656af24273"
+          },
+          "bytes": 2454963464,
+          "checksum_url": "https://download.blender.org/source/blender-with-libraries-5.3.0.tar.xz.md5sum",
+          "license_paths": [
+            "blender-5.3.0/COPYING",
+            "blender-5.3.0/assets/LICENSE"
+          ],
+          "official_md5": "e25932e8f00a8255d33000b8f3499679",
+          "package_inventory": [
+            {
+              "bytes": 398317939,
+              "path": "packages/AMF-v1.5.2.tar.gz"
+            },
+            {
+              "bytes": 546201,
+              "path": "packages/DPCPP-SPIR-V-Headers-9268f3057354a2cb65991ba5f38b16d81e803692.tar.gz"
+            },
+            {
+              "bytes": 285495505,
+              "path": "packages/DPCPP-v7.1.0.tar.gz"
+            },
+            {
+              "bytes": 30975714,
+              "path": "packages/Manifold-v3.5.2.tar.gz"
+            },
+            {
+              "bytes": 14122936,
+              "path": "packages/OpenColorIO-2.5.0.tar.gz"
+            },
+            {
+              "bytes": 56024439,
+              "path": "packages/OpenImageIO-v3.1.16.0.tar.gz"
+            },
+            {
+              "bytes": 44268061,
+              "path": "packages/OpenShadingLanguage-1.15.6.0.tar.gz"
+            },
+            {
+              "bytes": 1637826,
+              "path": "packages/OpenTimelineIO-31e3101e750be2aa992274ac02c0679077872e57.tar.gz"
+            },
+            {
+              "bytes": 721366,
+              "path": "packages/OpenXR-SDK-1.1.53.tar.gz"
+            },
+            {
+              "bytes": 22957612,
+              "path": "packages/Python-3.13.13.tar.xz"
+            },
+            {
+              "bytes": 15575883,
+              "path": "packages/SDL3-3.4.2.tar.gz"
+            },
+            {
+              "bytes": 546201,
+              "path": "packages/SPIR-V-Headers-9268f3057354a2cb65991ba5f38b16d81e803692.tar.gz"
+            },
+            {
+              "bytes": 3341509,
+              "path": "packages/SPIR-V-Tools-28a883ba4c67f58a9540fb0651c647bb02883622.tar.gz"
+            },
+            {
+              "bytes": 3453737,
+              "path": "packages/SPIR-V-Tools-v2026.1.tar.gz"
+            },
+            {
+              "bytes": 1618494,
+              "path": "packages/SPIR-V-Translator-v16.0.10.tar.gz"
+            },
+            {
+              "bytes": 561287,
+              "path": "packages/SPIRV-Headers-1.4.341.tar.gz"
+            },
+            {
+              "bytes": 348384,
+              "path": "packages/SPIRV-Reflect-1.4.341.tar.gz"
+            },
+            {
+              "bytes": 3058464,
+              "path": "packages/Vulkan-Headers-1.4.341.tar.gz"
+            },
+            {
+              "bytes": 1793330,
+              "path": "packages/Vulkan-Loader-1.4.341.tar.gz"
+            },
+            {
+              "bytes": 984837,
+              "path": "packages/Vulkan-Memory-Allocator-3.2.1.tar.gz"
+            },
+            {
+              "bytes": 1517782,
+              "path": "packages/Vulkan-Utility-Libraries-1.4.341.tar.gz"
+            },
+            {
+              "bytes": 2235716,
+              "path": "packages/abseil-cpp-20250814.1.tar.gz"
+            },
+            {
+              "bytes": 862221,
+              "path": "packages/alembic-1.8.3.tar.gz"
+            },
+            {
+              "bytes": 1456777,
+              "path": "packages/blosc-1.21.1.tar.gz"
+            },
+            {
+              "bytes": 487087,
+              "path": "packages/brotli-v1.0.10.tar.gz"
+            },
+            {
+              "bytes": 810029,
+              "path": "packages/bzip2_1.0.8.orig.tar.gz"
+            },
+            {
+              "bytes": 3476732,
+              "path": "packages/ceres-0c70ed3a1a2d6ba47c06c7e8b3b040880bc474db.tar.gz"
+            },
+            {
+              "bytes": 2755544,
+              "path": "packages/cython-3.0.11.tar.gz"
+            },
+            {
+              "bytes": 61004707,
+              "path": "packages/draco-v1.5.7.zip"
+            },
+            {
+              "bytes": 3024705,
+              "path": "packages/eigen-8a1083e9bf41b91fdea6546681f806154efdc25a.tar.gz"
+            },
+            {
+              "bytes": 71461018,
+              "path": "packages/embree-v4.4.1.zip"
+            },
+            {
+              "bytes": 3614337,
+              "path": "packages/emhash-5e131ba09a5290823fe71099d9c35eb5df5345b6.tar.gz"
+            },
+            {
+              "bytes": 14070592,
+              "path": "packages/ffmpeg-8.1.tar.bz2"
+            },
+            {
+              "bytes": 4144100,
+              "path": "packages/fftw-3.3.10.tar.gz"
+            },
+            {
+              "bytes": 1078872,
+              "path": "packages/flac-1.5.0.tar.xz"
+            },
+            {
+              "bytes": 1419096,
+              "path": "packages/flex-2.6.4.tar.gz"
+            },
+            {
+              "bytes": 711419,
+              "path": "packages/fmt-12.1.0.tar.gz"
+            },
+            {
+              "bytes": 4063324,
+              "path": "packages/freetype-2.13.3.tar.gz"
+            },
+            {
+              "bytes": 2110289,
+              "path": "packages/fribidi-v1.0.12.tar.gz"
+            },
+            {
+              "bytes": 4233045,
+              "path": "packages/glslang-d213562e35573012b6348b2d584457c3704ac09b.tar.gz"
+            },
+            {
+              "bytes": 2094196,
+              "path": "packages/gmp-6.3.0.tar.xz"
+            },
+            {
+              "bytes": 36785875,
+              "path": "packages/harfbuzz-10.0.1.tar.gz"
+            },
+            {
+              "bytes": 35148013,
+              "path": "packages/hiprt-606b4886efabce918dd0634ef71c06615a47c83b.tar.gz"
+            },
+            {
+              "bytes": 2523270,
+              "path": "packages/hwloc-2.10.0.tar.gz"
+            },
+            {
+              "bytes": 110431,
+              "path": "packages/icdloader-v2025.07.22.tar.gz"
+            },
+            {
+              "bytes": 689217,
+              "path": "packages/imath-3.2.2.tar.gz"
+            },
+            {
+              "bytes": 872429,
+              "path": "packages/intel-gmmlib-22.8.1.tar.gz"
+            },
+            {
+              "bytes": 12102560,
+              "path": "packages/intel-graphics-compiler-2.30.1.tar.gz"
+            },
+            {
+              "bytes": 20116734,
+              "path": "packages/ispc-v1.30.0.tar.gz"
+            },
+            {
+              "bytes": 19390751,
+              "path": "packages/jolt-5.6.0.tar.gz"
+            },
+            {
+              "bytes": 212599126,
+              "path": "packages/ktx-4.4.2.tar.gz"
+            },
+            {
+              "bytes": 1524133,
+              "path": "packages/lame-3.100.tar.gz"
+            },
+            {
+              "bytes": 1787936,
+              "path": "packages/level-zero-v1.29.0.tar.gz"
+            },
+            {
+              "bytes": 6253958,
+              "path": "packages/libaom-3.13.1.tar.gz"
+            },
+            {
+              "bytes": 184924,
+              "path": "packages/libdeflate-v1.18.tar.gz"
+            },
+            {
+              "bytes": 332078,
+              "path": "packages/libepoxy-1.5.10.tar.gz"
+            },
+            {
+              "bytes": 8449555,
+              "path": "packages/libexpat-2_7_5.tar.gz"
+            },
+            {
+              "bytes": 1423124,
+              "path": "packages/libffi-3.5.2.tar.gz"
+            },
+            {
+              "bytes": 1419961,
+              "path": "packages/libharu-2.4.5.tar.gz"
+            },
+            {
+              "bytes": 1787518,
+              "path": "packages/libheif-1.20.2.tar.gz"
+            },
+            {
+              "bytes": 2260756,
+              "path": "packages/libjpeg-turbo-2.1.3.tar.gz"
+            },
+            {
+              "bytes": 593071,
+              "path": "packages/libogg-1.3.5.tar.gz"
+            },
+            {
+              "bytes": 1070096,
+              "path": "packages/libpng-1.6.58.tar.xz"
+            },
+            {
+              "bytes": 730760,
+              "path": "packages/libsndfile-1.2.2.tar.xz"
+            },
+            {
+              "bytes": 31574,
+              "path": "packages/libspnav-1.1.tar.gz"
+            },
+            {
+              "bytes": 1903175,
+              "path": "packages/libtheora-1.1.1.tar.bz2"
+            },
+            {
+              "bytes": 1658963,
+              "path": "packages/libvorbis-1.3.7.tar.gz"
+            },
+            {
+              "bytes": 5630368,
+              "path": "packages/libvpx-v1.15.2.tar.gz"
+            },
+            {
+              "bytes": 4296070,
+              "path": "packages/libwebp-1.6.0.tar.gz"
+            },
+            {
+              "bytes": 2327580,
+              "path": "packages/libxml2-2.14.6.tar.xz"
+            },
+            {
+              "bytes": 167066344,
+              "path": "packages/llvm-project-22.1.7.src.tar.xz"
+            },
+            {
+              "bytes": 179297066,
+              "path": "packages/llvmorg-16.0.6.tar.gz"
+            },
+            {
+              "bytes": 114786830,
+              "path": "packages/materialx-v1.39.4.tar.gz"
+            },
+            {
+              "bytes": 579571,
+              "path": "packages/meshoptimizer-v1.1.zip"
+            },
+            {
+              "bytes": 611941,
+              "path": "packages/minizip-ng-4.2.2.tar.gz"
+            },
+            {
+              "bytes": 850714,
+              "path": "packages/nanobind-v2.1.0.tar.gz"
+            },
+            {
+              "bytes": 1219823,
+              "path": "packages/nasm-2.15.02.tar.gz"
+            },
+            {
+              "bytes": 20582187,
+              "path": "packages/numpy-2.3.4.tar.gz"
+            },
+            {
+              "bytes": 79598,
+              "path": "packages/nv-codec-headers-n12.1.14.0.tar.gz"
+            },
+            {
+              "bytes": 8030033,
+              "path": "packages/ocloc-25.31.34666.3.tar.gz"
+            },
+            {
+              "bytes": 89051069,
+              "path": "packages/oidn-2.5.0.src.tar.gz"
+            },
+            {
+              "bytes": 6836514,
+              "path": "packages/oneTBB-v2022.3.0.tar.gz"
+            },
+            {
+              "bytes": 699330,
+              "path": "packages/openal-soft-1.23.1.tar.bz2"
+            },
+            {
+              "bytes": 63271,
+              "path": "packages/opencl-clang-v16.0.10.tar.gz"
+            },
+            {
+              "bytes": 86771,
+              "path": "packages/opencl_headers-v2025.07.22.tar.gz"
+            },
+            {
+              "bytes": 25747896,
+              "path": "packages/openexr-3.4.10.tar.gz"
+            },
+            {
+              "bytes": 2155188,
+              "path": "packages/openjpeg-v2.5.3.tar.gz"
+            },
+            {
+              "bytes": 477255,
+              "path": "packages/openjph-v0.25.2.tar.gz"
+            },
+            {
+              "bytes": 11078288,
+              "path": "packages/openpgl-v0.7.1.tar.gz"
+            },
+            {
+              "bytes": 53121812,
+              "path": "packages/openssl-3.5.6.tar.gz"
+            },
+            {
+              "bytes": 40736075,
+              "path": "packages/opensubdiv-v3_7_0.tar.gz"
+            },
+            {
+              "bytes": 4891966,
+              "path": "packages/openvdb-13.0.0.tar.gz"
+            },
+            {
+              "bytes": 1040054,
+              "path": "packages/opus-1.3.1.tar.gz"
+            },
+            {
+              "bytes": 2057220,
+              "path": "packages/parallel-hashmap-8a889d3699b3c09ade435641fb034427f3fd12b6.tar.gz"
+            },
+            {
+              "bytes": 657314,
+              "path": "packages/potrace-1.16.tar.gz"
+            },
+            {
+              "bytes": 862409,
+              "path": "packages/pthreads4w-code-3.0.0.zip"
+            },
+            {
+              "bytes": 562718,
+              "path": "packages/pugixml-1.10.tar.gz"
+            },
+            {
+              "bytes": 918227,
+              "path": "packages/pybind-v3.0.1.tar.gz"
+            },
+            {
+              "bytes": 18364,
+              "path": "packages/pystring-v1.1.3.tar.gz"
+            },
+            {
+              "bytes": 1116703,
+              "path": "packages/rapidjson-24b5e7a8b27f42fa16b96fc70aade9106cf7102f.tar.gz"
+            },
+            {
+              "bytes": 70562,
+              "path": "packages/robinmap-v1.3.0.tar.gz"
+            },
+            {
+              "bytes": 236705,
+              "path": "packages/rubberband-4.0.0.tar.bz2"
+            },
+            {
+              "bytes": 228962,
+              "path": "packages/shaderc-v2025.4.tar.gz"
+            },
+            {
+              "bytes": 3208867,
+              "path": "packages/sqlite-autoconf-3510300.tar.gz"
+            },
+            {
+              "bytes": 136342,
+              "path": "packages/sse2neon-227cc413fb2d50b2a10073087be96b59d5364aea.tar.gz"
+            },
+            {
+              "bytes": 3564092,
+              "path": "packages/thorvg-v1.0.3.tar.gz"
+            },
+            {
+              "bytes": 4000609,
+              "path": "packages/tiff-4.7.1.tar.gz"
+            },
+            {
+              "bytes": 5595990,
+              "path": "packages/tracy-a64b9a20294d59421a2f57aeca3c6383d8c48169.tar.gz"
+            },
+            {
+              "bytes": 572576,
+              "path": "packages/unified-memory-framework-v1.1.0.tar.gz"
+            },
+            {
+              "bytes": 158807126,
+              "path": "packages/usd-v26.08.tar.gz"
+            },
+            {
+              "bytes": 156152,
+              "path": "packages/vc-intrinsics-0.25.0.tar.gz"
+            },
+            {
+              "bytes": 153068,
+              "path": "packages/vc-intrinsics-60cea7590bd022d95f5cf336ee765033bd114d69.tar.gz"
+            },
+            {
+              "bytes": 241764,
+              "path": "packages/wayland-1.24.0.tar.xz"
+            },
+            {
+              "bytes": 124928,
+              "path": "packages/wayland-protocols-1.44.tar.xz"
+            },
+            {
+              "bytes": 2043392,
+              "path": "packages/weston-14.0.2.tar.xz"
+            },
+            {
+              "bytes": 1042625,
+              "path": "packages/win_flex_bison-2.5.24.zip"
+            },
+            {
+              "bytes": 942991,
+              "path": "packages/x264-35fe20d1ba49918ec739a5b068c208ca82f977f7.tar.gz"
+            },
+            {
+              "bytes": 1725279,
+              "path": "packages/x265-4.1.tar.gz"
+            },
+            {
+              "bytes": 1473322,
+              "path": "packages/xz-5.2.5.tar.bz2"
+            },
+            {
+              "bytes": 1017151,
+              "path": "packages/yaml-cpp-0.8.0.tar.gz"
+            },
+            {
+              "bytes": 1512791,
+              "path": "packages/zlib-1.3.1.tar.gz"
+            },
+            {
+              "bytes": 711513,
+              "path": "packages/zstandard-0.25.0.tar.gz"
+            },
+            {
+              "bytes": 2434947,
+              "path": "packages/zstd-1.5.7.tar.gz"
+            }
+          ],
+          "package_sample_checksums": {
+            "Python-3.13.13.tar.xz": {
+              "algorithm": "md5",
+              "digest": "3a19dd420883dd599728c9dd07c141e7"
+            },
+            "ffmpeg-8.1.tar.bz2": {
+              "algorithm": "sha256",
+              "digest": "c07039598df7d64d3c8b42c4e25b1959fc908621c6f6c2946881133f3b27eda2"
+            },
+            "zlib-1.3.1.tar.gz": {
+              "algorithm": "md5",
+              "digest": "9855b6d802d7fe5b7bd5b196a2271655"
+            }
+          },
+          "sha256": "7998a6a572c033af80fedd40697d44afa345c92807e52381a47bcf6ed8a48d53",
+          "source_root": "blender-5.3.0",
+          "tag_commit": "02f0899d78e374b63e7181d9061e1f7ab03419cc",
+          "url": "https://download.blender.org/source/blender-with-libraries-5.3.0.tar.xz"
+        }
+      ]
+    },
+    "equivalent_source_access": true,
+    "availability_responsibility": true
+  }
+}

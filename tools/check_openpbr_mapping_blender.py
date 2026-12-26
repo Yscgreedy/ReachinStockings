@@ -24,7 +24,7 @@ SOCKETS = (
     "Roughness", "Metallic", "IOR", "Specular IOR Level", "Specular Tint",
     "Coat Weight", "Coat Roughness", "Coat IOR", "Coat Tint", "Sheen Weight",
     "Sheen Roughness", "Sheen Tint", "Anisotropic", "Anisotropic Rotation",
-    "Tangent", "Diffuse Roughness", "Alpha",
+    "Tangent", "Diffuse Roughness", "Alpha", "Thin Wall", "Transmission Weight",
 )
 VALUES = {
     "specular_roughness": 0.31, "specular_ior": 1.43, "specular_weight": 1.0,
@@ -40,7 +40,7 @@ VALUES = {
 SCANS = (
     ("specular_roughness", "Roughness", (0.0, 0.79)),
     ("specular_ior", "IOR", (1.1, 1.62)),
-    ("specular_weight", None, (0.0, 0.83)),
+    ("specular_weight", "Specular IOR Level", (0.0, 0.83)),
     ("specular_color", None, ([0.15, 0.23, 0.55], [0.8, 0.6, 0.4])),
     ("coat_weight", "Coat Weight", (0.0, 0.78)),
     ("coat_roughness", "Coat Roughness", (0.0, 0.76)),
@@ -115,25 +115,26 @@ def probe():
     assert known["Specular IOR Level"]["mode"] == "constant"
     assert close(known["Specular IOR Level"]["stored_default"], 0.5)
     require_link(known, "Tangent", "ShaderNodeTangent", "Tangent")
-    # The supported minimum 4.2.10 has no Diffuse Roughness socket; 4.3.2
-    # and 5.3.0 do. Qualify each installed version explicitly.
-    diffuse_present = known["Diffuse Roughness"]["mode"] != "missing"
-    if bpy.app.version[:2] in {(4, 2), (4, 3), (5, 3)}:
-        assert diffuse_present == (bpy.app.version[:2] != (4, 2))
+    # Blender 5.3 is the supported native host. Do not accept a missing socket.
+    assert bpy.app.version >= (5, 3, 0)
+    assert known["Diffuse Roughness"]["mode"] == "constant"
+    assert close(known["Diffuse Roughness"]["stored_default"], VALUES["base_diffuse_roughness"])
+    assert known["Thin Wall"] == {"mode": "constant", "stored_default": True}
+    assert known["Transmission Weight"] == {"mode": "constant", "stored_default": 0.0}
     scans = {}
     for field, target, values in SCANS:
         cases = []
         for value in values:
             sockets, _, _ = graph(f"scan_{field}", {**VALUES, field: value})
             changes = [name for name in SOCKETS if sockets[name] != known[name]]
-            if target == "Diffuse Roughness" and not diffuse_present:
-                assert not changes, (field, changes)
-                cases.append({"input": value, "result": "socket_missing"})
-            elif target is None:
+            if target is None:
                 assert not changes, (field, changes)
                 cases.append({"input": value, "result": "no_socket_delta"})
             else:
                 expected = [*value, 1.0] if isinstance(value, list) else value
+                if field == "specular_weight":
+                    # Native Principled IOR Level is half the shared gain.
+                    expected = 0.5 * value
                 assert changes == [target], (field, target, changes)
                 assert sockets[target]["mode"] == "constant", (field, sockets[target])
                 assert close(sockets[target]["stored_default"], expected), (field, sockets[target])
@@ -192,13 +193,30 @@ def probe():
             assert sockets["Alpha"]["mode"] == "constant"
             assert close(sockets["Alpha"]["stored_default"], 0.27)
         alpha_cases.append({"case": case, "result": caps["optics_mode"], "alpha": sockets["Alpha"]})
+    # The geometry flag changes only the host Thin Wall boolean. Alpha
+    # still connects to the same Optics V1 node; no second transmission path.
+    thin_wall_cases = []
+    for thin in (True, False):
+        sockets, caps, _ = graph(
+            f"thin_wall_{thin}", {**VALUES, "geometry_thin_walled": thin},
+            textures={"base_color": base, "optics_v1": optics}, info=info,
+        )
+        assert sockets["Thin Wall"]["mode"] == "constant"
+        assert sockets["Thin Wall"]["stored_default"] is thin
+        assert sockets["Transmission Weight"] == {"mode": "constant", "stored_default": 0.0}
+        require_link(sockets, "Alpha", "ShaderNodeGroup", "Opacity")
+        assert caps["optics_mode"] == "optics_v1"
+        thin_wall_cases.append(sockets)
+    assert [name for name in SOCKETS if thin_wall_cases[0][name] != thin_wall_cases[1][name]] == ["Thin Wall"]
+    assert len(scans) == 16 and all(len(scan["samples"]) == 2 for scan in scans.values())
+    assert len(texture_cases) == 2 and len(alpha_cases) == 5
     return {
         "schema": "reachin-openpbr-blender-graph-v1", "version": bpy.app.version_string,
         "evidence": "native_graph_and_packed_input_readback_not_brdf_or_abi",
         "fixture": "synthetic triangle and ABI-shaped scalar/texture data",
         "default_receipt": missing, "single_field_scans": scans,
         "orm_precedence": texture_cases, "optics_precedence": alpha_cases,
-        "no_tangents": no_tangent_mode,
+        "no_tangents": no_tangent_mode, "thin_wall_cases": thin_wall_cases,
     }
 
 

@@ -10,7 +10,7 @@ bl_info = {
     "name": "ReachinStockings",
     "author": "ReachinStockings",
     "version": (0, 1, 0),
-    "blender": (4, 2, 0),
+    "blender": (5, 3, 0),
     "location": "View3D > Sidebar > Reachin",
     "description": "Generate undoable static stocking meshes directly via the shared Rust C ABI",
     "category": "Mesh",
@@ -24,6 +24,8 @@ _ALL_CLASSES = (
 
 
 def register() -> None:
+    if bpy.app.version < (5, 3, 0):
+        raise RuntimeError("ReachinStockings requires Blender 5.3 or newer")
     for cls in _ALL_CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.Scene.reachin_stockings = bpy.props.PointerProperty(
