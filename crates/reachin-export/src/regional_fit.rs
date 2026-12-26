@@ -3,7 +3,7 @@
 mod mesh;
 use crate::{chart_reference::{ChartMap, unique_json}, single_leg::resolve_recipe};
 use reachin_core::{
-    BuiltinMannequin, fabric::{Fabric, Source}, leg_override::{LegOverrides,LegSide},
+    BuiltinMannequin, CutType, fabric::{Fabric, Source}, leg_override::{LegOverrides,LegSide},
     mass_ledger::{self,Area,LedgerInput,Length,LengthUnit,Ratio}, product::AssetRef,
     regional_strain::{self,AreaSplit,Limits,MaterialAllocation,ReferenceInterval,RegionInput,SegmentInput},
     sizing::{Region,SizeChart}, stitch_chart::MappedSample, wardrobe::Wardrobe,
@@ -37,7 +37,7 @@ const CHART_TOL:f64=1e-10;
 
 #[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Binding {
+pub(crate) struct Binding {
     piece_id:String,
     product:AssetRef,
     body_asset:AssetRef,
@@ -111,11 +111,11 @@ struct StoredTriangle {
 #[serde(deny_unknown_fields)]
 struct StoredCorner { output_vertex:u32,barycentric:[f64;3],sample:Value }
 
-fn sha(bytes:&[u8])->String { Sha256::digest(bytes).iter().map(|v|format!("{v:02x}")).collect() }
+pub(crate) fn sha(bytes:&[u8])->String { Sha256::digest(bytes).iter().map(|v|format!("{v:02x}")).collect() }
 fn check_sha(bytes:&[u8],expected:&str,label:&str)->Result<(),String>{
     if sha(bytes)!=expected { Err(format!("stale or invalid {label} SHA256")) } else {Ok(())}
 }
-fn bounded_read(path:&Path,limit:usize)->Result<Vec<u8>,String>{
+pub(crate) fn bounded_read(path:&Path,limit:usize)->Result<Vec<u8>,String>{
     let m=fs::symlink_metadata(path).map_err(|e|format!("read {}: {e}",path.display()))?;
     if !m.file_type().is_file() || m.len()>limit as u64 {return Err(format!("not a bounded regular file: {}",path.display()));}
     let mut data=Vec::new();
@@ -123,7 +123,7 @@ fn bounded_read(path:&Path,limit:usize)->Result<Vec<u8>,String>{
     if data.len()>limit {return Err("regional fit input exceeds limit".into());}
     Ok(data)
 }
-fn parse<T:serde::de::DeserializeOwned>(bytes:&[u8])->Result<T,String>{
+pub(crate) fn parse<T:serde::de::DeserializeOwned>(bytes:&[u8])->Result<T,String>{
     serde_json::from_value(unique_json(bytes)?).map_err(|e|e.to_string())
 }
 fn text(bytes:&[u8])->Result<&str,String>{std::str::from_utf8(bytes).map_err(|_|"invalid replay UTF-8".into())}
@@ -164,6 +164,8 @@ struct Package {
     wardrobe:Wardrobe,
     material_template:AssetRef,
     sidecar:Sidecar,
+    legacy_rest_length_mm:f64,
+    cut:CutType,
 }
 impl Package {
     fn load(dir:&Path,b:&Binding)->Result<Self,String>{
@@ -248,7 +250,8 @@ impl Package {
             if triangles.insert(t.output_triangle,t).is_some(){return Err("duplicate mapped output triangle".into());}
         }
         if seen.len()!=map.authored_face_count(){return Err("missing authored source face in saved chart receipt".into());}
-        Ok(Self{map,mesh,triangles,wardrobe,material_template,sidecar:side})
+        Ok(Self{map,mesh,triangles,wardrobe,material_template,sidecar:side,
+            legacy_rest_length_mm:recipe.industrial.relaxed_length_mm,cut:recipe.silhouette.cut_type})
     }
 
     fn corner(&self,triangle:u32,corner:u8)->Result<Point,String>{
@@ -345,7 +348,7 @@ fn hoop_observation(package:&Package,edges:&[Edge],reference:ReferenceInterval)-
         "edges":edges,"points":points.iter().map(Point::receipt).collect::<Vec<_>>(),"turns":delta,"hoop_surface_mm":valid.then_some(obs.arc_mm)})))
 }
 
-fn derive(request:&Request,package:&Package,request_sha:String)->Result<Value,String>{
+fn derive(request:&Request,package:&Package,request_sha:String)->Result<(Value,regional_strain::Report),String>{
     let b=&request.binding;
     let chart=package.map.checked_chart();let rest=chart.rest();
     let sized=request.size_chart.input().sizes.iter().find(|s|s.key==b.rest_pattern).ok_or("size chart lacks exact bound rest pattern")?;
@@ -397,12 +400,13 @@ fn derive(request:&Request,package:&Package,request_sha:String)->Result<Value,St
     }
     let report=regional_strain::evaluate(&request.size_chart,&regional_strain::Input{version:regional_strain::VERSION,
         size:b.rest_pattern.clone(),body:b.body_asset.clone(),regions:regions.try_into().map_err(|_|"expected six reference regions")?,material:allocation},material.as_ref())?;
-    Ok(json!({"version":VERSION,"binding":b,"request_sha256":request_sha,
+    let value=json!({"version":VERSION,"binding":b,"request_sha256":request_sha,
         "source_hashes":{"wardrobe_sha256":package.sidecar.wardrobe_sha256,"leg_overrides_sha256":package.sidecar.leg_overrides_sha256,
             "chart_map_sha256":package.sidecar.chart_map_sha256},"material_asset":request.material.as_ref().map(|m|&m.material_asset),
         "scope":"authored reference paths on actual selected generated LOD0 bind mesh, not physical fit or measured body",
         "projection":"sum of absolute edge projections onto supplied unit axis, not end-to-end displacement",
-        "chart_coordinate_tolerance":CHART_TOL,"observations":observations,"regional":report}))
+        "chart_coordinate_tolerance":CHART_TOL,"observations":observations,"regional":report});
+    Ok((value,report))
 }
 
 // Publish only a complete, synced, same-directory temporary file. The final
@@ -438,16 +442,36 @@ fn publish_with(out:&Path,write:impl FnOnce(&mut File)->std::io::Result<()>)->Re
     fs::hard_link(&temporary.0,out).map_err(|e|format!("publish exclusive complete regional fit (same-directory hard link required): {e}"))
 }
 
-/// Read only the fixed generated replay package files. Invalid input cannot
-/// create an output; successful output is exclusive and never changes the GLB.
-pub fn write_report(package:&Path,input:&Path,out:&Path)->Result<(),String>{
+/// Only freshly verified package data crosses this internal boundary. A saved
+/// report supplied by a caller cannot substitute for the actual packed mesh.
+pub(crate) struct VerifiedFit {
+    pub(crate) value:Value,
+    pub(crate) regional:regional_strain::Report,
+    pub(crate) binding:Binding,
+    pub(crate) request_sha256:String,
+    pub(crate) size_chart:SizeChart,
+    pub(crate) legacy_rest_length_mm:f64,
+    pub(crate) cut:CutType,
+}
+pub(crate) fn verified_fit(package:&Path,input:&Path)->Result<VerifiedFit,String>{
     let raw=bounded_read(input,MAX_REQUEST)?;
     let request:Request=parse(&raw)?;
     if request.version!=VERSION{return Err("unsupported regional fit request version".into());}
     let package=Package::load(package,&request.binding)?;
-    let value=derive(&request,&package,sha(&raw))?;
-    let bytes=serde_json::to_vec_pretty(&value).map_err(|e|e.to_string())?;
+    let request_sha256=sha(&raw);
+    let (value,regional)=derive(&request,&package,request_sha256.clone())?;
+    Ok(VerifiedFit{value,regional,binding:request.binding,request_sha256,size_chart:request.size_chart,
+        legacy_rest_length_mm:package.legacy_rest_length_mm,cut:package.cut})
+}
+pub(crate) fn publish_json(out:&Path,value:&Value)->Result<(),String>{
+    let bytes=serde_json::to_vec_pretty(value).map_err(|e|e.to_string())?;
     publish_with(out,|file|file.write_all(&bytes))
+}
+/// Read only the fixed generated replay package files. Invalid input cannot
+/// create an output; successful output is exclusive and never changes the GLB.
+pub fn write_report(package:&Path,input:&Path,out:&Path)->Result<(),String>{
+    let fit=verified_fit(package,input)?;
+    publish_json(out,&fit.value)
 }
 
 #[cfg(test)]

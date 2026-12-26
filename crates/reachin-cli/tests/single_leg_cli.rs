@@ -967,3 +967,177 @@ fn retained_lod_option_requires_chart_map_and_disallows_duplicate_switch() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+fn run_wear_targets(package:&Path,fit:&Path,input:&Path,out:&Path)->std::process::Output{
+    Command::new(env!("CARGO_BIN_EXE_reachin-cli"))
+        .arg("wear-targets").arg("--package").arg(package).arg("--fit-input").arg(fit)
+        .arg("--input").arg(input).arg("--out").arg(out).output().unwrap()
+}
+
+#[test]
+fn actual_400mm_static_wear_targets_replay_preserves_one_bind_asset() {
+    use reachin_core::{fabric::{Fabric,Source},industrial::Covering,mass_ledger::{self,Area,AreaBasis,AreaUnit,CountBasis,FeedInput,Length,LengthBasis,LengthUnit,Losses,MassBoundary,Ratio,StrandInput}};
+    use serde_json::json;
+    let root=root();let mut r=recipe(BuiltinMannequin::Cc0FemaleStandard);
+    r.silhouette.cut_type=CutType::KneeHigh;r.silhouette.open_toe=true;r.silhouette.s_start=0.065;r.silhouette.s_end=0.48;
+    r.industrial.relaxed_length_mm=400.;r.industrial.tension.as_mut().unwrap().contact=false;
+    let (wardrobe,edits)=input_documents(r,Some(LegSide::Right));
+    write_inputs(&root,&wardrobe,&edits);let template=wardrobe.context();
+    let definitions=[("foot",120.,183.,220,120),("ankle",40.,172.,206,40),("calf",150.,287.,344,150),
+        ("knee",40.,302.,362,40),("shaft",35.,371.,445,35),("cuff",15.,392.,470,15)];
+    let mut start=0.;let mut rows=Vec::new();let mut dims=Vec::new();let mut areas=Vec::new();
+    for (region,length,circumference,needles,courses) in definitions{
+        let d=json!({"region":region,"start_mm":start,"length_mm":length,"circumference_mm":circumference});
+        rows.push(json!({"dimensions":d,"needles":needles,"courses":courses}));dims.push(d);start+=length;areas.push(length*circumference);
+    }
+    assert_eq!(start,400.);
+    let table=json!({"id":"wear-targets-synthetic-table","revision":1});
+    let size_chart=json!({"version":1,"body_table":{"key":table,"data":{"source":"synthetic nominal 400 mm chart, not anatomical observation",
+        "bodies":[{"key":template.body.key,"data":dims}]}},"sizes":[{"key":template.rest_pattern.key,"data":{"label":"Nominal 400 mm knee-high",
+        "body_table":table,"heel_position_mm":110.,"toe_allowance_mm":5.,"regions":rows}}]});
+    let coord=|needle:u32,course:u32|json!({"needle":{"index":needle,"fraction":0.},"course":{"index":course,"fraction":0.},"u_winding":0});
+    // Separate 400 mm declared whole product reference, with the observed
+    // synthetic calf-region path explicitly authored at local 0/55/110 mm.
+    // Not a relabel of the earlier 300 mm fixture or an anatomical claim.
+    let map=json!({"version":1,"piece_id":"single-leg/piece","product":template.product.key,"body_asset":template.body.key,
+        "rest_pattern":template.rest_pattern.key,"side":"left","body_topology_sha256":STANDARD_BODY_TOPOLOGY,
+        "chart":{"chart_id":"wear-targets-400mm","mapping_version":1,"region":"calf","course_end":"closed","start_mm":160.,
+            "length_mm":150.,"circumference_mm":287.,"needle_count":344,"course_count":150},
+        "faces":[{"source_triangle":5943,"source_vertices":[2687,3351,2690],"corners":[coord(120,27),coord(100,55),coord(100,0)]},
+                 {"source_triangle":5750,"source_vertices":[2743,3351,3352],"corners":[coord(100,110),coord(100,55),coord(120,75)]}]});
+    fs::write(root.join("chart_map.json"),serde_json::to_vec_pretty(&map).unwrap()).unwrap();
+    let package=root.join("knee-high-400");let generated=run_chart(&root,&package);
+    assert!(generated.status.success(),"actual 400 mm nominal source fixture: {}",String::from_utf8_lossy(&generated.stderr));
+    let glb=package.join("stocking_lod0.glb");let sidecar_path=package.join("chart_samples.json");
+    let sidecar:Value=serde_json::from_slice(&fs::read(&sidecar_path).unwrap()).unwrap();
+    let (doc,bin)=glb_read(&glb);let primitive=&doc["meshes"][0]["primitives"][0];
+    let (indices,count)=accessor(&doc,&bin,&primitive["indices"],4,5125);let (positions,_)=accessor(&doc,&bin,&primitive["attributes"]["POSITION"],12,5126);
+    let pos=|v:usize|std::array::from_fn::<_,3,_>(|i|f64::from(f32::from_le_bytes(positions[v*12+i*4..v*12+i*4+4].try_into().unwrap())));
+    let edge=|source:usize,from:usize,to:usize|->(Value,[f64;3],[f64;3]){
+        for t in sidecar["lods"][0]["triangles"].as_array().unwrap(){
+            if uint(&t["source_triangle"])!=source{continue;}
+            let ids=std::array::from_fn::<_,3,_>(|i|uint(&t["source_vertices"][i]));
+            let original=|id|{let k=ids.iter().position(|&v|v==id).unwrap();t["corners"].as_array().unwrap().iter().position(|c|(0..3).all(|i|num(&c["barycentric"][i])==if i==k{1.}else{0.}))};
+            if let (Some(a),Some(b))=(original(from),original(to)){
+                let tix=uint(&t["output_triangle"]);assert!(tix*3+2<count);
+                let va=u32le(&indices[(tix*3+a)*4..(tix*3+a+1)*4]);let vb=u32le(&indices[(tix*3+b)*4..(tix*3+b+1)*4]);
+                assert_eq!(va,uint(&t["corners"][a]["output_vertex"]));assert_eq!(vb,uint(&t["corners"][b]["output_vertex"]));
+                return (json!({"output_triangle":tix,"from_corner":a,"to_corner":b}),pos(va),pos(vb));
+            }
+        }
+        panic!("missing actual generated source edge")
+    };
+    let (e0,p0,p1)=edge(5943,2690,3351);let (e1,q1,p2)=edge(5750,3351,2743);assert_eq!(p1,q1);
+    let arc=[(p0,p1),(q1,p2)].iter().map(|(a,b)|(0..3).map(|i|(a[i]-b[i]).powi(2)).sum::<f64>().sqrt()).sum::<f64>()*1000.;
+    let projection=((p0[1]-p1[1]).abs()+(q1[1]-p2[1]).abs())*1000.;assert!(arc>projection&&arc<110.);
+    let area=|v|Area{value:v,unit:AreaUnit::Mm2,basis:AreaBasis::RelaxedMaterial,source:Source::Nominal};
+    let fabric=Fabric::try_from(template.material.data.fabric_uses().unwrap()).unwrap();
+    let feeds=fabric.uses().iter().map(|f|FeedInput{role:f.role,covering:f.yarn.covering,strands:f.yarn.strands.iter().enumerate().map(|(i,_)|{
+        let len=Some(Length{value:100.,unit:LengthUnit::M,source:Source::Nominal});
+        StrandInput::Active{boundary:MassBoundary::Supplied,count:CountBasis::AuthoredFinished,
+            length:if f.yarn.covering==Covering::Plain{LengthBasis::Plain{effective:len}}else if i==0{LengthBasis::CoreEffective{effective:len}}else{LengthBasis::CoverFeed{feed:len}},
+            losses:Losses{plying:None,processing:Some(Ratio{value:0.,source:Source::Nominal})}}
+    }).collect()}).collect();
+    let total_area:f64=areas.iter().sum();let ledger=mass_ledger::LedgerInput{version:mass_ledger::LEDGER_VERSION,area:Some(area(total_area)),feeds};
+    let expected_mass=mass_ledger::evaluate(&fabric,&ledger).unwrap().mass.retained_g.unwrap();
+    let binding=json!({"piece_id":"single-leg/piece","product":template.product.key,"body_asset":template.body.key,"rest_pattern":template.rest_pattern.key,
+        "side":"left","body_topology_sha256":STANDARD_BODY_TOPOLOGY,"glb_sha256":sha_file(&glb),"chart_samples_sha256":sha_file(&sidecar_path)});
+    let regions:Vec<_>=definitions.iter().enumerate().map(|(i,(region,..))|{
+        let mut row=json!({"region":region,"reference_area":area(areas[i]),"area_split":{"uniform_axial":{"source":"nominal"}}});
+        if i==2{row["segments"]=json!([{"reference":{"start_mm":0.,"end_mm":110.},"axial":[e0,e1],"projection_axis":[0.,1.,0.]}]);
+            row["limits"]=json!({"axial_min":0.8,"axial_max":1.2,"hoop_min":0.8,"hoop_max":1.2,"max_abs_shear":0.5,"source":"nominal"});}row
+    }).collect();
+    let fit_request=json!({"version":1,"binding":binding,"size_chart":size_chart,"regions":regions,"material":{"material_asset":template.material.key,"ledger":ledger,"allocation":{"uniform_reference_area":{"source":"nominal"}}}});
+    let fit_input=root.join("fit-request.json");fs::write(&fit_input,serde_json::to_vec_pretty(&fit_request).unwrap()).unwrap();
+    let fit_out=package.join("regional_fit.json");let measured=run_regional_fit(&package,&fit_input,&fit_out);
+    assert!(measured.status.success(),"verified actual regional fit: {}",String::from_utf8_lossy(&measured.stderr));
+    let fit_bytes=fs::read(&fit_out).unwrap();let fit:Value=serde_json::from_slice(&fit_bytes).unwrap();
+    let near=|x:&Value,v:f64|assert!((num(x)-v).abs()<=1e-9*v.abs().max(1.),"{x} vs {v}");
+    near(&fit["regional"]["reference_length_mm"]["reference"],400.);near(&fit["regional"]["reference_length_mm"]["mapped"],110.);
+    near(&fit["regional"]["retained_g"]["reference"],expected_mass);near(&fit["observations"][0]["axial_surface_mm"],arc);
+    let originals:Vec<_>=fs::read_dir(&package).unwrap().map(|f|{let f=f.unwrap().path();let hash=sha_file(&f);(f,hash)}).collect();
+    let interval=|region:&str,start:f64,end:f64,surface:f64,projection:f64|json!({"region":region,"reference":{"start_mm":start,"end_mm":end},"surface_mm":surface,"projection_mm":projection});
+    let mut surface=Vec::new();
+    for (region,length,..) in definitions{
+        if region=="calf"{surface.push(interval(region,0.,110.,110.,110.));surface.push(interval(region,110.,150.,40.,40.));}
+        else{surface.push(interval(region,0.,length,length,length));}
+    }
+    let baseline=json!({"source":"nominal","wear_height_mm":400.,"axial":{"displacement":{"mm":0.}},"twist_deg":0.,"heel_offset_mm":0.,
+        "toe_allowance_mm":5.,"cuff_roll_mm":0.,"fixed":["near"],"surface":surface});
+    let mut down=baseline.clone();down["wear_height_mm"]=json!(320.);down["axial"]=json!({"relative_slip":{"mm":-80.}});
+    down["twist_deg"]=json!(15.);down["heel_offset_mm"]=json!(-10.);down["overrides"]=json!([{"anchor":"far","control":{"displacement":{"mm":-60.}}}]);
+    let mut bad=down.clone();bad["accumulation"]=json!([{"source_region":"calf","reference":{"start_mm":100.,"end_mm":140.},"destination_region":"ankle"}]);
+    let mut ankle=down.clone();ankle["axial"]=json!({"displacement":{"mm":-80.}});ankle["wear_height_mm"]=json!(260.);
+    ankle["twist_deg"]=json!(30.);ankle["toe_allowance_mm"]=json!(7.);ankle["cuff_roll_mm"]=json!(5.);
+    let laid=ankle["surface"].as_array_mut().unwrap();laid.retain(|s|s["region"]!="shaft"&&!(s["region"]=="calf"&&num(&s["reference"]["start_mm"])==110.));
+    let observed=laid.iter_mut().find(|s|s["region"]=="calf").unwrap();observed["surface_mm"]=json!(80.);observed["projection_mm"]=json!(70.);
+    ankle["accumulation"]=json!([{"source_region":"calf","reference":{"start_mm":110.,"end_mm":150.},"destination_region":"ankle"}]);
+    let mut plan=json!({"version":1,"binding":binding,"fit_request_sha256":sha_file(&fit_input),"expected_reference_length_mm":400.,
+        "frame":{"origin_m":[0.,0.,0.],"axis":[0.,1.,0.],"source":"nominal"},
+        "anchors":[{"id":"near","role":"local","region":"calf","reference_mm":0.,"source":"nominal"},
+            {"id":"far","role":"local","region":"calf","reference_mm":110.,"source":"nominal"},
+            {"id":"top","role":"top","region":"cuff","reference_mm":15.,"source":"nominal"},
+            {"id":"heel","role":"heel","region":"foot","reference_mm":110.,"source":"nominal"}],"baseline":baseline,
+        "commands":[{"op":"set","id":"downshift","targets":down},{"op":"set","id":"invalid_overlap","targets":bad},
+                    {"op":"set","id":"ankle_accumulation","targets":ankle},{"op":"reset","id":"restore"}]});
+    let request=root.join("wear-state-request.json");let raw=serde_json::to_vec_pretty(&plan).unwrap();fs::write(&request,&raw).unwrap();
+    let report_path=root.join("wear-targets.json");let result=run_wear_targets(&package,&fit_input,&request,&report_path);
+    assert!(result.status.success(),"actual target replay: {}",String::from_utf8_lossy(&result.stderr));
+    let receipt_bytes=fs::read(&report_path).unwrap();let report:Value=serde_json::from_slice(&receipt_bytes).unwrap();let immutable=&report["immutable_reference"];
+    near(&immutable["declared_chart_mm"],400.);near(&immutable["resolved_legacy_rest_length_mm"],400.);assert_eq!(immutable["resolved_cut"],"knee_high");
+    assert_eq!(immutable["declared_matches_legacy"],true);near(&immutable["actual_verified_retained_g"]["reference"],expected_mass);
+    near(&immutable["actual_verified_reference_length_mm"]["unresolved"],290.);
+    let base=&report["baseline"];near(&base["reference_partition"]["target_laid_out_reference_mm"],400.);
+    let actual_interval=base["interval_comparisons"].as_array().unwrap().iter().find(|x|x["target"]["region"]=="calf"&&num(&x["target"]["reference"]["start_mm"])==0.).unwrap();
+    near(&actual_interval["actual_surface_mm"],arc);near(&actual_interval["actual_projection_mm"],projection);near(&actual_interval["surface_deviation_actual_minus_target_mm"],arc-110.);
+    assert_eq!(actual_interval["actual_projection_axis_used"],json!([0.,1.,0.]));
+    assert_eq!(actual_interval["target_projection_axis_used"],json!([0.,1.,0.]));
+    assert_eq!(actual_interval["projection_comparison_status"],"same_explicit_axis");
+    near(&actual_interval["projection_deviation_actual_minus_target_mm"],projection-110.);
+    assert!(base["height"]["actual_bind_axial_coordinate_mm"].is_null()&&base["twist"]["actual_deg"].is_null());
+    let events=report["events"].as_array().unwrap();assert_eq!(events.len(),4);
+    assert_eq!(events[0]["accepted"],true);let down=&events[0]["resolution"];
+    let near_anchor=&down["anchors"][0];let far_anchor=&down["anchors"][1];let top=&down["anchors"][2];
+    assert_eq!(near_anchor["priority"],"fixed");assert_eq!(near_anchor["suppressed_controls"][0]["rule"],"global_axial");near(&near_anchor["actual_bind_displacement_mm"],0.);
+    assert_eq!(far_anchor["priority"],"local_override");near(&far_anchor["displacement_deviation_actual_minus_target_mm"],60.);
+    assert!(top["actual_relative_slip_mm"].is_null()&&top["actual_bind_displacement_mm"].is_null());
+    assert_eq!(events[1]["accepted"],false);assert_eq!(events[1]["effective_after"],"downshift");assert_eq!(events[1]["preserved_resolution"],*down);
+    assert!(events[1]["reason"].as_str().unwrap().contains("overlapping"));
+    assert_eq!(events[2]["accepted"],true);let accumulation=&events[2]["resolution"];
+    near(&accumulation["reference_partition"]["target_laid_out_reference_mm"],325.);
+    near(&accumulation["reference_partition"]["target_reserved_accumulation_reference_mm"],40.);
+    near(&accumulation["reference_partition"]["target_unassigned_reference_mm"],35.);
+    assert!(accumulation["pending_or_conflicting_constraints"].as_array().unwrap().iter().any(|v|v=="target_axial_stretch_outside_explicit_geometric_window"));
+    assert_eq!(accumulation["reference_partition"]["reserved_intervals"][0]["destination_region"],"ankle");
+    near(&accumulation["toe_allowance"]["nominal_reference_minus_target_mm"],-2.);assert!(accumulation["cuff_roll"]["actual_mm"].is_null());
+    assert_eq!(events[3]["resolution"],*base);assert_eq!(report["effective_resolution"],*base);assert_eq!(report["effective_id"],"restore");
+    let reopen=root.join("reopened-plan.json");fs::write(&reopen,&raw).unwrap();let replay=root.join("wear-replay.json");
+    assert!(run_wear_targets(&package,&fit_input,&reopen,&replay).status.success());assert_eq!(fs::read(&replay).unwrap(),receipt_bytes);
+    let again=root.join("regional-fit-replay.json");assert!(run_regional_fit(&package,&fit_input,&again).status.success());assert_eq!(fs::read(again).unwrap(),fit_bytes);
+    assert!(!run_wear_targets(&package,&fit_input,&request,&report_path).status.success());assert_eq!(fs::read(&report_path).unwrap(),receipt_bytes);
+    // Same exact actual Y-projected path, but target projection in an X frame:
+    // preserve both scalar values and their axes, never subtract unrelated ones.
+    // Reversing the axis sign is equivalent because #218 projects absolute edge lengths.
+    for (name,axis,comparable) in [("orthogonal",[1.,0.,0.],false),("reversed",[0.,-1.,0.],true)]{
+        let mut q=plan.clone();q["frame"]["axis"]=json!(axis);
+        let qpath=root.join(format!("axis-{name}.json"));fs::write(&qpath,serde_json::to_vec_pretty(&q).unwrap()).unwrap();
+        let qout=root.join(format!("axis-report-{name}.json"));let result=run_wear_targets(&package,&fit_input,&qpath,&qout);
+        assert!(result.status.success(),"axis comparison {name}: {}",String::from_utf8_lossy(&result.stderr));
+        let r:Value=serde_json::from_slice(&fs::read(qout).unwrap()).unwrap();let base=&r["baseline"];
+        let actual=base["interval_comparisons"].as_array().unwrap().iter().find(|x|x["target"]["region"]=="calf"&&num(&x["target"]["reference"]["start_mm"])==0.).unwrap();
+        near(&actual["actual_surface_mm"],arc);near(&actual["actual_projection_mm"],projection);
+        near(&actual["surface_deviation_actual_minus_target_mm"],arc-110.);
+        assert_eq!(actual["actual_projection_axis_used"],json!([0.,1.,0.]));assert_eq!(actual["target_projection_axis_used"],json!(axis));
+        if comparable{assert_eq!(actual["projection_comparison_status"],"same_explicit_axis");near(&actual["projection_deviation_actual_minus_target_mm"],projection-110.);}
+        else{assert_eq!(actual["projection_comparison_status"],"axis_mismatch");assert!(actual["projection_deviation_actual_minus_target_mm"].is_null());
+            assert!(base["pending_or_conflicting_constraints"].as_array().unwrap().iter().any(|v|v=="target_projection_axis_differs_from_verified_path_axis"));}
+        // Anchor controls and invalid-command rollback remain independently valid.
+        assert_eq!(r["events"][1]["accepted"],false);assert_eq!(r["effective_id"],"restore");
+    }
+    plan["fit_request_sha256"]=json!("0".repeat(64));fs::write(&request,serde_json::to_vec_pretty(&plan).unwrap()).unwrap();
+    let invalid=root.join("must-not-create-wear-targets.json");let rejected=run_wear_targets(&package,&fit_input,&request,&invalid);
+    assert!(!rejected.status.success()&&!invalid.exists());assert!(String::from_utf8_lossy(&rejected.stderr).contains("stale or foreign"));
+    for (file,hash) in originals{assert_eq!(sha_file(&file),hash,"original generated file changed: {}",file.display());}
+    println!("WEAR_TARGETS_223 actual knee-high bind arc={arc:.9} mm projection={projection:.9} mm nominal reference=400, actual assigned=110, target laid=325 reserved=40 unassigned=35");
+    fs::remove_dir_all(root).unwrap();
+}

@@ -12,12 +12,14 @@ mod mechanics;
 mod product_commands;
 mod single_leg;
 mod regional_fit;
+mod wear_targets;
 
 fn print_usage() {
     eprintln!("ReachinStockings CLI 0.1.0");
     eprintln!("Usage:");
     eprintln!("  reachin-cli single-leg --wardrobe <wardrobe.json> --overrides <leg_overrides.json> --out <new-dir> [--chart-map <chart_map.json> [--chart-retained-lods]]");
     eprintln!("  reachin-cli regional-fit --package <single-leg-dir> --input <request.json> --out <new-regional_fit.json>");
+    eprintln!("  reachin-cli wear-targets --package <single-leg-dir> --fit-input <regional-request.json> --input <wear-targets.json> --out <new-report.json>");
     eprintln!("  reachin-cli list-presets");
     eprintln!("  reachin-cli list-accessory-kits");
     eprintln!("  reachin-cli migrate-product --recipe <path.rsk.json> --namespace <id>");
@@ -682,6 +684,10 @@ fn main() -> ExitCode {
         "regional-fit" => match regional_fit::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => { eprintln!("Regional fit: {e}"); ExitCode::FAILURE }
+        },
+        "wear-targets" => match wear_targets::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => { eprintln!("Wear targets: {e}"); ExitCode::FAILURE }
         },
         "yarn-sample" => match yarn_sample(&args[1..]){
             Ok(())=>ExitCode::SUCCESS,
