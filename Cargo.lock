@@ -1860,10 +1860,24 @@ version = "0.1.0"
 dependencies = [
  "bevy_mikktspace",
  "bytemuck",
+ "crc32fast",
  "glam",
  "png 0.17.16",
  "reachin-body",
  "reachin-core",
+ "reachin-geometry",
+ "reachin-textile",
+ "serde_json",
+]
+
+[[package]]
+name = "reachin-ffi"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "reachin-body",
+ "reachin-core",
+ "reachin-export",
  "reachin-geometry",
  "reachin-textile",
  "serde_json",
@@ -1890,6 +1904,7 @@ dependencies = [
  "reachin-body",
  "reachin-core",
  "reachin-geometry",
+ "reachin-textile",
  "serde",
  "serde_json",
  "wgpu",

@@ -1,0 +1,206 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReachinStockings black bind-pose asset report V1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "fixture",
+    "mannequin",
+    "body_source",
+    "fit",
+    "space",
+    "pose",
+    "lod",
+    "resolution",
+    "vertex_count",
+    "triangles",
+    "index_crc32",
+    "piece_triangles",
+    "material",
+    "samples"
+  ],
+  "properties": {
+    "material": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["glb_coat", "glb_anisotropy", "glb_sheen", "specular_ior",
+                   "specular_roughness", "denier", "stretch_power", "fresnel_beta", "absorption_k"],
+      "properties": {
+        "glb_coat": {"type": "number"},
+        "glb_anisotropy": {"type": "number"},
+        "glb_sheen": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}},
+        "specular_ior": {"type": "number"},
+        "specular_roughness": {"type": "number"},
+        "denier": {"type": "number"},
+        "stretch_power": {"type": "number"},
+        "fresnel_beta": {"type": "number"},
+        "absorption_k": {"type": "number"}
+      }
+    },
+    "version": {
+      "const": 1
+    },
+    "fixture": {
+      "const": "sheer_20d_black"
+    },
+    "mannequin": {
+      "const": "cc0_female_standard"
+    },
+    "body_source": {
+      "const": "builtin_cc0_female_lower"
+    },
+    "fit": {
+      "const": "preview_shape"
+    },
+    "space": {
+      "const": "RH_Y_UP_m"
+    },
+    "pose": {
+      "const": "bind"
+    },
+    "lod": {
+      "const": 0
+    },
+    "resolution": {
+      "const": 512
+    },
+    "vertex_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "triangles": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "index_crc32": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{8}$"
+    },
+    "piece_triangles": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "samples": {
+      "type": "array",
+      "minItems": 10,
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "region",
+          "side",
+          "corner",
+          "position_m",
+          "normal",
+          "tangent",
+          "uv",
+          "pixel",
+          "optics_rgb8",
+          "alpha8"
+        ],
+        "properties": {
+          "region": {
+            "enum": [
+              "ankle",
+              "calf",
+              "knee",
+              "thigh",
+              "welt"
+            ]
+          },
+          "side": {
+            "enum": [
+              "negative_x",
+              "positive_x"
+            ]
+          },
+          "corner": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "position_m": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "number"
+            }
+          },
+          "normal": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "number"
+            }
+          },
+          "tangent": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {
+              "type": "number"
+            },
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "enum": [
+                  -1,
+                  1
+                ]
+              }
+            ]
+          },
+          "uv": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "number"
+            }
+          },
+          "pixel": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 511
+            }
+          },
+          "optics_rgb8": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            }
+          },
+          "alpha8": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          }
+        }
+      }
+    }
+  }
+}

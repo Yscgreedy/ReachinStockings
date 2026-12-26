@@ -7,6 +7,7 @@ members = [
     "crates/reachin-textile",
     "crates/reachin-gpu",
     "crates/reachin-export",
+    "crates/reachin-ffi",
     "crates/reachin-cli",
     "apps/reachin-studio",
 ]

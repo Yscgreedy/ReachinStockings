@@ -27,7 +27,49 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: cpu-asset-checks
-      - run: cargo +stable test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-cli
+      - run: cargo +stable test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli
+      - name: Verify C ABI header, C++17 client, and Python ctypes client
+        run: |
+          cargo +stable build --locked -p reachin-ffi
+          cc -std=c11 -Wall -Wextra -Werror -x c -fsyntax-only -I crates/reachin-ffi/include crates/reachin-ffi/include/reachin_ffi.h
+          c++ -std=c++17 -Wall -Wextra -Werror -I crates/reachin-ffi/include crates/reachin-ffi/clients/cpp_client.cpp -L target/debug -lreachin_ffi -Wl,-rpath,"$(pwd)/target/debug" -o target/debug/reachin_cpp_client
+          ./target/debug/reachin_cpp_client --write-report "${RUNNER_TEMP}/reachin-cpp-report.json"
+          python3 crates/reachin-ffi/clients/python_client.py --lib target/debug/libreachin_ffi.so --write-report "${RUNNER_TEMP}/reachin-python-report.json"
+      - name: Check both ABI client reports against the frozen Asset V1 contract
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/reachin-contract-venv"
+          python="${RUNNER_TEMP}/reachin-contract-venv/bin/python"
+          "$python" -m pip install 'jsonschema>=4.20,<5' 'Pillow>=10,<13'
+          "$python" tools/asset_contract.py --report "${RUNNER_TEMP}/reachin-cpp-report.json"
+          "$python" tools/asset_contract.py --report "${RUNNER_TEMP}/reachin-python-report.json"
+      - name: Verify single-file GLB material delivery and Khronos validity
+        run: |
+          set -euo pipefail
+          package="${RUNNER_TEMP}/reachin-glb-material"
+          isolated="$(mktemp -d)"
+          cargo +stable run --locked -p reachin-cli -- export --recipe validation/asset-v1/black.rsk.json --out "$package"
+          python="${RUNNER_TEMP}/reachin-contract-venv/bin/python"
+          "$python" tools/asset_contract.py --package "$package"
+          for lod in 0 1 2; do
+            name="stocking_lod${lod}.glb"
+            cp "$package/$name" "$isolated/"
+            cargo +stable run --locked -p reachin-export --example glb_materials -- "$isolated/$name" > "$isolated/report.json"
+            "$python" - "$isolated/report.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          from jsonschema import Draft202012Validator
+          schema = json.loads(Path("docs/reachin-stockings-material-v1.schema.json").read_text())
+          Draft202012Validator.check_schema(schema)
+          result, = json.loads(Path(sys.argv[1]).read_text())
+          assert result["status"] == "embedded", result
+          assert result["optics_resolution"] == [512, 512], result
+          Draft202012Validator(schema).validate(result["payload"])
+          PY
+            rm "$isolated/$name" "$isolated/report.json"
+          done
+          npm --prefix "${RUNNER_TEMP}/reachin-gltf-validator" install --ignore-scripts --no-audit --no-fund gltf-validator@2.0.0-dev.3.10
+          node tools/check_glb_delivery.cjs "${RUNNER_TEMP}/reachin-gltf-validator/node_modules/gltf-validator" "$package"/stocking_lod{0,1,2}.glb
       - name: Run reachin-gpu CPU unit tests
         run: >-
           cargo +stable test --locked -p reachin-gpu --lib --
@@ -37,3 +79,11 @@ jobs:
           renderer::tests::uniforms_struct_is_16_byte_aligned
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
       - run: cargo +stable test --locked -p reachin-gpu --example optical_diagnostic
+      - run: cargo +stable test --locked -p reachin-gpu --example optical_parity -- --nocapture
+      - name: Verify CPU filament microglint reference and fault controls
+        run: cargo +stable test --locked -p reachin-gpu --example filament_glint -- cpu_
+      - name: Export the CPU optical parity report
+        run: >-
+          cargo +stable run --locked -p reachin-gpu --example optical_parity --
+          --cpu-only --out "${RUNNER_TEMP}/optical-parity-cpu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+      - run: python3 -m unittest discover -s tools -p test_compare_blender_studio.py

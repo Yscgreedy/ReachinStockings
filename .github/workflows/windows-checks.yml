@@ -15,6 +15,7 @@ concurrency:
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
 
 jobs:
   windows-studio-and-exports:
@@ -25,8 +26,8 @@ jobs:
       - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: windows-checks
-      - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-cli -p reachin-studio
+          shared-key: windows-checks-opt1-v1
+      - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli -p reachin-studio
       - name: Run reachin-gpu CPU unit tests
         run: >-
           cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib --
@@ -35,8 +36,26 @@ jobs:
           renderer::kinematic_area::tests::
           renderer::tests::uniforms_struct_is_16_byte_aligned
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
+      - name: Verify frozen static chart and knit sampling
+        env:
+          REACHIN_REQUIRE_GPU_TESTS: "1"
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib renderer::static_chart_tests -- --nocapture
       - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example optical_diagnostic
-      - run: cargo +stable-x86_64-pc-windows-msvc build --locked -p reachin-studio -p reachin-cli
+      - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example optical_parity -- --nocapture
+      - name: Verify production filament microglint coupon
+        env:
+          REACHIN_REQUIRE_GLINT_ADAPTER: "1"
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example filament_glint -- --nocapture
+      - name: Verify static contact fixtures and gap diagnostic controls
+        env:
+          REACHIN_REQUIRE_TEST_GPU: "1"
+        shell: pwsh
+        run: |
+          cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-geometry --lib contact::tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib contact_debug_and_fallback -- --nocapture
+      - run: cargo +stable-x86_64-pc-windows-msvc build --locked -p reachin-studio -p reachin-cli -p reachin-ffi
+      - run: python crates/reachin-ffi/clients/python_client.py --lib target\debug\reachin_ffi.dll
       - run: .\Launch-Studio.cmd --help
       - name: Export and replay from a Windows path with Unicode and spaces
         shell: pwsh

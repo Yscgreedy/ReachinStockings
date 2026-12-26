@@ -1,0 +1,77 @@
+name: Local dynamics offline audit
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/dynamic-offline-audit.yml'
+      - 'crates/reachin-geometry/src/dynamics/audit.rs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dynamic-offline-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recovery-and-mesh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: linux-blender-release
+      - name: Run offline recovery and mesh sensitivity audits
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --release -p reachin-geometry --lib recovery_audit -- --ignored --nocapture --test-threads=1 | tee "$RUNNER_TEMP/dynamic-cycles.log"
+          cargo test --locked --release -p reachin-geometry --lib mesh_audit -- --ignored --nocapture --test-threads=1 | tee "$RUNNER_TEMP/dynamic-mesh.log"
+      - name: Compare emitted rows with the recorded Windows reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import csv
+          import math
+          import os
+          import pathlib
+
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          for name, prefix, key_count in (
+              ("cycles", "cycle", 5), ("mesh", "mesh", 6)
+          ):
+              expected_file = pathlib.Path(f"validation/dynamics/{name}.csv")
+              expected_all = list(csv.reader(expected_file.read_text().splitlines()))
+              columns, expected = expected_all[0], expected_all[1:]
+              actual = []
+              for line in (temp / f"dynamic-{name}.log").read_text().splitlines():
+                  start = line.find(prefix + ",")
+                  if start >= 0:
+                      actual.append(next(csv.reader([line[start:]])))
+              assert len(actual) == len(expected), (name, len(actual), len(expected))
+              assert all(len(row) == len(columns) for row in actual), name
+              def index(rows):
+                  result = {}
+                  for row in rows:
+                      key = tuple(row[:key_count])
+                      assert key not in result, (name, key)
+                      values = tuple(map(float, row[key_count:]))
+                      assert all(map(math.isfinite, values)), (name, key, values)
+                      result[key] = values
+                  return result
+              baseline, observed = index(expected), index(actual)
+              assert baseline.keys() == observed.keys(), name
+              # Platform floating-point differences and discretization sensitivity
+              # are observations, not acceptance bounds or material calibration.
+              maxima = [
+                  max(abs(observed[k][i] - baseline[k][i]) for k in baseline)
+                  for i in range(len(columns) - key_count)
+              ]
+              print(f"DYNAMIC_OFFLINE_PASS {name} rows={len(observed)}; max abs Linux/Windows deltas={dict(zip(columns[key_count:], maxima))}")
+          PY

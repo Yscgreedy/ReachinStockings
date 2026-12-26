@@ -8,7 +8,7 @@ use nsh_core::prelude::*;
 use reachin_core::{
     OpenPbrSurface,
     covered::Bundle,
-    industrial::Covering,
+    industrial::{Covering, IndustrialSpec},
 };
 
 use super::{
@@ -82,12 +82,17 @@ pub(super) fn metric_kpi_strip(ctx: StudioCtx) -> impl IntoElement {
         .child(kpi_pill(
             "成纱 D",
             move || {
-                r1.get()
-                    .industrial
-                    .estimated_denier()
+                let spec = r1.get().industrial;
+                // Report the modeled density, not the optical recipe's [5, 180] clamp.
+                let density = if spec.covering == Covering::Plain {
+                    spec.components.first().map(|y| y.denier())
+                } else {
+                    Bundle::from_spec(&spec).map(|b| b.finished_denier())
+                };
+                density.filter(|d| d.is_finite() && *d > 0.0)
                     .map_or("—".into(), |d| format!("{d:.1}"))
             },
-            "根据芯丝预牵伸倍数、包覆圈数与各组分线密度估算的成品旦数",
+            "成纱旦数模型估算，不应用光学等效 D 的 5–180 限幅；缺少包覆工艺时无成纱估算",
         ))
         .child(kpi_pill(
             "DPF",
@@ -370,6 +375,36 @@ fn polymer_color(material: &str) -> Rgba {
     }
 }
 
+fn yarn_cross_section_summary(spec: &IndustrialSpec) -> String {
+    let Some(first) = spec.components.first() else {
+        return "—".into();
+    };
+    if spec.covering == Covering::Plain {
+        return format!(
+            "单组 {:.2} D · {}F · {:.2} DPF\n{}",
+            first.denier(), first.filaments, first.dpf(), first.material
+        );
+    }
+    let Some(bundle) = Bundle::from_spec(spec) else {
+        return format!("未提供 {:?} 包覆工艺；无包覆成纱估算", spec.covering);
+    };
+
+    let process = match (spec.covering, bundle.layers.as_slice()) {
+        (Covering::SCY, [layer]) => format!("1× 螺距估算 {:.3} mm", layer.pitch(1.0)),
+        (Covering::DCY, [inner, outer]) => format!(
+            "1× 内 / 外螺距估算 {:.3} / {:.3} mm",
+            inner.pitch(1.0), outer.pitch(1.0)
+        ),
+        (Covering::ACY, [layer]) => format!("网络点（输入）{}/m", layer.nips_per_m),
+        _ => return "包覆工艺不可用".into(),
+    };
+    let outer_count = spec.components.last().map_or(0, |y| y.filaments);
+    format!(
+        "成纱估算 {:.2} D\n{process}\n外层单丝 {outer_count}F · {} 层",
+        bundle.finished_denier(), bundle.layers.len()
+    )
+}
+
 /// Live Canvas drawing of the yarn cross-section (core + packed cover filament rings).
 pub(super) fn yarn_cross_section_canvas(ctx: StudioCtx) -> impl IntoElement {
     let d = ctx.industrial_draft;
@@ -497,7 +532,7 @@ pub(super) fn yarn_cross_section_canvas(ctx: StudioCtx) -> impl IntoElement {
                             Covering::DCY => "双包覆 DCY",
                             Covering::ACY => "空气包覆 ACY",
                         };
-                        format!("截面预览 · {mode}")
+                        format!("截面模型示意 · {mode}")
                     })
                     .text_size(px(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -506,26 +541,7 @@ pub(super) fn yarn_cross_section_canvas(ctx: StudioCtx) -> impl IntoElement {
                 .child(
                     text(move || {
                         let spec = d.get().parse().unwrap_or_else(|_| r_fallback.get().industrial);
-                        if let Some(b) = Bundle::from_spec(&spec) {
-                            let count: usize = b.layers.iter().map(|l| l.fibers.len()).sum();
-                            format!(
-                                "成品 {:.2} D · 螺距 {:.3} mm\n外层单丝 {}F · {} 层",
-                                b.finished_denier(),
-                                b.pitch(1.0),
-                                count,
-                                b.layers.len()
-                            )
-                        } else if let Some(y) = spec.components.first() {
-                            format!(
-                                "单组 {:.2} D · {}F · {:.2} DPF\n{}",
-                                y.denier(),
-                                y.filaments,
-                                y.dpf(),
-                                y.material
-                            )
-                        } else {
-                            "—".into()
-                        }
+                        yarn_cross_section_summary(&spec)
                     })
                     .text_size(px(10.0))
                     .text_color(text_secondary()),

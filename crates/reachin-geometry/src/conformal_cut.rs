@@ -163,7 +163,7 @@ fn interpolate(a: GarmentVertex, b: GarmentVertex, height: f32) -> GarmentVertex
     }
 }
 
-fn interpolate_skin(a: GarmentVertex, b: GarmentVertex, t: f32) -> ([u16; 4], [f32; 4]) {
+pub(crate) fn interpolate_skin(a: GarmentVertex, b: GarmentVertex, t: f32) -> ([u16; 4], [f32; 4]) {
     let mut influences = [(0, 0.0f32); 8];
     let mut count = 0;
     for (vertex, blend) in [(a, 1.0 - t), (b, t)] {

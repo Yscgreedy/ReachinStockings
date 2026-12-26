@@ -9,6 +9,7 @@ Studio 在「材质」面板（侧栏加宽至 404 px）将工业参数重组为
 所有工业参数采用单一物理来源耦合：`OpenPbrSurface::from_recipe()` 统一计入聚合物/DPF/包覆/织物纱线长度密度光学修正（`stocking.wgsl` 与 `baker.rs` 同步读取，不重复叠加）；`effective_tension_profile()` 仅对 `Source::Nominal` 施加弹性刚度耦合，保持 `Source::Measured` 标定曲线逐位不变。
 
 切换预设或重新载入配方会重建草稿。预设保留设计旦数，改变成纱估算值时联动更新。导入时如果保存的光学旦数与成纱估算不同，Studio 会保留手动覆盖。
+样例、织法默认及重新载入配方若减少组分数，纱线面板会将失效的组分选择恢复为主纱 / 芯丝。Windows / macOS 可运行 `cargo test -p reachin-studio industrial_panel_`：测试挂载实际材质面板，向其控件派发按下、文本更改与提交事件，并核对实时配方、单位/DPF 显示、组分选择、SCY/DCY 分层螺距与 ACY 网络点、缺失工艺、未限幅成纱估算和光学联动；不启动原生窗口或 GPU 渲染，也不证明实物标定结果。
 
 ## 全预设统一工业管线
 
@@ -35,7 +36,7 @@ Studio 在「材质」面板（侧栏加宽至 404 px）将工业参数重组为
 [双组分示例](industrial-v1.json) 是演示用的标称值，未经过实测。独立规格文件与配方中的 industrial 对象使用相同结构。版本号为整数 1。导入缺少工业规格的历史配方时，按织法补入标称规格。旧版单丝光学开关只在读取时识别，重新保存时省略。旧版拉伸热力图映射为环向拉伸视图。
 
 - `components` 按组分记录材料、线密度、单位及单丝数。Plain 只有主纱，SCY 为芯丝与一层包覆，DCY 为芯丝和从内到外的两层包覆。ACY 记录芯丝和空气包覆用丝，不代表螺旋几何。
-- 线密度保留输入单位 D 或 dtex。D 表示每 9000 米的克数，dtex 表示每 10000 米的克数。D = 0.9 × dtex。每个组分的平均 DPF = D / 单丝数。切换单位时输入框最多显示六位小数，摘要显示两位。换算使用原值。没有直接相加推断成纱旦数，也没有推断丝径。
+- 线密度保留输入单位 D 或 dtex。D 表示每 9000 米的克数，dtex 表示每 10000 米的克数。D = 0.9 × dtex。每个组分的平均 DPF = D / 单丝数。切换单位时输入框最多显示六位小数，摘要显示两位。换算使用原值。没有直接相加推断成纱旦数，也不从 DPF 推断唯一真实丝径。渲染内部的等效圆单丝尺寸依据工艺中指定的密度或聚合物标称密度表（未知材料按 1140 kg/m³ 回退）和圆截面假设计算，仅为模型近似，不是实测丝径。截面示意不显示真实丝径。
 - `fabric_source` 标记松弛态织物数据为标称 nominal 或实测 measured。周长、长度、线圈长度使用 mm。纵行密度沿周向计数，横列密度沿长度方向计数，均按每厘米填写。
 - 机台总针数和针筒直径可分别省略。两者齐全时显示平均机号，即总针数 / (π × 针筒直径英寸)。机号不替代织物密度。
 - 必填数值为有限正数，针数和单丝数须为正整数。未知字段、重复指定单位、组分数量与包覆方式冲突会报错。派生值不写回输入对象。
@@ -50,6 +51,10 @@ cargo run --release -p reachin-cli -- validate-industrial --spec docs/industrial
 cargo run --release -p reachin-cli -- export --preset sheer_20d_black --industrial docs/industrial-v1.json --resolution 256 --out exports/industrial-demo
 cargo run --release -p reachin-cli -- validate-industrial --recipe exports/industrial-demo/recipe.rsk.json
 ```
+
+诊断文本将 `fabric_source` 单独标为松弛织物的输入来源，并按 SCY 螺旋、DCY 内外两层、ACY 网络点分别报告工艺；成纱旦数和螺距标为模型估计，不因输入标签为 `measured` 而成为实测结果。机台针数和针筒直径可独立显示，只有两者都有时才计算机号。缺少包覆过程时不输出假定的包覆数据；Studio 的成纱 D KPI 此时显示“—”，光学模型仍允许回退到主纱。工艺齐全时 KPI 显示未限幅的成纱模型估算，与光学联动的等效旦数（5–180 限幅）独立。
+
+保留完整作者规格请使用导出包的 `recipe.rsk.json`。单个 GLB 的工业元数据只交付松弛织物来源、结构摘要和派生材质参数，不替代原始配方。
 
 ## 单丝光学
 
@@ -147,6 +152,35 @@ cargo run --release -p reachin-cli -- yarn-sample --spec docs/tension-v1.json --
 
 上述双向参数、接触和光学映射尚未用目标丝袜实测标定。单轴实验只验证对应试样的加载分支。
 
+### 静态接触复验（#23）
+
+本节验收几何与数值行为。目标丝袜的受拉厚度、内外表面配准、实际接触区与空气层误差统一由 [#19](https://github.com/Yscgreedy/ReachinStockings/issues/19) 跟踪。
+
+几何生成器先在皮肤外建立带防穿透偏移的包络。静态求解器在此基础上沿初始法线向外移动顶点。`gap` 只记录这一步的抬升。零值表示贴合包络，仍可能有建模偏移。没有实测织物厚度和内表面位置时，无法从该数值推算皮肤与纱线之间的实际空气层。
+
+`manifest.json` 中 `static_contact_lod0.ankle` 按 s ∈ [0.09, 0.33] 统计原始 LOD0 顶点（含 UV 接缝副本），分位数使用最近秩，距离单位为 m。无覆盖时该字段为 null，未求解时整个 `static_contact_lod0` 为 null。接触阈值 0.05 mm，位移上限 12 mm，触及上限的数量单独记录。顶点比例不等于接触面积比例。
+
+在项目根目录运行以下命令。PowerShell 示例要求 GPU 可用，输出从左到右为同机位同灯光的关闭求解、开启求解、间隙、接触掩码。前两幅一起反映几何、法线与透射变化，不能单独量出微阴影强度。Windows CI 在支持的适配器上强制运行同一离屏门禁。测试保持已求解的网格、UV 与灯光不变，仅注入缺失、半接触阈值、双倍接触阈值、0 与 2 mm 的诊断属性，确认未知/接触/悬空掩码和间隙热图在同一可见像素上的响应，并拒绝全接触和反转掩码的假阳性。注入值是对照信号，不代表实际缝隙；该门禁没有独立消融微阴影与已有遮挡的空间贡献。
+
+```powershell
+cargo test --locked --release -p reachin-geometry --lib contact::tests -- --nocapture
+$env:REACHIN_REQUIRE_TEST_GPU = "1"
+$env:REACHIN_CONTACT_PREVIEW = "$env:TEMP/contact.png"
+cargo test --locked --release -p reachin-gpu --lib contact_debug_and_fallback -- --nocapture
+```
+
+使用 `docs/tension-v1.json` 和 9×17 顶点的刚性高度场，试样投影尺寸 40×80 mm，参考尺寸 32×64 mm。初始法线统一沿高度轴，原始面与移动面使用相同的三角剖分。面内高度差线性变化，因此角点最小值可确定整个夹具的最大竖向穿透。以下距离均为 mm。
+
+| 夹具 | 接触顶点 | P50 | P95 | 最大抬升 | 最大穿透 | 迭代轮数 | 最后一轮最大变化 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 平面 | 153/153 | 0 | 0 | 0 | 0 | 1 | 0 |
+| 凸面 | 153/153 | 0 | 0 | 0 | 0 | 1 | 0 |
+| 4 mm 凹槽 | 108/153 | 0 | 3.992 | 3.996 | 0 | 12 | 0.00431 |
+
+在内置人台上，脚踝带 295/329 个顶点贴合，最大抬升 1.958 mm。测试现场生成的米制 Y 向上双腿 OBJ 对应 182/190 和 1.646 mm。两者均对照关闭求解的网格检查位移尺度、法线和接缝，静态 LOD0 与人台表面相交的三角形分别为 0/5306、0/1080。相交检测包括触碰，不能检测完全埋入人体的面，也不给出人体上的穿透深度。上述夹具的零穿透结论仅限于该高度场。
+
+静态导出复用已求解的顶点和重新计算的法线；LOD1/2 分别求解，未收敛时保留各自的原始网格。GLB/OBJ 不包含 Studio 从 `gap` 近似获得的透射半影和背景模糊，也不含逐顶点接触掩码；`manifest.json` 只提供 LOD0 汇总。禁用接触或缺少必要输入时保持原有 null 报告及原资产生成。以上是 #23 的部分工程验收；还须独立验证微阴影与原有遮挡没有重复压暗，以及更广的有符号间隙检查。目标材料的物理标定继续归 #19。
+
 ## 局部动态仿真（#24）
 
 膝部与脚踝的 opt-in VBD 动态褶皱、库仑摩擦滑移、材料迟滞与时间步验证详见 [DYNAMICS.md](DYNAMICS.md)。
@@ -171,6 +205,12 @@ cargo run --release -p reachin-cli -- yarn-sample --spec docs/tension-v1.json --
 局限包括脚部和裆部的 UV 畸变、单筒无法表示分区版型、共用 UV 无法分别烘焙左右腿。当前没有从受力求解形变。开启单包覆模型后，组分与线圈长度参与纹理计算，机台信息仍作为记录，光学等效旦数由原材质控制。没有实测标定。
 
 运行 cargo test --release -p reachin-geometry -p reachin-textile -p reachin-gpu strain_ 检查解析样片、接缝、CPU 烘焙与 GPU 读回。在有 GPU 的设备上将输出 exports/strain_views.png，从左到右为着色、环向、轴向、剪切与面积。
+
+### 静态样片跨路径检查（#20）
+
+`cargo test --locked -p reachin-gpu --lib renderer::static_chart_tests -- --nocapture` 使用 #60 冻结的人台与袜网真实三角形，复用 Studio 的几何载入和顶点度量、生产 WGSL 的材料坐标传递/张力/包覆表及针织图集。按 CPU 烘焙的 512² UV 像素中心、周期接缝与左右腿重叠平均，对照真实 CPU 贴图中动态的膝、腿、袜身样本；校验局部应变、覆盖率及正入射透过率的整数编码。改变旧标量应保持有效图表不变，故意重复乘拉伸量应被拒绝。命令要求实际 wgpu 设备时设置 `REACHIN_REQUIRE_GPU_TESTS=1`；日志识别软件或物理适配器。
+
+为了比较同一织纹采样，这里把 GPU 图集调到 CPU 的离散 mip 及未滤波纱线扰动、正入射、无视角混合的条件。它不是 Studio 远距离/掠射/皮肤/灯光成片逐像素对照，也不意味着无图表区、绑定到其它姿势或实际织物经过了标定。
 
 ## 包覆纱模型（SCY / DCY / ACY，#21）
 
@@ -210,4 +250,4 @@ cargo run --locked --release -p reachin-cli -- yarn-sample --spec docs/industria
 | 24 | 1800 | 1 | 73.49% | 29.88° | 5.842 | 28.47 |
 | 24 | 1800 | 1.5 | 51.51% | 17.58° | 5.842 | 28.47 |
 
-本机 Windows Release 单次建表约 0.12–0.13 ms（7F）、0.49–0.50 ms（24F）。四组表的第一通道最大绝对误差低于 0.0033，平均倾角最大绝对误差低于 0.0107 弧度。后续需要 #19 的实测样本验证。
+本机 Windows Release 单次建表约 0.12–0.13 ms（7F）、0.49–0.50 ms（24F）。四组表的第一通道最大绝对误差低于 0.0033，平均倾角最大绝对误差低于 0.0107 弧度。对应纱线的实测趋势由 [#19](https://github.com/Yscgreedy/ReachinStockings/issues/19) 独立验收。

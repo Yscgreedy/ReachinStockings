@@ -2899,6 +2899,8 @@ mod filament_tests;
 #[cfg(test)]
 mod strain_tests;
 #[cfg(test)]
+mod static_chart_tests;
+#[cfg(test)]
 mod transmission_tests;
 
 #[cfg(test)]
@@ -3362,46 +3364,167 @@ mod tests {
         assert_frames_match(&render(spec), &loose, 1, 64, "scy cache restore");
     }
 
+    #[derive(Debug)]
+    struct ContactDebugPixels {
+        calibrated_mask_pixels: usize,
+        actual_contact_pixels: usize,
+        actual_lift_pixels: usize,
+    }
+
+    impl ContactDebugPixels {
+        fn verified(&self) -> bool {
+            self.calibrated_mask_pixels >= 256
+                && self.actual_contact_pixels >= 64
+                && self.actual_lift_pixels >= 8
+        }
+    }
+
+    /// Count matching actual and deliberately injected diagnostic values at the
+    /// same pixel coordinates. The controls have an identical solved mesh;
+    /// only the diagnostic scalar changes, not position, UV or lighting.
+    fn contact_debug_pixels(
+        actual_contact: &[u8],
+        actual_gap: &[u8],
+        below_threshold: &[u8],
+        above_threshold: &[u8],
+        missing_contact: &[u8],
+        zero_gap: &[u8],
+        raised_gap: &[u8],
+        missing_gap: &[u8],
+    ) -> ContactDebugPixels {
+        let len = actual_contact.len();
+        assert_eq!(len % 4, 0);
+        assert!([
+            actual_gap, below_threshold, above_threshold, missing_contact,
+            zero_gap, raised_gap, missing_gap,
+        ].iter().all(|frame| frame.len() == len));
+        let close_rgb = |a: &[u8], b: &[u8], tolerance: u8| {
+            (0..3).all(|c| a[c].abs_diff(b[c]) <= tolerance)
+        };
+        let gray_between = |pixel: &[u8], low, high| {
+            pixel[0].abs_diff(pixel[1]) <= 2
+                && pixel[1].abs_diff(pixel[2]) <= 2
+                && pixel[..3].iter().all(|&c| (low..=high).contains(&c))
+        };
+        let mut counts = ContactDebugPixels {
+            calibrated_mask_pixels: 0,
+            actual_contact_pixels: 0,
+            actual_lift_pixels: 0,
+        };
+        for offset in (0..len).step_by(4) {
+            let region = offset..offset + 4;
+            let below = &below_threshold[region.clone()];
+            let above = &above_threshold[region.clone()];
+            let missing = &missing_contact[region.clone()];
+            let zero = &zero_gap[region.clone()];
+            let raised = &raised_gap[region.clone()];
+            // White/black/gray distinguish known contact, separation, and
+            // unavailable data. Require the corresponding blue/green heat-ramp
+            // endpoints on the same visible garment pixels. Loose display-code
+            // ranges tolerate adapter rounding without mistaking body pixels
+            // (which do not react to the injected attribute) for cloth.
+            if !gray_between(below, 220, 255)
+                || !gray_between(above, 0, 8)
+                || !gray_between(missing, 60, 160)
+                || !close_rgb(missing, &missing_gap[region.clone()], 2)
+                || zero[2] <= zero[1].saturating_add(20)
+                || zero[1] <= zero[0].saturating_add(20)
+                || raised[1] <= raised[0].saturating_add(20)
+                || raised[1] <= raised[2].saturating_add(20)
+            {
+                continue;
+            }
+            counts.calibrated_mask_pixels += 1;
+            let mask = &actual_contact[region.clone()];
+            let heat = &actual_gap[region];
+            if close_rgb(mask, below, 2) && close_rgb(heat, zero, 12) {
+                counts.actual_contact_pixels += 1;
+            }
+            if close_rgb(mask, above, 2) && !close_rgb(heat, zero, 12) {
+                counts.actual_lift_pixels += 1;
+            }
+        }
+        counts
+    }
+
     #[test]
     fn contact_debug_and_fallback() {
-        use reachin_core::{DebugViewMode,industrial::IndustrialSpec};
-        let Some((device,queue))=request_test_device() else {
+        use reachin_core::{DebugViewMode, industrial::IndustrialSpec};
+        use reachin_geometry::contact::{CONTACT_M, Contact};
+        let Some((device, queue)) = request_test_device() else {
             assert!(std::env::var_os("REACHIN_REQUIRE_TEST_GPU").is_none());
             return;
         };
-        let mut recipe=find_preset("sheer_20d_black").unwrap();
-        recipe.industrial=IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
-        let mut state=ViewportState::new(recipe.clone());
-        state.camera.distance=0.62;
-        state.camera.target=glam::Vec3::new(0.,0.21,0.025);
-        state.camera.yaw=0.68;
-        let shared=Arc::new(Mutex::new(state));
-        let mut renderer=StockingRenderer::new(shared.clone());
-        renderer.prepare(&device,&queue);
-        let size=448;
-        let mut render=|mode,enabled|{
-            recipe.style.debug_view=mode;
-            recipe.industrial.tension.as_mut().unwrap().contact=enabled;
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.industrial =
+            IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
+        let mut state = ViewportState::new(recipe.clone());
+        state.camera.distance = 0.78;
+        state.camera.target = glam::Vec3::new(0., 0.125, 0.09);
+        state.camera.yaw = 0.68;
+        let shared = Arc::new(Mutex::new(state));
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+        let size = 448;
+        let mut render = |renderer: &mut StockingRenderer, mode, enabled| {
+            recipe.style.debug_view = mode;
+            recipe.industrial.tension.as_mut().unwrap().contact = enabled;
             shared.lock().unwrap().set_recipe(recipe.clone());
-            render_offscreen(&device,&queue,&mut renderer,size)
+            render_offscreen(&device, &queue, renderer, size)
         };
-        let original=render(DebugViewMode::Shaded,false);
-        let solved=render(DebugViewMode::Shaded,true);
-        assert!(original.iter().zip(&solved).filter(|(a,b)|a!=b).count()>100);
-        let gap=render(DebugViewMode::Gap,true);
-        let contact=render(DebugViewMode::Contact,true);
-        assert!(gap!=contact);
-        assert!(render(DebugViewMode::Gap,false)!=gap);
-        assert_frames_match(&render(DebugViewMode::Shaded, false), &original, 1, 64, "contact fallback");
-        if let Some(path)=std::env::var_os("REACHIN_CONTACT_PREVIEW"){
-            let row=size as usize*4;
-            let mut strip=Vec::new();
+        let original = render(&mut renderer, DebugViewMode::Shaded, false);
+        let solved = render(&mut renderer, DebugViewMode::Shaded, true);
+        assert!(original.iter().zip(&solved).filter(|(a, b)| a != b).count() > 100);
+        let gap = render(&mut renderer, DebugViewMode::Gap, true);
+        let contact = render(&mut renderer, DebugViewMode::Contact, true);
+
+        // Keep the actual solved geometry and all uniforms, replace just the
+        // uploaded scalar with synthetic negative/positive controls. No alternate
+        // shader, solver or material is used; the result is not measured clearance.
+        let solved_mesh = renderer.dynamic_assets.as_ref().unwrap().lod0.clone();
+        let mut control = |mode, value: Option<f32>| {
+            let field = value.map(|gap| Contact {
+                gap: vec![gap; solved_mesh.vertices.len()],
+                iterations: 0,
+                residual_m: 0.,
+            });
+            renderer.stocking_mesh = Some(StockingRenderer::upload_mesh(
+                &device, &solved_mesh.vertices, &solved_mesh.indices, true, field.as_ref(),
+            ));
+            render(&mut renderer, mode, true)
+        };
+        let below = control(DebugViewMode::Contact, Some(CONTACT_M * 0.5));
+        let above = control(DebugViewMode::Contact, Some(CONTACT_M * 2.));
+        let missing = control(DebugViewMode::Contact, None);
+        let zero_gap = control(DebugViewMode::Gap, Some(0.));
+        let raised_gap = control(DebugViewMode::Gap, Some(0.002));
+        let missing_gap = control(DebugViewMode::Gap, None);
+        let counts = |actual_mask, below, above| {
+            contact_debug_pixels(actual_mask, &gap, below, above, &missing,
+                &zero_gap, &raised_gap, &missing_gap)
+        };
+        let result = counts(&contact, &below, &above);
+        eprintln!("CONTACT_DEBUG_PASS {result:?}");
+        assert!(result.verified(), "contact/gap views lost real or controlled coverage");
+        // Explicit false-pass controls for uniform (all-contact) and inverted masks.
+        assert!(!counts(&contact, &below, &below).verified());
+        assert!(!counts(&contact, &above, &below).verified());
+        assert!(!counts(&below, &below, &above).verified());
+
+        assert!(render(&mut renderer, DebugViewMode::Gap, false) != gap);
+        assert_frames_match(
+            &render(&mut renderer, DebugViewMode::Shaded, false),
+            &original, 1, 64, "contact fallback",
+        );
+        if let Some(path) = std::env::var_os("REACHIN_CONTACT_PREVIEW") {
+            let row = size as usize * 4;
+            let mut strip = Vec::new();
             for y in 0..size as usize {
-                for image in [&solved,&gap,&contact] {
-                    strip.extend_from_slice(&image[y*row..(y+1)*row]);
+                for image in [&original, &solved, &gap, &contact] {
+                    strip.extend_from_slice(&image[y * row..(y + 1) * row]);
                 }
             }
-            save_rgba_png(Path::new(&path),3*size,size,&strip);
+            save_rgba_png(Path::new(&path), 4 * size, size, &strip);
         }
     }
 

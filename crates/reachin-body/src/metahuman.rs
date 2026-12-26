@@ -64,7 +64,9 @@ impl ImportedBodyMesh {
         Self::from_positions_with_input(positions, indices, None)
     }
 
-    fn from_positions_with_input(
+    /// Like [Self::from_positions_and_indices], with the same optional explicit
+    /// axes and units as the OBJ and GLB readers. Positions are raw mesh coordinates.
+    pub fn from_positions_with_input(
         mut positions: Vec<Vec3>,
         indices: Vec<u32>,
         input: Option<ExternalBodyInput>,

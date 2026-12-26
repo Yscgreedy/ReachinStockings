@@ -1,6 +1,8 @@
 use std::f32::consts::TAU;
 
 use reachin_core::strain::{Reference, Strain};
+
+use crate::craft_regions::reinforcement_weights;
 use reachin_core::{
     GarmentCutTemplate, NormalConvention, OpenPbrSurface, PatternType, Recipe, WeaveType,
 };
@@ -61,7 +63,7 @@ fn linear_to_srgb(x: f32) -> f32 {
 }
 
 #[inline]
-fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -412,7 +414,7 @@ pub fn bake_textile_maps_with_stretch(
     recipe: &Recipe,
     stretch_at: impl Fn(f32) -> f32,
 ) -> BakedTextureSet {
-    bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], |_, _| {})
+    bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], |_, _| {}, reinforcement_weights)
 }
 
 /// Bake the legacy maps and an optional downstream optical footprint from the same texel samples.
@@ -433,7 +435,7 @@ pub fn bake_with_field(
 ) -> Result<(BakedTextureSet, Option<BakedOpticsV1>), String> {
     if !optics {
         return Ok((
-            bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], row),
+            bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], row, reinforcement_weights),
             None,
         ));
     }
@@ -444,7 +446,7 @@ pub fn bake_with_field(
     }
     let size = recipe.export.macro_resolution.max(256);
     let mut pixels_rgb = vec![0; (size * size * 3) as usize];
-    let maps = bake_textile_maps_inner::<true>(recipe, stretch_at, &mut pixels_rgb, row);
+    let maps = bake_textile_maps_inner::<true>(recipe, stretch_at, &mut pixels_rgb, row, reinforcement_weights);
     Ok((
         maps,
         Some(BakedOpticsV1 {
@@ -470,6 +472,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
     stretch_at: impl Fn(f32) -> f32,
     optics: &mut [u8],
     row: impl Fn(usize, &mut [Strain]),
+    reinforcement: impl Fn(f32, f32, [bool; 2]) -> [f32; 2],
 ) -> BakedTextureSet {
     let size = recipe.export.macro_resolution.clamp(256, 4096);
     let micro_size = recipe.export.micro_resolution.clamp(64, 1024);
@@ -558,33 +561,20 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
 
             // Feathered anatomical shadow-reinforcement zones (toe, teardrop heel, control-top waistband).
             let mut ao = 1.0 - 0.14 * smoothstep(1.4, 3.2, mass);
-            let u_wrap = u.rem_euclid(1.0);
-            if tex.reinforced_toe {
-                let toe_s = 1.0 - smoothstep(0.020, 0.056, v);
-                let toe_front = 0.45 + 0.55 * smoothstep(-0.35, 0.25, (u_wrap * TAU).cos());
-                let toe_mask = toe_s * toe_front;
-                if toe_mask > 0.001 {
-                    static_optics = true;
-                    let target_d = (denier * 1.55).clamp(42.0, 180.0);
-                    denier = denier + (target_d - denier) * toe_mask;
-                    alpha = alpha + (alpha.max(0.88) - alpha) * toe_mask;
-                    height += 0.04 * toe_mask;
-                }
+            let [toe_mask, heel_mask] = reinforcement(u, v, [tex.reinforced_toe, tex.reinforced_heel]);
+            if toe_mask > 0.0 {
+                static_optics = true;
+                let target_d = (denier * 1.55).clamp(42.0, 180.0);
+                denier = denier + (target_d - denier) * toe_mask;
+                alpha = alpha + (alpha.max(0.88) - alpha) * toe_mask;
+                height += 0.04 * toe_mask;
             }
-            if tex.reinforced_heel {
-                let t = ((v - 0.025) / 0.075).clamp(0.0, 1.0);
-                let heel_w = 0.16 + (0.075 - 0.16) * t;
-                let dx = (u_wrap - 0.5).abs() / heel_w;
-                let dy = (v - 0.052) / 0.044;
-                let d_heel = (dx * dx + dy * dy).sqrt();
-                let heel_mask = 1.0 - smoothstep(0.62, 1.02, d_heel);
-                if heel_mask > 0.001 {
-                    static_optics = true;
-                    let target_d = (denier * 1.50).clamp(40.0, 180.0);
-                    denier = denier + (target_d - denier) * heel_mask;
-                    alpha = alpha + (alpha.max(0.86) - alpha) * heel_mask;
-                    height += 0.03 * heel_mask;
-                }
+            if heel_mask > 0.0 {
+                static_optics = true;
+                let target_d = (denier * 1.50).clamp(40.0, 180.0);
+                denier = denier + (target_d - denier) * heel_mask;
+                alpha = alpha + (alpha.max(0.86) - alpha) * heel_mask;
+                height += 0.03 * heel_mask;
             }
             if tex.reinforced_gusset {
                 let gusset_mask = smoothstep(0.905, 0.965, v);
@@ -868,6 +858,71 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
 mod tests {
     use super::*;
 
+    fn previous_reinforcement(u: f32, v: f32, [toe, heel]: [bool; 2]) -> [f32; 2] {
+        let u_wrap = u.rem_euclid(1.0);
+        let toe_mask = if toe {
+            let toe_s = 1.0 - smoothstep(0.020, 0.056, v);
+            let toe_front = 0.45 + 0.55 * smoothstep(-0.35, 0.25, (u_wrap * TAU).cos());
+            toe_s * toe_front
+        } else {
+            0.0
+        };
+        let heel_mask = if heel {
+            let t = ((v - 0.025) / 0.075).clamp(0.0, 1.0);
+            let heel_w = 0.16 + (0.075 - 0.16) * t;
+            let dx = (u_wrap - 0.5).abs() / heel_w;
+            let dy = (v - 0.052) / 0.044;
+            let d_heel = (dx * dx + dy * dy).sqrt();
+            1.0 - smoothstep(0.62, 1.02, d_heel)
+        } else {
+            0.0
+        };
+        [toe_mask, heel_mask].map(|w| if w > 0.001 { w } else { 0.0 })
+    }
+
+    #[test]
+    fn shared_reinforcement_preserves_512_texel_bakes() {
+        let fixture = include_str!("../../../validation/asset-v1/black.rsk.json");
+        let mut recipe = Recipe::from_json(fixture).unwrap();
+        let w = recipe.export.macro_resolution;
+        assert_eq!(w, 512);
+        for (open_toe, enabled) in [
+            (false, [true, true]),
+            (true, [true, true]),
+            (false, [true, false]),
+            (false, [false, true]),
+            (false, [false, false]),
+        ] {
+            recipe.silhouette.open_toe = open_toe;
+            [recipe.textile.reinforced_toe, recipe.textile.reinforced_heel] = enabled;
+            let mut old_optics = vec![0; (w * w * 3) as usize];
+            let mut new_optics = old_optics.clone();
+            let old = bake_textile_maps_inner::<true>(
+                &recipe, |_| 1.35, &mut old_optics, |_, _| {}, previous_reinforcement,
+            );
+            let check_weights = |u, v, enabled| {
+                let actual = reinforcement_weights(u, v, enabled);
+                assert_eq!(actual.map(f32::to_bits), previous_reinforcement(u, v, enabled).map(f32::to_bits));
+                actual
+            };
+            let new = bake_textile_maps_inner::<true>(
+                &recipe, |_| 1.35, &mut new_optics, |_, _| {}, check_weights,
+            );
+            for (a, b) in [
+                (&old.base_color, &new.base_color),
+                (&old.normal, &new.normal),
+                (&old.orm, &new.orm),
+                (&old.denier_stretch_alpha, &new.denier_stretch_alpha),
+                (&old.body_occlusion_mask, &new.body_occlusion_mask),
+                (&old.micro_detail_normal, &new.micro_detail_normal),
+            ] {
+                assert!(a.pixels == b.pixels, "baked image differs at {open_toe:?} {enabled:?}");
+            }
+            assert!(old.displacement_u16 == new.displacement_u16);
+            assert!(old_optics == new_optics);
+        }
+    }
+
     #[test]
     fn strain_equal_area_distinguishes_opening_without_double_stretch() {
         let mut r = clean_optics_recipe(WeaveType::PlainSheerNylon);
@@ -954,15 +1009,7 @@ mod tests {
     }
 
     fn evaluate_optics(rgb: [f32; 3], ndotv: f32, beta: f32) -> f32 {
-        let [coverage, covered_transmission, static_opacity] = rgb;
-        let dynamic = if coverage > 0.0 {
-            let path = ndotv.abs().clamp(0.09, 1.0).powf(-beta);
-            let transmission = (covered_transmission / coverage).clamp(0.0, 1.0);
-            coverage * (1.0 - transmission.powf(path))
-        } else {
-            0.0
-        };
-        (static_opacity + dynamic).clamp(0.0, 1.0)
+        crate::optics::opacity_v1(Some(rgb), 0.0, ndotv, beta)
     }
 
     fn unpack_optics(rgb: [u8; 3]) -> [f32; 3] {
@@ -987,6 +1034,8 @@ mod tests {
         {
             assert!(g <= r);
             assert!(u16::from(*b) + u16::from(*r) <= 255);
+            let opacity = evaluate_optics(unpack_optics([*r, *g, *b]), 1.0, 1.05);
+            assert!((opacity * 255.0 - f32::from(rgba[3])).abs() <= 1.0 + 1e-4);
             assert!(
                 (i32::from(*b) + i32::from(*r) - i32::from(*g) - i32::from(rgba[3])).abs() <= 1
             );

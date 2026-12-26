@@ -1,0 +1,140 @@
+{
+  "schema": "reachin.comparison-scene.v1",
+  "version": 1,
+  "body": {
+    "mannequin": "cc0_female_standard",
+    "obj_path": "crates/reachin-body/assets/mannequins/cc0_female_lower.obj",
+    "normalization": "x_center=(min_x+max_x)/2; floor_y=min_y; blender_z_up=(x-x_center, -z, y-floor_y)",
+    "core_space": "RH_Y_UP_m",
+    "blender_space": "RH_Z_UP_m"
+  },
+  "pose": {
+    "layer3_preset": "a_pose",
+    "knee_bend": 0.0,
+    "hip_shift": 0.0,
+    "heel_arch": 0.0,
+    "animate_walk": false,
+    "display_scene_replay_preset": "seated",
+    "note": "Layer-3 3-column beauty uses static bind pose (a_pose) so Studio optical_diagnostic, legacy GLB import_blender.py, and native Blender plugin have zero pose drift. Non-bind pose + camera replay is separately verified via tools/check_display_scene_blender.py per docs/DISPLAY_SCENE.md."
+  },
+  "camera": {
+    "name": "ReachinDisplayCamera",
+    "target_m": [0.0, 0.50, 0.02],
+    "yaw_rad": 0.36,
+    "pitch_rad": 0.14,
+    "distance_m": 1.52,
+    "vertical_fov_deg": 40.0,
+    "near_m": 0.015,
+    "far_m": 25.0,
+    "width": 384,
+    "height": 512
+  },
+  "lighting": {
+    "preset": "fashion_softbox",
+    "source_reference": "crates/reachin-gpu/src/shaders/stocking.wgsl & crates/reachin-gpu/src/ibl.rs",
+    "background_mid_linear": [0.062, 0.068, 0.088],
+    "background_srgb_approx": [70, 74, 84],
+    "studio_lights_y_up": {
+      "key": { "dir": [0.55, 0.80, 0.72], "color": [1.04, 1.00, 0.98], "intensity": 1.05 },
+      "fill": { "dir": [-0.70, 0.35, 0.45], "color": [0.68, 0.74, 0.86], "intensity": 0.46 },
+      "rim": { "dir": [-0.15, 0.65, -0.85], "color": [0.98, 0.99, 1.06], "intensity": 0.95 },
+      "strip_left": { "dir": [-0.52, 0.16, 0.84], "color": [1.18, 1.16, 1.24], "intensity": 1.05 },
+      "strip_right": { "dir": [0.72, 0.20, -0.66], "color": [1.04, 1.08, 1.20], "intensity": 0.92 },
+      "ambient_sky": [0.18, 0.19, 0.23],
+      "ambient_ground": [0.08, 0.075, 0.085]
+    },
+    "cycles_matched_lights": {
+      "key_energy_w": 22.0,
+      "fill_energy_w": 7.0,
+      "rim_energy_w": 16.0,
+      "strip_left_energy_w": 18.0,
+      "strip_right_energy_w": 14.0,
+      "strip_size_m": [0.35, 1.6],
+      "world_strength": 0.12,
+      "world_color_linear": [0.062, 0.068, 0.088]
+    }
+  },
+  "non_equivalences": [
+    {
+      "category": "tone_mapping_and_exposure",
+      "studio": "Khronos PBR Neutral (start_compression=0.76, desaturation=0.15, function named aces_filmic in stocking.wgsl) with preset exposure=0.86",
+      "blender_cycles": "AgX view transform with exposure=0.0",
+      "impact": "Highlight roll-off, contrast, and saturation in Layer-3 beauty renders are not numerically identical; Layer-2 optical probes bypass tone mapping using Raw/linear EXR."
+    },
+    {
+      "category": "lighting_and_environment",
+      "studio": "Analytic key/fill/rim + dual vertical strip softbox reflection gains + procedural IBL (ibl.rs) + analytic welt shadow",
+      "blender_cycles": "Path-traced area/strip softbox lights + uniform dark studio world background",
+      "impact": "Specular energy, shadow softness, and ambient bounce differ between real-time Studio and path-traced Cycles."
+    },
+    {
+      "category": "optical_shader_model",
+      "studio": "Cylindrical filament_lobe + filament_budget + tension_luster + Charlie fuzz + Kubelka-Munk/SSS interreflection",
+      "blender_cycles": "Principled BSDF (OpenPBR 1.0 anisotropic GGX + sheen + coat) + Reachin Optics V1 linear alpha node group",
+      "impact": "Absolute reflectance amplitude differs while linear Optics V1 transmittance and gloss monotonic trends agree."
+    }
+  ],
+  "tolerances": {
+    "contract_60": {
+      "material": 1e-6,
+      "position_m": 1e-5,
+      "normal": 1e-4,
+      "tangent": 1e-4,
+      "uv": 1e-6,
+      "optics_rgb8": 1,
+      "alpha8": 1
+    },
+    "optics_62_64": {
+      "energy_transmittance": 1e-6,
+      "gpu_directional": 5e-6,
+      "angle_deg": 0.5,
+      "cycles_optics_v1_transmittance": 0.015
+    }
+  },
+  "leg_regions": ["ankle", "calf", "knee", "thigh", "welt"],
+  "corner_indices": {
+    "ankle": [2071, 6812],
+    "calf": [1660, 6203],
+    "knee": [1335, 5874],
+    "thigh": [424, 4967],
+    "welt": [180, 4719]
+  },
+  "samples": [
+    {
+      "id": "black_sheer_baseline",
+      "label": "20D 黑色薄袜基准 (sheer_20d_black)",
+      "recipe_path": "validation/asset-v1/black.rsk.json",
+      "is_baseline": true,
+      "require_edge_darkening": true,
+      "unmeasured_items": [
+        "真实黑色薄袜成对光学实测（含标定灯箱角度扫描）",
+        "Vulkan / DirectX 12 后端 GPU 对照（本机仅 Apple M4 Metal）",
+        "Windows / Linux Blender 宿主实测（本机仅 macOS arm64 Blender）"
+      ]
+    },
+    {
+      "id": "light_matte_sheer",
+      "label": "25D 浅色柔雾薄袜 (light_matte_sheer)",
+      "recipe_path": "validation/comparison-v1/light_matte_sheer.rsk.json",
+      "is_baseline": false,
+      "require_edge_darkening": false,
+      "unmeasured_items": [
+        "浅色纤维内部多次散射（白雾/泛白）实拍标定",
+        "Cycles 与 Studio 在浅色高漫反射区的色差（AgX vs Khronos PBR Neutral）",
+        "Vulkan / DirectX 12 后端 GPU 对照与真实面料实测"
+      ]
+    },
+    {
+      "id": "narrow_gloss_sheer",
+      "label": "15D 窄高光油亮薄袜 (narrow_gloss_sheer)",
+      "recipe_path": "validation/comparison-v1/narrow_gloss_sheer.rsk.json",
+      "is_baseline": false,
+      "require_edge_darkening": false,
+      "unmeasured_items": [
+        "高油光单丝窄高光 FWHM 真实织物角度扫描标定",
+        "Blender Cycles 圆柱单丝双叶散射插件（当前用 GGX 各向异性近似）",
+        "Vulkan / DirectX 12 后端 GPU 对照与真实面料实测"
+      ]
+    }
+  ]
+}

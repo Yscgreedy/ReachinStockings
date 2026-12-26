@@ -1,5 +1,5 @@
 use reachin_body::Skeleton;
-use reachin_core::OpenPbrSurface;
+use reachin_core::{OpenPbrSurface, Recipe, strain::Reference};
 use reachin_geometry::GeneratedMesh;
 use serde_json::json;
 
@@ -8,7 +8,7 @@ use crate::{
         CAMERA_NAME, DisplayScene, FAR_METERS, NEAR_METERS, POSE_ACTION, POSE_HOLD_SECONDS,
         VERTICAL_FOV,
     },
-    tangent_domains,
+    glb_material, tangent_domains,
 };
 
 fn pad4(buf: &mut Vec<u8>, fill: u8) {
@@ -219,6 +219,10 @@ pub struct AccessoryGlbPart<'a> {
 }
 
 impl PreparedGlb {
+    pub(crate) fn mesh(&self) -> &GeneratedMesh {
+        &self.mesh
+    }
+
     pub(crate) fn new(
         basis: &GeneratedMesh,
         released: Option<&GeneratedMesh>,
@@ -485,6 +489,8 @@ fn append_accessory_part(
         }
     }));
 
+    glb_material::accessory(&mut materials[mat_idx], pbr);
+
     let mesh_idx = meshes.len();
     meshes.push(json!({
         "name": mesh.name,
@@ -511,7 +517,7 @@ fn append_accessory_part(
     scene_nodes.push(node_idx);
 }
 
-fn pack_glb(gltf: serde_json::Value, mut bin: Vec<u8>) -> Vec<u8> {
+pub(crate) fn pack_glb(gltf: serde_json::Value, mut bin: Vec<u8>) -> Vec<u8> {
     let mut json_bytes = serde_json::to_vec(&gltf).expect("valid glTF JSON");
     pad4(&mut json_bytes, b' ');
     pad4(&mut bin, 0);
@@ -790,6 +796,55 @@ pub(crate) struct GlbDocument {
 }
 
 impl GlbDocument {
+    pub(crate) fn with_material_delivery(
+        mut self,
+        pbr: &OpenPbrSurface,
+        recipe: &Recipe,
+        reference: Option<&Reference>,
+        micro_png: &[u8],
+        optics_png: Option<&[u8]>,
+    ) -> Self {
+        let micro = self.push_delivery_image("MicroDetail_Normal", micro_png, 10497);
+        let optics = optics_png.map(|bytes| self.push_delivery_image("OpticsV1", bytes, 33071));
+        let explicit_tangents = self.gltf["meshes"][0]["primitives"][0]["attributes"]
+            .get("TANGENT")
+            .is_some();
+        let material = &mut self.gltf["materials"][0];
+        let texture_index = |value: &serde_json::Value| {
+            value["index"].as_u64().expect("existing PBR texture") as usize
+        };
+        let textures = glb_material::StockingTextures {
+            base: texture_index(&material["pbrMetallicRoughness"]["baseColorTexture"]),
+            normal: texture_index(&material["normalTexture"]),
+            orm: texture_index(&material["occlusionTexture"]),
+            micro,
+            optics,
+        };
+        glb_material::stocking(material, pbr, recipe, reference, explicit_tangents, textures);
+        self.gltf["buffers"][0]["byteLength"] = json!(self.bin.len());
+        self
+    }
+
+    fn push_delivery_image(&mut self, name: &str, png: &[u8], wrap_t: u32) -> usize {
+        let (offset, length) = push_bytes(&mut self.bin, png);
+        let views = self.gltf["bufferViews"].as_array_mut().expect("generated views");
+        let view = views.len();
+        views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": length}));
+        let images = self.gltf["images"].as_array_mut().expect("generated images");
+        let image = images.len();
+        images.push(json!({"bufferView": view, "mimeType": "image/png", "name": name}));
+        if self.gltf.get("samplers").is_none() {
+            self.gltf["samplers"] = json!([]);
+        }
+        let samplers = self.gltf["samplers"].as_array_mut().expect("generated samplers");
+        let sampler = samplers.len();
+        samplers.push(glb_material::sampler(wrap_t));
+        let textures = self.gltf["textures"].as_array_mut().expect("generated textures");
+        let texture = textures.len();
+        textures.push(json!({"source": image, "sampler": sampler}));
+        texture
+    }
+
     pub(crate) fn pack(self) -> Vec<u8> {
         pack_glb(self.gltf, self.bin)
     }

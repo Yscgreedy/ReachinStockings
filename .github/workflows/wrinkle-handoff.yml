@@ -1,0 +1,120 @@
+name: Posterior knee wrinkle handoff
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/wrinkle-handoff.yml'
+      - 'Cargo.*'
+      - 'crates/reachin-body/**'
+      - 'crates/reachin-core/**'
+      - 'crates/reachin-export/**'
+      - 'crates/reachin-geometry/**'
+      - 'docs/WRINKLE_DRIVE_V1.md'
+      - 'tools/check_blender_wrinkle_drive.py'
+      - 'validation/asset-v1/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/wrinkle-handoff.yml'
+      - 'Cargo.*'
+      - 'crates/reachin-body/**'
+      - 'crates/reachin-core/**'
+      - 'crates/reachin-export/**'
+      - 'crates/reachin-geometry/**'
+      - 'docs/WRINKLE_DRIVE_V1.md'
+      - 'tools/check_blender_wrinkle_drive.py'
+      - 'validation/asset-v1/**'
+permissions:
+  contents: read
+concurrency:
+  group: wrinkle-handoff-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  native-knee-drive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: linux-blender-release
+      - name: Test and generate the actual knee handoff
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --release -p reachin-export --example wrinkle_drive
+          cargo build --locked --release -p reachin-export --example wrinkle_drive
+          driver=target/release/examples/wrinkle_drive
+          recipe=validation/asset-v1/black.rsk.json
+          "$driver" "$recipe" "$RUNNER_TEMP/wrinkle-a"
+          "$driver" "$recipe" "$RUNNER_TEMP/wrinkle-b"
+          cmp "$RUNNER_TEMP/wrinkle-a/wrinkle-drive-v1.json" \
+              "$RUNNER_TEMP/wrinkle-b/wrinkle-drive-v1.json"
+          python3 - <<'PY'
+          import json, os, pathlib
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          raw = (root / "wrinkle-a/wrinkle-drive-v1.json").read_text()
+          value = json.loads(raw)
+          face = next(face for face in value["faces"] if face["status"] == "valid")
+          face["strain"][2][1] *= 1.5
+          (root / "wrinkle-mutant.json").write_text(json.dumps(value))
+          value = json.loads(raw)
+          face = next(face for face in value["faces"] if face["status"] == "valid")
+          value["valid_patch_faces"] -= 1
+          value["kinematic_faces_shorter_than_straight_by_gt_0_001"] -= face["axial_pose_shortening"][0] > 0.001
+          value["kinematic_faces_below_relaxed_by_gt_0_001"] -= face["axial_compression_below_relaxed"][0] > 0.001
+          face.clear()
+          face.update(status="degenerate_or_undefined_strain", strain=None)
+          (root / "wrinkle-hidden-face.json").write_text(json.dumps(value))
+          value = json.loads(raw)
+          value["reference"]["metres_per_uv"][1] *= 1.01
+          (root / "wrinkle-wrong-chart.json").write_text(json.dumps(value))
+          recipe = json.loads(pathlib.Path("validation/asset-v1/black.rsk.json").read_text())
+          del recipe["industrial"]
+          (root / "wrinkle-legacy-recipe.json").write_text(json.dumps(recipe))
+          PY
+          "$driver" "$RUNNER_TEMP/wrinkle-legacy-recipe.json" "$RUNNER_TEMP/wrinkle-legacy"
+      - name: Install checksum-verified Blender 4.3.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          package=blender-4.3.2-linux-x64.tar.xz
+          base=https://download.blender.org/release/Blender4.3
+          curl --fail --location --retry 3 "$base/$package" -o "$package"
+          curl --fail --location --retry 3 "$base/blender-4.3.2.sha256" -o blender.sha256
+          awk -v pkg="$package" '$2==pkg || $2=="*"pkg {print $1 "  " pkg}' blender.sha256 > selected.sha256
+          test "$(wc -l < selected.sha256)" -eq 1
+          sha256sum --check --strict selected.sha256
+          tar -xf "$package"
+          echo "$RUNNER_TEMP/blender-4.3.2-linux-x64" >> "$GITHUB_PATH"
+      - name: Check native meshes, save and reopen the sample; verify negatives
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-wrinkle-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          host=(blender --background --factory-startup --threads 2 --python-exit-code 1)
+          "${host[@]}" --python tools/check_blender_wrinkle_drive.py -- \
+            "$RUNNER_TEMP/wrinkle-a/wrinkle-drive-v1.json" "$RUNNER_TEMP/wrinkle-qc" \
+            --check-frozen --save-blend
+          "${host[@]}" "$RUNNER_TEMP/wrinkle-qc/knee-drive.blend" --python-expr \
+            "import bpy; m=bpy.data.objects['bent_solved'].data; assert len(m.polygons)==5306; assert any(x.value for x in m.attributes['reachin_wrinkle_patch_valid'].data); print('WRINKLE_BLEND_REOPEN_PASS')"
+          "${host[@]}" --python tools/check_blender_wrinkle_drive.py -- \
+            "$RUNNER_TEMP/wrinkle-legacy/wrinkle-drive-v1.json" "$RUNNER_TEMP/wrinkle-legacy-qc"
+          reject() {
+            local name="$1" error="$2"
+            if "${host[@]}" --python tools/check_blender_wrinkle_drive.py -- \
+              "$RUNNER_TEMP/wrinkle-$name.json" "$RUNNER_TEMP/wrinkle-$name-qc" \
+              --check-frozen >"$RUNNER_TEMP/wrinkle-$name.log" 2>&1; then
+              echo "Invalid handoff passed Blender verification: $name" >&2
+              exit 1
+            fi
+            grep -F "$error" "$RUNNER_TEMP/wrinkle-$name.log"
+            test ! -e "$RUNNER_TEMP/wrinkle-$name-qc"
+          }
+          reject mutant 'Native strain mismatch'
+          reject hidden-face 'Defined native strain suppressed'
+          reject wrong-chart 'Wrong frozen #60 relaxed chart size'

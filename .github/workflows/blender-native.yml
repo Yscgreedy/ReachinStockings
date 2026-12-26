@@ -1,0 +1,104 @@
+name: Native Blender acceptance
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: blender-acceptance-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  addon:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: linux-blender-release
+      - name: Build the actual shared core
+        run: cargo build --locked --release -p reachin-ffi
+      - name: Install checksum-verified Blender 4.3.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          package=blender-4.3.2-linux-x64.tar.xz
+          base=https://download.blender.org/release/Blender4.3
+          curl --fail --location --retry 3 "$base/$package" -o "$package"
+          curl --fail --location --retry 3 "$base/blender-4.3.2.sha256" -o blender.sha256
+          awk -v pkg="$package" '$2==pkg || $2=="*"pkg {print $1 "  " pkg}' blender.sha256 > selected.sha256
+          test "$(wc -l < selected.sha256)" -eq 1
+          sha256sum --check --strict selected.sha256
+          tar -xf "$package"
+          echo "$RUNNER_TEMP/blender-4.3.2-linux-x64" >> "$GITHUB_PATH"
+      - name: Install ZIP, generate on selected body, check rollback, undo and reopen
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-addon-home"
+          export BLENDER_USER_SCRIPTS="$RUNNER_TEMP/blender-addon-home/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          blender --version
+          blender --background --factory-startup --python-exit-code 1 \
+            --python plugins/blender/test_blender_addon.py -- \
+            --lib target/release/libreachin_ffi.so --write-report "$RUNNER_TEMP/blender-addon.json"
+          python3 -m venv "$RUNNER_TEMP/asset-contract-env"
+          "$RUNNER_TEMP/asset-contract-env/bin/pip" install 'jsonschema>=4.20,<5' 'Pillow>=10,<13'
+          "$RUNNER_TEMP/asset-contract-env/bin/python" tools/asset_contract.py --report "$RUNNER_TEMP/blender-addon.json"
+      - name: Compare neutral and pre-indented selected-body cuffs
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-addon-home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          cargo build --locked --release -p reachin-export --example cuff_handoff
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_cuff_fit.py -- \
+            --cuff-handoff target/release/examples/cuff_handoff
+      - name: Render native Blender material in Cycles and compare its optical response
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-optics-home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/render_cycles_optics.py -- \
+            --lib target/release/libreachin_ffi.so --out "$RUNNER_TEMP/blender-cycles-optics"
+          cat "$RUNNER_TEMP/blender-cycles-optics/cycles_optics_report.json"
+      - name: Verify the unchanged legacy GLB import/material path
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-legacy-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          cargo run --locked --release -p reachin-cli -- export \
+            --recipe validation/asset-v1/black.rsk.json --out "$RUNNER_TEMP/blender-legacy-asset"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/test_blender_import_fit.py -- "$RUNNER_TEMP/blender-legacy-asset" \
+            crates/reachin-body/assets/mannequins/cc0_female_lower.obj
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/test_blender_micro_normal.py -- "$RUNNER_TEMP/blender-legacy-asset"
+      - name: Replay static foot-local contact and fit-basis probes
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-shoe-contact-home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          cargo build --locked --release -p reachin-geometry --example shoe_contact_inputs
+          target/release/examples/shoe_contact_inputs --reference-suite "$RUNNER_TEMP/shoe-reference-inputs"
+          target/release/examples/shoe_contact_inputs --fit-basis-suite "$RUNNER_TEMP/shoe-fit-basis"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/shoe_contact_diagnostic.py -- \
+            --reference-root "$RUNNER_TEMP/shoe-reference-inputs" \
+            --fixtures tools/fixtures/shoe_contact_reference_v1.json \
+            --fit-basis-root "$RUNNER_TEMP/shoe-fit-basis" \
+            --out "$RUNNER_TEMP/shoe-contact-result"
+          cat "$RUNNER_TEMP/shoe-contact-result/reference_summary.json"
+          cat "$RUNNER_TEMP/shoe-contact-result/fit_basis_report.json"

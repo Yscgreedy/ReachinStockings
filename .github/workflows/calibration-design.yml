@@ -1,0 +1,80 @@
+name: Calibration design checks
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/calibration-design.yml'
+      - 'tools/calibrate.py'
+      - 'tools/identifiability.py'
+      - 'tools/filament_reference.py'
+      - 'tools/test_calibrate.py'
+      - 'crates/reachin-core/**'
+      - 'crates/reachin-textile/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'validation/asset-v1/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/calibration-design.yml'
+      - 'tools/calibrate.py'
+      - 'tools/identifiability.py'
+      - 'tools/filament_reference.py'
+      - 'tools/test_calibrate.py'
+      - 'crates/reachin-core/**'
+      - 'crates/reachin-textile/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'validation/asset-v1/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  synthetic-calibration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: calibration-design-release
+      - name: Verify synthetic-only calibration tests and Rust reference replay
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/reachin-calibration-venv"
+          python="${RUNNER_TEMP}/reachin-calibration-venv/bin/python"
+          "$python" -m pip install 'numpy==2.5.5' 'h5py==3.16.0' 'scipy==1.18.1' 'Pillow>=10,<13'
+          "$python" -B -m unittest discover -s tools -p test_calibrate.py -v
+          report="${RUNNER_TEMP}/reachin-design-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          "$python" -B tools/identifiability.py --out "$report"
+          "$python" -B - "$report/identifiability.json" <<'PY'
+          import json
+          import sys
+          import numpy as np
+          from pathlib import Path
+          r = json.loads(Path(sys.argv[1]).read_text())
+          assert r["status"] == "uncalibrated" and "sample_diagnostic" not in r
+          m, o = r["mechanics"], r["optical"]
+          assert m["kind"] == o["kind"] == "synthetic"
+          assert m["loading"]["rank"] == 1 and m["full_cycle"]["rank"] == 3
+          np.testing.assert_allclose(m["fit_N_per_mm"], m["truth_N_per_mm"], atol=1e-9, rtol=0)
+          assert m["rust_max_error_N"] < 1e-9 and m["holdout_mae_N"] < 1e-9
+          assert m["elastic_mae_N"] > .1
+          assert o["designs"]["normal"]["rank"] == 1
+          assert o["designs"]["narrow"]["rank"] == o["designs"]["wide"]["rank"] == 3
+          assert o["designs"]["narrow"]["condition"] > 10 * o["designs"]["wide"]["condition"]
+          assert o["fit"]["holdout_mae"] < 1e-5 and o["fit"]["constant_mae"] > .001
+          np.testing.assert_allclose(o["fit"]["parameters"], [159/255, 60/159, 1.54], atol=2e-4, rtol=0)
+          print("SYNTHETIC_CALIBRATION_PASS", json.dumps({
+              "mechanics_rank": [m["loading"]["rank"], m["full_cycle"]["rank"]],
+              "rust_max_error_N": m["rust_max_error_N"],
+              "held_optical_error": o["fit"]["holdout_mae"],
+              "condition": {label: o["designs"][label]["condition"] for label in ("narrow", "wide")},
+          }, allow_nan=False))
+          PY
