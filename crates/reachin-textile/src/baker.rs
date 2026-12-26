@@ -34,6 +34,8 @@ pub struct BakedTextureSet {
     pub orm: BakedImage,
     pub denier_stretch_alpha: BakedImage,
     pub micro_detail_normal: BakedImage,
+    /// Linear RG8 double-angle moment, B atlas coverage, A opaque. Same UV as micro normals.
+    pub micro_knit_axis: Option<BakedImage>,
     /// 8-bit RGBA skin-culling mask (R=G=B=occlusion coverage, A=255).
     pub body_occlusion_mask: BakedImage,
     /// 16-bit grayscale height/displacement buffer (`displacement_width * displacement_height`).
@@ -97,7 +99,7 @@ impl Fit {
     }
 }
 
-/// Tangent slopes, optical mass per covered area, coverage and displacement.
+/// Tangent slopes, optical mass per covered area, coverage, displacement and loop moment.
 fn eval_micro_weave(
     weave: WeaveType,
     u: f32,
@@ -106,7 +108,7 @@ fn eval_micro_weave(
     fit: Fit,
     resolution: u32,
     grain: f32,
-) -> (f32, f32, f32, f32, f32) {
+) -> (f32, f32, f32, f32, f32, [f32; 3]) {
     let stretch = fit.stretch;
     match weave {
         WeaveType::PlainSheerNylon | WeaveType::MicroRib => {
@@ -158,6 +160,7 @@ fn eval_micro_weave(
                 stitch.mass / coverage.max(0.01),
                 coverage,
                 relief * 0.6 * stitch.height + 0.07 * rib.1,
+                [stitch.axis2[0], stitch.axis2[1], stitch.coverage],
             )
         }
         WeaveType::Fishnet => {
@@ -191,7 +194,7 @@ fn eval_micro_weave(
             let [nx, ny] = fit.local.map_or(raw_slopes, |(_, s)| s.slope(raw_slopes));
             let radius = (a.abs().min(b.abs()) / width).min(1.0);
             let height = 0.24 * rope * (1.0 - 0.6 * radius * radius) + 0.16 * knot;
-            (nx, ny, 1.0, rope.max(knot), height)
+            (nx, ny, 1.0, rope.max(knot), height, [0.0; 3])
         }
         WeaveType::OpaqueVelvet => {
             let [fx, fy] = fit
@@ -201,7 +204,7 @@ fn eval_micro_weave(
                 });
             let (sx, cx) = (u * fx * TAU).sin_cos();
             let (sy, cy) = (v * fy * TAU).sin_cos();
-            (0.10 * sx, 0.10 * sy, 1.0, 1.0, 0.03 * (cx + cy))
+            (0.10 * sx, 0.10 * sy, 1.0, 1.0, 0.03 * (cx + cy), [0.0; 3])
         }
     }
 }
@@ -535,7 +538,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
             };
             let grain = yarn_grain(u, v) * tex.yarn_variation;
             let winding=if let (Some(t),Some((_,strain)))=(&table,local){t.sample(strain.area.sqrt())}else{[0.;4]};
-            let (mut nx, mut ny, mass, weave_mask, weave_height) = eval_micro_weave(
+            let (mut nx, mut ny, mass, weave_mask, weave_height, _) = eval_micro_weave(
                 tex.weave_type,
                 u,
                 v,
@@ -785,12 +788,19 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
     };
     let micro_winding = table.map_or([0.0; 4], |t| t.sample(1.0));
     let (micro_sn, micro_cs) = micro_winding[2].sin_cos();
+    let mut micro_knit_axis = matches!(tex.weave_type, WeaveType::PlainSheerNylon | WeaveType::MicroRib)
+        .then(|| BakedImage {
+            width: micro_size,
+            height: micro_size,
+            pixels: Vec::with_capacity(mlen),
+        });
+    let (sin2, cos2) = (2.0 * micro_winding[2]).sin_cos();
     for y in 0..micro_size {
         let v = 1.0 - (y as f32 + 0.5) / micro_size as f32;
         for x in 0..micro_size {
             let u = (x as f32 + 0.5) / micro_size as f32;
             let idx = ((y * micro_size + x) * 4) as usize;
-            let (nx, ny, _, _, _) = eval_micro_weave(
+            let (nx, ny, _, _, _, moment) = eval_micro_weave(
                 tex.weave_type,
                 u,
                 v,
@@ -805,6 +815,18 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
                 0.0,
             );
             let nz = 1.0;
+            if let Some(image) = &mut micro_knit_axis {
+                // Rotate the moment, preserving cancellation at crossings and in mip levels.
+                // Normal-map green inversion does not apply to a UV-space line field.
+                let [a, b, coverage] = moment;
+                let encode = |x: f32| (128.0 + 127.0 * x.clamp(-1.0, 1.0)).round() as u8;
+                image.pixels.extend([
+                    encode(cos2 * a - sin2 * b),
+                    encode(sin2 * a + cos2 * b),
+                    to_u8(coverage),
+                    255,
+                ]);
+            }
             let rx = (micro_cs * nx - micro_sn * ny) * tex.fiber_relief;
             let ry = (micro_sn * nx + micro_cs * ny) * tex.fiber_relief;
             let inv_len = 1.0 / (rx * rx + ry * ry + nz * nz).sqrt();
@@ -839,6 +861,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
             height: size,
             pixels: dsa,
         },
+        micro_knit_axis,
         micro_detail_normal: BakedImage {
             width: micro_size,
             height: micro_size,
@@ -1279,7 +1302,7 @@ mod tests {
     fn fractional_weave_scales_join_on_both_axes() {
         for weave in WeaveType::ALL {
             let sample = |x, y| {
-                let (a, b, c, d, e) =
+                let (a, b, c, d, e, _) =
                     eval_micro_weave(weave, x, y, 37.45, Fit::legacy(1.62), 1024, 0.0);
                 [a, b, c, d, e]
             };
@@ -1371,6 +1394,10 @@ mod tests {
 
         assert_eq!(b_dx.base_color.width, 256);
         assert_eq!(b_dx.micro_detail_normal.width, 64);
+        let axis = &b_dx.micro_knit_axis.as_ref().unwrap().pixels;
+        assert_eq!(axis, &b_gl.micro_knit_axis.as_ref().unwrap().pixels);
+        assert_eq!(axis.len(), 64 * 64 * 4);
+        assert!(axis.chunks_exact(4).any(|p| p[1].abs_diff(128) > 32));
         assert_eq!(b_dx.body_occlusion_mask.width, 256);
         assert_eq!(b_dx.displacement_width, 256);
         assert_eq!(b_dx.displacement_height, 256);

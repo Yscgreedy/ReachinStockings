@@ -1,0 +1,188 @@
+{
+  "schema": "reachin-openpbr-mapping-v1",
+  "issue": 99,
+  "audited_baseline": "7f6eba70a12ef4bf1bcbd1ec9a223a254067b9c6",
+  "scope": "Stocking native materials only; Studio photoreal unless a profile exception is stated. Graph input mapping is not BRDF equivalence.",
+  "evidence": {"blender":"Run the native graph probe on each declared version. It does not measure BRDF response.","studio":"Source inspection of production uniform pack and WGSL; runtime parameter sweep pending.","ue":"Source inspection of production editor graph builder; active RHI shading and persisted readback for all fields pending."},
+  "sources": {"core":{"path":"crates/reachin-core/src/openpbr.rs","anchors":["pub fn from_recipe","specular_weight: 1.0","coat_weight_override"]},"bake":{"path":"crates/reachin-textile/src/baker.rs","anchors":["orm[idx + 1] = to_u8(roughness);"]},"studio_uniform":{"path":"crates/reachin-gpu/src/renderer.rs","anchors":["pbr.base_diffuse_roughness","pbr.specular_roughness_anisotropy","pbr.fuzz_roughness"]},"studio_shader":{"path":"crates/reachin-gpu/src/shaders/stocking.wgsl","anchors":["fn fs_main(","let spec_rough = clamp(sqrt(","let spec_aniso = min(","let spec_f0 = sqr(","let fuzz_rough = u.pbr_ext.x;"]},"studio_optics":{"path":"crates/reachin-gpu/examples/optical_parity.rs","anchors":["this export formula is not Studio's fragment path"]},"blender":{"path":"plugins/blender/reachin_stockings/materials.py","anchors":["def build_or_update_stocking_material(","links.new(sep.outputs[\"Green\"], bsdf.inputs[\"Roughness\"])","Reachin Optics V1 (replaces alpha)"]},"ue":{"path":"plugins/unreal/ReachinStockings/Source/ReachinStockingsEditor/Private/ReachinNativeMaterial.cpp","anchors":["bool BuildNativeMaterialStage(","Roughness={ORM.Node,2};","G.Link(Slab->F0","G.Link(Root->Specular"]}},
+  "status_meaning": {"mapped":"Existing socket, link or expression consumes the value. No claim of response parity.","approximate":"Value enters a non-equivalent lobe/transform.","conditional":"Consumer depends on host version, render path or geometric capability.","ignored":"Field currently has no effect on this mapped path."},
+  "route_order": ["studio","blender","ue_substrate","ue_default_lit"],
+  "fields": [
+    {
+      "key": "specular_roughness",
+      "range": [0,1],
+      "recipe": "Derived from oil, weave, industrial modifiers and style. Baked ORM.G adds local modulation and clamps to .12–.92.",
+      "routes": {
+        "studio": {"status":"mapped","source":"studio_shader","target":"GGX, filament lobe, strip, IBL","detail":"Live pbr_spec.y plus tension/grain/winding/weave/pattern/variance; .12–.92. No ORM.G sample."},
+        "blender": {"status":"mapped","source":"blender","target":"Principled Roughness","detail":"Linear ORM.G wins; scalar if missing (absent scalar .35); zero green remains authoritative."},
+        "ue_substrate": {"status":"mapped","source":"ue","target":"Slab Roughness","detail":"Linear ORM.G wins; scalar if missing; zero is not missing."},
+        "ue_default_lit": {"status":"mapped","source":"ue","target":"Default Lit Roughness","detail":"Same source precedence as Substrate."}
+      }
+    },
+    {
+      "key": "specular_weight",
+      "range": [0,1],
+      "recipe": "Compiled constant 1.0 on baseline; no public override.",
+      "routes": {
+        "studio": {"status":"ignored","source":"studio_shader","target":"no material uniform","detail":"IOR-derived F0; do not scale total light or opacity to emulate it."},
+        "blender": {"status":"ignored","source":"blender","target":"Principled Specular IOR Level stays native default .5","detail":"Changing the payload alone has no effect."},
+        "ue_substrate": {"status":"mapped","source":"ue","target":"Slab F0 dielectric term","detail":"weight*((IOR-1)/(IOR+1))^2, then specular_color tint and metallic lerp. Zero only clears the dielectric floor."},
+        "ue_default_lit": {"status":"approximate","source":"ue","target":"Default Lit Specular","detail":"clamp(weight*F0_from_ior/.08,0,1); no RGB tint."}
+      }
+    },
+    {
+      "key": "specular_ior",
+      "range": [1,3],
+      "recipe": "From industrial fiber optical profile (not a visual gain).",
+      "routes": {
+        "studio": {"status":"mapped","source":"studio_shader","target":"pbr_spec.w → dielectric F0, filament optics","detail":"IOR affects both optical budget and reflection; not equivalent to reflectance weight."},
+        "blender": {"status":"mapped","source":"blender","target":"Principled IOR","detail":"Absent .get fallback 1.54; IOR Level stays native .5."},
+        "ue_substrate": {"status":"mapped","source":"ue","target":"Slab dielectric F0","detail":"Conversion then weight/tint; not an IOR input."},
+        "ue_default_lit": {"status":"approximate","source":"ue","target":"Default Lit Specular","detail":"IOR encoded to F0 and clamped, losing high F0 range."}
+      }
+    },
+    {
+      "key": "specular_color",
+      "range": [0,1],
+      "recipe": "RGB; compiled white on baseline.",
+      "routes": {
+        "studio": {"status":"ignored","source":"studio_shader","target":"untinted dielectric F0","detail":"No specular_color uniform in production stocking path."},
+        "blender": {"status":"ignored","source":"blender","target":"Principled Specular Tint stays native default","detail":"Payload field not assigned."},
+        "ue_substrate": {"status":"mapped","source":"ue","target":"Slab RGB F0","detail":"Tints dielectric F0 before metallic interpolation."},
+        "ue_default_lit": {"status":"ignored","source":"ue","target":"Default Lit Specular is scalar","detail":"No RGB tint in fallback."}
+      }
+    },
+    {
+      "key": "coat_weight",
+      "range": [0,1],
+      "recipe": "Derived or optional coat_weight_override; explicit 0 is distinct from None.",
+      "routes": {
+        "studio": {"status":"mapped","source":"studio_shader","target":"secondary GGX, tint, strip, IBL","detail":"Adds .45*silicone_band, clamped; explicit zero can retain local silicone component."},
+        "blender": {"status":"mapped","source":"blender","target":"Principled Coat Weight","detail":"Absent fallback 0."},
+        "ue_substrate": {"status":"conditional","source":"ue","target":"Slab Second Roughness Weight","detail":"Approximate second lobe, not physical coat; blendable GBuffer can omit it."},
+        "ue_default_lit": {"status":"ignored","source":"ue","target":"no coat layer","detail":"No mapping."}
+      }
+    },
+    {
+      "key": "coat_roughness",
+      "range": [0,1],
+      "recipe": "Oil/weave-derived on baseline.",
+      "routes": {
+        "studio": {"status":"mapped","source":"studio_shader","target":"secondary GGX, strip, IBL","detail":"Live pbr_coat.y*(1.04-.22*tension)."},
+        "blender": {"status":"mapped","source":"blender","target":"Principled Coat Roughness","detail":"Absent fallback .25; influence depends on Coat Weight."},
+        "ue_substrate": {"status":"conditional","source":"ue","target":"Slab Second Roughness","detail":"Approximate second lobe; blendable GBuffer can omit it."},
+        "ue_default_lit": {"status":"ignored","source":"ue","target":"no coat layer","detail":"No mapping."}
+      }
+    },
+    {
+      "key": "coat_ior",
+      "range": [1,3],
+      "recipe": "Compiled 1.5 on baseline.",
+      "routes": {
+        "studio": {"status":"mapped","source":"studio_shader","target":"secondary GGX/IBL F0","detail":"IOR transformed to coat F0."},
+        "blender": {"status":"mapped","source":"blender","target":"Principled Coat IOR","detail":"Absent fallback 1.5."},
+        "ue_substrate": {"status":"ignored","source":"ue","target":"second-lobe approximation","detail":"Coat IOR not mapped."},
+        "ue_default_lit": {"status":"ignored","source":"ue","target":"no coat layer","detail":"No mapping."}
+      }
+    },
+    {
+      "key": "coat_color",
+      "range": [0,1],
+      "recipe": "RGB; compiled white on baseline.",
+      "routes": {
+        "studio": {"status":"ignored","source":"studio_shader","target":"no coat tint uniform","detail":"Coat darkening terms are not coat_color."},
+        "blender": {"status":"mapped","source":"blender","target":"Principled Coat Tint","detail":"Assigned only to a valid RGB list with the socket present."},
+        "ue_substrate": {"status":"ignored","source":"ue","target":"second-lobe approximation","detail":"Coat tint not mapped."},
+        "ue_default_lit": {"status":"ignored","source":"ue","target":"no coat layer","detail":"No mapping."}
+      }
+    },
+    {
+      "key": "coat_darkening",
+      "range": [0,1],
+      "recipe": "Oil/weave-derived on baseline.",
+      "routes": {
+        "studio": {"status":"mapped","source":"studio_shader","target":"coated_yarn tint","detail":"pbr_coat.z times effective local coat weight."},
+        "blender": {"status":"ignored","source":"blender","target":"no direct equivalent","detail":"Native Coat may attenuate the base by its own model."},
+        "ue_substrate": {"status":"ignored","source":"ue","target":"unmapped OpenPBR field","detail":"No equivalent attenuation mapping."},
+        "ue_default_lit": {"status":"ignored","source":"ue","target":"no coat layer","detail":"No mapping."}
+      }
+    },
+    {
+      "key": "coat_roughness_anisotropy",
+      "range": [0,1],
+      "recipe": "Compiled .35 on baseline.",
+      "routes": {
+        "studio": {"status":"ignored","source":"studio_shader","target":"coat uses fixed GGX anisotropy","detail":"Photoreal .25, Stylized .22; no coat anisotropy uniform."},
+        "blender": {"status":"ignored","source":"blender","target":"no direct equivalent","detail":"Shared field not used."},
+        "ue_substrate": {"status":"ignored","source":"ue","target":"second-lobe approximation","detail":"No mapping."},
+        "ue_default_lit": {"status":"ignored","source":"ue","target":"no coat layer","detail":"No mapping."}
+      }
+    },
+    {
+      "key": "fuzz_weight",
+      "range": [0,1],
+      "recipe": "Sheen/weave and industrial-derived baseline.",
+      "routes": {
+        "studio": {"status":"mapped","source":"studio_shader","target":"Charlie fuzz and rim","detail":"Live pbr_fuzz.w*(1-.32*tension). Photoreal direct/rim scales; Stylized direct term is not universally weighted."},
+        "blender": {"status":"mapped","source":"blender","target":"Principled Sheen Weight","detail":"Absent fallback 0."},
+        "ue_substrate": {"status":"mapped","source":"ue","target":"Slab Fuzz Amount","detail":"Connected graph; active rendering response requires GPU readback."},
+        "ue_default_lit": {"status":"ignored","source":"ue","target":"no fuzz lobe","detail":"No mapping."}
+      }
+    },
+    {
+      "key": "fuzz_roughness",
+      "range": [0,1],
+      "recipe": "Weave-derived on baseline; no independent recipe override.",
+      "routes": {
+        "studio": {"status":"mapped","source":"studio_shader","target":"Charlie and photoreal rim","detail":"pbr_ext.x; Zeltner/Charlie and artistic rim are not host-identical."},
+        "blender": {"status":"mapped","source":"blender","target":"Principled Sheen Roughness","detail":"Absent fallback .55."},
+        "ue_substrate": {"status":"conditional","source":"ue","target":"Slab Fuzz Roughness","detail":"Connected but blendable GBuffer can omit fuzz roughness."},
+        "ue_default_lit": {"status":"ignored","source":"ue","target":"no fuzz lobe","detail":"No mapping."}
+      }
+    },
+    {
+      "key": "fuzz_color",
+      "range": [0,1],
+      "recipe": "RGB; style/weave-derived baseline.",
+      "routes": {
+        "studio": {"status":"mapped","source":"studio_shader","target":"Charlie fuzz tint","detail":"Adds yarn-relative term and blends at different yarn luminance."},
+        "blender": {"status":"mapped","source":"blender","target":"Principled Sheen Tint","detail":"Assigned only to a valid RGB list with the socket present."},
+        "ue_substrate": {"status":"mapped","source":"ue","target":"Slab Fuzz Color","detail":"Connected only with Substrate; not proof of identical lobe."},
+        "ue_default_lit": {"status":"ignored","source":"ue","target":"no fuzz lobe","detail":"No mapping."}
+      }
+    },
+    {
+      "key": "specular_roughness_anisotropy",
+      "range": [0,1],
+      "recipe": "Weave/industrial-derived baseline; no shared explicit direction override.",
+      "routes": {
+        "studio": {"status":"mapped","source":"studio_shader","target":"live fiber_t/fiber_b frame and GGX width","detail":"pbr_spec.z*(.48+.52*coherence)+.16*tension, capped .95; scalar zero not necessarily isotropic."},
+        "blender": {"status":"conditional","source":"blender","target":"Principled Anisotropic + UVMap Tangent","detail":"When no tangent, force 0 and disconnect Tangent. No direction texture at this baseline."},
+        "ue_substrate": {"status":"conditional","source":"ue","target":"Slab Anisotropy + mesh tangent frame","detail":"No kind-7 direction at this baseline; no tangent forces 0."},
+        "ue_default_lit": {"status":"conditional","source":"ue","target":"Default Lit Anisotropy","detail":"Graph links scalar; no tangent forces 0. Actual translucent-path support requires RHI readback."}
+      }
+    },
+    {
+      "key": "base_diffuse_roughness",
+      "range": [0,1],
+      "recipe": "Weave plus industrial optical profile.",
+      "routes": {
+        "studio": {"status":"mapped","source":"studio_shader","target":"Fujii Oren-Nayar + photoreal veil","detail":"pbr_spec.x; alters more than direct diffuse."},
+        "blender": {"status":"conditional","source":"blender","target":"Principled Diffuse Roughness","detail":"Socket present in verified 4.3.2/5.3.0, absent in 4.2.10. Missing material field .45 when socket exists."},
+        "ue_substrate": {"status":"ignored","source":"ue","target":"Slab Diffuse Albedo","detail":"No equivalent diffuse roughness link."},
+        "ue_default_lit": {"status":"ignored","source":"ue","target":"Default Lit Base Color","detail":"No equivalent diffuse roughness link."}
+      }
+    },
+    {
+      "key": "geometry_opacity",
+      "range": [0,1],
+      "recipe": "Nominal scalar fallback. Optics V1 RGB and beta describe angular coverage.",
+      "routes": {
+        "studio": {"status":"approximate","source":"studio_shader","target":"live filament coverage/transmittance and scene compositing","detail":"Production stocking shader evaluates live optics; does not feed baked Optics V1 RGB. Separate parity probe compares the portable baked equation."},
+        "blender": {"status":"conditional","source":"blender","target":"Principled Alpha","detail":"Valid Optics V1 replaces alpha (with guarded fallback); else baked base alpha, then scalar (absent fallback 1)."},
+        "ue_substrate": {"status":"conditional","source":"ue","target":"Slab Weight","detail":"Optics V1 replaces alpha, with baked or scalar fallback. No repeated multiplier; validate actual blending separately."},
+        "ue_default_lit": {"status":"conditional","source":"ue","target":"Default Lit Opacity","detail":"Same source precedence; actual sorting/composite differs by host path."}
+      }
+    }
+  ]
+}

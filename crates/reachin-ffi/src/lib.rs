@@ -65,6 +65,7 @@ pub const REACHIN_TEXTURE_DENIER_STRETCH_ALPHA: u32 = 3;
 pub const REACHIN_TEXTURE_MICRO_DETAIL_NORMAL: u32 = 4;
 pub const REACHIN_TEXTURE_BODY_OCCLUSION_MASK: u32 = 5;
 pub const REACHIN_TEXTURE_OPTICS_V1: u32 = 6;
+pub const REACHIN_TEXTURE_MICRO_KNIT_AXIS: u32 = 7;
 
 pub const REACHIN_COLORSPACE_LINEAR: u32 = 0;
 pub const REACHIN_COLORSPACE_SRGB_RGB_LINEAR_A: u32 = 1;
@@ -895,6 +896,19 @@ pub unsafe extern "C" fn reachin_assets_get_texture_u8(
                 data: t.body_occlusion_mask.pixels.as_ptr(),
                 byte_len: t.body_occlusion_mask.pixels.len(),
             },
+            REACHIN_TEXTURE_MICRO_KNIT_AXIS => {
+                let Some(axis) = &t.micro_knit_axis else {
+                    return fail(REACHIN_STATUS_NOT_AVAILABLE, "weave has no knit axis");
+                };
+                ReachinImageView {
+                    width: axis.width,
+                    height: axis.height,
+                    channels: 4,
+                    color_space: REACHIN_COLORSPACE_LINEAR,
+                    data: axis.pixels.as_ptr(),
+                    byte_len: axis.pixels.len(),
+                }
+            }
             REACHIN_TEXTURE_OPTICS_V1 => {
                 let Some(optics) = handle.optical_footprint.as_ref() else {
                     return fail(
