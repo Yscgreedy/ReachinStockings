@@ -199,6 +199,29 @@ jobs:
             --python tools/check_blender53_managed_axis.py -- "$RUNNER_TEMP/blender-legacy-asset" 2>&1 | tee "$axis_receipt"
           test "$(grep -c '^BLENDER53_MANAGED_AXIS_SYNTHETIC_PASS ' "$axis_receipt")" -eq 1
           test "$(grep -c '^BLENDER53_MANAGED_AXIS_PACKAGE_PASS ' "$axis_receipt")" -eq 1
+          color_receipt="$RUNNER_TEMP/blender-legacy-color.log"
+          blender --background --factory-startup --threads 1 --python-exit-code 1 \
+            --python tools/check_blender53_legacy_color.py -- "$RUNNER_TEMP/blender-legacy-asset" 2>&1 | tee "$color_receipt"
+          test "$(grep -c '^BLENDER53_LEGACY_COLOR_SYNTHETIC_PASS ' "$color_receipt")" -eq 1
+          test "$(grep -c '^BLENDER53_LEGACY_COLOR_PACKAGE_PASS ' "$color_receipt")" -eq 1
+      - name: Compare actual neutral managed GLB visual A/B/A in Cycles
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-managed-visual-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          # Reuse the release CLI already built and exercised by the legacy step.
+          cli=target/release/reachin-cli
+          test -x "$cli"
+          charcoal="$RUNNER_TEMP/blender-managed-visual-charcoal"
+          mist="$RUNNER_TEMP/blender-managed-visual-mist"
+          "$cli" export --recipe validation/asset-v1/charcoal-tangent97.rsk.json --out "$charcoal"
+          "$cli" export --recipe validation/asset-v1/mist-tangent97.rsk.json --out "$mist"
+          receipt="$RUNNER_TEMP/blender-managed-visual.log"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_managed_visual.py -- --charcoal "$charcoal" --mist "$mist" 2>&1 | tee "$receipt"
+          test "$(grep -c '^BLENDER53_MANAGED_VISUAL_PRODUCT_PASS ' "$receipt")" -eq 1
       - name: Replay static foot-local contact and fit-basis probes
         shell: bash
         run: |
