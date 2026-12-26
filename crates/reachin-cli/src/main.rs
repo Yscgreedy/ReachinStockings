@@ -478,6 +478,7 @@ fn run_dynamic_experiment(args: &[String]) -> Result<(), String> {
     for run in [&report.baseline, &report.primary].into_iter()
         .chain(report.ablations.iter())
         .chain(report.timestep_sweep.iter())
+        .chain(report.history_runs.iter())
     {
         println!(
             "  {:<22} dt={:.4}s mu={:.2} hyst={} damp={:.2} | {:.2} ms/frame | marker slip={:.2} mm | wrinkle={:.2} mm | vertex envelope pen={:.3} mm | residual={:.2} mm",
@@ -521,6 +522,14 @@ fn run_dynamic_experiment(args: &[String]) -> Result<(), String> {
             pair.peak_slip_delta_mm,
             pair.wrinkle_delta_mm,
             pair.return_residual_delta_mm
+        );
+    }
+    for pair in &report.history_comparison {
+        let mm = |v: Option<f32>| v.map_or_else(|| "n/a".into(), |value| format!("{value:.5}"));
+        println!(
+            "  {} vs direct {} | position RMS={:.5} mm (refinement {:.5} mm) | wrinkle RMS={} mm (refinement {} mm)",
+            pair.alternative, pair.keyframe, pair.position_rms_mm, pair.position_refinement_rms_mm,
+            mm(pair.wrinkle_rms_mm), mm(pair.wrinkle_refinement_rms_mm)
         );
     }
     println!("Wrote report to {}", out_dir.join("report.json").display());

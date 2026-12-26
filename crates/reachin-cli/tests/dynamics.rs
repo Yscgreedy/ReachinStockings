@@ -41,6 +41,9 @@ fn dynamic_experiment_cli_emits_report_csv_and_keyframes() {
     assert!(report.contains("\"kinematic_baseline\""));
     let parsed: reachin_core::dynamics::DynamicExperimentReport =
         serde_json::from_str(&report).unwrap();
+    assert!(parsed.history_runs.is_empty());
+    assert!(parsed.history_comparison.is_empty());
+    assert!(!report.contains("history_comparison"));
     assert!(parsed.primary.enabled);
     assert!(parsed.primary.peak_max_slip_mm > 0.);
     for run in [&parsed.primary, &parsed.baseline] {
