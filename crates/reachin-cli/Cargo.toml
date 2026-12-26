@@ -11,3 +11,4 @@ serde_json.workspace = true
 
 [dev-dependencies]
 png.workspace = true
+sha2 = "0.11"
