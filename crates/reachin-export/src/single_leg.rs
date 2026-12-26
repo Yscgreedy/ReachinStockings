@@ -7,7 +7,9 @@ use reachin_core::{NormalConvention, PatternType, Recipe,
 use serde_json::json;
 
 use crate::{encode_png, encode_png8, glb::SheenMapping, static_assets::compile_single_leg,
-    style_topology_json};
+    style_topology_json, chart_reference::ChartMap};
+
+pub use crate::chart_reference::MAX_CHART_MAP_BYTES;
 
 fn resolve_recipe(wardrobe: &Wardrobe, overrides: &LegOverrides) -> Result<(LegSide, Recipe), String> {
     let piece = wardrobe.piece(&overrides.input().piece_id).ok_or("unknown single-leg piece")?;
@@ -64,6 +66,16 @@ fn resolve_recipe(wardrobe: &Wardrobe, overrides: &LegOverrides) -> Result<(LegS
 /// it is exported separately as a neutral preview OBJ, not a garment mesh.
 /// The destination must not exist. Invalid inputs fail before any writes.
 pub fn export_single_leg_package(wardrobe: &Wardrobe, overrides: &LegOverrides, out: &Path) -> Result<(), String> {
+    export_single_leg_package_inner(wardrobe, overrides, out, None)
+}
+
+/// Opt-in actual LOD0 source/corner chart diagnostics. Chart addresses are
+/// explicit nominal authoring, not inferred anatomy or applied material UVs.
+pub fn export_single_leg_package_with_chart_map(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:&str)->Result<(),String>{
+    export_single_leg_package_inner(wardrobe,overrides,out,Some(ChartMap::parse(chart_map)?))
+}
+
+fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:Option<ChartMap>)->Result<(),String>{
     match fs::symlink_metadata(out) {
         Ok(_) => return Err("single-leg output directory already exists".into()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
@@ -72,7 +84,8 @@ pub fn export_single_leg_package(wardrobe: &Wardrobe, overrides: &LegOverrides, 
     let (side, recipe) = resolve_recipe(wardrobe, overrides)?;
     let piece = wardrobe.piece(&overrides.input().piece_id).ok_or("unknown piece")?;
     let template = wardrobe.template(&piece.product).ok_or("unresolved template")?;
-    let (mut compiled, source) = compile_single_leg(&recipe, side)?;
+    if let Some(map)=&chart_map { map.validate_binding(piece,template,side)?; }
+    let (mut compiled, source, faces) = compile_single_leg(&recipe, side, chart_map.as_ref())?;
     let bc = encode_png(&compiled.textures.base_color)?;
     let orm = encode_png(&compiled.textures.orm)?;
     if recipe.export.normal_convention == NormalConvention::DirectX {
@@ -112,7 +125,7 @@ pub fn export_single_leg_package(wardrobe: &Wardrobe, overrides: &LegOverrides, 
             "residual_m":contact.residual_m, "max_lift_m":contact.gap.iter().copied().fold(0.0f32,f32::max)}))
     }).transpose()?;
     let preview = &compiled.assets.body_preview;
-    let manifest = json!({"version":1, "piece_id":piece.id, "product":piece.product, "side":side,
+    let mut manifest = json!({"version":1, "piece_id":piece.id, "product":piece.product, "side":side,
         "body_asset":template.body.key, "bundled_body":recipe.pose.mannequin.id(),
         "coverage":recipe.silhouette.coverage_bounds(), "closed_toe":!recipe.silhouette.open_toe,
         "effective_fields":{"cut":recipe.silhouette.cut_type,"relaxed_length_mm":recipe.industrial.relaxed_length_mm,
@@ -126,9 +139,25 @@ pub fn export_single_leg_package(wardrobe: &Wardrobe, overrides: &LegOverrides, 
         "lods":lod_reports, "contact_envelope":contact,
         "replay":{"wardrobe":"wardrobe.json", "leg_overrides":"leg_overrides.json"},
         "unsupported":["arbitrary, generic or posed body", "multiple active legs or pieces", "shared waist", "cross-product donors", "accessories", "reflected pattern U", "render subdivision", "display scene", "anatomical corner chart", "physical collision/pressure validation"]});
+    let wardrobe_bytes=wardrobe.to_json_pretty()?.into_bytes();
+    let override_bytes=overrides.to_json_pretty()?.into_bytes();
+    if let (Some(map),Some(faces))=(&chart_map,faces) {
+        let map_bytes=map.input_bytes();
+        let samples=map.samples(preview,&compiled.assets.lod0,compiled.lods[0].mesh(),&faces,&files[0].1,
+            &wardrobe_bytes,&override_bytes,&map_bytes,
+            [(compiled.lods[1].filename,compiled.lods[1].mesh().tri_count()),(compiled.lods[2].filename,compiled.lods[2].mesh().tri_count())])?;
+        manifest["chart_reference"]=json!({"input":"chart_map.json","samples":"chart_samples.json","lod0_only":true});
+        // Distinguish this sparse diagnostic from full anatomical chart mapping.
+        let unsupported=manifest["unsupported"].as_array_mut().expect("generated unsupported list");
+        if let Some(entry)=unsupported.iter_mut().find(|entry|entry.as_str()==Some("anatomical corner chart")) {
+            *entry=json!("full anatomical chart and higher LOD correspondence");
+        }
+        files.push(("chart_map.json",map_bytes));
+        files.push(("chart_samples.json",samples));
+    } else if chart_map.is_some() { return Err("chart observation missing from compiled garment".into()); }
     files.push(("body_preview.obj", crate::obj::build_obj(preview).text.into_bytes()));
-    files.push(("wardrobe.json", wardrobe.to_json_pretty()?.into_bytes()));
-    files.push(("leg_overrides.json", overrides.to_json_pretty()?.into_bytes()));
+    files.push(("wardrobe.json", wardrobe_bytes));
+    files.push(("leg_overrides.json", override_bytes));
     files.push(("single_leg_manifest.json", serde_json::to_vec_pretty(&manifest).map_err(|e|e.to_string())?));
     // Preflight has finished. create_dir rejects a racing pre-existing destination.
     fs::create_dir(out).map_err(|e| format!("create single-leg output directory: {e}"))?;
