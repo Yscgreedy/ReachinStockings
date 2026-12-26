@@ -551,20 +551,40 @@ pub fn export_package_with_camera(
             "files": release_files,
         })
     });
+    let contact_report = assets.contact.as_ref().map(|c| {
+        use reachin_geometry::contact::{CONTACT_M, MAX_ITERATIONS, MAX_LIFT_M, TOLERANCE_M};
+        let ankle = c.distribution(&assets.lod0, 0.09..=0.33).map(|stats| {
+            serde_json::json!({
+                "s_range": [0.09, 0.33],
+                "vertices": stats.vertices,
+                "contact_vertices": stats.contact_vertices,
+                "capped_vertices": stats.capped_vertices,
+                "p50_gap_m": stats.p50_m,
+                "p95_gap_m": stats.p95_m,
+                "max_gap_m": stats.max_m,
+            })
+        });
+        serde_json::json!({
+            "iterations": c.iterations,
+            "last_step_m": c.residual_m,
+            "max_gap_m": c.gap.iter().copied().fold(0., f32::max),
+            "mean_gap_m": c.gap.iter().sum::<f32>() / c.gap.len() as f32,
+            "contact_vertices": c.gap.iter().filter(|&&h| h <= CONTACT_M).count(),
+            "vertices": c.gap.len(),
+            "reference": "mesher offset envelope",
+            "contact_threshold_m": CONTACT_M,
+            "max_lift_m": MAX_LIFT_M,
+            "step_tolerance_m": TOLERANCE_M,
+            "iteration_limit": MAX_ITERATIONS,
+            "ankle": ankle,
+        })
+    });
     let mut manifest = serde_json::json!({
         "schema_version": recipe.schema_version,
         "material_standard": "OpenPBR 1.0 (MaterialX 1.39)",
         "garment_class": recipe.garment_class,
         "cut_type": recipe.silhouette.cut_type,
-        "static_contact_lod0": assets.contact.as_ref().map(|c| serde_json::json!({
-            "iterations": c.iterations,
-            "last_step_m": c.residual_m,
-            "max_gap_m": c.gap.iter().copied().fold(0.,f32::max),
-            "mean_gap_m": c.gap.iter().sum::<f32>() / c.gap.len() as f32,
-            "contact_vertices": c.gap.iter().filter(|&&h|h<=0.00005).count(),
-            "vertices": c.gap.len(),
-            "reference": "mesher offset envelope"
-        })),
+        "static_contact_lod0": contact_report,
         "style_topology": {
             "require_style_topology": recipe.export.require_style_topology,
             "weld_tolerance_position_units": STYLE_WELD_TOLERANCE,
@@ -2169,6 +2189,12 @@ mod tests {
         let manifest: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
         assert!(manifest["static_contact_lod0"]["max_gap_m"].as_f64().unwrap() > 0.0);
+        let contact = &manifest["static_contact_lod0"];
+        let ankle = &contact["ankle"];
+        assert!(ankle["vertices"].as_u64().unwrap() > 0);
+        assert!(ankle["p50_gap_m"].as_f64().unwrap() <= ankle["p95_gap_m"].as_f64().unwrap());
+        assert!(ankle["max_gap_m"].as_f64().unwrap() <= contact["max_lift_m"].as_f64().unwrap());
+        assert!(contact["last_step_m"].as_f64().unwrap() < contact["step_tolerance_m"].as_f64().unwrap());
         assert_eq!(manifest["accessories"]["count"], expected_count);
         assert!(manifest["strain"].is_object());
         assert!(manifest["scy"].is_object());

@@ -3374,8 +3374,8 @@ mod tests {
         let mut recipe=find_preset("sheer_20d_black").unwrap();
         recipe.industrial=IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
         let mut state=ViewportState::new(recipe.clone());
-        state.camera.distance=0.62;
-        state.camera.target=glam::Vec3::new(0.,0.21,0.025);
+        state.camera.distance = 0.78;
+        state.camera.target = glam::Vec3::new(0., 0.125, 0.09);
         state.camera.yaw=0.68;
         let shared=Arc::new(Mutex::new(state));
         let mut renderer=StockingRenderer::new(shared.clone());
@@ -3399,11 +3399,11 @@ mod tests {
             let row=size as usize*4;
             let mut strip=Vec::new();
             for y in 0..size as usize {
-                for image in [&solved,&gap,&contact] {
+                for image in [&original, &solved, &gap, &contact] {
                     strip.extend_from_slice(&image[y*row..(y+1)*row]);
                 }
             }
-            save_rgba_png(Path::new(&path),3*size,size,&strip);
+            save_rgba_png(Path::new(&path), 4 * size, size, &strip);
         }
     }
 
