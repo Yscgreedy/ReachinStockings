@@ -1,5 +1,5 @@
 use reachin_core::{
-    ACCESSORY_KITS, Recipe, SymmetryMode, find_accessory_kit, find_preset,
+    ACCESSORY_KITS, AccessoryAnchor, Recipe, SymmetryMode, find_accessory_kit, find_preset,
     product::{Craft, ProductDocument},
     wardrobe::{AttachmentId, Scope, Wardrobe},
 };
@@ -242,4 +242,160 @@ fn attachment_graph_and_scope_conflicts_do_not_commit() {
         let err = Wardrobe::from_json(&bad.to_string()).unwrap_err();
         assert!(err.contains(reason), "{err}");
     }
+}
+
+#[test]
+fn wardrobe_records_reject_positional_json_without_losing_duplicate_field_errors() {
+    let w = Wardrobe::new(black(), "worn", Scope::Both).unwrap();
+    let good = serde_json::to_value(&w).unwrap();
+    let positional_ref = |value: &Value| json!([value["id"], value["revision"]]);
+    let positional_piece = |value: &Value| {
+        json!([value["id"], value["product"], value["scope"], value["visible"]])
+    };
+    let positional_document = json!([
+        good["wardrobe_version"],
+        good["context_product"],
+        good["products"],
+        good["pieces"],
+        good["inner_to_outer"],
+    ]);
+    let mut cases = vec![("document", positional_document)];
+    for (path, value) in [
+        ("/context_product", positional_ref(&good["context_product"])),
+        ("/pieces/0", positional_piece(&good["pieces"][0])),
+        (
+            "/pieces/0/product",
+            positional_ref(&good["pieces"][0]["product"]),
+        ),
+    ] {
+        let mut bad = good.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        cases.push((path, bad));
+    }
+    for (path, bad) in cases {
+        let input = bad.to_string();
+        assert!(
+            serde_json::from_str::<Wardrobe>(&input).is_err(),
+            "{path} accepted by direct serde"
+        );
+        assert!(
+            Wardrobe::from_json(&input).is_err(),
+            "{path} accepted by wrapper"
+        );
+    }
+
+    let canonical = good.to_string();
+    assert_eq!(serde_json::from_str::<Wardrobe>(&canonical).unwrap(), w);
+    assert_eq!(Wardrobe::from_json(&canonical).unwrap(), w);
+    let mut duplicate_fields = vec![
+        (
+            r#""wardrobe_version":1"#.into(),
+            r#""wardrobe_version":1,"wardrobe_version":1"#.into(),
+        ),
+        (r#""id":"worn""#.into(), r#""id":"worn","id":"worn""#.into()),
+    ];
+    for field in ["context_product", "product"] {
+        let reference = &good["context_product"];
+        let original = format!(r#""{field}":{reference}"#);
+        let duplicate = format!(
+            r#""{field}":{{"id":{},"id":{},"revision":{}}}"#,
+            reference["id"], reference["id"], reference["revision"]
+        );
+        duplicate_fields.push((original, duplicate));
+    }
+    for (original, duplicate) in duplicate_fields {
+        let bad = canonical.replacen(&original, &duplicate, 1);
+        assert_ne!(bad, canonical);
+        let direct = serde_json::from_str::<Wardrobe>(&bad).unwrap_err();
+        assert!(direct.to_string().contains("duplicate field"), "{direct}");
+        let wrapped = Wardrobe::from_json(&bad).unwrap_err();
+        assert!(wrapped.contains("duplicate field"), "{wrapped}");
+    }
+}
+
+fn bow_with_charm(parent: SymmetryMode, child: SymmetryMode) -> ProductDocument {
+    let mut accessories = find_accessory_kit("lolita_frill_bow").unwrap().accessories;
+    accessories.remove(0); // The bow now anchors directly to the welt.
+    let [bow, charm] = accessories.as_mut_slice() else {
+        panic!("expected a bow and its charm");
+    };
+    bow.symmetry = parent;
+    bow.anchor = AccessoryAnchor::TrackWelt {
+        offset_s: 0.0,
+        theta_deg: 0.0,
+        normal_offset: 0.0,
+    };
+    charm.symmetry = child;
+    let mut product = white();
+    product.craft.data = Craft::Legacy { accessories };
+    product
+}
+
+#[test]
+fn attachments_distinguish_waist_sockets_from_mirrored_sides() {
+    use SymmetryMode::{BothMirrored, LeftOnly, RightOnly, WaistGlobal};
+
+    for (parent, child, piece) in [
+        (WaistGlobal, BothMirrored, Scope::Both),
+        (WaistGlobal, LeftOnly, Scope::Both),
+        (WaistGlobal, WaistGlobal, Scope::Both),
+        (BothMirrored, LeftOnly, Scope::Both),
+        (BothMirrored, BothMirrored, Scope::Left),
+        (LeftOnly, LeftOnly, Scope::Left),
+        (RightOnly, RightOnly, Scope::Right),
+    ] {
+        let w = Wardrobe::new(bow_with_charm(parent, child), "one", piece).unwrap();
+        roundtrip(&w);
+    }
+
+    let valid = Wardrobe::new(
+        bow_with_charm(BothMirrored, BothMirrored),
+        "valid",
+        Scope::Both,
+    )
+    .unwrap();
+    let mut invalid = serde_json::to_value(&valid).unwrap();
+    invalid["products"][0]["craft"]["data"]["legacy"]["accessories"][1]["symmetry"] =
+        serde_json::to_value(WaistGlobal).unwrap();
+    let input = invalid.to_string();
+    let direct = serde_json::from_str::<Wardrobe>(&input).unwrap_err();
+    assert!(
+        direct.to_string().contains("conflicts with parent scope"),
+        "{direct}"
+    );
+    let wrapped = Wardrobe::from_json(&input).unwrap_err();
+    assert!(wrapped.contains("conflicts with parent scope"), "{wrapped}");
+
+    let mut w = Wardrobe::new(black(), "original", Scope::Both).unwrap();
+    let before = w.to_json_pretty().unwrap();
+    for (parent, child) in [
+        (BothMirrored, WaistGlobal),
+        (LeftOnly, RightOnly),
+        (RightOnly, LeftOnly),
+        (RightOnly, BothMirrored),
+    ] {
+        let err = w
+            .add(bow_with_charm(parent, child), "invalid", Scope::Both)
+            .unwrap_err();
+        assert!(err.contains("conflicts with parent scope"), "{err}");
+        assert_eq!(w.to_json_pretty().unwrap(), before);
+    }
+}
+
+
+#[test]
+fn catalog_template_attachments_must_be_valid_before_single_leg_selection() {
+    use SymmetryMode::{BothMirrored, LeftOnly};
+
+    let error = Wardrobe::new(
+        bow_with_charm(LeftOnly, BothMirrored),
+        "left",
+        Scope::Left,
+    )
+    .unwrap_err();
+    assert!(error.contains("conflicts with parent scope"), "{error}");
+
+    let valid = Wardrobe::new(bow_with_charm(LeftOnly, LeftOnly), "left", Scope::Left)
+        .unwrap();
+    roundtrip(&valid);
 }

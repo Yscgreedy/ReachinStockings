@@ -4,8 +4,15 @@ use crate::{
     AccessoryAnchor, AccessoryItem, SymmetryMode,
     product::{AssetRef, Craft, ProductDocument},
 };
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error as _, MapAccess, Visitor, value::MapAccessDeserializer},
+};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fmt,
+    marker::PhantomData,
+};
 
 pub const WARDROBE_VERSION: u32 = 1;
 
@@ -22,6 +29,7 @@ pub enum Scope {
 #[serde(deny_unknown_fields)]
 pub struct Piece {
     pub id: String,
+    #[serde(deserialize_with = "deserialize_object")]
     pub product: AssetRef,
     pub scope: Scope,
     pub visible: bool,
@@ -38,16 +46,62 @@ pub struct AttachmentId<'a> {
 #[serde(deny_unknown_fields)]
 struct Document {
     wardrobe_version: u32,
+    #[serde(deserialize_with = "deserialize_object")]
     context_product: AssetRef,
     products: Vec<ProductDocument>,
+    #[serde(deserialize_with = "deserialize_pieces")]
     pieces: Vec<Piece>,
     inner_to_outer: Vec<String>,
 }
 
 /// The private wire type keeps direct serde reads and edits equally strict.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "Document")]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Wardrobe(Document);
+
+// Derived struct deserializers also accept positional sequences. Require the
+// canonical object form at Wardrobe's record boundaries and forward the map
+// without collecting it, so duplicate-field diagnostics are preserved.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        deserializer.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
+
+fn deserialize_object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Object::<T>::deserialize(deserializer).map(|object| object.0)
+}
+
+fn deserialize_pieces<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Piece>, D::Error> {
+    Vec::<Object<Piece>>::deserialize(deserializer)
+        .map(|pieces| pieces.into_iter().map(|piece| piece.0).collect())
+}
+
+impl<'de> Deserialize<'de> for Wardrobe {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let document: Document = deserialize_object(deserializer)?;
+        Self::try_from(document).map_err(D::Error::custom)
+    }
+}
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && !id.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -60,22 +114,48 @@ fn accessories(doc: &ProductDocument) -> &[AccessoryItem] {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttachmentScope {
+    Left,
+    Right,
+    Bilateral,
+    Waist,
+}
+
+impl AttachmentScope {
+    fn for_piece(coverage: Scope, symmetry: SymmetryMode) -> Option<Self> {
+        match (coverage, symmetry) {
+            (Scope::Left, SymmetryMode::RightOnly)
+            | (Scope::Right, SymmetryMode::LeftOnly)
+            | (Scope::Left | Scope::Right, SymmetryMode::WaistGlobal) => None,
+            (_, SymmetryMode::LeftOnly) | (Scope::Left, SymmetryMode::BothMirrored) => {
+                Some(Self::Left)
+            }
+            (_, SymmetryMode::RightOnly) | (Scope::Right, SymmetryMode::BothMirrored) => {
+                Some(Self::Right)
+            }
+            (Scope::Both, SymmetryMode::BothMirrored) => Some(Self::Bilateral),
+            (Scope::Both, SymmetryMode::WaistGlobal) => Some(Self::Waist),
+        }
+    }
+
+    fn can_attach_to(self, parent: Self) -> bool {
+        // Socket lookup tries the same side or falls back to a global parent.
+        // A waist child never looks up a left or right socket.
+        match parent {
+            Self::Waist => true,
+            Self::Bilateral => self != Self::Waist,
+            Self::Left | Self::Right => self == parent,
+        }
+    }
+}
+
 fn validate_attachments(doc: &ProductDocument, coverage: Scope) -> Result<(), String> {
     let mut nodes = BTreeMap::new();
     for item in accessories(doc) {
         let id = item.id.as_str();
-        // BothMirrored follows the piece. A waist-global item stays a single
-        // shared object and cannot be silently split across legs.
-        let scope = match (coverage, item.symmetry) {
-            (Scope::Left, SymmetryMode::RightOnly)
-            | (Scope::Right, SymmetryMode::LeftOnly)
-            | (Scope::Left | Scope::Right, SymmetryMode::WaistGlobal) => {
-                return Err(format!("accessory {id} conflicts with piece scope"));
-            }
-            (_, SymmetryMode::LeftOnly) => Scope::Left,
-            (_, SymmetryMode::RightOnly) => Scope::Right,
-            (scope, _) => scope,
-        };
+        let scope = AttachmentScope::for_piece(coverage, item.symmetry)
+            .ok_or_else(|| format!("accessory {id} conflicts with piece scope"))?;
         let parent = match &item.anchor {
             AccessoryAnchor::AttachTo { parent_id, .. } => Some(parent_id.as_str()),
             _ => None,
@@ -98,7 +178,7 @@ fn validate_attachments(doc: &ProductDocument, coverage: Scope) -> Result<(), St
             let Some(&(parent_scope, _)) = nodes.get(parent) else {
                 return Err(format!("accessory {current} missing parent {parent}"));
             };
-            if parent_scope != Scope::Both && parent_scope != scope {
+            if !scope.can_attach_to(parent_scope) {
                 return Err(format!(
                     "accessory {current} conflicts with parent scope {parent}"
                 ));

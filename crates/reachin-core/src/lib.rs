@@ -5,6 +5,7 @@
 pub mod accessory;
 pub mod covered;
 pub mod dynamics;
+pub mod fabric;
 pub mod industrial;
 pub mod knit;
 pub mod layer_optics;
@@ -13,8 +14,10 @@ pub mod presets;
 pub mod product;
 pub mod recipe;
 pub mod render_budget;
+pub mod sizing;
 pub mod strain;
 pub mod tension;
+pub mod yarn_count;
 
 pub mod wardrobe;
 

@@ -50,6 +50,7 @@ pub struct WearInstance {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Material {
+    Fabric(crate::fabric::Fabric),
     Legacy {
         industrial: Box<IndustrialSpec>,
         layer_optics: Vec<LayerOptics>,
@@ -160,6 +161,8 @@ struct Wire {
 pub struct Capabilities {
     pub product_version: u32,
     pub legacy_recipe_roundtrip: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub typed_fabric: bool,
     pub nominal_plain_cotton: bool,
     pub nominal_terry: bool,
 }
@@ -260,7 +263,7 @@ impl ProductDocument {
                 crate::layer_optics::validate(industrial, layer_optics)?;
             }
             (
-                Material::SpunCotton { yarn_tex },
+                material @ (Material::SpunCotton { .. } | Material::Fabric(_)),
                 Knit::Plain {} | Knit::Terry { .. },
                 Craft::SeamedToe {},
                 RestPattern::Nominal {
@@ -272,7 +275,16 @@ impl ProductDocument {
                     twist_deg,
                 },
             ) if product.garment_class == GarmentClass::Stocking => {
-                if !positive(*yarn_tex)
+                if let Material::Fabric(fabric) = material {
+                    let pile = fabric
+                        .uses()
+                        .iter()
+                        .any(|u| u.role == crate::fabric::Role::Pile);
+                    if pile != matches!(self.knit.data, Knit::Terry { .. }) {
+                        return Err("pile yarn requires terry knit and vice versa".into());
+                    }
+                }
+                if matches!(material, Material::SpunCotton { yarn_tex } if !positive(*yarn_tex))
                     || !positive(*length_mm)
                     || !positive(*circumference_mm)
                     || !height_mm.is_finite()
@@ -285,10 +297,21 @@ impl ProductDocument {
             }
             _ => return Err("incompatible product and wear resources".into()),
         }
+        // Direct Rust construction must obey the same field rules as JSON.
+        // Use the raw wire type to avoid recursing through ProductDocument serde.
+        let wire = Wire::serialize(self, serde_json::value::Serializer)
+            .map_err(|error| format!("invalid product wire data: {error}"))?;
+        let restored = Wire::deserialize(&wire)
+            .map_err(|error| format!("invalid product wire data: {error}"))?;
+        if &restored != self {
+            return Err("lossy product wire data".into());
+        }
         Ok(Capabilities {
             product_version: PRODUCT_VERSION,
             legacy_recipe_roundtrip: matches!(self.knit.data, Knit::Legacy(_)),
-            nominal_plain_cotton: matches!(self.knit.data, Knit::Plain {}),
+            typed_fabric: matches!(self.material.data, Material::Fabric(_)),
+            nominal_plain_cotton: matches!(self.material.data, Material::SpunCotton { .. })
+                && matches!(self.knit.data, Knit::Plain {}),
             nominal_terry: matches!(self.knit.data, Knit::Terry { .. }),
         })
     }
@@ -513,8 +536,14 @@ fn check_keys(input: &Value, output: &Value, path: &str) -> Result<(), String> {
             }
         }
         Value::Array(values) => {
-            for (i, value) in values.iter().enumerate() {
-                check_keys(value, &output[i], &format!("{path}/{i}"))?;
+            let Some(items) = output.as_array() else {
+                return Err(format!("unexpected positional array at {path}"));
+            };
+            if values.len() != items.len() {
+                return Err(format!("changed array length at {path}"));
+            }
+            for (i, (value, next)) in values.iter().zip(items).enumerate() {
+                check_keys(value, next, &format!("{path}/{i}"))?;
             }
         }
         Value::Number(_) if output.is_null() => return Err(format!("non-finite number at {path}")),
