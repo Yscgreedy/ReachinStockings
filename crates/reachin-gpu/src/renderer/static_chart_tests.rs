@@ -55,6 +55,7 @@ fn probe_source() -> String {
     let strain_code = section("    let measured = select(", "    let is_left_leg");
     let stretch_code = section("    let stretch = clamp(select(in.stretch", "    let is_backface");
     let tension_code = section("    var tension = smoothstep(0.8", "    var strand_mass");
+    let opening_code = section("        var opening = stretch;", "        // The last mip");
     let winding_code = section(
         "            let f = clamp((sqrt(strain.w) - 0.75) * 4.0, 0.0, 8.0);",
         "            let cover_stretch",
@@ -106,8 +107,7 @@ fn knit_probe(@builtin(global_invocation_id) id: vec3<u32>) {{
     let measured = true;
     let stretch = clamp(strain.w, 0.75, 2.8);
 {tension_code}
-    let opening = sqrt(strain.w) * strain.x / strain.y * (1.0 + 0.25 * bias);
-    let layer = clamp((opening - 0.75) * 4.0, 0.0, 8.0);
+{opening_code}
     let mean_cover = loaded_cell(vec2<f32>(0.5), layer, 0, 7.0, loop_load).a;
     var twist = vec4<f32>(0.0);
     if (u.winding[0].x > 0.0) {{
@@ -256,7 +256,7 @@ fn dispatch<T: Pod>(
         submission_index: Some(submission), timeout: Some(std::time::Duration::from_secs(60)),
     }).unwrap();
     rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap().unwrap();
-    let mapping = slice.get_mapped_range();
+    let mapping = slice.get_mapped_range().unwrap();
     let data: Vec<[f32; 4]> = bytemuck::cast_slice(&mapping).to_vec();
     drop(mapping);
     read.unmap();
@@ -373,7 +373,8 @@ fn static_frozen_chart_and_knit_match_the_cpu_bake() {
         counts[k] += 1;
         sides[k][h.side as usize] += 1;
         let measured = Vec4::from_array(gpu[3*i+1]);
-        averages[k] += (measured - averages[k]) / counts[k] as f32;
+        let average = &mut averages[k];
+        *average += (measured - *average) / counts[k] as f32;
     }
     assert!(sides.iter().all(|s| s[0] > 0 && s[1] > 0), "overlap must cover both legs: {sides:?}");
     let mut average_error: f32 = 0.0;
@@ -409,8 +410,8 @@ fn static_frozen_chart_and_knit_match_the_cpu_bake() {
         max_codes = max_codes.max(error);
         assert!(error <= 2, "frozen {x},{y}: actual {actual:?} vs CPU {expected:?}");
         if mutant.into_iter().zip(expected).any(|(a,b)| a.abs_diff(b) > 2) { caught += 1; }
-        eprintln!("Static chart ({x},{y}) faces={} sides={:?} area={:.6} opening={:.5} load={:.5} CPU={expected:?} GPU={actual:?} twin stretch={mutant:?}",
-            counts[i], sides[i], cpu[i].area, result[2*i][2], result[2*i][3]);
+        eprintln!("Static chart ({x},{y}) uv={:?} faces={} sides={:?} CPU_strain={:?} GPU_strain={:?} opening={:.5} load={:.5} CPU={expected:?} GPU={actual:?} twin stretch={mutant:?}",
+            samples[i].uv, counts[i], sides[i], components(cpu[i]), samples[i].strain, result[2*i][2], result[2*i][3]);
     }
     assert!(caught > 0, "duplicate application of legacy stretch was not caught");
     eprintln!("STATIC_CHART_PASS tris={} raw_vertices={} reference={:?} samples={} contributions={} raw_error={raw_error:.8} averaged_error={average_error:.8} max_code_error={max_codes} duplicated_stretch_caught={caught}",
