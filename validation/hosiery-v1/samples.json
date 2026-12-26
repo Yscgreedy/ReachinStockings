@@ -1,0 +1,149 @@
+{
+  "schema": "reachin.hosiery-samples.v1",
+  "asset_revision": "350c6e6a3c8a49fab2843d7338c7bfc295117365",
+  "assets": {
+    "cc0_female_standard": {
+      "path": "crates/reachin-body/assets/mannequins/cc0_female_lower.obj",
+      "sha256": "382e0bb7be331b40f95e9e203bf219b665accd4a36f9710c3edd354b4d663463",
+      "license": "CC0-1.0", "redistributable": true
+    },
+    "cc0_female_athletic": {
+      "path": "crates/reachin-body/assets/mannequins/cc0_female_athletic_lower.obj",
+      "sha256": "e7a4df527fc3711973c9a34876b3b10e25634ef3ca257684297441c605fc8d01",
+      "license": "CC0-1.0", "redistributable": true
+    },
+    "black": {
+      "path": "validation/asset-v1/black.rsk.json",
+      "sha256": "23e001e62c1ed5915ea4d2472e760e08f8cda83106caa7cf12fa4ca180826f15",
+      "license": "MIT OR Apache-2.0", "redistributable": true
+    },
+    "asset_report": {
+      "path": "validation/asset-v1/expected.json",
+      "sha256": "1331c1f23075ebf97d7134af57652164efa96f9ff010ff94781e4f419ce144e0",
+      "license": "MIT OR Apache-2.0", "redistributable": true
+    },
+    "mist": {
+      "path": "validation/asset-v1/mist-tangent97.rsk.json",
+      "sha256": "c35ed09083553d31ced0404f1c2ce4b1d7de82aeddca7ed63120d4698e1185cf",
+      "license": "MIT OR Apache-2.0", "redistributable": true
+    },
+    "charcoal": {
+      "path": "validation/asset-v1/charcoal-tangent97.rsk.json",
+      "sha256": "6fc28fe1fba368cd65cd2d75c64f81f73d80dada77f1d7d0108365e6edd7fe14",
+      "license": "MIT OR Apache-2.0", "redistributable": true
+    },
+    "coupon": {
+      "path": "validation/optical-coupon-v1/scene.json",
+      "sha256": "c5434f4c08ecf9be3567d1ea344f467033203fc6636a16280893caad6a50f0de",
+      "license": "MIT OR Apache-2.0", "redistributable": true
+    },
+    "dual": {
+      "path": "validation/dual-reference-v1/scene.json",
+      "sha256": "0d19b0d72938c3d44c5a2b2e8168989c3b6c2b9f07cbd30a5fc49002167f35b9",
+      "license": "MIT OR Apache-2.0", "redistributable": true
+    }
+  },
+  "inputs": {
+    "source": "synthetic",
+    "bodies": ["cc0_female_standard", "cc0_female_athletic"],
+    "poses": {
+      "bind": "neutral_target",
+      "posed": "dual/CHARCOAL82D/standing_frozen_display_warp"
+    },
+    "frame": "Blender_RH_Z_up_m",
+    "camera": {
+      "projection": "orthographic", "horizontal_width_m": 1.2,
+      "position_m": [0, -3, 0.55], "target_m": [0, 0, 0.55], "up": [0, 0, 1],
+      "resolution_px": [1200, 1200]
+    },
+    "lighting": {
+      "target_m": [0, 0, 0.55], "world_rgb": [0, 0, 0],
+      "square_side_m": 0.8, "power_W": 150, "color_rgb": [1, 1, 1],
+      "groups": [
+        {"id": "front", "position_m": [0, -2, 1.6], "split": "development"},
+        {"id": "raking", "position_m": [1.8, -0.4, 1.6], "split": "holdout"}
+      ]
+    },
+    "repeat_seeds": [23101, 23102, 23103],
+    "swatches_rgb": [[0.02, 0.02, 0.02], [0.18, 0.18, 0.18], [0.9, 0.9, 0.9]],
+    "capture": {
+      "linear": "OpenEXR_FLOAT32_linear_Rec709_D65",
+      "display": "PNG_RGB8_sRGB_clamp_no_tonemap", "exposure_EV": 0,
+      "lod": 0, "rings": 32, "segments": 20, "macro_px": 512, "micro_px": 256,
+      "roi": {"side": "positive_x", "width_px": 11, "mask": "visible_garment",
+              "anchors": ["ankle", "calf", "cuff", "sole"]}
+    }
+  },
+  "samples": {
+    "black_20d": {
+      "source": "nominal",
+      "recipe": "black",
+      "rest_mm": {"length": 600, "circumference": 240},
+      "states": [{"t_s": 0, "id": "fitted"}],
+      "expected_status": {
+        "product": "supported", "state": "supported", "geometry": "supported",
+        "optics": "supported", "host": "not_run", "physical": "uncalibrated"
+      }
+    },
+    "opaque_100d": {
+      "source": "nominal",
+      "recipe": "black",
+      "patch": {
+        "textile": {"denier": 100, "weave_type": "opaque_velvet", "oiliness": 0.04, "sheen": 0.68},
+        "industrial": {"components": [
+          {"material": "PU", "linear_density": 18, "unit": "D", "filaments": 1},
+          {"material": "PA", "linear_density": 94, "unit": "D", "filaments": 72}
+        ]}
+      },
+      "rest_mm": {"length": 600, "circumference": 240},
+      "states": [{"t_s": 0, "id": "fitted"}],
+      "expected_status": {
+        "product": "supported", "state": "supported", "geometry": "not_run",
+        "optics": "not_run", "host": "not_run", "physical": "uncalibrated"
+      }
+    },
+    "white_rib": {
+      "source": "nominal",
+      "fabric": {
+        "cut": "knee_high", "structure": "rib_2x2", "color_rgb": [0.9, 0.9, 0.9],
+        "ground": {"material": "cotton_staple", "linear_density": 20, "unit": "tex"},
+        "plating": {"material": "elastane", "linear_density": 22, "unit": "dtex"}
+      },
+      "rest_mm": {"length": 370, "circumference": 200, "foot": 220, "cuff": 40},
+      "states": [
+        {"t_s": 0, "id": "fitted", "cuff_height_mm": 400},
+        {"t_s": 1, "id": "lower", "cuff_height_mm": 260},
+        {"t_s": 2, "id": "stack", "cuff_height_mm": 120},
+        {"t_s": 3, "id": "raise", "cuff_height_mm": 260},
+        {"t_s": 4, "id": "restore", "cuff_height_mm": 400}
+      ],
+      "expected_status": {
+        "product": "unsupported", "state": "unsupported", "geometry": "unsupported",
+        "optics": "unsupported", "host": "not_run", "physical": "uncalibrated"
+      }
+    },
+    "terry_sport": {
+      "source": "nominal",
+      "fabric": {
+        "cut": "crew", "structure": "sole_terry", "color_rgb": [0.75, 0.75, 0.75],
+        "ground": {"material": "polyester", "linear_density": 15, "unit": "tex"},
+        "pile": {"material": "cotton_staple", "linear_density": 30, "unit": "tex"},
+        "pile_height_mm": 3
+      },
+      "rest_mm": {"length": 180, "circumference": 195, "foot": 225, "cuff": 35},
+      "shoe": {"boundary": "rigid_insole_plane", "frame": "core_RH_Y_up", "normal": [0, 1, 0],
+               "origin": "unloaded_outer_sole_min_y", "initial_gap_mm": 1},
+      "states": [
+        {"t_s": 0, "id": "fitted", "insole_lift_mm": 0},
+        {"t_s": 1, "id": "load", "insole_lift_mm": 1.5},
+        {"t_s": 2, "id": "peak", "insole_lift_mm": 3},
+        {"t_s": 3, "id": "release", "insole_lift_mm": 1.5},
+        {"t_s": 4, "id": "unload", "insole_lift_mm": 0}
+      ],
+      "expected_status": {
+        "product": "unsupported", "state": "unsupported", "geometry": "unsupported",
+        "optics": "unsupported", "host": "not_run", "physical": "uncalibrated"
+      }
+    }
+  }
+}
