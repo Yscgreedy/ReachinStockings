@@ -950,6 +950,8 @@ pub struct Recipe {
     pub silhouette: StockingSilhouette,
     pub textile: TextileParams,
     pub industrial: crate::industrial::IndustrialSpec,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layer_optics: Vec<crate::layer_optics::LayerOptics>,
     pub style: StyleParams,
     pub export: ExportProfile,
     /// Optional path to an external MetaHuman/custom lower-body `.obj` or `.glb` mesh.
@@ -985,6 +987,7 @@ impl Recipe {
             silhouette: StockingSilhouette::default(),
             textile: TextileParams::default(),
             industrial: crate::industrial::IndustrialSpec::default(),
+            layer_optics: Vec::new(),
             style: StyleParams::default(),
             export: ExportProfile::default(),
             body_mesh_path: None,
@@ -1037,7 +1040,8 @@ impl Recipe {
     }
 
     pub fn validate_industrial(&self) -> Result<(), String> {
-        self.industrial.validate()
+        self.industrial.validate()?;
+        crate::layer_optics::validate(&self.industrial, &self.layer_optics)
     }
 
     /// Whether a recipe contains any of the original decoration settings.

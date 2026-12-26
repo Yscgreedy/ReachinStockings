@@ -153,3 +153,25 @@ jobs:
           for name in compare_all_chords covered_budget_and_reciprocity single_cover_phase_and_fallback large_signed_phase_matches_single_cover_reduced_geometry; do
             test "$(grep -cE "^test $name \.\.\. ok$" "$receipt")" -eq 1
           done
+      - name: Verify compression invariants and replay the 84-row coupon
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          unit_receipt="$RUNNER_TEMP/yarn-compression-tests.log"
+          doc_receipt="$RUNNER_TEMP/yarn-compression-doctests.log"
+          checker_receipt="$RUNNER_TEMP/yarn-compression-checker.log"
+          cycle="$RUNNER_TEMP/yarn-compression-cycle.csv"
+          cargo test --locked --release -p reachin-geometry --lib yarn:: -- --test-threads=1 2>&1 | tee "$unit_receipt"
+          test "$(grep -Ec '^test result: ok\. 9 passed; 0 failed; 0 ignored;' "$unit_receipt")" -eq 1
+          for name in yarn::tests::tension_loop_section_and_feed yarn::tests::scy_pitch_hand_and_seam yarn::tests::split_large_common_phase_preserves_unequal_cover_winding yarn::tests::dcy_and_acy_swatches_produce_valid_finite_geometry yarn::visibility::tests::analytic_visibility yarn::visibility::tests::ends_reversal_and_invalid_inputs yarn::compression::tests::cycle_and_resolution yarn::compression::tests::immutable_snapshot_and_invalid_inputs yarn::compression::tests::strain_and_failure; do
+            test "$(grep -cE "^test $name \.\.\. ok$" "$unit_receipt")" -eq 1
+          done
+          cargo test --locked --release -p reachin-geometry --doc 2>&1 | tee "$doc_receipt"
+          test "$(grep -Ec '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$doc_receipt")" -eq 1
+          test "$(grep -Ec '^test .*yarn::compression::Coupon.*compile fail \.\.\. ok$' "$doc_receipt")" -eq 1
+          python3 -m unittest discover -s tools -p test_check_yarn_compression_cycle.py -v 2>&1 | tee "$checker_receipt"
+          test "$(grep -Ec '^Ran 4 tests in ' "$checker_receipt")" -eq 1
+          test "$(grep -c '^OK$' "$checker_receipt")" -eq 1
+          cargo run --locked --release -p reachin-geometry --example yarn_compression > "$cycle"
+          python3 tools/check_yarn_compression_cycle.py validation/yarn-compression-v1/cycle.csv "$cycle"

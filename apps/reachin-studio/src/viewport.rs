@@ -31,7 +31,16 @@ pub struct NshStockingAdapter {
 impl NshStockingAdapter {
     pub fn new(state: SharedViewportState, waker: WakerHandle) -> Self {
         Self {
-            inner: StockingRenderer::new(state.clone()),
+            inner: {
+                let mut renderer = StockingRenderer::new(state.clone());
+                renderer.set_bundle_filter(
+                    std::env::var("REACHIN_BUNDLE_FILTER").as_deref() == Ok("1"),
+                );
+                renderer.set_bundle_scattering(
+                    std::env::var("REACHIN_BUNDLE_SCATTERING").as_deref() == Ok("1"),
+                );
+                renderer
+            },
             state,
             waker,
             last_emitted_stats: None,

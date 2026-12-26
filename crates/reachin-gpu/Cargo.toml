@@ -10,11 +10,11 @@ glam.workspace = true
 reachin-body = { path = "../reachin-body" }
 reachin-core = { path = "../reachin-core" }
 reachin-geometry = { path = "../reachin-geometry" }
+reachin-textile = { path = "../reachin-textile" }
 wgpu.workspace = true
 
 [dev-dependencies]
 png.workspace = true
 pollster = "0.4"
-reachin-textile = { path = "../reachin-textile" }
 serde.workspace = true
 serde_json.workspace = true
