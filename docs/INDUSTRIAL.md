@@ -154,6 +154,8 @@ cargo run --release -p reachin-cli -- yarn-sample --spec docs/tension-v1.json --
 
 ### 静态接触复验（#23）
 
+本节验收几何与数值行为。目标丝袜的受拉厚度、内外表面配准、实际接触区与空气层误差统一由 [#19](https://github.com/Yscgreedy/ReachinStockings/issues/19) 跟踪。
+
 几何生成器先在皮肤外建立带防穿透偏移的包络。静态求解器在此基础上沿初始法线向外移动顶点。`gap` 只记录这一步的抬升。零值表示贴合包络，仍可能有建模偏移。没有实测织物厚度和内表面位置时，无法从该数值推算皮肤与纱线之间的实际空气层。
 
 `manifest.json` 中 `static_contact_lod0.ankle` 按 s ∈ [0.09, 0.33] 统计原始 LOD0 顶点（含 UV 接缝副本），分位数使用最近秩，距离单位为 m。无覆盖时该字段为 null，未求解时整个 `static_contact_lod0` 为 null。接触阈值 0.05 mm，位移上限 12 mm，触及上限的数量单独记录。顶点比例不等于接触面积比例。
@@ -246,4 +248,4 @@ cargo run --locked --release -p reachin-cli -- yarn-sample --spec docs/industria
 | 24 | 1800 | 1 | 73.49% | 29.88° | 5.842 | 28.47 |
 | 24 | 1800 | 1.5 | 51.51% | 17.58° | 5.842 | 28.47 |
 
-本机 Windows Release 单次建表约 0.12–0.13 ms（7F）、0.49–0.50 ms（24F）。四组表的第一通道最大绝对误差低于 0.0033，平均倾角最大绝对误差低于 0.0107 弧度。后续需要 #19 的实测样本验证。
+本机 Windows Release 单次建表约 0.12–0.13 ms（7F）、0.49–0.50 ms（24F）。四组表的第一通道最大绝对误差低于 0.0033，平均倾角最大绝对误差低于 0.0107 弧度。对应纱线的实测趋势由 [#19](https://github.com/Yscgreedy/ReachinStockings/issues/19) 独立验收。

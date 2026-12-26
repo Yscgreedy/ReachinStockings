@@ -51,6 +51,7 @@ cargo run --locked --release -p reachin-cli -- export --preset sheer_20d_black -
 
 ## 既有工作如何承接
 
-- [#25](https://github.com/Yscgreedy/ReachinStockings/issues/25) 继续承载 #18–#24 工业研究。[#22](https://github.com/Yscgreedy/ReachinStockings/issues/22) 跟踪单丝散射及实测，62 只负责参考接口和对照向量。
+- [#19](https://github.com/Yscgreedy/ReachinStockings/issues/19) 集中跟踪目标实物的采集、重复测量、参数标定和留出精度验收，涵盖纱线与应变、光学、张力、静态间隙、动态回复、袜口压力和软组织形变。采集协议和工具见[标定文档](CALIBRATION.md)。
+- [#25](https://github.com/Yscgreedy/ReachinStockings/issues/25) 统筹工业研究。各模块可用明确标注的标称参数独立验收算法、回退和跨端一致性。工程验收通过后仍保留未标定标识。[#22](https://github.com/Yscgreedy/ReachinStockings/issues/22) 跟踪单丝散射模型与工程验证，#62 负责参考接口和对照向量。
 - [#52](https://github.com/Yscgreedy/ReachinStockings/issues/52) 收口预览。[#51](https://github.com/Yscgreedy/ReachinStockings/issues/51) 记录环境回退、道具隔离以及 PR #57、#58 的实际处置。预览道具与鞋内衬诊断不阻塞插件。
 - [#49](https://github.com/Yscgreedy/ReachinStockings/issues/49) 和 [#50](https://github.com/Yscgreedy/ReachinStockings/issues/50) 在静态基线后验证袜口作用区、工艺与褶皱数据。复用 [#23](https://github.com/Yscgreedy/ReachinStockings/issues/23) 接触和 [#24](https://github.com/Yscgreedy/ReachinStockings/issues/24) 动态实验，人体变形和位移由宿主执行。
