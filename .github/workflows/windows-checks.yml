@@ -36,6 +36,10 @@ jobs:
           renderer::kinematic_area::tests::
           renderer::tests::uniforms_struct_is_16_byte_aligned
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
+      - name: Verify frozen static chart and knit sampling
+        env:
+          REACHIN_REQUIRE_GPU_TESTS: "1"
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib renderer::static_chart_tests -- --nocapture
       - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example optical_diagnostic
       - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example optical_parity -- --nocapture
       - name: Verify production filament microglint coupon

@@ -176,6 +176,12 @@ cargo run --release -p reachin-cli -- yarn-sample --spec docs/tension-v1.json --
 
 运行 cargo test --release -p reachin-geometry -p reachin-textile -p reachin-gpu strain_ 检查解析样片、接缝、CPU 烘焙与 GPU 读回。在有 GPU 的设备上将输出 exports/strain_views.png，从左到右为着色、环向、轴向、剪切与面积。
 
+### 静态样片跨路径检查（#20）
+
+`cargo test --locked -p reachin-gpu --lib renderer::static_chart_tests -- --nocapture` 使用 #60 冻结的人台与袜网真实三角形，复用 Studio 的几何载入和顶点度量、生产 WGSL 的材料坐标传递/张力/包覆表及针织图集。按 CPU 烘焙的 512² UV 像素中心、周期接缝与左右腿重叠平均，对照真实 CPU 贴图中动态的膝、腿、袜身样本；校验局部应变、覆盖率及正入射透过率的整数编码。改变旧标量应保持有效图表不变，故意重复乘拉伸量应被拒绝。命令要求实际 wgpu 设备时设置 `REACHIN_REQUIRE_GPU_TESTS=1`；日志识别软件或物理适配器。
+
+为了比较同一织纹采样，这里把 GPU 图集调到 CPU 的离散 mip 及未滤波纱线扰动、正入射、无视角混合的条件。它不是 Studio 远距离/掠射/皮肤/灯光成片逐像素对照，也不意味着无图表区、绑定到其它姿势或实际织物经过了标定。
+
 ## 包覆纱模型（SCY / DCY / ACY，#21）
 
 在 Studio 的「材质 → 工业规格」下选择 `SCY`、`DCY` 或 `ACY`，开启对应包覆纱开关并应用。开启后仅平纹、微罗纹的有效应变区域启用包覆统计。材料名称是标识，密度须明确输入。示例数值用于演示。
