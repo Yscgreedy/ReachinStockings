@@ -41,6 +41,7 @@ impl Bounds {
 }
 
 struct Triangle {
+    indices: [u32; 3],
     points: [DVec3; 3],
     bounds: Bounds,
 }
@@ -101,6 +102,7 @@ impl BodySurface {
                     DVec3::from(body.vertices[index as usize].position.map(f64::from))
                 });
                 Triangle {
+                    indices: *triangle,
                     bounds: Bounds::of(&points),
                     points,
                 }
@@ -183,6 +185,10 @@ impl PosedClearance {
 }
 
 fn intersects(sweep: &[DVec3; 4], triangle: &[DVec3; 3]) -> bool {
+    within_margin(sweep, triangle, CLEARANCE_EPSILON_M)
+}
+
+fn within_margin(sweep: &[DVec3; 4], triangle: &[DVec3; 3], margin: f64) -> bool {
     let separated = |axis: DVec3| {
         let length = axis.length();
         if length <= 1e-30 {
@@ -200,7 +206,7 @@ fn intersects(sweep: &[DVec3; 4], triangle: &[DVec3; 3]) -> bool {
         };
         let (a_min, a_max) = project(sweep);
         let (b_min, b_max) = project(triangle);
-        let epsilon = length * CLEARANCE_EPSILON_M;
+        let epsilon = length * margin;
         a_max + epsilon < b_min || b_max + epsilon < a_min
     };
     let [a, b, c, d] = *sweep;
@@ -235,6 +241,8 @@ fn intersects(sweep: &[DVec3; 4], triangle: &[DVec3; 3]) -> bool {
         .into_iter()
         .any(|edge| separated(triangle_normal.cross(edge)))
 }
+
+mod proximity;
 
 #[cfg(test)]
 mod tests {
