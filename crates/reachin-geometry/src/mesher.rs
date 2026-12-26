@@ -11,7 +11,8 @@ use crate::accessories::{
     AccessoryLod, AccessoryPartMesh, collect_squish_bands, generate_accessories_for_body,
 };
 use crate::conformal_clearance::{BodySurface, PosedClearance};
-use crate::conformal_cut::clip_conformal_mesh;
+use crate::conformal_cut::{clip_conformal_mesh, clip_conformal_mesh_observed};
+use crate::toe_closure::{BuildTrace, LodDestination, ToeClosureDiagnostic};
 
 /// Interleaved garment/body vertex format used by both `reachin-gpu` and `reachin-export`.
 #[repr(C)]
@@ -334,6 +335,22 @@ pub fn generate_stocking_assets_for_body(
     body: &dyn BodyProfile,
 ) -> StockingAssetSet {
     let mut assets=build_unsolved(recipe,body);
+    solve_assets_contact(recipe, &mut assets);
+    assets
+}
+
+/// Generate the same assets with opt-in source ridge observations. No garment
+/// or solver parameter is changed; diagnostics are in raw generated LOD domains.
+pub fn generate_stocking_assets_with_toe_closure_diagnostic(
+    recipe: &Recipe, body: &dyn BodyProfile,
+) -> (StockingAssetSet, ToeClosureDiagnostic) {
+    let mut diagnostic = ToeClosureDiagnostic::default();
+    let mut assets = build_unsolved_observed(recipe, body, Some(&mut diagnostic));
+    solve_assets_contact(recipe, &mut assets);
+    (assets, diagnostic)
+}
+
+fn solve_assets_contact(recipe: &Recipe, assets: &mut StockingAssetSet) {
     if let Some(p) = recipe.industrial.effective_tension_profile()
         && p.contact
         && let Some(r)=reachin_core::strain::Reference::from_recipe(recipe)
@@ -344,10 +361,13 @@ pub fn generate_stocking_assets_for_body(
             crate::contact::solve(&mut assets.lod2,r,&t);
         }
     }
-    assets
 }
 
 fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
+    build_unsolved_observed(recipe, body, None)
+}
+
+fn build_unsolved_observed(recipe: &Recipe, body: &dyn BodyProfile, diagnostic: Option<&mut ToeClosureDiagnostic>) -> StockingAssetSet {
     let sil = &recipe.silhouette;
     let [s_start, s_end] = sil.coverage_bounds();
     let cap_closed_toe = !sil.open_toe && s_start <= 1e-4;
@@ -389,6 +409,7 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
             joints,
             weights,
         );
+        let mut trace = diagnostic.as_ref().map(|_| BuildTrace::default());
         let lod0 = build_conformal_stocking_from_override(
             "Stocking_LOD0",
             &body_preview,
@@ -397,6 +418,7 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
             s_end,
             0.0014,
             squish_s_end,
+            trace.as_mut(),
         );
         // Compute decimation plans from the undeformed rest mesh so squished and
         // released endpoints share bit-identical topology, UVs, and skin weights.
@@ -412,6 +434,7 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
                 s_end,
                 0.0014,
                 squish_s_end,
+                None,
             )
         });
         let rest_garment = rest_lod0.as_ref().unwrap_or(&lod0);
@@ -428,12 +451,20 @@ fn build_unsolved(recipe:&Recipe,body:&dyn BodyProfile)->StockingAssetSet {
             target2,
         );
         let lod1_steps = rest_garment.tri_count().saturating_sub(target1).div_ceil(2);
+        let mut lod1_map = diagnostic.as_ref().map(|_| Vec::new());
+        let mut lod2_map = diagnostic.as_ref().map(|_| Vec::new());
         let lod1 = apply_conformal_decimation(
             &lod0,
             "Stocking_LOD1",
             &plan[..lod1_steps.min(plan.len())],
+            lod1_map.as_mut(),
         );
-        let lod2 = apply_conformal_decimation(&lod0, "Stocking_LOD2", &plan);
+        let lod2 = apply_conformal_decimation(&lod0, "Stocking_LOD2", &plan, lod2_map.as_mut());
+        if let (Some(diagnostic), Some(trace), Some(lod1_map), Some(lod2_map)) =
+            (diagnostic, trace, lod1_map, lod2_map) {
+            *diagnostic = crate::toe_closure::observe(trace, [&lod0.indices, &lod1.indices, &lod2.indices],
+                [&lod1_map, &lod2_map]);
+        }
         return StockingAssetSet {
             contact:None,
             lod0,
@@ -511,6 +542,7 @@ fn build_conformal_stocking_from_override(
     s_end: f32,
     normal_offset: f32,
     squish_s_end: Option<f32>,
+    mut trace: Option<&mut BuildTrace>,
 ) -> GeneratedMesh {
     let ref_pos = |i: usize| -> Vec3 {
         unsquished_positions
@@ -638,6 +670,7 @@ fn build_conformal_stocking_from_override(
         .map(ref_pos)
         .collect();
     let (wrapped_verts, wrapped_indices) = if s_start < 0.05 {
+        if let Some(trace) = trace.as_deref_mut() { trace.attempted_wrap = true; }
         crate::toe_box::wrap_forefoot_toe_box(
             &base_verts,
             &ref_positions,
@@ -645,12 +678,16 @@ fn build_conformal_stocking_from_override(
             min_y,
             height,
             normal_offset,
+            trace.as_deref_mut().map(|trace| &mut trace.ridges),
         )
     } else {
         (base_verts, body_preview.indices.clone())
     };
-    let (vertices, indices) =
-        clip_conformal_mesh(&wrapped_verts, &wrapped_indices, [s_start, s_end]);
+    let (vertices, indices) = if let Some(trace) = trace {
+        clip_conformal_mesh_observed(&wrapped_verts, &wrapped_indices, [s_start, s_end], Some(&mut trace.clip_origins))
+    } else {
+        clip_conformal_mesh(&wrapped_verts, &wrapped_indices, [s_start, s_end])
+    };
     let squish_morph_deltas = if let Some(unsq) = unsquished_positions
         && unsq.len() == body_preview.vertices.len()
         && unsq
@@ -903,8 +940,12 @@ fn plan_conformal_decimation(
 
 /// Replay a deterministic edge-collapse plan on `mesh`, compacting surviving
 /// vertices while leaving their positions on the same fitted surface.
-fn apply_conformal_decimation(mesh: &GeneratedMesh, name: &str, plan: &[(u32, u32)]) -> GeneratedMesh {
+fn apply_conformal_decimation(mesh: &GeneratedMesh, name: &str, plan: &[(u32, u32)], map: Option<&mut Vec<Option<LodDestination>>>) -> GeneratedMesh {
     if plan.is_empty() {
+        if let Some(map) = map {
+            map.resize(mesh.vertices.len(), None);
+            for &vertex in &mesh.indices { map[vertex as usize] = Some(LodDestination { vertex, exact: true }); }
+        }
         return GeneratedMesh {
             name: name.into(),
             ..mesh.clone()
@@ -947,6 +988,12 @@ fn apply_conformal_decimation(mesh: &GeneratedMesh, name: &str, plan: &[(u32, u3
         }
     }
 
+    if let Some(map) = map {
+        map.extend((0..mesh.vertices.len() as u32).map(|source| {
+            let root = resolve(source, &parent);
+            remap.get(&root).map(|&vertex| LodDestination { vertex, exact: root == source })
+        }));
+    }
     let mut squish_morph_deltas = vec![[0.0, 0.0, 0.0]; vertices.len()];
     if has_squish && let Some(first) = squish_morph_deltas.first_mut() {
         *first = [0.0, 1e-5, 0.0];
@@ -1533,6 +1580,86 @@ mod tests {
     use super::*;
     use reachin_core::CutType;
 
+    fn assert_same_generated_mesh(a: &GeneratedMesh, b: &GeneratedMesh) {
+        assert_eq!(a.name, b.name);
+        assert_eq!(a.indices, b.indices);
+        assert_eq!(a.quads, b.quads);
+        assert_eq!(a.squish_morph_deltas, b.squish_morph_deltas);
+        assert_eq!(bytemuck::cast_slice::<GarmentVertex, u8>(&a.vertices),
+                   bytemuck::cast_slice::<GarmentVertex, u8>(&b.vertices));
+    }
+
+    #[test]
+    fn toe_closure_actual_bundled_provenance_preserves_generated_meshes() {
+        use crate::toe_closure::{ClosureStatus, ConstructorSide};
+        for mannequin in reachin_core::BuiltinMannequin::ALL {
+            let mut recipe = Recipe::default();
+            recipe.pose.mannequin = mannequin;
+            recipe.silhouette.cut_type = CutType::Pantyhose;
+            recipe.silhouette.s_end = 0.90;
+            recipe.silhouette.thigh_squish = 0.0;
+            let body = BodySource::Bundled(mannequin).load().unwrap();
+            let ordinary = generate_stocking_assets_for_body(&recipe, body.as_ref());
+            let (observed, diagnostic) =
+                generate_stocking_assets_with_toe_closure_diagnostic(&recipe, body.as_ref());
+            for (a,b) in [(&ordinary.lod0,&observed.lod0), (&ordinary.lod1,&observed.lod1),
+                          (&ordinary.lod2,&observed.lod2), (&ordinary.body_preview,&observed.body_preview)] {
+                assert_same_generated_mesh(a,b);
+            }
+            assert_eq!(diagnostic.status, ClosureStatus::ObservedRidge);
+            assert!(diagnostic.missing_constructor_sides.is_empty());
+            assert_eq!(diagnostic.ridges.iter().map(|r|r.side).collect::<Vec<_>>(),
+                       [ConstructorSide::PositiveX,ConstructorSide::NegativeX]);
+            for ridge in diagnostic.ridges {
+                assert!(ridge.source_chain_edges_present);
+                assert!(ridge.source_vertices.len() >= 3);
+                for (level,(lod,mesh)) in ridge.lods.iter().zip([&observed.lod0,&observed.lod1,&observed.lod2]).enumerate() {
+                    assert_eq!(lod.points.iter().map(|p|p.source_vertex).collect::<Vec<_>>(),ridge.source_vertices);
+                    for p in &lod.points {
+                        assert!(p.exact_vertices.iter().chain(&p.collapsed_to).all(|&i| (i as usize)<mesh.vertices.len()));
+                    }
+                    let exact=lod.points.iter().filter(|p|!p.exact_vertices.is_empty()).count();
+                    let copies=lod.points.iter().map(|p|p.exact_vertices.len()).sum::<usize>();
+                    let collapsed=lod.points.iter().map(|p|p.collapsed_to.len()).sum::<usize>();
+                    eprintln!("{mannequin:?} {:?} LOD{level}: source={} exact={} copies={} collapsed={} edges={} chain={}",
+                        ridge.side,ridge.source_vertices.len(),exact,copies,collapsed,lod.exact_edge_pairs,lod.continuous_exact_index_chain);
+                }
+                assert!(ridge.lods[0].points.iter().all(|p|!p.exact_vertices.is_empty()));
+                assert_eq!(ridge.lods[0].exact_edge_pairs, ridge.source_vertices.len()-1);
+                // Actual endpoints are shared final-ring vertices, not the
+                // s_param==0 internal marker. Provenance includes them.
+                for endpoint in [ridge.lods[0].points.first().unwrap(),ridge.lods[0].points.last().unwrap()] {
+                    assert!(endpoint.exact_vertices.iter().any(|&id| observed.lod0.vertices[id as usize].s_param>0.0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn toe_closure_open_and_partial_coverage_do_not_invent_missing_seam() {
+        use crate::toe_closure::ClosureStatus;
+        let mut recipe=Recipe::default();
+        recipe.silhouette.cut_type=CutType::Pantyhose;
+        recipe.silhouette.s_end=0.90;
+        let body=BodySource::Bundled(recipe.pose.mannequin).load().unwrap();
+        recipe.silhouette.open_toe=true;
+        let normal=generate_stocking_assets_for_body(&recipe,body.as_ref());
+        let (observed,trace)=generate_stocking_assets_with_toe_closure_diagnostic(&recipe,body.as_ref());
+        assert_same_generated_mesh(&normal.lod0,&observed.lod0);
+        assert_eq!(trace.status,ClosureStatus::SkippedCoverage);
+        assert!(trace.ridges.is_empty());
+        recipe.silhouette.open_toe=false;
+        recipe.silhouette.s_start=0.02;
+        let (_,trace)=generate_stocking_assets_with_toe_closure_diagnostic(&recipe,body.as_ref());
+        assert_eq!(trace.status,ClosureStatus::ObservedRidge);
+        for ridge in trace.ridges {
+            // Source ridge existed before clipping, but at least one exact
+            // source ID is gone. The scalar cannot resurrect that identity.
+            assert!(ridge.lods[0].points.iter().any(|p|p.exact_vertices.is_empty()));
+            assert!(!ridge.lods[0].continuous_exact_index_chain);
+        }
+    }
+
     #[test]
     fn all_cut_types_generate_valid_lods_and_normalized_weights() {
         for cut in CutType::ALL {
@@ -1808,7 +1935,7 @@ mod tests {
             recipe.silhouette.coverage_bounds(),
             conformal_lod_target(assets.lod0.tri_count(), 0.35),
         );
-        let legacy_lod = apply_conformal_decimation(&assets.lod0, "rest-only", &legacy_plan);
+        let legacy_lod = apply_conformal_decimation(&assets.lod0, "rest-only", &legacy_plan, None);
         let pose = PoseParams {
             preset: PosePreset::Seated,
             ..Default::default()

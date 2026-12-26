@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use glam::Vec3;
 
 use crate::GarmentVertex;
+use crate::toe_closure::ClipOrigin;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Corner {
@@ -66,6 +67,15 @@ pub(crate) fn clip_conformal_mesh(
     triangles: &[u32],
     bounds: [f32; 2],
 ) -> (Vec<GarmentVertex>, Vec<u32>) {
+    clip_conformal_mesh_observed(source, triangles, bounds, None)
+}
+
+pub(crate) fn clip_conformal_mesh_observed(
+    source: &[GarmentVertex],
+    triangles: &[u32],
+    bounds: [f32; 2],
+    mut origins: Option<&mut Vec<ClipOrigin>>,
+) -> (Vec<GarmentVertex>, Vec<u32>) {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
     let mut remap = HashMap::new();
@@ -125,6 +135,12 @@ pub(crate) fn clip_conformal_mesh(
                     indices.push(*remap.entry(key).or_insert_with(|| {
                         let index = vertices.len() as u32;
                         vertices.push(vertex);
+                        if let Some(origins) = origins.as_deref_mut() {
+                            origins.push(match key {
+                                CutVertex::Original(corner) => ClipOrigin::Original { source_vertex: corner.index, wraps_u: corner.wraps },
+                                CutVertex::Crossing(..) => ClipOrigin::BoundaryIntersection,
+                            });
+                        }
                         index
                     }));
                 }
@@ -212,6 +228,23 @@ mod tests {
             joints: [joint, 0, 0, 0],
             weights: [1.0, 0.0, 0.0, 0.0],
         }
+    }
+
+    #[test]
+    fn toe_closure_cut_origins_identify_wrapped_copy_and_crossing() {
+        let source = [
+            point(-1.0, 0.0, 0.90, 1),
+            point(1.0, 1.0, 0.10, 2),
+            point(-1.0, 0.5, 0.02, 3),
+        ];
+        let mut origins=Vec::new();
+        let (actual, actual_indices)=clip_conformal_mesh_observed(&source,&[0,1,2],[0.25,0.75],Some(&mut origins));
+        let (legacy, legacy_indices)=clip_conformal_mesh(&source,&[0,1,2],[0.25,0.75]);
+        assert_eq!(actual_indices,legacy_indices);
+        assert_eq!(bytemuck::cast_slice::<GarmentVertex,u8>(&actual),bytemuck::cast_slice::<GarmentVertex,u8>(&legacy));
+        assert_eq!(origins.len(),actual.len());
+        assert_eq!(origins.iter().filter(|o| matches!(o,ClipOrigin::BoundaryIntersection)).count(),4);
+        assert_eq!(origins.iter().filter(|o| matches!(o,ClipOrigin::Original{source_vertex:2,wraps_u:true})).count(),1);
     }
 
     #[test]

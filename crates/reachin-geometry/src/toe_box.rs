@@ -10,6 +10,7 @@ use std::f32::consts::PI;
 use glam::Vec3;
 
 use crate::GarmentVertex;
+use crate::toe_closure::{ConstructorSide, SourceRidge, source_chain_present};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct EdgeKey(u32, u32);
@@ -346,7 +347,7 @@ fn process_single_foot(
     min_y: f32,
     height: f32,
     normal_offset: f32,
-) -> Option<Vec<u32>> {
+) -> Option<(Vec<u32>, Vec<u32>)> {
     let foot_band_y = min_y + 0.11 * height;
     let mut new_verts_start = vertices.len();
     let mut kept_indices = Vec::with_capacity(indices.len());
@@ -739,7 +740,7 @@ fn process_single_foot(
     stitch_strip(&mut kept_indices, vertices, &arc_a, &ridge);
     stitch_strip(&mut kept_indices, vertices, &arc_b, &ridge);
 
-    Some(kept_indices)
+    Some((kept_indices, ridge))
 }
 
 /// Replace individual five-toe forefoot geometry with a smooth watertight toe-box envelope.
@@ -751,6 +752,7 @@ pub(crate) fn wrap_forefoot_toe_box(
     min_y: f32,
     height: f32,
     normal_offset: f32,
+    mut captures: Option<&mut Vec<SourceRidge>>,
 ) -> (Vec<GarmentVertex>, Vec<u32>) {
     let left_plan = detect_foot_plan(ref_positions, min_y, height, true);
     let right_plan = detect_foot_plan(ref_positions, min_y, height, false);
@@ -763,7 +765,7 @@ pub(crate) fn wrap_forefoot_toe_box(
     let mut out_indices = indices.to_vec();
 
     for plan in [left_plan, right_plan].into_iter().flatten() {
-        if let Some(updated) = process_single_foot(
+        if let Some((updated, ridge)) = process_single_foot(
             &mut out_verts,
             &mut out_refs,
             &out_indices,
@@ -774,10 +776,22 @@ pub(crate) fn wrap_forefoot_toe_box(
             height,
             normal_offset,
         ) {
+            if let Some(captures) = captures.as_deref_mut() {
+                captures.push(SourceRidge {
+                    side: if plan.is_left { ConstructorSide::PositiveX } else { ConstructorSide::NegativeX },
+                    source_chain_edges_present: false,
+                    vertices: ridge,
+                });
+            }
             out_indices = updated;
         }
     }
 
+    if let Some(captures) = captures {
+        for ridge in captures {
+            ridge.source_chain_edges_present = source_chain_present(&ridge.vertices, &out_indices);
+        }
+    }
     (out_verts, out_indices)
 }
 
