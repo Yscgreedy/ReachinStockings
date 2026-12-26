@@ -185,13 +185,34 @@ def summarize(records, scene_path=SCENE):
     return result
 
 
+def require_native_blender(report):
+    lane = report.get("hosts", {}).get("blender_cycles", {})
+    p = lane.get("provenance", {})
+    receipt = p.get("native_generation_receipt")
+    if p.get("source_kind") != "native_plugin_bundled_recipe" or not isinstance(receipt, dict):
+        raise ValueError("native Blender coupon observation not performed")
+    sha = p.get("native_binary_sha256")
+    if not isinstance(sha, str) or len(sha) != 64 or receipt.get("actual_library_sha256") != sha:
+        raise ValueError("native ABI library digest mismatch")
+    if min(receipt.get("vertex_count",0), receipt.get("polygon_count",0)) <= 0:
+        raise ValueError("native generated mesh missing")
+    if p.get("capabilities", {}).get("optics_mode") != "optics_v1":
+        raise ValueError("native Optics V1 was not exercised")
+    if not isinstance(receipt.get("effective_recipe_sha256"), str):
+        raise ValueError("native effective recipe receipt missing")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("observations", nargs="+", type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--require-native-blender", action="store_true",
+                        help="Fail unless the complete native Blender coupon receipt is present")
     args = parser.parse_args()
     try:
         report = summarize([json.loads(p.read_text(encoding="utf-8")) for p in args.observations])
+        if args.require_native_blender:
+            require_native_blender(report)
         # Exclusive create: an experiment never overwrites the previous report.
         with args.out.open("x", encoding="utf-8") as f:
             json.dump(report, f, ensure_ascii=False, indent=2, allow_nan=False)

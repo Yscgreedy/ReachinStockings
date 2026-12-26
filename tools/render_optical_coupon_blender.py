@@ -152,7 +152,7 @@ def synthetic_stocking(scene, materials, f):
     _, caps = materials.build_or_update_stocking_material(
         stub, fixture, info, {"optics_v1":opt}, normal_is_dx=False
     )
-    return stub.data.materials[0], {**caps, "optics_v1_input": "synthetic_fixture_not_abi"}
+    return stub.data.materials[0], {**caps, "optics_v1_input": "synthetic_fixture_not_abi"}, None
 
 
 def stocking_material(lib, repo_recipe, f):
@@ -160,7 +160,7 @@ def stocking_material(lib, repo_recipe, f):
     if lib is None:
         return synthetic_stocking(bpy.context.scene, materials, f)
     from reachin_stockings import abi
-    _, path, _ = abi.load_library(str(lib))
+    _, path, info = abi.load_library(str(lib))
     if path.resolve() != Path(os.environ["REACHIN_FFI_LIB"]).resolve():
         raise RuntimeError(f"unexpected ABI binary: {path}")
     settings = bpy.context.scene.reachin_stockings
@@ -175,20 +175,51 @@ def stocking_material(lib, repo_recipe, f):
     for obj in bpy.context.scene.objects:
         obj.hide_render = True
     mat = stocking.data.materials[0]
-    return mat, json.loads(mat["reachin_optics_capabilities"])
+    if not mat.get("reachin_managed"):
+        raise RuntimeError("expected generated managed native material")
+    effective = stocking.reachin_stockings.recipe_json
+    if json.loads(effective) != json.loads(repo_recipe.read_text(encoding="utf-8")):
+        raise RuntimeError("effective native recipe differs from frozen fixture")
+    native = {
+        "effective_recipe_sha256": hashlib.sha256(effective.encode("utf-8")).hexdigest(),
+        "actual_library_sha256": get_digest(path),
+        "vertex_count": len(stocking.data.vertices),
+        "polygon_count": len(stocking.data.polygons),
+        "abi_info": {k:v for k,v in info.items() if k!="path"},
+    }
+    if min(native["vertex_count"],native["polygon_count"]) <= 0:
+        raise RuntimeError("native generated mesh is empty")
+    return mat, json.loads(mat["reachin_optics_capabilities"]), native
 
 
 def enable_glossy_pass(scene, base_path):
     scene.view_layers[0].use_pass_glossy_direct = True
     scene.view_layers[0].use_pass_glossy_color = True
-    scene.use_nodes = True
-    tree = scene.node_tree
-    tree.nodes.clear()
+    # Blender 5.x moved compositor state and File Output slots to a node-group
+    # interface. Keep the legacy route for the supported 4.x builds.
+    modern = not hasattr(scene, "node_tree")
+    if modern:
+        tree = bpy.data.node_groups.new("Reachin Coupon Compositor", "CompositorNodeTree")
+        tree.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+        scene.compositing_node_group = tree
+        composite = tree.nodes.new("NodeGroupOutput")
+    else:
+        scene.use_nodes = True
+        tree = scene.node_tree
+        tree.nodes.clear()
+        composite = tree.nodes.new("CompositorNodeComposite")
     layers = tree.nodes.new("CompositorNodeRLayers")
-    composite = tree.nodes.new("CompositorNodeComposite")
     tree.links.new(layers.outputs["Image"], composite.inputs["Image"])
     writer = tree.nodes.new("CompositorNodeOutputFile")
-    writer.base_path = str(base_path)
+    if modern:
+        writer.directory = str(base_path)
+        writer.file_name = "glossy_direct_black_"
+        while len(writer.file_output_items):
+            writer.file_output_items.remove(writer.file_output_items[0])
+        writer.file_output_items.new("RGBA", "direct")
+        writer.save_as_render = False
+    else:
+        writer.base_path = str(base_path)
     writer.format.file_format = "OPEN_EXR"
     writer.format.color_depth = "32"
     writer.format.color_mode = "RGB"
@@ -201,7 +232,7 @@ def enable_glossy_pass(scene, base_path):
     tree.links.new(layers.outputs["GlossDir"], weighted.inputs[1])
     tree.links.new(layers.outputs["GlossCol"], weighted.inputs[2])
     tree.links.new(weighted.outputs[0], writer.inputs[0])
-    return writer
+    return writer, modern
 
 
 def rgb(path, extent):
@@ -235,7 +266,7 @@ def main():
     if args.lib:
         os.environ["REACHIN_FFI_LIB"] = str(args.lib.resolve(strict=True))
     bpy.ops.preferences.addon_enable(module="reachin_stockings")
-    mat, caps = stocking_material(args.lib, recipe, scene_data)
+    mat, caps, native = stocking_material(args.lib, recipe, scene_data)
     if caps["optics_mode"] != "optics_v1":
         raise RuntimeError(f"unexpected optical fallback: {caps}")
     f = scene_data
@@ -253,7 +284,7 @@ def main():
     backdrop.visible_camera = True
     for kind in ("diffuse","glossy","transmission","volume_scatter","shadow"):
         setattr(backdrop,"visible_"+kind,False)
-    writer = enable_glossy_pass(scene,out)
+    writer, modern = enable_glossy_pass(scene,out)
     probes = []
     for key, series in cases.items():
         name, angle = key
@@ -265,7 +296,10 @@ def main():
                "light_m":list(light.location), "capture_files":{}}
         case_path = out / f"{name}_{angle:+04}"
         case_path.mkdir()
-        writer.base_path = str(case_path)
+        if modern:
+            writer.directory = str(case_path)
+        else:
+            writer.base_path = str(case_path)
         for capture in CAPTURES:
             for label, obj in shapes.items():
                 obj.hide_render = capture not in ("black","white") or label != series["shape"]
@@ -275,13 +309,19 @@ def main():
             filename = case_path / (capture + ".exr")
             scene.render.filepath = str(filename)
             writer.mute = capture != "black"
-            if not writer.mute:
+            if not writer.mute and not modern:
                 writer.file_slots[0].path = "glossy_direct_black_"
             bpy.ops.render.render(write_still=True)
             row[capture] = rgb(filename,f["center_roi_half_width_px"])
             row["capture_files"][capture] = str(filename.relative_to(out))
             if capture == "black":
-                gloss_path = case_path / f"glossy_direct_black_{scene.frame_current:04d}.exr"
+                # Each case has a new directory; the prefix is reserved for
+                # this one float pass. Blender versions format frame and item
+                # name differently; require exactly one emitted file.
+                candidates = sorted(case_path.glob("glossy_direct_black_*.exr"))
+                if len(candidates) != 1:
+                    raise RuntimeError(f"expected one weighted glossy EXR for {key}: {candidates}")
+                gloss_path = candidates[0]
                 row["glossy_direct_black"] = rgb(gloss_path,f["center_roi_half_width_px"])
                 row["capture_files"]["glossy_direct_black"] = str(gloss_path.relative_to(out))
         measure(row,key)
@@ -300,6 +340,7 @@ def main():
                 ["git","status","--short","--untracked-files=no"],cwd=ROOT,text=True).strip()),
             "native_binary_sha256":get_digest(args.lib) if args.lib else None,
             "recipe_sha256":get_digest(recipe) if args.lib else None,
+            "native_generation_receipt":native,
             "samples":args.samples, "capabilities":caps,
         }, "cases":probes
     }

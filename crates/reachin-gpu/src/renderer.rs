@@ -86,6 +86,7 @@ struct Uniforms {
     fabric: [f32; 4],
     winding: [[f32;4];9],
     loads: [[f32;4];65],
+    pbr_controls: [f32; 4], // primary specular weight; remaining components reserved
 }
 
 #[repr(C)]
@@ -467,6 +468,7 @@ impl StockingRenderer {
             pbr_coat: [0.21, 0.24, 0.46, 1.50],
             pbr_fuzz: [0.51, 0.48, 0.50, 0.25],
             pbr_ext: [0.52, 0.030, 1.05, 1.0],
+            pbr_controls: [1.0, 0.0, 0.0, 0.0],
             flags: [0, 0, 0, 0],
             extra_flags: [0, 0, 42, 0],
         };
@@ -1848,6 +1850,7 @@ impl StockingRenderer {
             pbr_coat: [0.0, 0.2, 0.2, 1.50],
             pbr_fuzz: [0.9, 0.9, 0.9, 0.0],
             pbr_ext: [0.5, 1.0, 0.0, 0.0],
+            pbr_controls: [1.0, 0.0, 0.0, 0.0],
             flags: [0; 4],
             extra_flags: [0; 4],
         };
@@ -2341,6 +2344,7 @@ impl StockingRenderer {
                 pbr.stocking_ext.fresnel_beta,
                 1.0,
             ],
+            pbr_controls: [pbr.specular_weight, 0.0, 0.0, 0.0],
             flags: [
                 recipe.textile.weave_type.as_u32(),
                 recipe.style.profile.as_u32(),
@@ -2489,6 +2493,7 @@ impl StockingRenderer {
                         if mat.is_lace() { 1.0 } else { 0.0 },
                         if is_sel { 1.0 } else { 0.0 },
                     ],
+                    pbr_controls: [acc_pbr.specular_weight, 0.0, 0.0, 0.0],
                     flags: [
                         0,
                         recipe.style.profile.as_u32(),
@@ -3151,7 +3156,8 @@ mod tests {
     #[test]
     fn uniforms_struct_is_16_byte_aligned() {
         assert_eq!(std::mem::size_of::<Uniforms>() % 16, 0);
-        assert_eq!(std::mem::size_of::<Uniforms>(), 1488);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 1504);
+        assert_eq!(std::mem::offset_of!(Uniforms, pbr_controls), 1488);
         assert_eq!(std::mem::align_of::<Uniforms>(), 4);
         assert_eq!(std::mem::size_of::<SkinUniforms>() % 16, 0);
         assert_eq!(std::mem::size_of::<SkinUniforms>(), 1184);
@@ -3159,6 +3165,119 @@ mod tests {
         assert_eq!(std::mem::size_of::<BloomUniforms>(), 16);
         assert_eq!(std::mem::size_of::<SssUniforms>() % 16, 0);
         assert_eq!(std::mem::size_of::<SssUniforms>(), 16);
+    }
+
+    #[test]
+    fn specular_weight_changes_only_primary_lobes() {
+        let Some((device, queue)) = request_test_device() else {
+            assert!(std::env::var_os("REACHIN_REQUIRE_TEST_GPU").is_none());
+            eprintln!("No adapter available for specular weight regression");
+            return;
+        };
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.textile.specular_roughness_override = Some(0.45);
+        recipe.textile.coat_weight_override = Some(0.35);
+        recipe.textile.sheen = 0.4;
+        recipe.style.profile = reachin_core::StyleProfile::PhotorealPbr;
+        recipe.silhouette.lace_welt = false;
+        recipe.silhouette.back_seam = false;
+        recipe.pose.preset = PosePreset::APose;
+        recipe.pose.animate_walk = false;
+        recipe.pose.transition_duration = 0.0;
+        recipe.pose.knee_bend = 0.0;
+        recipe.pose.hip_shift = 0.0;
+        if let Some(tension) = recipe.industrial.tension.as_mut() {
+            tension.contact = false;
+        }
+
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
+        let mut diagnostic = StockingRenderer::new(shared.clone());
+        diagnostic.prepare(&device, &queue);
+        // Read the actual Photoreal shading locals before composite. Positive
+        // channels describe the separated lobe coefficients; negative B tags
+        // the garment and encodes its unmodified transmittance.
+        let source = include_str!("shaders/stocking.wgsl");
+        let marker = "// A shading-only fold must not absorb the separately composited background.";
+        assert_eq!(source.matches(marker).count(), 1);
+        let instrumented = source.replace(marker, &format!(
+            "if (!in_solid_region) {{
+             let main = spec_k + spec_f + dot(main_ibl, vec3<f32>(0.33333333)) +
+                        glint_k * 1.25 * specular_weight + strip_gain - coat_strip_gain;
+             let retained = coat_k + dot(coat_ibl + fuzz_energy, vec3<f32>(0.33333333)) + coat_strip_gain;
+             return vec4<f32>(main, retained, -1.0 - transmittance, 1.0);
+             }}
+    {marker}"
+        ));
+        diagnostic.shader = Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("production_specular_weight_probe"),
+            source: wgpu::ShaderSource::Wgsl(instrumented.into()),
+        }));
+        let mut capture = |renderer: &mut StockingRenderer, weight, format| {
+            recipe.textile.specular_weight_override = weight;
+            shared.lock().unwrap().set_recipe(recipe.clone());
+            render_offscreen_with_format(&device, &queue, renderer, 256, format)
+        };
+        let auto = capture(&mut diagnostic, None, wgpu::TextureFormat::Rgba16Float);
+        let one = capture(&mut diagnostic, Some(1.0), wgpu::TextureFormat::Rgba16Float);
+        let half_weight = capture(&mut diagnostic, Some(0.5), wgpu::TextureFormat::Rgba16Float);
+        let zero = capture(&mut diagnostic, Some(0.0), wgpu::TextureFormat::Rgba16Float);
+
+        let half = |lo, hi| {
+            let bits = u16::from_le_bytes([lo, hi]);
+            let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
+            let mantissa = f32::from(bits & 1023);
+            let exp = i32::from((bits >> 10) & 31);
+            sign * if exp == 0 {
+                mantissa * 2.0_f32.powi(-24)
+            } else {
+                assert!(exp < 31, "nonfinite shader probe");
+                (1.0 + mantissa / 1024.0) * 2.0_f32.powi(exp - 15)
+            }
+        };
+        let read = |p: &[u8]| [half(p[0], p[1]), half(p[2], p[3]), half(p[4], p[5])];
+        let near = |a: f32, b: f32| (a-b).abs() <= 0.003 + 0.004 * a.abs().max(b.abs());
+        let mut samples = 0;
+        let mut energetic = 0;
+        let mut retained = 0;
+        let mut unmatched = 0;
+        for (((a, b), c), d) in auto.chunks_exact(8).zip(one.chunks_exact(8))
+            .zip(half_weight.chunks_exact(8)).zip(zero.chunks_exact(8))
+        {
+            let [a, b, c, d] = [a, b, c, d].map(read);
+            let marked = [a, b, c, d].map(|x| x[2] < -0.5);
+            if !marked.into_iter().any(|x| x) {
+                continue;
+            }
+            if !marked.into_iter().all(|x| x) {
+                unmatched += 1;
+                continue;
+            }
+            samples += 1;
+            energetic += usize::from(b[0] > 0.04);
+            retained += usize::from(b[1] > 0.01);
+            assert!(b[0] >= 0.0 && b[1] >= 0.0);
+            for k in 0..3 {
+                assert!(near(a[k], b[k]), "explicit unit weight differs from auto");
+            }
+            assert!(near(c[0], 0.5*b[0]) && d[0].abs() < 0.003,
+                "principal lobe energy was not scaled: full={b:?}, half={c:?}, zero={d:?}");
+            for k in [1, 2] {
+                assert!(near(b[k], c[k]) && near(b[k], d[k]),
+                    "coat/fuzz or transmittance changed: {b:?}, {c:?}, {d:?}");
+            }
+        }
+        assert!(samples > 500 && energetic > 100 && retained > 100,
+                "inadequate optical samples: {samples}/{energetic}/{retained}");
+        assert!(unmatched < samples / 100 + 8, "changed geometry/coverage mask");
+        let mut beauty = StockingRenderer::new(shared.clone());
+        beauty.prepare(&device, &queue);
+        let matte = capture(&mut beauty, Some(0.0), wgpu::TextureFormat::Rgba8Unorm);
+        let glossy = capture(&mut beauty, Some(1.0), wgpu::TextureFormat::Rgba8Unorm);
+        let deltas = matte.chunks_exact(4).zip(glossy.chunks_exact(4))
+            .filter(|(lo, hi)| (0..3).any(|i| hi[i].saturating_sub(lo[i]) > 2))
+            .count();
+        assert!(deltas > 100, "real viewport principal reflection was unchanged ({deltas})");
+        eprintln!("SPECULAR_WEIGHT_PROBE: {samples} garment pixels, {energetic} main response, {retained} retained coating/fuzz, {deltas} beauty pixels");
     }
 
     #[test]

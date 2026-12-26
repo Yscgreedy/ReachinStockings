@@ -1,0 +1,104 @@
+{
+  "look": {
+    "charcoal": {
+      "size": [
+        792,
+        1000
+      ],
+      "boxes": {
+        "skirt_under": [
+          315,
+          145,
+          11,
+          11
+        ],
+        "unobstructed_thigh": [
+          432,
+          209,
+          11,
+          11
+        ],
+        "projected_leg_overlap_candidate": [
+          315,
+          413,
+          11,
+          11
+        ],
+        "shoe_ground_candidate": [
+          320,
+          940,
+          11,
+          11
+        ]
+      }
+    },
+    "mist": {
+      "size": [
+        790,
+        856
+      ],
+      "boxes": {
+        "skirt_under": [
+          325,
+          217,
+          11,
+          11
+        ],
+        "unobstructed_thigh_candidate": [
+          327,
+          250,
+          11,
+          11
+        ],
+        "projected_leg_overlap_candidate": [
+          393,
+          313,
+          11,
+          11
+        ],
+        "chair_contact_candidate": [
+          173,
+          248,
+          11,
+          11
+        ],
+        "shoe_ground_candidate": [
+          650,
+          778,
+          11,
+          11
+        ]
+      }
+    }
+  },
+  "sort": {
+    "front": {
+      "size": [
+        256,
+        256
+      ],
+      "boxes": {
+        "center": [
+          112,
+          112,
+          32,
+          32
+        ]
+      }
+    },
+    "swept": {
+      "size": [
+        256,
+        256
+      ],
+      "boxes": {
+        "center": [
+          112,
+          112,
+          32,
+          32
+        ]
+      }
+    }
+  }
+}
