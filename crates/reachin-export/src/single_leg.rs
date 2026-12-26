@@ -1,0 +1,139 @@
+//! Opt-in single active leg production export. The ordinary Recipe/GLB/ABI
+//! entry points remain bilateral; this package explicitly records its side.
+use std::{fs, path::Path};
+
+use reachin_core::{NormalConvention, PatternType, Recipe,
+    leg_override::{LegOutcome, LegOverrides, LegSide, PatternU}, wardrobe::Wardrobe};
+use serde_json::json;
+
+use crate::{encode_png, encode_png8, glb::SheenMapping, static_assets::compile_single_leg,
+    style_topology_json};
+
+fn resolve_recipe(wardrobe: &Wardrobe, overrides: &LegOverrides) -> Result<(LegSide, Recipe), String> {
+    let piece = wardrobe.piece(&overrides.input().piece_id).ok_or("unknown single-leg piece")?;
+    if wardrobe.inner_to_outer().filter(|p| p.visible).count() != 1 || !piece.visible
+        || wardrobe.context().product.key != piece.product {
+        return Err("single-leg export requires exactly one visible piece in its own body context".into());
+    }
+    let sides = overrides.resolve(wardrobe)?;
+    let mut active = None;
+    for entry in &sides {
+        match &entry.outcome {
+            LegOutcome::Active { descriptor } if active.is_none() => active = Some((entry.side, descriptor)),
+            LegOutcome::Active { .. } => return Err("two active legs are not supported by this export".into()),
+            LegOutcome::Inactive { .. } => {},
+            LegOutcome::Unsupported { reason } => return Err(format!("unsupported {:?}: {reason:?}", entry.side)),
+        }
+    }
+    let (side, descriptor) = active.ok_or("no active independent leg")?;
+    if descriptor.material.donor_product != piece.product || descriptor.knit.donor_product != piece.product {
+        return Err("single-leg export does not yet support cross-product material/knit donors".into());
+    }
+    let template = wardrobe.template(&piece.product).ok_or("unresolved single-leg template")?;
+    let mut recipe = template.clone().into_recipe()?;
+    recipe.silhouette.cut_type = descriptor.length.cut;
+    recipe.silhouette.s_start = descriptor.length.s_start;
+    recipe.silhouette.s_end = descriptor.length.s_end;
+    recipe.silhouette.open_toe = descriptor.toe.open;
+    recipe.textile.reinforced_toe = descriptor.toe.reinforced;
+    recipe.industrial.relaxed_length_mm = descriptor.length.rest_length_mm;
+    recipe.textile.base_color = descriptor.base_color;
+    recipe.textile.top_color = descriptor.top_color;
+    if let Some(pattern) = descriptor.pattern {
+        if pattern.u != PatternU::Native {
+            return Err("reflected pattern coordinates are not yet supported by this production bake".into());
+        }
+        recipe.textile.pattern = pattern.motif;
+        recipe.textile.pattern_scale = pattern.scale;
+        recipe.textile.pattern_opacity = pattern.opacity;
+        recipe.textile.pattern_color = pattern.color;
+    } else {
+        recipe.textile.pattern = PatternType::None;
+    }
+    if recipe.silhouette.coverage_bounds() != descriptor.effective_coverage {
+        return Err("resolved coverage cannot be represented without a legacy clamp".into());
+    }
+    if !recipe.export.export_lods {
+        return Err("single-leg package requires export_lods for its LOD identity receipt".into());
+    }
+    Ok((side, recipe))
+}
+
+/// Resolve explicit side state, compile one garment domain and emit rigged
+/// LOD0/1/2 GLBs with embedded PBR images. The body reference remains full;
+/// it is exported separately as a neutral preview OBJ, not a garment mesh.
+/// The destination must not exist. Invalid inputs fail before any writes.
+pub fn export_single_leg_package(wardrobe: &Wardrobe, overrides: &LegOverrides, out: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(out) {
+        Ok(_) => return Err("single-leg output directory already exists".into()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
+        Err(err) => return Err(format!("inspect single-leg output destination: {err}")),
+    }
+    let (side, recipe) = resolve_recipe(wardrobe, overrides)?;
+    let piece = wardrobe.piece(&overrides.input().piece_id).ok_or("unknown piece")?;
+    let template = wardrobe.template(&piece.product).ok_or("unresolved template")?;
+    let (mut compiled, source) = compile_single_leg(&recipe, side)?;
+    let bc = encode_png(&compiled.textures.base_color)?;
+    let orm = encode_png(&compiled.textures.orm)?;
+    if recipe.export.normal_convention == NormalConvention::DirectX {
+        for pixel in compiled.textures.normal.pixels.as_chunks_mut::<4>().0 { pixel[1] = 255 - pixel[1]; }
+    }
+    let normal = encode_png(&compiled.textures.normal)?;
+    let micro = encode_png(&compiled.textures.micro_detail_normal)?;
+    let optics = compiled.optical_footprint.as_ref().map(|image| {
+        encode_png8(image.width, image.height, png::ColorType::Rgb, &image.pixels_rgb)
+    }).transpose()?;
+    let sheen = if recipe.export.gltf_weighted_sheen { SheenMapping::WeightedFuzz } else { SheenMapping::LegacyTint };
+    let mut files: Vec<(&str, Vec<u8>)> = Vec::new();
+    let mut lod_reports = Vec::new();
+    for (i, lod) in compiled.lods.iter().enumerate() {
+        let identity = json!({"piece_id": piece.id, "product": piece.product, "side": side,
+            "body_asset": template.body.key, "bundled_body": recipe.pose.mannequin.id(), "lod": i,
+            "source_domain": "exclusive_bundled_neutral_bind_leg"});
+        let glb = lod.prepared.document_with_accessories(&compiled.skeleton, &compiled.pbr, sheen,
+            &bc, &normal, &orm, &[])
+            .with_material_delivery(&compiled.pbr, &recipe, compiled.reference.as_ref(), &micro, optics.as_deref())
+            .with_single_leg_identity(identity).pack();
+        let raw = [&compiled.assets.lod0, &compiled.assets.lod1, &compiled.assets.lod2][i];
+        lod_reports.push(json!({"lod":i, "file":lod.filename, "side":side,
+            "source_vertices":raw.vertex_count(), "source_triangles":raw.tri_count(),
+            "export_vertices":lod.mesh().vertex_count(), "export_triangles":lod.mesh().tri_count(),
+            "tangents":lod.has_tangents(), "topology":style_topology_json(lod.filename,&lod.topology)}));
+        files.push((lod.filename, glb));
+    }
+    let contact = compiled.assets.contact.as_ref().map(|contact| {
+        if contact.gap.len() != compiled.assets.lod0.vertex_count()
+            || !contact.residual_m.is_finite() || contact.residual_m < 0.0
+            || contact.gap.iter().any(|&g| !(0.0..=reachin_geometry::contact::MAX_LIFT_M).contains(&g)) {
+            return Err("invalid single-leg contact-envelope diagnostic");
+        }
+        Ok(json!({"meaning":"normal lift above mesher envelope, not skin clearance or pressure",
+            "vertices":contact.gap.len(), "iterations":contact.iterations,
+            "residual_m":contact.residual_m, "max_lift_m":contact.gap.iter().copied().fold(0.0f32,f32::max)}))
+    }).transpose()?;
+    let preview = &compiled.assets.body_preview;
+    let manifest = json!({"version":1, "piece_id":piece.id, "product":piece.product, "side":side,
+        "body_asset":template.body.key, "bundled_body":recipe.pose.mannequin.id(),
+        "coverage":recipe.silhouette.coverage_bounds(), "closed_toe":!recipe.silhouette.open_toe,
+        "effective_fields":{"cut":recipe.silhouette.cut_type,"relaxed_length_mm":recipe.industrial.relaxed_length_mm,
+            "reinforced_toe":recipe.textile.reinforced_toe,"pattern":{"motif":recipe.textile.pattern,
+            "scale":recipe.textile.pattern_scale,"opacity":recipe.textile.pattern_opacity,
+            "color":recipe.textile.pattern_color,"u":"native"}},
+        "source_domain":{"meaning":"original neutral body triangle ordinals and vertex IDs before garment construction, not output corner IDs",
+            "side":source.side, "body_vertex_ids":source.body_vertex_ids, "body_triangle_ids":source.body_triangle_ids,
+            "toe_ridge_vertices":source.toe_ridge_vertices, "toe_cap_vertices":source.toe_cap_vertices},
+        "body_preview":{"file":"body_preview.obj", "vertices":preview.vertex_count(), "triangles":preview.tri_count(), "full_reference":true},
+        "lods":lod_reports, "contact_envelope":contact,
+        "replay":{"wardrobe":"wardrobe.json", "leg_overrides":"leg_overrides.json"},
+        "unsupported":["arbitrary, generic or posed body", "multiple active legs or pieces", "shared waist", "cross-product donors", "accessories", "reflected pattern U", "render subdivision", "display scene", "anatomical corner chart", "physical collision/pressure validation"]});
+    files.push(("body_preview.obj", crate::obj::build_obj(preview).text.into_bytes()));
+    files.push(("wardrobe.json", wardrobe.to_json_pretty()?.into_bytes()));
+    files.push(("leg_overrides.json", overrides.to_json_pretty()?.into_bytes()));
+    files.push(("single_leg_manifest.json", serde_json::to_vec_pretty(&manifest).map_err(|e|e.to_string())?));
+    // Preflight has finished. create_dir rejects a racing pre-existing destination.
+    fs::create_dir(out).map_err(|e| format!("create single-leg output directory: {e}"))?;
+    for (name, bytes) in files {
+        fs::write(out.join(name), bytes).map_err(|e| format!("write {name}: {e}"))?;
+    }
+    Ok(())
+}
