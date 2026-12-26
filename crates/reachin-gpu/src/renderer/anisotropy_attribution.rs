@@ -48,10 +48,10 @@ fn replace_once(branch: &mut String, original: &str, replacement: &str) {
     *branch = branch.replacen(original, replacement, 1);
 }
 
-fn omit_source(omit: Omit) -> String {
-    let start = SOURCE.find(BRANCH_START).unwrap();
-    let end = start + SOURCE[start..].find(BRANCH_END).unwrap();
-    let mut branch = SOURCE[start..end].to_owned();
+fn omit_source(source: &str, omit: Omit) -> String {
+    let start = source.find(BRANCH_START).unwrap();
+    let end = start + source[start..].find(BRANCH_END).unwrap();
+    let mut branch = source[start..end].to_owned();
 
     if matches!(omit, Omit::Key | Omit::AllPrimary) {
         replace_once(&mut branch, "spec_k * 0.85 + coat_k", "coat_k");
@@ -81,33 +81,41 @@ fn omit_source(omit: Omit) -> String {
         );
     }
     if matches!(omit, Omit::Fuzz) {
-        replace_once(
-            &mut branch,
-            "+ ibl_spec\n            + fuzz_energy",
-            "+ ibl_spec",
-        );
+        // Unique within the isolated Photoreal branch, independent of LF/CRLF.
+        replace_once(&mut branch, "+ fuzz_energy", "");
     }
 
-    format!("{}{}{}", &SOURCE[..start], branch, &SOURCE[end..])
+    format!("{}{}{}", &source[..start], branch, &source[end..])
 }
 
 #[test]
 fn attribution_ablation_is_confined_to_photoreal_branch() {
-    let start = SOURCE.find(BRANCH_START).unwrap();
-    let tail = &SOURCE[start + SOURCE[start..].find(BRANCH_END).unwrap()..];
+    // Simulate both checkout formats even when this test runs on just one OS.
+    let lf = SOURCE.replace("\r\n", "\n");
+    let crlf = lf.replace("\n", "\r\n");
     for omit in VARIANTS {
-        let edited = omit_source(omit);
-        assert_ne!(edited, SOURCE);
-        assert!(edited.starts_with(&SOURCE[..start]));
-        assert!(edited.ends_with(tail));
-        // Alpha, transmission, geometry, diffuse, body, other styles, and
-        // lighting definitions outside this narrow block are byte-identical.
+        let a = omit_source(&lf, omit);
+        let b = omit_source(&crlf, omit);
         assert_eq!(
-            edited.matches("lit_composite = transmitted_light").count(),
-            1
+            a,
+            b.replace("\r\n", "\n"),
+            "different token removal: {omit:?}"
         );
-        assert!(edited.contains("spec_total * fold_ao) * surface_cover"));
-        assert!(edited.contains(") * rig.exposure;"));
+        for (source, edited) in [(lf.as_str(), a.as_str()), (crlf.as_str(), b.as_str())] {
+            let start = source.find(BRANCH_START).unwrap();
+            let tail = &source[start + source[start..].find(BRANCH_END).unwrap()..];
+            assert_ne!(edited, source);
+            assert!(edited.starts_with(&source[..start]));
+            assert!(edited.ends_with(tail));
+            // Alpha, transmission, geometry, diffuse, body, other styles, and
+            // lighting definitions outside this narrow block are byte-identical.
+            assert_eq!(
+                edited.matches("lit_composite = transmitted_light").count(),
+                1
+            );
+            assert!(edited.contains("spec_total * fold_ao) * surface_cover"));
+            assert!(edited.contains(") * rig.exposure;"));
+        }
     }
 }
 
@@ -332,7 +340,7 @@ fn new_renderer(
     if let Some(omit) = omit {
         renderer.shader = Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("test_only_anisotropy_attribution"),
-            source: wgpu::ShaderSource::Wgsl(omit_source(omit).into()),
+            source: wgpu::ShaderSource::Wgsl(omit_source(SOURCE, omit).into()),
         }));
     }
     renderer
