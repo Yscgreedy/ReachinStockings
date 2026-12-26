@@ -190,7 +190,13 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
             base_text = settings.recipe_json or default_recipe_json()
             parsed = parse_recipe_json(base_text)
             design = parsed if settings.use_exact_recipe_json else apply_ui_overrides(parsed, settings)
-            effective = effective_body_recipe(design, settings.body_mode)
+            allow_preview = (
+                source_obj is not None and source_obj.reachin_stockings.allow_preview_indentation
+            )
+            selected_as_supplied = source_obj is not None and not allow_preview
+            effective = effective_body_recipe(
+                design, settings.body_mode, allow_selected_preview_indentation=allow_preview
+            )
             recipe_json = (base_text if settings.use_exact_recipe_json and effective == parsed
                            else json.dumps(effective, indent=2, allow_nan=False))
 
@@ -281,7 +287,11 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                 f"{v_count} verts · {tri_count} tris · pieces={lod0['piece_triangles']} "
                 f"· tangents={lod0['has_tangents']}"
             )
+            if selected_as_supplied:
+                summary += " · fit: supplied body"
             metadata = {
+                "fit_policy": "selected_as_supplied" if selected_as_supplied else "recipe",
+                "effective_fit_basis": effective.get("export", {}).get("fit_basis", "preview_shape"),
                 "abi_version": lib_info["abi_version"],
                 "core_version": lib_info["core_version"],
                 "body_mode": settings.body_mode,

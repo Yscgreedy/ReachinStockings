@@ -49,6 +49,23 @@ uv run tools/asset_contract.py --report target/blender-addon-v1-report.json
 - 原生 UV 保持核心的左下原点；#60 报告换算为文件的 (u, 1−v)。有切线时原生网格同时保留本地坐标的 `reachin_tangent` 和 `reachin_tangent_sign` 点属性，不以 Blender 自动生成的切线代替原始数据。
 - 设置好新几何及材质后才替换旧网格。回归用主动注入的构建错误验证原对象、数据块和关联仍在。完整复跑见 `.github/workflows/blender-native.yml`，使用已打包的共享库（无偏好和环境变量覆盖）、Blender 4.3.2 及十处冻结样本。另以独立 Y-up 米制 ABI 调用比对非等比缩放、厘米场景中的全部顶点及绕序。
 
+## 袜口与已塑形人体（#49）
+
+选择静态人体时，默认按提供的网格拟合，不叠加配方的 `thigh_squish`。因此已建模的袜口压痕不会再被同一个参数压一次。已载入/保存的设计配方不改；生成物保存实际的 `target_neutral` 拟合配方，并保留设计参数数值。侧栏在该模式显示“Fit: supplied body”，暂不开放不生效的压痕和拟合选项。
+
+旧场景或显式 `preview_shape` 配方，如需原来的额外袜口变形，**仅对明确未压痕的来源**开启该人体单独的 **Allow Preview Indentation**，再选择 Preview Shape。开关不是自动压痕检测；复制已启用此选项的对象后，若副本已塑形，应关闭。活体形态键或修改器的可见形状请先烘焙到静态副本，生成器读取的是原始网格，不会修改或回写源人体。Target Neutral、内置人台、CLI 与 C ABI 的既有语义保持不变。该保护仅控制 `thigh_squish`，不是通用接触或配饰求解开关。
+
+原生 CI 先安装 ZIP，再执行 `test_cuff_fit.py`（同一隔离 Blender 配置）：
+
+```sh
+cargo build --locked --release -p reachin-export --example cuff_handoff
+blender --background --factory-startup --threads 2 --python-exit-code 1 \
+  --python plugins/blender/test_cuff_fit.py -- \
+  --cuff-handoff target/release/examples/cuff_handoff
+```
+
+脚本使用 CC0 人台与其局部合成凹陷副本，实际点击等价的生成算子，核对 [#80 袜口数据](../../docs/CUFF_HANDOFF.md) 的拓扑、坐标、原生 UV 和裁切。比较真实 Blender 几何的采样间距、近点法线内外侧估计、三角面 BVH 重叠和袜口轮廓跨度。故意在已凹陷副本上打开旧模式作负向对照，并回切确认可无累积重建、源网格未改。报告仅为静态几何配对；不代表实物压力、真实厚度、全表面无穿透或动态软组织结果。
+
 ## 范围边界与未测项
 
 - **首版边界**：不接管角色骨架。完整原生生成与光学测试使用 Linux Blender 4.3.2；其它宿主和设备以各自验证报告为准。
