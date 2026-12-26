@@ -4,6 +4,7 @@ use super::{
     tests::{render_offscreen, request_test_device},
 };
 mod footprint;
+mod layers;
 use crate::{ViewportState, bundle::modes};
 use glam::DVec3;
 use reachin_core::{
