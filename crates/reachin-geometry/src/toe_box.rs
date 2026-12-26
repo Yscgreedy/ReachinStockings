@@ -274,6 +274,7 @@ fn signed_area_xy(ring: &[u32], verts: &[GarmentVertex]) -> f32 {
 
 struct FootCutPlan {
     is_left: bool,
+    preselected: bool,
     z_cut: f32,
     z_toe: f32,
 }
@@ -283,6 +284,7 @@ fn detect_foot_plan(
     min_y: f32,
     height: f32,
     is_left: bool,
+    preselected: bool,
 ) -> Option<FootCutPlan> {
     let foot_max_y = min_y + 0.10 * height;
     let ankle_min_y = min_y + 0.10 * height;
@@ -295,7 +297,7 @@ fn detect_foot_plan(
     let mut ankle_count = 0usize;
 
     for &p in ref_positions {
-        let side_ok = if is_left { p.x > 0.005 } else { p.x < -0.005 };
+        let side_ok = preselected || if is_left { p.x > 0.005 } else { p.x < -0.005 };
         if !side_ok {
             continue;
         }
@@ -322,7 +324,7 @@ fn detect_foot_plan(
     let fwd_count = ref_positions
         .iter()
         .filter(|p| {
-            let side_ok = if is_left { p.x > 0.005 } else { p.x < -0.005 };
+            let side_ok = preselected || if is_left { p.x > 0.005 } else { p.x < -0.005 };
             side_ok && p.y < foot_max_y && p.z > z_cut
         })
         .count();
@@ -332,6 +334,7 @@ fn detect_foot_plan(
 
     Some(FootCutPlan {
         is_left,
+        preselected,
         z_cut,
         z_toe,
     })
@@ -380,7 +383,7 @@ fn process_single_foot(
         let p1 = ref_positions[tri[1] as usize];
         let p2 = ref_positions[tri[2] as usize];
 
-        let side_ok = if plan.is_left {
+        let side_ok = plan.preselected || if plan.is_left {
             p0.x > 0.005 && p1.x > 0.005 && p2.x > 0.005
         } else {
             p0.x < -0.005 && p1.x < -0.005 && p2.x < -0.005
@@ -474,7 +477,7 @@ fn process_single_foot(
     let mut toe_points = Vec::new();
     let toe_z_min = plan.z_cut - 0.006;
     for (i, &p) in source_ref_positions.iter().enumerate() {
-        let side_ok = if plan.is_left { p.x > 0.005 } else { p.x < -0.005 };
+        let side_ok = plan.preselected || if plan.is_left { p.x > 0.005 } else { p.x < -0.005 };
         if side_ok && p.y < foot_band_y && p.z >= toe_z_min {
             toe_indices.push(i);
             toe_points.push(p);
@@ -744,7 +747,7 @@ fn process_single_foot(
 
 /// Replace individual five-toe forefoot geometry with a smooth watertight toe-box envelope.
 /// Automatically skips meshes without forward-projecting feet (e.g. synthetic cylinders).
-pub(crate) fn wrap_forefoot_toe_box(
+pub(crate) fn wrap_forefoot_toe_box_in_domain(
     vertices: &[GarmentVertex],
     ref_positions: &[Vec3],
     indices: &[u32],
@@ -752,9 +755,14 @@ pub(crate) fn wrap_forefoot_toe_box(
     height: f32,
     normal_offset: f32,
     mut captures: Option<&mut Vec<SourceRidge>>,
+    selected: Option<reachin_body::LegSide>,
 ) -> (Vec<GarmentVertex>, Vec<u32>) {
-    let left_plan = detect_foot_plan(ref_positions, min_y, height, true);
-    let right_plan = detect_foot_plan(ref_positions, min_y, height, false);
+    let left_plan = if selected != Some(reachin_body::LegSide::Right) {
+        detect_foot_plan(ref_positions, min_y, height, true, selected.is_some())
+    } else { None };
+    let right_plan = if selected != Some(reachin_body::LegSide::Left) {
+        detect_foot_plan(ref_positions, min_y, height, false, selected.is_some())
+    } else { None };
     if left_plan.is_none() && right_plan.is_none() {
         return (vertices.to_vec(), indices.to_vec());
     }
