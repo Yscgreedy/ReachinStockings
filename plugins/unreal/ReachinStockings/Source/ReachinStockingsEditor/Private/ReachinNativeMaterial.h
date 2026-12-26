@@ -11,7 +11,7 @@ class UTexture2D;
 
 namespace Reachin
 {
-    enum class ENativeMap : uint8 { BaseColor, Normal, ORM, Optics };
+    enum class ENativeMap : uint8 { BaseColor, Normal, ORM, Optics, MicroNormal };
 
     // Owns a copy of ABI image bytes. UE Source expects BGRA8, with top row
     // first. #68 owns the sole V flip when writing the mesh's UV0.
@@ -30,6 +30,8 @@ namespace Reachin
         TOptional<FNativeImage> Normal;
         TOptional<FNativeImage> ORM;
         TOptional<FNativeImage> Optics;
+        TOptional<FNativeImage> MicroNormal;
+        FVector2f MicroTileScale = FVector2f(6,6);
         TArray<FString> Warnings;
         bool bHasTangents = false;
     };
@@ -39,7 +41,12 @@ namespace Reachin
     using FReadTexture = TFunctionRef<int32(uint32, ReachinImageView&, FString&)>;
     bool CaptureNativeMaterial(const ReachinAssetsInfo& Info,
         const ReachinOpenPbrSurface& Surface, bool bHasTangents,
-        FReadTexture ReadTexture, FNativeMaterialPayload& Out, FString& Error);
+        FReadTexture Read, FNativeMaterialPayload& Out, FString& Error,
+        const FString& Recipe = FString(), bool bEnableMicroNormal = false);
+
+    // Same authored reference period and legacy fallback as Blender's bridge.
+    // The return value says whether the textile reference period was usable.
+    bool ResolveMicroTileScale(const FString& Recipe, const ReachinAssetsInfo& Info, FVector2f& Scale);
 
     // Scalar reference for tests of the portable graph; no claims that this
     // substitutes for shader readback. RGB is R=coverage/G=covered T/B=fixed.
@@ -60,6 +67,8 @@ namespace Reachin
         UTexture2D* ORM = nullptr;
         UTexture2D* Optics = nullptr;
         bool bAllowUnregisteredPackages = false;
+        UTexture2D* MicroNormal = nullptr;
+        UMaterialFunction* LayeredNormalsFunction = nullptr;
     };
     struct FNativeMaterialReceipt
     {
@@ -73,6 +82,11 @@ namespace Reachin
     // assets. A compiled shader must not sample a placeholder resource.
     bool FinishNativeTextures(TArrayView<UTexture2D* const> Textures, FString& Error,
         bool bAllowUnregisteredPackages = false);
+#if WITH_DEV_AUTOMATION_TESTS
+    // Same texture initialization, coordinate graph and sampler as the real stocking.
+    bool BuildMicroSamplingProbeForTest(UMaterial* Material,UTexture2D* Texture,
+        const FNativeImage& Data,FVector2f Tile,FString& Error);
+#endif
     bool BuildNativeMaterialStage(const FNativeMaterialPayload& Payload,
         const FNativeMaterialStage& Stage, FNativeMaterialReceipt& Receipt,
         FString& Error);

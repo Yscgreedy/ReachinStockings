@@ -339,6 +339,48 @@ def check_specular_roughness_override(tmp, abi, loaded_lib) -> list[dict]:
     return measurements
 
 
+def check_specular_weight_override(tmp, abi, loaded_lib) -> list[dict]:
+    authored = json.loads(FIXTURE_RECIPE.read_text(encoding="utf-8"))
+    authored["textile"]["coat_weight_override"] = 0.0
+    authored["textile"]["sheen"] = 0.0
+    authored["textile"]["specular_roughness_override"] = 0.35
+    authored["textile"]["base_color"] = [0.0, 0.0, 0.0]
+    settings = bpy.context.scene.reachin_stockings
+    settings.body_mode = "BUNDLED_MANNEQUIN"
+    settings.rebuild_material = True
+    source = tmp / "specular_weight.rsk.json"
+    controls = None
+    measurements = []
+    for weight in (0.0, 0.5, 1.0):
+        authored["textile"]["specular_weight_override"] = weight
+        source.write_text(json.dumps(authored), encoding="utf-8")
+        assert "FINISHED" in bpy.ops.reachin.load_recipe_json(filepath=str(source))
+        assert "FINISHED" in bpy.ops.reachin.generate_stocking()
+        obj = settings.generated_bundled_object
+        mat = obj.data.materials[0]
+        caps = json.loads(mat["reachin_optics_capabilities"])
+        assert caps["specular_weight_mode"] == "principled_ior_level_half_weight"
+        with abi.generate_static_assets(loaded_lib, obj.reachin_stockings.recipe_json) as handle:
+            ir = handle.material()
+            assert ir.pop("specular_weight") == weight
+            if controls is None:
+                controls = ir
+            else:
+                assert ir == controls
+        bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+        level = bsdf.inputs["Specular IOR Level"].default_value
+        assert math.isclose(level, weight * 0.5, abs_tol=1e-6)
+        assert bsdf.inputs["Coat Weight"].default_value == 0.0
+        assert bsdf.inputs["Sheen Weight"].default_value == 0.0
+        measured = measure_principled_specular_coupon(tmp, mat, f"specular_weight_{weight}")
+        measurements.append({"weight": weight, "ior_level": float(level), "cycles_linear_luma": measured})
+    zero, half, full = [x["cycles_linear_luma"] for x in measurements]
+    assert all(math.isfinite(x) and x >= 0.0 for x in (zero, half, full)), measurements
+    assert zero < half < full, measurements
+    assert full - zero > 0.001, measurements
+    return measurements
+
+
 def check_micro_normal_reference(recipe_module) -> None:
     """Frozen numeric controls for the core's effective span and f64 rounding.
 
@@ -612,6 +654,7 @@ def main() -> None:
         assert fallback_caps["optics_mode"] == "static_alpha_fallback"
 
         roughness_override_checks = check_specular_roughness_override(tmp, abi, loaded_lib)
+        specular_weight_checks = check_specular_weight_override(tmp, abi, loaded_lib)
 
         report = {
             "schema": "reachin.blender-cycles-optics.v1",
@@ -636,6 +679,7 @@ def main() -> None:
                 "note": "Cycles uses Principled BSDF (GGX/Aniso) rather than the cylindrical filament_lobe; absolute reflectance scale differs while monotonic gloss trend matches.",
             },
             "specular_roughness_override": roughness_override_checks,
+            "specular_weight_override": specular_weight_checks,
             "degradation_checks": {
                 "no_tangents_no_textures": deg_no_tan,
                 "optics_v1_disabled": fallback_caps["optics_mode"],

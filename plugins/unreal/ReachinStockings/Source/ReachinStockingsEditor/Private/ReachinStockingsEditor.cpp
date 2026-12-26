@@ -67,7 +67,7 @@ bool ResolveBody(EBodySelection Selection, Reachin::FGenerateInput& Input, FStri
     return true;
 }
 
-void Generate(EBodySelection Selection, bool bChooseRecipe, bool bNativeMaterial)
+void Generate(EBodySelection Selection, bool bChooseRecipe, bool bNativeMaterial, bool bMicroNormal)
 {
     if (!GEditor || GEditor->PlayWorld)
     {
@@ -77,6 +77,7 @@ void Generate(EBodySelection Selection, bool bChooseRecipe, bool bNativeMaterial
 
     Reachin::FGenerateInput Input;
     Input.bGenerateNativeMaterial = bNativeMaterial;
+    Input.bEnableMicroNormal = bMicroNormal;
     FString Error;
     if (!ResolveBody(Selection, Input, Error))
     {
@@ -153,22 +154,31 @@ private:
         FToolMenuSection& Section = Menu->FindOrAddSection(TEXT("ReachinStockings"), LOCTEXT("Section", "ReachinStockings"));
         Section.AddMenuEntry(TEXT("ReachinBundled"), LOCTEXT("Bundled", "Generate Bundled Stockings"),
             LOCTEXT("BundledTip", "Generate a native mesh using the frozen 20D recipe and bundled reference body."),
-            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::Bundled, false, false)));
+            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::Bundled, false, false, false)));
         Section.AddMenuEntry(TEXT("ReachinSelectedAsset"), LOCTEXT("SelectedAsset", "Generate for Selected Body Asset…"),
             LOCTEXT("SelectedAssetTip", "Use the selected Content Browser Static Mesh and choose a recipe."),
-            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::ContentBrowser, true, false)));
+            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::ContentBrowser, true, false, false)));
         Section.AddMenuEntry(TEXT("ReachinSelectedActor"), LOCTEXT("SelectedActor", "Generate for Selected Body Actor…"),
             LOCTEXT("SelectedActorTip", "Fit the selected Static Mesh Actor, including its positive component scale."),
-            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::LevelActor, true, false)));
+            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::LevelActor, true, false, false)));
         Section.AddMenuEntry(TEXT("ReachinNativeBundled"), LOCTEXT("NativeBundled", "Generate Bundled Stockings + Native Material"),
             LOCTEXT("NativeBundledTip", "Opt in to portable material creation. Existing user material assignments are protected."),
-            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::Bundled, false, true)));
+            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::Bundled, false, true, false)));
         Section.AddMenuEntry(TEXT("ReachinNativeSelectedAsset"), LOCTEXT("NativeAsset", "Generate for Selected Body Asset + Native Material…"),
             LOCTEXT("NativeAssetTip", "Use a selected body asset and recipe; create or reuse the native material bundle."),
-            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::ContentBrowser, true, true)));
+            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::ContentBrowser, true, true, false)));
         Section.AddMenuEntry(TEXT("ReachinNativeSelectedActor"), LOCTEXT("NativeActor", "Generate for Selected Body Actor + Native Material…"),
             LOCTEXT("NativeActorTip", "Fit the chosen actor and opt in to editable native material assets."),
-            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::LevelActor, true, true)));
+            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::LevelActor, true, true, false)));
+        Section.AddMenuEntry(TEXT("ReachinMicroBundled"), LOCTEXT("MicroBundled", "Generate Bundled Stockings + Layered Micro Normals"),
+            LOCTEXT("MicroBundledTip", "Opt in to native layered micro normals on the bundled body."),
+            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::Bundled, false, true, true)));
+        Section.AddMenuEntry(TEXT("ReachinMicroSelectedAsset"), LOCTEXT("MicroAsset", "Generate for Selected Body Asset + Layered Micro Normals…"),
+            LOCTEXT("MicroAssetTip", "Generate native material and opt in to layered micro normals using the selected recipe."),
+            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::ContentBrowser, true, true, true)));
+        Section.AddMenuEntry(TEXT("ReachinMicroSelectedActor"), LOCTEXT("MicroActor", "Generate for Selected Body Actor + Layered Micro Normals…"),
+            LOCTEXT("MicroActorTip", "Generate for the selected actor and opt in to layered micro normals."),
+            FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&Generate, EBodySelection::LevelActor, true, true, true)));
     }
 };
 

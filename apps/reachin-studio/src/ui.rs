@@ -1957,6 +1957,9 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
         let c_roughness_mode = ctx.clone();
         let c_roughness_value = ctx.clone();
         let r_roughness = ctx.recipe;
+        let c_specular_mode = ctx.clone();
+        let c_specular_weight = ctx.clone();
+        let r_specular = ctx.recipe;
         let r1 = ctx.recipe;
         let r2 = ctx.recipe;
         let r3 = ctx.recipe;
@@ -2200,6 +2203,47 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                                     edit.mutate(|rc| {
                                         if let Some(value) = &mut rc.textile.specular_roughness_override {
                                             *value = v;
+                                        }
+                                    })
+                                },
+                            )
+                        },
+                    )),
+            )
+            .child(
+                card()
+                    .child(card_title("主镜面反射权重"))
+                    .child(switch_row(
+                        "独立主镜面反射权重",
+                        move || r_specular.get().textile.specular_weight_override.is_some(),
+                        move || {
+                            c_specular_mode.mutate(|rc| {
+                                rc.textile.specular_weight_override =
+                                    if rc.textile.specular_weight_override.is_some() {
+                                        None
+                                    } else {
+                                        Some(OpenPbrSurface::from_recipe(rc).specular_weight)
+                                    };
+                            });
+                        },
+                    ))
+                    .child(subtle_label("不改变透肤或涂层、绒光；NPR 人工高光不受此控制"))
+                    .child(when(
+                        move || r_specular.get().textile.specular_weight_override.is_some(),
+                        move || {
+                            let edit = c_specular_weight.clone();
+                            components::stepper_slider(
+                                "主镜面反射权重",
+                                "",
+                                0.0,
+                                1.0,
+                                0.02,
+                                move || r_specular.get().textile.specular_weight_override.unwrap_or(1.0),
+                                |v| format!("{:.0}%", v * 100.0),
+                                move |v| {
+                                    edit.mutate(|rc| {
+                                        if let Some(weight) = &mut rc.textile.specular_weight_override {
+                                            *weight = v;
                                         }
                                     })
                                 },
