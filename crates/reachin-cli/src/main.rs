@@ -550,21 +550,57 @@ fn validate_industrial(args: &[String]) -> Result<(), String> {
         println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
         return Ok(());
     }
-    println!("Industrial V1 · {:?} · {:?}", spec.covering, spec.fabric_source);
+    use reachin_core::industrial::Covering;
+
+    println!(
+        "Industrial V1 · {:?} · relaxed fabric source: {:?}",
+        spec.covering, spec.fabric_source
+    );
     for (i, yarn) in spec.components.iter().enumerate() {
         println!("Component {} ({}F) {}", i + 1, yarn.filaments, yarn.summary());
     }
     println!("Relaxed {} mm circumference x {} mm length, {} wales/cm, {} courses/cm, loop {} mm",
         spec.relaxed_circumference_mm, spec.relaxed_length_mm, spec.wales_per_cm,
         spec.courses_per_cm, spec.loop_length_mm);
+
+    if let Some(p) = spec.scy {
+        println!(
+            "SCY {:?}, draft {}x, {} turns/m, reference {} mm, core/cover {} / {} kg/m³",
+            p.hand, p.draft, p.turns_per_m, p.reference_mm, p.core_kg_m3, p.cover_kg_m3
+        );
+    } else if let Some(p) = spec.dcy {
+        println!(
+            "DCY inner {:?} {} turns/m, outer {:?} {} turns/m, draft {}x, reference {} mm, core/inner/outer {} / {} / {} kg/m³",
+            p.inner_hand, p.inner_turns_per_m, p.outer_hand, p.outer_turns_per_m,
+            p.draft, p.reference_mm, p.core_kg_m3, p.inner_kg_m3, p.outer_kg_m3
+        );
+    } else if let Some(p) = spec.acy {
+        println!(
+            "ACY {} nips/m, entangle factor {}, draft {}x, reference {} mm, core/cover {} / {} kg/m³",
+            p.nips_per_m, p.entangle_factor, p.draft, p.reference_mm, p.core_kg_m3, p.cover_kg_m3
+        );
+    } else if spec.covering != Covering::Plain {
+        println!("No authored {:?} process; no bundle estimate.", spec.covering);
+    }
     if let Some(b) = reachin_core::covered::Bundle::from_spec(&spec) {
-        println!("SCY {:?}, draft {:.2}, {:.1} turns/m, pitch {:.4} mm, estimated finished {:.2} D",
-            b.process.hand, b.process.draft, b.process.turns_per_m, b.pitch(1.), b.finished_denier());
+        // ACY uses intermingled nips, not winding or a helical pitch.
+        if matches!(spec.covering, Covering::SCY | Covering::DCY) {
+            for (i, layer) in b.layers.iter().enumerate() {
+                println!("Modeled layer {} pitch at 1x: {:.4} mm", i + 1, layer.pitch(1.));
+            }
+        }
+        println!("Modeled finished density (estimate): {:.2} D", b.finished_denier());
     }
     if let Some(t) = spec.effective_tension_profile() {
         let table = t.table().ok_or("Invalid tension model")?;
         let [u, v] = table.loads([1.5; 2]);
         println!("Tension at 1.5x biaxial stretch: hoop {u:.2} N/m, axial {v:.2} N/m, prior peaks {:?}", t.previous_peak);
+    }
+    if let Some(needles) = spec.needle_count {
+        println!("Machine needles: {needles}");
+    }
+    if let Some(diameter) = spec.cylinder_diameter_in {
+        println!("Machine cylinder: {diameter} in");
     }
     if let Some(gauge) = spec.machine_gauge() {
         println!("Machine gauge {gauge:.2} needles/in");

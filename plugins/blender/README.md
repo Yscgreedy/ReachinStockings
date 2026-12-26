@@ -53,7 +53,7 @@ uv run tools/asset_contract.py --report target/blender-addon-v1-report.json
 
 选择静态人体时，默认按提供的网格拟合，不叠加配方的 `thigh_squish`。因此已建模的袜口压痕不会再被同一个参数压一次。已载入/保存的设计配方不改；生成物保存实际的 `target_neutral` 拟合配方，并保留设计参数数值。侧栏在该模式显示“Fit: supplied body”，暂不开放不生效的压痕和拟合选项。
 
-旧场景或显式 `preview_shape` 配方，如需原来的额外袜口变形，**仅对明确未压痕的来源**开启该人体单独的 **Allow Preview Indentation**，再选择 Preview Shape。开关不是自动压痕检测；它不会修改或回写源人体。Target Neutral、内置人台、CLI 与 C ABI 的既有语义保持不变。该保护仅控制 `thigh_squish`，不是通用接触或配饰求解开关。
+旧场景或显式 `preview_shape` 配方，如需原来的额外袜口变形，**仅对明确未压痕的来源**开启该人体单独的 **Allow Preview Indentation**，再选择 Preview Shape。开关不是自动压痕检测；复制已启用此选项的对象后，若副本已塑形，应关闭。活体形态键或修改器的可见形状请先烘焙到静态副本，生成器读取的是原始网格，不会修改或回写源人体。Target Neutral、内置人台、CLI 与 C ABI 的既有语义保持不变。该保护仅控制 `thigh_squish`，不是通用接触或配饰求解开关。
 
 原生 CI 先安装 ZIP，再执行 `test_cuff_fit.py`（同一隔离 Blender 配置）：
 

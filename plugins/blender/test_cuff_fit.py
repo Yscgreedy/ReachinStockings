@@ -90,6 +90,7 @@ def compare_diagnostic(executable, temp, body, stocking, geometry):
     assert (report["schema"], report["version"], report["lod"]) == ("reachin.cuff_handoff", 1, 0)
     assert report["fit_basis"] == "target_neutral" and report["body"]["source"] == "caller_mesh"
     assert report["endpoint_status"] == "available" and report["cuff_vertex_count"] > 30
+    assert report["contact"]["status"] == "available"
     assert report["contact"]["mesher_envelope_offset_m"] is None
     mesh = stocking.data
     canon = Matrix(json.loads(stocking["reachin_stockings_meta"])["canonical_from_local"])
@@ -235,6 +236,9 @@ def main():
         safe_signature = geometry_signature(safe)
         safe_metrics = cuff_metrics(indented, safe)
         safe_proof = compare_diagnostic(executable, temp, indented, safe, geometry)
+        for metrics in (neutral_metrics, safe_metrics):
+            assert metrics["inside_proxy_fraction_below_minus_0_2mm"] == 0
+            assert metrics["bvh_triangle_overlap_pairs"] == 0
 
         assert build_stocking(
             indented, neutral_path, "target_neutral", "selected_as_supplied", "target_neutral",
@@ -250,12 +254,14 @@ def main():
         assert legacy_metrics["inside_proxy_fraction_below_minus_0_2mm"] > (
             safe_metrics["inside_proxy_fraction_below_minus_0_2mm"] + 0.05
         ), "Legacy negative control must measurably move the cuff inside the indented source"
+        assert legacy_metrics["bvh_triangle_overlap_pairs"] > 0
 
         indented.reachin_stockings.allow_preview_indentation = False
         assert build_stocking(
             indented, preview_path, "preview_shape", "selected_as_supplied", "target_neutral",
         ) == safe
         assert geometry_signature(safe) == safe_signature, "Repeated as-supplied fit must not accumulate"
+        assert neutral.reachin_stockings.generated_object == neutral_fit
         assert signature(neutral) == neutral_before and signature(indented) == indented_before
 
     print("BLENDER_CUFF_FIT_PASS " + json.dumps({
