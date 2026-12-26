@@ -11,7 +11,7 @@ use crate::{encode_png, encode_png8, glb::SheenMapping, static_assets::compile_s
 
 pub use crate::chart_reference::MAX_CHART_MAP_BYTES;
 
-fn resolve_recipe(wardrobe: &Wardrobe, overrides: &LegOverrides) -> Result<(LegSide, Recipe), String> {
+pub(crate) fn resolve_recipe(wardrobe: &Wardrobe, overrides: &LegOverrides) -> Result<(LegSide, Recipe), String> {
     let piece = wardrobe.piece(&overrides.input().piece_id).ok_or("unknown single-leg piece")?;
     if wardrobe.inner_to_outer().filter(|p| p.visible).count() != 1 || !piece.visible
         || wardrobe.context().product.key != piece.product {

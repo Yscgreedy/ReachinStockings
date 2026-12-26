@@ -552,3 +552,229 @@ fn stale_wrong_or_missing_authored_chart_mapping_rejected_before_output() {
     let duplicate=map.to_string().replacen("\"version\":1","\"version\":1,\"version\":1",1);reject(&duplicate,"duplicate chart map key");
     fs::remove_dir_all(root).unwrap();
 }
+
+fn run_regional_fit(package:&Path,input:&Path,out:&Path)->std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_reachin-cli"))
+        .arg("regional-fit").arg("--package").arg(package).arg("--input").arg(input).arg("--out").arg(out).output().unwrap()
+}
+
+#[test]
+fn actual_generated_source_path_regional_fit_preserves_reference_and_material() {
+    use reachin_core::{fabric::{Fabric,Source}, industrial::Covering, mass_ledger::{self,Area,AreaBasis,AreaUnit,CountBasis,FeedInput,Length,LengthBasis,LengthUnit,Losses,MassBoundary,Ratio,StrandInput}};
+    use serde_json::json;
+    let root=root();
+    let mut r=recipe(BuiltinMannequin::Cc0FemaleStandard);
+    r.silhouette.open_toe=true;r.silhouette.s_start=0.065;r.silhouette.s_end=0.48;
+    r.industrial.tension.as_mut().unwrap().contact=false;
+    let (wardrobe,edits)=input_documents(r,Some(LegSide::Right));
+    write_inputs(&root,&wardrobe,&edits);
+    let template=wardrobe.context();
+    let piece_id="single-leg/piece";
+    let definitions=[("foot",215.,183.,220,516),("ankle",50.,172.,206,120),
+        ("calf",300.,287.,344,300),("knee",72.,302.,362,173),("shaft",132.,371.,445,317),("cuff",45.,392.,470,108)];
+    let mut start=0.;let mut rows=Vec::new();let mut dimensions=Vec::new();let mut relaxed_areas=Vec::new();
+    for (region,length,circumference,needles,courses) in definitions {
+        let d=json!({"region":region,"start_mm":start,"length_mm":length,"circumference_mm":circumference});
+        rows.push(json!({"dimensions":d,"needles":needles,"courses":courses}));
+        dimensions.push(d);start+=length;relaxed_areas.push(length*circumference);
+    }
+    let table=json!({"id":"synthetic-regional-fit-table","revision":1});
+    let size_chart=json!({"version":1,"body_table":{"key":table,"data":{"source":"synthetic nominal region fixture, not anatomical measurement",
+        "bodies":[{"key":template.body.key,"data":dimensions}]}},"sizes":[{"key":template.rest_pattern.key,
+        "data":{"label":"Synthetic path","body_table":table,"heel_position_mm":205.,"toe_allowance_mm":3.,"regions":rows}}]});
+    let coord=|needle:u32,course:u32|json!({"needle":{"index":needle,"fraction":0.},"course":{"index":course,"fraction":0.},"u_winding":0});
+    // Authored before export: two actual source faces, same 3351 address.
+    // This is a synthetic chart path, not a claim these raw body faces are anatomical calf.
+    let map=json!({"version":1,"piece_id":piece_id,"product":template.product.key,"body_asset":template.body.key,
+        "rest_pattern":template.rest_pattern.key,"side":"left","body_topology_sha256":STANDARD_BODY_TOPOLOGY,
+        "chart":{"chart_id":"nominal-regional-fit-path","mapping_version":1,"region":"calf","course_end":"closed",
+            "start_mm":265.,"length_mm":300.,"circumference_mm":287.,"needle_count":344,"course_count":300},
+        "faces":[{"source_triangle":5943,"source_vertices":[2687,3351,2690],"corners":[coord(120,55),coord(100,110),coord(100,0)]},
+                 {"source_triangle":5750,"source_vertices":[2743,3351,3352],"corners":[coord(100,220),coord(100,110),coord(120,150)]}]});
+    fs::write(root.join("chart_map.json"),serde_json::to_vec_pretty(&map).unwrap()).unwrap();
+    let package=root.join("open-chart");let generated=run_chart(&root,&package);
+    assert!(generated.status.success(),"actual selected source path fixture: {}",String::from_utf8_lossy(&generated.stderr));
+    let chart_path=package.join("chart_samples.json");
+    let glb_path=package.join("stocking_lod0.glb");
+    let sidecar:Value=serde_json::from_slice(&fs::read(&chart_path).unwrap()).unwrap();
+    assert_eq!(sidecar["lods"][0]["glb_sha256"],sha_file(&glb_path));
+    let (doc,bin)=glb_read(&glb_path);let primitive=&doc["meshes"][0]["primitives"][0];
+    let (indices,count)=accessor(&doc,&bin,&primitive["indices"],4,5125);
+    let (positions,pcount)=accessor(&doc,&bin,&primitive["attributes"]["POSITION"],12,5126);
+    let pos=|vertex:usize| {
+        assert!(vertex<pcount);
+        std::array::from_fn::<_,3,_>(|i|f64::from(f32::from_le_bytes(positions[vertex*12+i*4..vertex*12+i*4+4].try_into().unwrap())))
+    };
+    let find_edge=|source:usize,from:usize,to:usize|->(Value,[f64;3],[f64;3]){
+        for t in sidecar["lods"][0]["triangles"].as_array().unwrap(){
+            if uint(&t["source_triangle"])!=source{continue;}
+            let original=std::array::from_fn::<_,3,_>(|i|uint(&t["source_vertices"][i]));
+            let find=|id| {
+                let i=original.iter().position(|&v|v==id).unwrap();
+                t["corners"].as_array().unwrap().iter().position(|c| (0..3).all(|k|num(&c["barycentric"][k])==if k==i {1.}else{0.}))
+            };
+            if let (Some(a),Some(b))=(find(from),find(to)){
+                let tri=uint(&t["output_triangle"]);assert!(tri*3+2<count);
+                let va=u32le(&indices[(tri*3+a)*4..(tri*3+a+1)*4]);
+                let vb=u32le(&indices[(tri*3+b)*4..(tri*3+b+1)*4]);
+                assert_eq!(va,uint(&t["corners"][a]["output_vertex"]));assert_eq!(vb,uint(&t["corners"][b]["output_vertex"]));
+                return (json!({"output_triangle":tri,"from_corner":a,"to_corner":b}),pos(va),pos(vb));
+            }
+        }
+        panic!("actual output lacks authored original-corner edge {source} {from}->{to}")
+    };
+    let (e0,p0,p1)=find_edge(5943,2690,3351);
+    let (e1,q1,p2)=find_edge(5750,3351,2743);
+    assert_eq!(p1,q1,"shared actual exported source point differs");
+    let arc=[(p0,p1),(q1,p2)].iter().map(|(a,b)|(0..3).map(|i|(a[i]-b[i]).powi(2)).sum::<f64>().sqrt()).sum::<f64>()*1000.;
+    let projection=((p0[1]-p1[1]).abs()+(q1[1]-p2[1]).abs())*1000.;
+    assert!(arc>projection&&arc<220.&&projection>0.,"actual measured arc {arc}, projected {projection}");
+    let edges=json!([e0,e1]);
+    let segment=json!({"reference":{"start_mm":0.,"end_mm":220.},"axial":edges,"projection_axis":[0.,1.,0.],"hoop":edges});
+    let regions:Vec<_>=definitions.iter().enumerate().map(|(i,(region,..))|{
+        if i==2{json!({"region":region,"segments":[segment]})}else{json!({"region":region})}
+    }).collect();
+    let mut request=json!({"version":1,"binding":{"piece_id":piece_id,"product":template.product.key,"body_asset":template.body.key,
+        "rest_pattern":template.rest_pattern.key,"side":"left","body_topology_sha256":STANDARD_BODY_TOPOLOGY,
+        "glb_sha256":sha_file(&glb_path),"chart_samples_sha256":sha_file(&chart_path)},"size_chart":size_chart,"regions":regions});
+    let input=root.join("regional-request.json");
+    let write=|q:&Value|fs::write(&input,serde_json::to_vec_pretty(q).unwrap()).unwrap();
+    let originals:Vec<_>=fs::read_dir(&package).unwrap().map(|f|{
+        let f=f.unwrap().path();let hash=sha_file(&f);(f,hash)
+    }).collect();
+    write(&request);
+    let output=package.join("regional_fit.json");
+    let actual=run_regional_fit(&package,&input,&output);
+    assert!(actual.status.success(),"regional fit: {}",String::from_utf8_lossy(&actual.stderr));
+    let report:Value=serde_json::from_slice(&fs::read(&output).unwrap()).unwrap();
+    let q=&report["regional"]["regions"][2];let s=&q["segments"][0];
+    let near=|a:&Value,b:f64|assert!((num(a)-b).abs()<=1e-9*b.abs().max(1.),"{a} vs {b}");
+    near(&s["axial_surface_mm"],arc);near(&s["projected_axial_mm"],projection);near(&s["projection_gap_mm"],arc-projection);
+    near(&s["axial_stretch"],arc/220.);near(&q["reference_length_mm"]["reference"],300.);
+    near(&q["reference_length_mm"]["mapped"],220.);near(&q["reference_length_mm"]["unresolved"],80.);
+    assert!(s["hoop_stretch"].is_null()&&s["shear_cos"].is_null()&&s["area_ratio"].is_null());
+    assert_eq!(report["observations"][0]["hoop"]["reason"],"not_closed");
+    assert!(report["regional"]["retained_g"]["reference"].is_null()&&q["reference_area_m2"]["reference"].is_null());
+    println!("REGIONAL_FIT_218 actual LOD0 arc={arc:.9} mm projection={projection:.9} mm mapped=220 mm reference=300 mm gap=80 mm");
+
+    // Explicit #202 material input binds the actual saved template material,
+    // instead of inventing mass from UV, optics or geometry. Same mesh bytes.
+    let area=|v|Area {value:v,unit:AreaUnit::Mm2,basis:AreaBasis::RelaxedMaterial,source:Source::Nominal};
+    let fabric=Fabric::try_from(template.material.data.fabric_uses().unwrap()).unwrap();
+    let mut expected_m=0.;
+    let feeds=fabric.uses().iter().map(|f|FeedInput{role:f.role,covering:f.yarn.covering,
+        strands:f.yarn.strands.iter().enumerate().map(|(i,_)|{
+            let len=Some(Length{value:100.,unit:LengthUnit::M,source:Source::Nominal});expected_m+=100.;
+            let basis=if f.yarn.covering==Covering::Plain{LengthBasis::Plain{effective:len}}
+                else if i==0{LengthBasis::CoreEffective{effective:len}}else{LengthBasis::CoverFeed{feed:len}};
+            StrandInput::Active{boundary:MassBoundary::Supplied,count:CountBasis::AuthoredFinished,length:basis,
+                losses:Losses{plying:None,processing:Some(Ratio{value:0.,source:Source::Nominal})}}
+        }).collect()}).collect();
+    let total_area:f64=relaxed_areas.iter().sum();
+    let ledger_input=mass_ledger::LedgerInput{version:mass_ledger::LEDGER_VERSION,area:Some(area(total_area)),feeds};
+    let expected_ledger=mass_ledger::evaluate(&fabric,&ledger_input).unwrap();
+    let retained=expected_ledger.mass.retained_g.unwrap();
+    for (i,a) in relaxed_areas.iter().enumerate(){
+        request["regions"][i]["reference_area"]=json!(area(*a));
+        request["regions"][i]["area_split"]=json!({"uniform_axial":{"source":"nominal"}});
+    }
+    request["material"]=json!({"material_asset":template.material.key,"ledger":ledger_input,"allocation":{"uniform_reference_area":{"source":"nominal"}}});
+    request["regions"][2]["segments"][0].as_object_mut().unwrap().remove("hoop");
+    write(&request);let material_out=root.join("material-fit.json");
+    let result=run_regional_fit(&package,&input,&material_out);
+    assert!(result.status.success(),"bound material regional fit: {}",String::from_utf8_lossy(&result.stderr));
+    let report:Value=serde_json::from_slice(&fs::read(material_out).unwrap()).unwrap();
+    let total=&report["regional"];
+    assert_eq!(report["observations"][0]["hoop"]["reason"],"not_supplied");
+    let mapped_fraction=relaxed_areas[2]/total_area*220./300.;
+    near(&total["retained_g"]["reference"],retained);near(&total["retained_g"]["mapped"],retained*mapped_fraction);
+    near(&total["retained_g"]["unresolved"],retained*(1.-mapped_fraction));
+    near(&total["effective_length_m"]["reference"],expected_m);near(&total["effective_length_m"]["unresolved"],expected_m*(1.-mapped_fraction));
+    assert!(num(&total["max_relative_closure_error"])<=1e-9);
+
+    let reject=|q:&Value,reason:&str|{
+        write(q);let out=root.join("must-not-create-regional-fit.json");let result=run_regional_fit(&package,&input,&out);
+        assert!(!result.status.success()&&!out.exists(),"accepted damaged regional input: {reason}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains(reason),"{}",String::from_utf8_lossy(&result.stderr));
+    };
+    let mut bad=request.clone();bad["binding"]["side"]=json!("right");reject(&bad,"binding");
+    let mut bad=request.clone();bad["binding"]["glb_sha256"]=json!("0".repeat(64));reject(&bad,"stale LOD0");
+    let mut bad=request.clone();bad["binding"]["chart_samples_sha256"]=json!("0".repeat(64));reject(&bad,"chart samples SHA256");
+    let mut bad=request.clone();bad["size_chart"]["sizes"][0]["key"]["revision"]=json!(99);reject(&bad,"exact bound rest pattern");
+    let mut bad=request.clone();bad["regions"][2]["segments"][0]["reference"]["end_mm"]=json!(221.);reject(&bad,"declared reference interval");
+    let mut bad=request.clone();let edge=&mut bad["regions"][2]["segments"][0]["axial"][1];
+    let from=edge["from_corner"].clone();edge["from_corner"]=edge["to_corner"].clone();edge["to_corner"]=from;reject(&bad,"noncontiguous");
+    let mut bad=request.clone();bad["regions"][2]["segments"][0]["axial"][0]["from_corner"]=json!(3);reject(&bad,"invalid path corner");
+    let mut bad=request.clone();bad["regions"][2]["segments"][0]["projection_axis"]=json!([0.,2.,0.]);reject(&bad,"unit vector");
+    let mut bad=request.clone();bad["material"]["material_asset"]["revision"]=json!(999);reject(&bad,"foreign material asset");
+    let saved_glb=fs::read(&glb_path).unwrap();let mut stale=saved_glb.clone();let end=stale.len()-1;stale[end]^=1;
+    fs::write(&glb_path,&stale).unwrap();reject(&request,"LOD0 GLB SHA256");fs::write(&glb_path,&saved_glb).unwrap();
+    let wardrobe_path=package.join("wardrobe.json");let saved=fs::read(&wardrobe_path).unwrap();let mut stale=saved.clone();stale.push(b' ');
+    fs::write(&wardrobe_path,&stale).unwrap();reject(&request,"wardrobe SHA256");fs::write(&wardrobe_path,&saved).unwrap();
+    let map_path=package.join("chart_map.json");let saved=fs::read(&map_path).unwrap();let mut stale=saved.clone();stale.push(b' ');
+    fs::write(&map_path,&stale).unwrap();reject(&request,"chart map SHA256");fs::write(&map_path,&saved).unwrap();
+    let preview_path=package.join("body_preview.obj");let saved=fs::read(&preview_path).unwrap();let original=std::str::from_utf8(&saved).unwrap();
+    let mut reversed=false;let mut stale=String::new();
+    for line in original.lines(){
+        if line.starts_with("f ")&&!reversed{
+            let mut p:Vec<_>=line.split_whitespace().collect();p.swap(1,2);stale.push_str(&p.join(" "));reversed=true;
+        }else{stale.push_str(line);}
+        stale.push('\n');
+    }
+    assert!(reversed);fs::write(&preview_path,&stale).unwrap();reject(&request,"body topology SHA256");fs::write(&preview_path,&saved).unwrap();
+    // Rehashed tampered GLBs: update both sidecar and request hashes so
+    // these exercise the generated structure/bind checks, not stale SHA.
+    let pack=|json_bytes:&[u8],binary:&[u8]|{
+        let mut j=json_bytes.to_vec();j.resize(j.len().div_ceil(4)*4,b' ');
+        let mut b=binary.to_vec();b.resize(b.len().div_ceil(4)*4,0);
+        let total=12+8+j.len()+8+b.len();let mut result=Vec::new();
+        result.extend_from_slice(b"glTF");result.extend_from_slice(&2u32.to_le_bytes());result.extend_from_slice(&(total as u32).to_le_bytes());
+        result.extend_from_slice(&(j.len() as u32).to_le_bytes());result.extend_from_slice(b"JSON");result.extend_from_slice(&j);
+        result.extend_from_slice(&(b.len() as u32).to_le_bytes());result.extend_from_slice(b"BIN\0");result.extend_from_slice(&b);result
+    };
+    let original_sidecar=fs::read(&chart_path).unwrap();
+    let reject_rehashed=|j:&[u8],binary:&[u8],reason:&str|{
+        fs::write(&glb_path,pack(j,binary)).unwrap();
+        let mut changed=sidecar.clone();let digest=sha_file(&glb_path);
+        changed["lods"][0]["glb_sha256"]=json!(digest);
+        fs::write(&chart_path,serde_json::to_vec_pretty(&changed).unwrap()).unwrap();
+        let mut bad=request.clone();bad["binding"]["glb_sha256"]=json!(digest);bad["binding"]["chart_samples_sha256"]=json!(sha_file(&chart_path));
+        reject(&bad,reason);
+        fs::write(&glb_path,&saved_glb).unwrap();fs::write(&chart_path,&original_sidecar).unwrap();
+    };
+    let mut bad=doc.clone();bad["skins"][0]["joints"].as_array_mut().unwrap().swap(2,8);
+    reject_rehashed(&serde_json::to_vec(&bad).unwrap(),&bin,"skin joint order");
+    let mut bad=doc.clone();bad["nodes"][2]["name"]=json!("thigh_r");
+    reject_rehashed(&serde_json::to_vec(&bad).unwrap(),&bin,"joint name, hierarchy or bind translation");
+    let mut bad=doc.clone();bad["nodes"][1]["children"].as_array_mut().unwrap().swap(0,1);
+    reject_rehashed(&serde_json::to_vec(&bad).unwrap(),&bin,"joint name, hierarchy or bind translation");
+    let mut bad=doc.clone();bad["nodes"][2]["translation"][0]=json!(100.);
+    reject_rehashed(&serde_json::to_vec(&bad).unwrap(),&bin,"bind translation");
+    let a=&doc["accessors"][uint(&doc["skins"][0]["inverseBindMatrices"])];
+    let view=&doc["bufferViews"][uint(&a["bufferView"])];let at=uint(&view["byteOffset"])+a["byteOffset"].as_u64().unwrap_or(0) as usize;
+    let mut bad_bin=bin.clone();bad_bin[at..at+4].copy_from_slice(&2_f32.to_le_bytes());
+    reject_rehashed(&serde_json::to_vec(&doc).unwrap(),&bad_bin,"inverse bind matrix");
+    let mut bad=doc.clone();bad["meshes"][0]["primitives"][0]["extensions"]=json!({"KHR_draco_mesh_compression":{"bufferView":0,"attributes":{"POSITION":0}}});
+    reject_rehashed(&serde_json::to_vec(&bad).unwrap(),&bin,"primitive fields");
+    let mut bad=doc.clone();let position_view=uint(&doc["accessors"][uint(&primitive["attributes"]["POSITION"])]["bufferView"]);
+    bad["bufferViews"][position_view]["extensions"]=json!({"EXT_meshopt_compression":{"buffer":0,"byteOffset":0,"byteLength":12,"byteStride":12,"count":1,"mode":"ATTRIBUTES"}});
+    reject_rehashed(&serde_json::to_vec(&bad).unwrap(),&bin,"buffer view fields");
+    let mut bad=doc.clone();bad["nodes"][14]["extensions"]=json!({"EXT_mesh_gpu_instancing":{"attributes":{"TRANSLATION":0}}});
+    reject_rehashed(&serde_json::to_vec(&bad).unwrap(),&bin,"garment node fields");
+    let mut bad=doc.clone();bad["extensionsUsed"].as_array_mut().unwrap().push(json!("KHR_draco_mesh_compression"));
+    reject_rehashed(&serde_json::to_vec(&bad).unwrap(),&bin,"geometry extension");
+    let raw_json=serde_json::to_string(&doc).unwrap();let duplicate=raw_json.replacen("\"version\":\"2.0\"","\"version\":\"2.0\",\"version\":\"2.0\"",1);
+    assert_ne!(raw_json,duplicate);reject_rehashed(duplicate.as_bytes(),&bin,"duplicate chart map key");
+    // Even a caller-rehashed sidecar cannot substitute conflicting stitch
+    // coordinates: the consumer recomputes the used corner from the saved map.
+    let saved=fs::read(&chart_path).unwrap();let mut changed=sidecar.clone();
+    let first=&request["regions"][2]["segments"][0]["axial"][0];let tri=uint(&first["output_triangle"]);let corner=uint(&first["from_corner"]);
+    let t=changed["lods"][0]["triangles"].as_array_mut().unwrap().iter_mut().find(|t|uint(&t["output_triangle"])==tri).unwrap();
+    t["corners"][corner]["sample"]["reference"]["address"]["course"]["index"]=json!(99);
+    fs::write(&chart_path,serde_json::to_vec_pretty(&changed).unwrap()).unwrap();let mut bad=request.clone();bad["binding"]["chart_samples_sha256"]=json!(sha_file(&chart_path));
+    reject(&bad,"does not replay");fs::write(&chart_path,&saved).unwrap();
+    write(&request);let previous=fs::read(&output).unwrap();let occupied=run_regional_fit(&package,&input,&output);
+    assert!(!occupied.status.success()&&fs::read(&output).unwrap()==previous);
+    for (file,hash) in originals{assert_eq!(sha_file(&file),hash,"changed original package file {}",file.display());}
+    fs::remove_dir_all(root).unwrap();
+}
