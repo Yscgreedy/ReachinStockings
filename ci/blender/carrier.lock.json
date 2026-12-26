@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "enabled": false,
+  "enabled": true,
   "version": "5.3.0",
   "image": "ghcr.io/yscgreedy/reachinstockings-blender-carrier",
-  "manifest_digest": null,
-  "archive_sha256": null
+  "manifest_digest": "sha256:52303134c7928c0d7461762755df8a9db5e94a73b4873b33b9e006cafcbe80b5",
+  "archive_sha256": "dacb8264197a3f7fda6001285a5a506fc97ee943881261c2c3bd63c882f22e05"
 }
