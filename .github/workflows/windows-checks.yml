@@ -15,6 +15,7 @@ concurrency:
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
 
 jobs:
   windows-studio-and-exports:
@@ -25,7 +26,7 @@ jobs:
       - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: windows-checks
+          shared-key: windows-checks-opt1-v1
       - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli -p reachin-studio
       - name: Run reachin-gpu CPU unit tests
         run: >-
