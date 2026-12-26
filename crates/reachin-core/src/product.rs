@@ -50,6 +50,7 @@ pub struct WearInstance {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Material {
+    Fabric(crate::fabric::Fabric),
     Legacy {
         industrial: Box<IndustrialSpec>,
         layer_optics: Vec<LayerOptics>,
@@ -160,6 +161,8 @@ struct Wire {
 pub struct Capabilities {
     pub product_version: u32,
     pub legacy_recipe_roundtrip: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub typed_fabric: bool,
     pub nominal_plain_cotton: bool,
     pub nominal_terry: bool,
 }
@@ -260,7 +263,7 @@ impl ProductDocument {
                 crate::layer_optics::validate(industrial, layer_optics)?;
             }
             (
-                Material::SpunCotton { yarn_tex },
+                material @ (Material::SpunCotton { .. } | Material::Fabric(_)),
                 Knit::Plain {} | Knit::Terry { .. },
                 Craft::SeamedToe {},
                 RestPattern::Nominal {
@@ -272,7 +275,16 @@ impl ProductDocument {
                     twist_deg,
                 },
             ) if product.garment_class == GarmentClass::Stocking => {
-                if !positive(*yarn_tex)
+                if let Material::Fabric(fabric) = material {
+                    let pile = fabric
+                        .uses()
+                        .iter()
+                        .any(|u| u.role == crate::fabric::Role::Pile);
+                    if pile != matches!(self.knit.data, Knit::Terry { .. }) {
+                        return Err("pile yarn requires terry knit and vice versa".into());
+                    }
+                }
+                if matches!(material, Material::SpunCotton { yarn_tex } if !positive(*yarn_tex))
                     || !positive(*length_mm)
                     || !positive(*circumference_mm)
                     || !height_mm.is_finite()
@@ -288,7 +300,9 @@ impl ProductDocument {
         Ok(Capabilities {
             product_version: PRODUCT_VERSION,
             legacy_recipe_roundtrip: matches!(self.knit.data, Knit::Legacy(_)),
-            nominal_plain_cotton: matches!(self.knit.data, Knit::Plain {}),
+            typed_fabric: matches!(self.material.data, Material::Fabric(_)),
+            nominal_plain_cotton: matches!(self.material.data, Material::SpunCotton { .. })
+                && matches!(self.knit.data, Knit::Plain {}),
             nominal_terry: matches!(self.knit.data, Knit::Terry { .. }),
         })
     }
