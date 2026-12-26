@@ -38,6 +38,43 @@ replaced. Disable the collection's visibility or delete that collection's
 objects as ordinary Blender assets; this does not require rewriting other
 owners' materials. No automatic deletion of user scene assets is performed.
 
+### Installed add-on entry point (Blender 5.3)
+
+Build and install the usual [ReachinStockings ZIP](../../plugins/blender/README.md)
+and enable it. In Object mode, View3D → Sidebar → Reachin → **Import Verified
+Single-Leg Package**, select the manifest or package directory. Absolute
+local paths and saved .blend-relative `//` paths are accepted; relative
+process paths, unsaved ambiguous paths, network paths and wrong manifest
+names fail. Optional expected package SHA256 uses the same pin as below.
+The operator calls the exact same `import_package(out=None)` implementation,
+not a second loader or the native Generate/Rebuild ABI route. It does not
+require a packed FFI library. Each new collection is independent; no new
+undo/redo assertion or render/shading parity is made.
+
+The installed ZIP regression is a distinct native Blender process. Local
+verified Blender 5.3.0 actually installed the no-FFI ZIP and invoked
+`bpy.ops.reachin.import_single_leg_package` on synthetic left/right input.
+The canonical module bytes inside the ZIP and installed package matched,
+global tools module names and `sys.path` stayed untouched, and FFI library
+load count was zero. Absolute manifest, directory and a saved
+Blender-relative path were exercised, plus Object/Edit mode poll, seven
+path/hash/malformed refusals, actual reversed-clone rollback, repeated owner
+independence, original source file hashes, scene/recipe/selection
+preservation, and saved/reopened mesh/rig/UV/packed material and exact Text
+metadata after the imported private package paths disappeared. This is a real
+registered operator execution in background mode, not interactive file
+browser/UI automation or actual CLI production evidence.
+
+The additional native CI step reuses the original actual CLI left/right
+package directories from the standalone gate (private copies for the
+unavailable-path reopen), requires the distinct installed-actual marker,
+and does not replace the standalone gate or rebuild the CLI. To run the
+installed synthetic test locally without a core DLL:
+
+```sh
+blender --background --factory-startup --threads 1 --python-exit-code 1   --python plugins/blender/test_single_leg_addon.py
+```
+
 ## Trust and preflight
 
 `reachin_single_leg_package.inspect_package` loads the **seven exact
