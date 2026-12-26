@@ -339,6 +339,13 @@ pub(super) fn build_yarn_subtab(
     expert_mode: Signal<bool>,
 ) -> impl IntoElement {
     let d = ctx.industrial_draft;
+    // Samples, defaults, and recipes can change the number of yarn components.
+    // Keep the selected editor valid regardless of which action changed the draft.
+    effect(move || {
+        if active_comp.get() >= d.get().covering.count() {
+            active_comp.set(0);
+        }
+    });
     let mut covers = segmented_well().w_full();
     for (label, kind) in [
         ("无包覆", Covering::Plain),
@@ -354,9 +361,6 @@ pub(super) fn build_yarn_subtab(
                 let mut next = d.get();
                 next.set_covering(kind);
                 d.set(next.clone());
-                if active_comp.get() >= kind.count() {
-                    active_comp.set(0);
-                }
                 commit_draft(&c_cov, &next);
             },
         ));
@@ -1292,3 +1296,6 @@ pub(super) fn build_mechanics_subtab(
             move || subtle_label("提示：切换右上角「工程」可展开完整 8 项张力本构参数"),
         ))
 }
+
+#[cfg(test)]
+mod tests;
