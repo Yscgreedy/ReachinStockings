@@ -10,7 +10,7 @@ from pathlib import Path
 import bpy
 from bpy.props import StringProperty
 
-from . import abi, geometry, materials
+from . import abi, geometry, materials, render_budget
 from .properties import set_syncing
 from .recipe import (
     apply_ui_overrides,
@@ -91,6 +91,8 @@ class REACHIN_OT_check_core_library(bpy.types.Operator):
                 f"OK · ABI {info['abi_version']} · Core {info['core_version']} "
                 f"· Schema {info['recipe_schema_version']}"
             )
+            budget = "supported" if info["has_render_budget_receipt"] else "unsupported"
+            status += f" · render budget {budget}"
             settings.last_abi_status = status
             self.report({"INFO"}, f"{status} ({info['path']})")
             return {"FINISHED"}
@@ -137,7 +139,8 @@ class REACHIN_OT_load_recipe_json(bpy.types.Operator):
         keys = (
             "cut_type", "s_end", "thigh_squish", "denier", "oiliness", "sheen",
             "base_color", "weave_type", "fit_basis", "require_style_topology",
-            "optics_v1", "macro_resolution",
+            "optics_v1", "macro_resolution", "render_triangle_budget_mode",
+            "render_triangle_target",
         )
         current = {key: getattr(settings, key) for key in keys}
         current["base_color"] = tuple(current["base_color"])
@@ -183,8 +186,11 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
         try:
             source_obj, existing_obj = _resolve_target_objects(context, settings)
             lib, _lib_path, lib_info = abi.load_library(_configured_lib_path(context))
+            budget_supported = lib_info["has_render_budget_receipt"]
+            budget_status = "supported" if budget_supported else "unsupported"
             settings.last_abi_status = (
-                f"OK · ABI {lib_info['abi_version']} · Core {lib_info['core_version']}"
+                f"OK · ABI {lib_info['abi_version']} · Core {lib_info['core_version']} "
+                f"· render budget {budget_status}"
             )
 
             base_text = settings.recipe_json or default_recipe_json()
@@ -197,6 +203,13 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
             effective = effective_body_recipe(
                 design, settings.body_mode, allow_selected_preview_indentation=allow_preview
             )
+            budget_request = render_budget.request_from_recipe(effective)
+            if budget_request is not None and not budget_supported:
+                raise abi.ReachinAbiError(
+                    "unsupported_feature",
+                    "This core does not support verified render triangle budgets. "
+                    "Upgrade the core, or select Legacy / Off to use original geometry.",
+                )
             recipe_json = (base_text if settings.use_exact_recipe_json and effective == parsed
                            else json.dumps(effective, indent=2, allow_nan=False))
 
@@ -213,6 +226,17 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
             with abi.generate_static_assets(lib, recipe_json, positions_m, indices) as handle:
                 asset_info = handle.info()
                 lod0 = handle.lod0_mesh()
+                tri_count = lod0["triangle_count"]
+                budget_receipt = None
+                if budget_request is not None:
+                    budget_receipt = render_budget.verify_receipt(
+                        budget_request, handle.render_budget_receipt(), tri_count, lod0["has_tangents"]
+                    )
+                    if budget_receipt["subdivision_levels"] > 0 and not lod0["topology_matches"]:
+                        raise abi.ReachinAbiError("invalid_result", "Refined LOD0 topology is not valid")
+                budget_summary = render_budget.describe_receipt(
+                    budget_request, budget_receipt, tri_count, budget_supported,
+                )
                 alignment = handle.alignment()
                 material_data = handle.material()
                 warnings = handle.warnings()
@@ -291,7 +315,9 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                 else "ReachinStocking_Bundled_Mesh"
             )
             new_mesh = geometry.build_native_mesh(mesh_name, lod0, local_from_canon)
-            tri_count = len(lod0["indices"]) // 3
+            if len(new_mesh.polygons) != tri_count:
+                bpy.data.meshes.remove(new_mesh)
+                raise ValueError("Native Blender LOD0 triangle count does not match core geometry")
             v_count = len(lod0["positions"])
             summary = (
                 f"{v_count} verts · {tri_count} tris · pieces={lod0['piece_triangles']} "
@@ -299,6 +325,8 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
             )
             if selected_as_supplied:
                 summary += " · fit: supplied body"
+            if budget_request is not None:
+                summary += f" · {budget_request['mode']} budget"
             metadata = {
                 "fit_policy": "selected_as_supplied" if selected_as_supplied else "recipe",
                 "effective_fit_basis": effective.get("export", {}).get("fit_basis", "preview_shape"),
@@ -314,6 +342,9 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                 "canonical_from_local": geometry.matrix_to_rows(local_from_canon.inverted_safe()),
                 "alignment": alignment,
             }
+            if budget_receipt is not None:
+                metadata["render_triangle_budget_request"] = budget_request
+                metadata["render_triangle_budget"] = budget_receipt
             stocking_obj = geometry.upsert_stocking_object(
                 context=context,
                 source_obj=source_obj,
@@ -339,6 +370,7 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
             materials.discard_unused_material(previous_material)
         settings.last_material_summary = material_summary
         settings.last_generation_summary = summary
+        settings.last_render_budget_summary = budget_summary
         settings.last_warnings = "; ".join(warnings)
         if warnings:
             self.report({"WARNING"}, f"Generated {stocking_obj.name}: {summary} ({warnings[0]})")

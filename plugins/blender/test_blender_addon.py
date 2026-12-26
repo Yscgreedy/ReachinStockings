@@ -183,6 +183,190 @@ def check_knit_axis_opt_in(settings, abi, loaded_lib, frozen_recipe):
     print("BLENDER_KNIT_AXIS_ABI_PASS opt-in/off, no non-target changes, preserve material, old ABI and fishnet")
 
 
+
+def check_render_budget_opt_in(settings, abi, recipe, frozen_recipe, loaded_lib, tmp):
+    """Installed native LOD0 budgets, actual receipts, rollback, undo and old-core guard."""
+    from reachin_stockings import render_budget
+
+    assert abi.supports_render_budget(loaded_lib)
+    design = json.loads(json.dumps(frozen_recipe))
+    design["export"].update(macro_resolution=256, micro_resolution=64)
+    fixture = tmp / "render-budget.rsk.json"
+    fixture.write_text(json.dumps(design), encoding="utf-8")
+    assert "FINISHED" in bpy.ops.reachin.load_recipe_json(filepath=str(fixture))
+    assert settings.render_triangle_budget_mode == "legacy"
+    settings.rebuild_material = False
+
+    def generate():
+        assert "FINISHED" in bpy.ops.reachin.generate_stocking()
+        assert loaded_lib.reachin_live_handle_count() == 0
+        return bpy.context.scene.reachin_stockings.generated_bundled_object
+
+    def readback(mode, expected, target=None, shortfall=None):
+        stock = bpy.context.scene.reachin_stockings.generated_bundled_object
+        meta = json.loads(stock["reachin_stockings_meta"])
+        assert len(stock.data.polygons) == expected == meta["triangle_count"]
+        assert len(stock.data.loops) == expected * 3
+        assert all(p.loop_total == 3 for p in stock.data.polygons)
+        assert stock.active_material.name == old_material_name
+        saved = json.loads(stock.reachin_stockings.recipe_json)
+        assert f"{expected:,}" in bpy.context.scene.reachin_stockings.last_render_budget_summary
+        if mode == "legacy":
+            assert "render_triangle_budget" not in meta
+            assert "render_triangle_budget" not in saved["export"]
+        else:
+            receipt = meta["render_triangle_budget"]
+            assert meta["render_triangle_budget_request"] == saved["export"]["render_triangle_budget"]
+            assert meta["render_triangle_budget_request"]["mode"] == mode
+            assert receipt["original_triangles"] == baseline
+            assert receipt["actual_triangles"] == expected
+            assert receipt["target_triangles"] == (expected if target is None else target)
+            assert receipt["shortfall"] == shortfall
+            if expected > baseline:
+                assert meta["has_tangents"] and meta["topology_matches"]
+                assert stock.data.attributes.get("reachin_tangent") is not None
+                assert stock.data.attributes.get("reachin_tangent_sign") is not None
+        return stock
+
+    def unchanged_state():
+        s = bpy.context.scene.reachin_stockings
+        stock = s.generated_bundled_object
+        return (
+            stock.as_pointer(), stock.data.as_pointer(), stock["reachin_stockings_meta"],
+            stock.reachin_stockings.recipe_json, stock.active_material.as_pointer(),
+            s.last_render_budget_summary,
+            {o.as_pointer() for o in bpy.data.objects},
+            {m.as_pointer() for m in bpy.data.meshes},
+            {m.as_pointer() for m in bpy.data.materials},
+        )
+
+    def reject(message):
+        snapshot = unchanged_state()
+        try:
+            bpy.ops.reachin.generate_stocking()
+            raise AssertionError(f"Expected density request rejection: {message}")
+        except RuntimeError as exc:
+            assert message in str(exc), str(exc)
+        assert unchanged_state() == snapshot
+        assert loaded_lib.reachin_live_handle_count() == 0
+
+    stock = generate()
+    old_material_name = stock.active_material.name
+    baseline = json.loads(EXPECTED_JSON.read_text(encoding="utf-8"))["triangles"]
+    stock_name = stock.name
+    readback("legacy", baseline)
+    capped = {
+        "original_triangles": baseline, "target_triangles": render_budget.MAX_TRIANGLES,
+        "actual_triangles": baseline * 16, "subdivision_levels": 2,
+        "shortfall": "experimental_level_limit",
+    }
+    assert render_budget.verify_receipt(
+        {"mode": "custom", "triangles": render_budget.MAX_TRIANGLES},
+        capped, baseline * 16, True,
+    ) == capped
+
+    # Exact recipe load and UI synchronization, including explicit null reset.
+    for malformed in [
+        {"mode": "4x", "triangles": 123}, {"mode": "custom", "triangles": True},
+        {"mode": "custom", "triangles": render_budget.MAX_TRIANGLES + 1},
+    ]:
+        invalid = json.loads(json.dumps(design))
+        invalid["export"]["render_triangle_budget"] = malformed
+        try:
+            recipe.parse_recipe_json(json.dumps(invalid))
+            raise AssertionError(f"Invalid density request: {malformed}")
+        except ValueError:
+            pass
+    explicit = json.loads(json.dumps(design))
+    explicit["export"]["render_triangle_budget"] = {"mode": "original"}
+    fixture.write_text(json.dumps(explicit), encoding="utf-8")
+    assert "FINISHED" in bpy.ops.reachin.load_recipe_json(filepath=str(fixture))
+    assert settings.render_triangle_budget_mode == "original"
+    assert generate().name == stock_name
+    readback("original", baseline)
+
+    settings.render_triangle_budget_mode = "4x"
+    assert generate().name == stock_name
+    readback("4x", baseline * 4)
+    bpy.ops.ed.undo_push(message="Before render density 16x")
+    settings.render_triangle_budget_mode = "16x"
+    assert generate().name == stock_name
+    readback("16x", baseline * 16)
+    bpy.ops.ed.undo_push(message="After render density 16x")
+    assert "FINISHED" in bpy.ops.ed.undo()
+    settings = bpy.context.scene.reachin_stockings
+    readback("4x", baseline * 4)
+
+    settings.render_triangle_target = baseline * 5
+    settings.render_triangle_budget_mode = "custom"
+    assert generate().name == stock_name
+    readback("custom", baseline * 4, baseline * 5, "between_uniform_steps")
+    assert "between uniform steps" in settings.last_render_budget_summary
+
+    settings.render_triangle_target = 1
+    reject("render_triangle_budget")
+    settings.render_triangle_budget_mode = "original"
+
+    # A core advertising the symbol but returning absent or contradictory data
+    # must not publish any scene changes. Context-managed ABI ownership must
+    # release the generated handle even when receipt validation fails.
+    real_receipt = abi.StaticAssetsHandle.render_budget_receipt
+    try:
+        abi.StaticAssetsHandle.render_budget_receipt = lambda _handle: None
+        reject("did not return a render triangle budget receipt")
+
+        def broken_receipt(handle):
+            receipt = real_receipt(handle)
+            assert receipt is not None
+            return {**receipt, "actual_triangles": receipt["actual_triangles"] + 1}
+
+        abi.StaticAssetsHandle.render_budget_receipt = broken_receipt
+        reject("does not match delivered LOD0")
+    finally:
+        abi.StaticAssetsHandle.render_budget_receipt = real_receipt
+
+    # Simulate an older ABI 1.x library without the optional symbol. Explicit
+    # requests stop before calling generation; an explicit user switch back
+    # to Legacy / Off still runs the original path and shows the actual count.
+    real_support = abi.supports_render_budget
+    real_generate = abi.generate_static_assets
+    calls = []
+
+    def monitored_generate(*args, **kwargs):
+        calls.append(True)
+        return real_generate(*args, **kwargs)
+
+    try:
+        abi.supports_render_budget = lambda _lib: False
+        abi.generate_static_assets = monitored_generate
+        settings.render_triangle_budget_mode = "4x"
+        reject("select Legacy / Off")
+        assert not calls
+        settings.render_triangle_budget_mode = "legacy"
+        assert generate().name == stock_name and len(calls) == 1
+        readback("legacy", baseline)
+        assert "unsupported by core" in settings.last_render_budget_summary
+    finally:
+        abi.supports_render_budget = real_support
+        abi.generate_static_assets = real_generate
+
+    # Restore the frozen recipe for the remaining selected-body lifecycle tests.
+    explicit["export"]["render_triangle_budget"] = None
+    fixture.write_text(json.dumps(explicit), encoding="utf-8")
+    assert "FINISHED" in bpy.ops.reachin.load_recipe_json(filepath=str(fixture))
+    assert settings.render_triangle_budget_mode == "legacy"
+    assert "FINISHED" in bpy.ops.reachin.load_recipe_json(filepath=str(FIXTURE_RECIPE))
+    generate()
+    readback("legacy", baseline)
+    settings.rebuild_material = True
+    print(
+        f"BLENDER_RENDER_BUDGET_PASS original={baseline} 4x={baseline * 4} "
+        f"16x={baseline * 16} custom_target={baseline * 5} "
+        "old-core/missing/mismatch/invalid rollback, material preserved, undo, legacy restored"
+    )
+    return settings
+
+
 def main() -> None:
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     parser = argparse.ArgumentParser()
@@ -344,6 +528,7 @@ def main() -> None:
                 args.write_report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
         check_knit_axis_opt_in(settings, abi, loaded_lib, frozen_recipe)
+        settings = check_render_budget_opt_in(settings, abi, recipe, frozen_recipe, loaded_lib, tmp)
 
         # 4. Selected body with non-trivial object transform + unrelated objects
         body = load_obj_z_up(BUNDLED_OBJ, "TestBody")
