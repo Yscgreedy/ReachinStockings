@@ -233,7 +233,7 @@ is a basis-selection guard, not a measurement of shoe contact or tissue
 compression; it does not apply the shoe projection to the fit-basis probe.
 The results are recorded in the isolated `fit_basis_report.json`. The native
 reference replay writes `reference_summary.json` with observed bounded travel,
-minimum changed-vertex distances, and the explicitly checked control counts.
+minimum signed vertical clearances, changed-vertex distances, and the explicitly checked control counts.
 All 12 source hashes must remain unchanged, rejected geometry attempts must
 not create candidates, and a mismatched input hash must fail before creating
 its output directory. Both reports describe geometry only.
@@ -274,8 +274,11 @@ derive it from a decorative upper or synthesize a lining thickness.
 The coarse geometric projection uses the actual triangulated body/stocking
 and liner, preserves coincident seam positions, and rejects unsupported
 regions. Maximum inward travel is 3 mm; the local skin/liner vertical
-clearances are 0.2/0.25 mm and the actual nearest changed-vertex-to-triangle
-distance must be at least 0.2 mm for both. Residual liner intersections, any
+clearances are 0.2/0.25 mm, checked again after seam propagation and face
+projection (1 µm numerical tolerance), and the actual nearest
+changed-vertex-to-triangle distance must be at least 0.2 mm for both. The
+reference replay separately rejects insufficient positive and buried negative
+skin-gap control values; these controls test the signed gate, not a physical fit. Residual liner intersections, any
 new body contact or body intersection in affected triangles, face reversal,
 and affected-edge length ratios outside 0.8–1.2 are rejected. Face projection
 is bounded to 20 steps of 0.12 mm; a rejected attempt emits a report without

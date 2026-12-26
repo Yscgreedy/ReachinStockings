@@ -170,6 +170,16 @@ def validate_moved_region(stocking, side, changed):
         raise Rejected("seam-preserving move extends outside selected foot region")
 
 
+def validate_final_vertical_clearance(skin_gaps, liner_gaps):
+    # Check each affected vertex after seam propagation and face projection.
+    # Nearest BVH distances are unsigned; a buried copy could still be far
+    # from the body surface without crossing a triangle.
+    if not skin_gaps or min(skin_gaps) < SKIN_RAY_GAP - 1e-6:
+        raise Rejected("final vertical skin clearance")
+    if not liner_gaps or min(liner_gaps) < LINER_RAY_GAP - 1e-6:
+        raise Rejected("final vertical liner clearance")
+
+
 def fit(body, stocking, side, bounds, interference=None, explicit_liner=None):
     """Bounded vertical point+face projection with fail-closed geometry gates."""
     body_full, cloth_full = body.bvh(), stocking.bvh()
@@ -281,8 +291,7 @@ def fit(body, stocking, side, bounds, interference=None, explicit_liner=None):
         h = top(lining, p.x, p.z)
         if h is not None:
             liner_gaps.append(h - p.y)
-    if not liner_gaps or min(liner_gaps) < LINER_RAY_GAP - 1e-6:
-        raise Rejected("final vertical liner clearance")
+    validate_final_vertical_clearance(skin_gaps, liner_gaps)
     for i in affected:
         a, b, c = stocking.faces[i]
         p, q, r = original[a], original[b], original[c]
@@ -574,6 +583,20 @@ def replay_reference(root, fixtures, out):
                 raise RuntimeError("negative seam control rejected for the wrong constraint") from error
         else:
             raise RuntimeError("seam move escaped the selected foot region")
+    # Isolate the final signed gate using one accepted replay's reported
+    # vertical minima, then deliberately supply an insufficient positive gap
+    # and a buried position whose unsigned distance alone could look safe.
+    replay_skin = repeat["metrics"]["minimum_vertical_skin_gap_mm"] / 1000
+    replay_liner = repeat["metrics"]["minimum_vertical_liner_gap_mm"] / 1000
+    validate_final_vertical_clearance([replay_skin], [replay_liner])
+    for wrong_skin_gap in (SKIN_RAY_GAP * 0.5, -0.0005):
+        try:
+            validate_final_vertical_clearance([wrong_skin_gap], [replay_liner])
+        except Rejected as error:
+            if str(error) != "final vertical skin clearance":
+                raise RuntimeError("signed skin-gap control rejected for the wrong constraint") from error
+        else:
+            raise RuntimeError("insufficient or buried skin-gap control was accepted")
     if read_case(source)[1] != hashes:
         raise RuntimeError("explicit and rejected controls modified the input")
     metrics = [r["metrics"] for r in reports]
@@ -585,6 +608,8 @@ def replay_reference(root, fixtures, out):
             min(m["max_inward_travel_mm"] for m in metrics),
             max(m["max_inward_travel_mm"] for m in metrics),
         ],
+        "minimum_vertical_skin_gap_mm": min(m["minimum_vertical_skin_gap_mm"] for m in metrics),
+        "minimum_vertical_liner_gap_mm": min(m["minimum_vertical_liner_gap_mm"] for m in metrics),
         "minimum_changed_vertex_body_distance_mm": min(m["minimum_vertex_to_body_triangle_mm"] for m in metrics),
         "minimum_changed_vertex_liner_distance_mm": min(m["minimum_vertex_to_liner_triangle_mm"] for m in metrics),
         "liner_contact_triangles_after": sum(m["liner_contact_triangles_after"] for m in metrics),
@@ -597,6 +622,7 @@ def replay_reference(root, fixtures, out):
         "rejected_geometry_dirs_without_candidate": len(controls) + 1,
         "wrong_hash_preflight_without_output": True,
         "rejected_seam_controls": 2,
+        "rejected_signed_skin_gap_controls": 2,
         "limitation": "Observed fixed-pose geometric feasibility only; no measured pressure or validated physical fit.",
     }
     (out / "reference_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
