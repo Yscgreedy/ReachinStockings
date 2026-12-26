@@ -12,6 +12,7 @@ Run with an isolated BLENDER_USER_RESOURCES directory:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -20,6 +21,7 @@ import struct
 import sys
 import tempfile
 import zlib
+from array import array
 from pathlib import Path
 
 import bpy
@@ -103,6 +105,84 @@ def read_mesh_in_canonical(obj: bpy.types.Object) -> tuple[list[tuple[float, flo
     return positions, normals, uvs, indices
 
 
+def check_knit_axis_opt_in(settings, abi, loaded_lib, frozen_recipe):
+    """Exercise the actual installed add-on and Rust texture, including its old-ABI fallback."""
+    def active_material():
+        return settings.generated_bundled_object.active_material
+
+    def images(material):
+        result = {}
+
+        def visit(tree):
+            for node in tree.nodes:
+                if node.type == "TEX_IMAGE" and not node.label.startswith("Knit axis ("):
+                    assert node.image is not None and node.image.packed_file is not None
+                    pixels = array("f", [0.0]) * len(node.image.pixels)
+                    node.image.pixels.foreach_get(pixels)
+                    result[node.label] = hashlib.sha256(pixels.tobytes()).hexdigest()
+                elif node.type == "GROUP" and node.node_tree is not None:
+                    visit(node.node_tree)
+
+        visit(material.node_tree)
+        assert result
+        return result
+
+    def mode():
+        return json.loads(active_material()["reachin_optics_capabilities"])["tangent_mode"]
+
+    real_texture = abi.StaticAssetsHandle.texture_u8
+    calls = []
+
+    def monitored(handle, kind):
+        if kind == abi.REACHIN_TEXTURE_MICRO_KNIT_AXIS:
+            calls.append(kind)
+        return real_texture(handle, kind)
+
+    assert settings.rebuild_material and not settings.micro_knit_axis
+    try:
+        abi.StaticAssetsHandle.texture_u8 = monitored
+        assert "FINISHED" in bpy.ops.reachin.generate_stocking()
+        assert not calls and mode() == "uv_tangent_anisotropic"
+        stock = settings.generated_bundled_object
+        frozen_mesh = read_mesh_in_canonical(stock)
+        frozen_images = images(active_material())
+
+        settings.micro_knit_axis = True
+        assert "FINISHED" in bpy.ops.reachin.generate_stocking()
+        assert calls == [abi.REACHIN_TEXTURE_MICRO_KNIT_AXIS]
+        assert mode() == "micro_knit_axis"
+        assert settings.generated_bundled_object == stock
+        assert read_mesh_in_canonical(stock) == frozen_mesh
+        assert images(active_material()) == frozen_images
+        knit, = [n for n in active_material().node_tree.nodes if n.label.startswith("Knit axis (")]
+        assert knit.image.packed_file is not None and knit.image.colorspace_settings.name == "Non-Color"
+        assert tuple(knit.image.size) == (frozen_recipe["export"]["micro_resolution"],) * 2
+
+        keep = active_material()
+        settings.rebuild_material = False
+        assert "FINISHED" in bpy.ops.reachin.generate_stocking()
+        assert active_material() == keep and len(calls) == 1
+        settings.rebuild_material = True
+
+        def legacy_texture(handle, kind):
+            if kind == abi.REACHIN_TEXTURE_MICRO_KNIT_AXIS:
+                raise abi.ReachinAbiError("out_of_range", "older ABI 1.0 texture kind", abi.REACHIN_STATUS_OUT_OF_RANGE)
+            return real_texture(handle, kind)
+
+        abi.StaticAssetsHandle.texture_u8 = legacy_texture
+        assert "FINISHED" in bpy.ops.reachin.generate_stocking()
+        assert mode() == "uv_tangent_anisotropic" and images(active_material()) == frozen_images
+
+        fishnet = {**frozen_recipe, "textile": {**frozen_recipe["textile"], "weave_type": "fishnet"}}
+        with abi.generate_static_assets(loaded_lib, json.dumps(fishnet)) as handle:
+            assert real_texture(handle, abi.REACHIN_TEXTURE_MICRO_KNIT_AXIS) is None
+    finally:
+        abi.StaticAssetsHandle.texture_u8 = real_texture
+        settings.rebuild_material = True
+        settings.micro_knit_axis = False
+    print("BLENDER_KNIT_AXIS_ABI_PASS opt-in/off, no non-target changes, preserve material, old ABI and fishnet")
+
+
 def main() -> None:
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     parser = argparse.ArgumentParser()
@@ -136,7 +216,6 @@ def main() -> None:
         packaged = addon_dir / "lib" / plat / lib_name
         assert addon_dir != Path(__file__).resolve().parent / "reachin_stockings"
         assert packaged.is_file()
-        import hashlib
         assert hashlib.sha256(packaged.read_bytes()).digest() == hashlib.sha256(lib_path.read_bytes()).digest()
         prefs.library_path = str(tmp / "does_not_exist.dylib")
         try:
@@ -263,6 +342,8 @@ def main() -> None:
                     "samples": samples_out,
                 }
                 args.write_report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+        check_knit_axis_opt_in(settings, abi, loaded_lib, frozen_recipe)
 
         # 4. Selected body with non-trivial object transform + unrelated objects
         body = load_obj_z_up(BUNDLED_OBJ, "TestBody")

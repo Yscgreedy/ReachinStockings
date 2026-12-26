@@ -65,6 +65,8 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
 
         layout.separator()
         layout.prop(settings, "rebuild_material")
+        if settings.rebuild_material:
+            layout.prop(settings, "micro_knit_axis")
         layout.operator("reachin.generate_stocking", icon="MOD_CLOTH")
         if settings.last_generation_summary:
             summary_box = layout.box()
