@@ -3397,14 +3397,179 @@ mod tests {
         assert!(samples > 500 && retained_samples > 100 && directional_samples > 100,
             "insufficient anisotropy samples: {samples}/{retained_samples}/{directional_samples}");
         assert!(unmatched < samples/100 + 8, "geometry or coverage changed");
+        eprintln!("SPECULAR_ANISOTROPY_PROBE: {samples} sampled, {directional_samples} directional, {retained_samples} retained");
+
+        const SIZE: u32 = 256;
+        // Read the composed linear HDR scene from the real Rgba8 beauty draw,
+        // not the Rgba16 direct diagnostic path (which bypasses the compositor).
+        let composed_luma = |renderer: &StockingRenderer| {
+            let scene_hdr = renderer.scene_hdr_tex.as_ref().expect("composed HDR scene");
+            let bytes_per_row = SIZE * 8;
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("anisotropy_composed_hdr_readback"),
+                size: u64::from(bytes_per_row * SIZE),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("anisotropy_composed_hdr_readback"),
+            });
+            encoder.copy_texture_to_buffer(
+                scene_hdr.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bytes_per_row),
+                        rows_per_image: Some(SIZE),
+                    },
+                },
+                wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+            );
+            queue.submit(Some(encoder.finish()));
+            let slice = readback.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |result| { let _ = tx.send(result); });
+            let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            rx.recv().unwrap().unwrap();
+            let mapped = slice.get_mapped_range().expect("anisotropy HDR map range");
+            let luma: Vec<f32> = mapped.chunks_exact(8).map(|p| {
+                let [r, g, b] = read(p);
+                assert!(r >= 0.0 && g >= 0.0 && b >= 0.0, "invalid composed HDR radiance");
+                0.2126*r + 0.7152*g + 0.0722*b
+            }).collect();
+            drop(mapped);
+            readback.unmap();
+            luma
+        };
         let mut beauty = StockingRenderer::new(shared.clone());
         beauty.prepare(&device, &queue);
         let isotropic = capture(&mut beauty, Some(0.0), wgpu::TextureFormat::Rgba8Unorm);
+        let isotropic_hdr = composed_luma(&beauty);
         let directional = capture(&mut beauty, Some(1.0), wgpu::TextureFormat::Rgba8Unorm);
-        let changed = isotropic.chunks_exact(4).zip(directional.chunks_exact(4))
+        let directional_hdr = composed_luma(&beauty);
+        let _ = capture(&mut beauty, Some(0.0), wgpu::TextureFormat::Rgba8Unorm);
+        let restored_hdr = composed_luma(&beauty);
+        let standard_visible = isotropic.chunks_exact(4).zip(directional.chunks_exact(4))
             .filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 2)).count();
-        assert!(changed > 25, "actual viewport did not respond to anisotropy ({changed})");
-        eprintln!("SPECULAR_ANISOTROPY_PROBE: {samples} sampled, {directional_samples} directional, {retained_samples} retained, {changed} beauty pixels");
+        let mut standard_garment_samples = 0;
+        let mut standard_hdr_changed = 0;
+        let mut standard_reversal_mismatches = 0;
+        let mut standard_linear_delta = 0.0_f64;
+        let mut standard_repeat_delta = 0.0_f64;
+        for (i, (z, f)) in zero.chunks_exact(8).zip(full.chunks_exact(8)).enumerate() {
+            if read(z)[2] < -0.5 && read(f)[2] < -0.5 {
+                let a = isotropic_hdr[i];
+                let b = directional_hdr[i];
+                let restore = restored_hdr[i];
+                let delta = (a-b).abs();
+                let repeat = (a-restore).abs();
+                let quantization: f32 = 0.002*a.max(b).max(restore).max(0.001) + 0.00001;
+                standard_garment_samples += 1;
+                standard_reversal_mismatches += usize::from(repeat > quantization);
+                standard_hdr_changed += usize::from(delta > quantization.max(4.0*repeat));
+                standard_linear_delta += f64::from(delta);
+                standard_repeat_delta += f64::from(repeat);
+            }
+        }
+        assert!(standard_garment_samples > 500);
+        eprintln!("SPECULAR_ANISOTROPY_STANDARD_VIEW: {standard_visible} pixels >2 display levels; {standard_hdr_changed}/{standard_garment_samples} HDR pixels beyond relative FP16 floor and repeat noise; mean HDR change={:.6}, repeat={:.6}, restored mismatches={standard_reversal_mismatches}",
+            standard_linear_delta/standard_garment_samples as f64, standard_repeat_delta/standard_garment_samples as f64);
+        assert!(standard_reversal_mismatches < standard_garment_samples/100 + 8, "standard view did not restore");
+        assert!(standard_hdr_changed > 25 && standard_linear_delta > 6.0*standard_repeat_delta,
+            "standard view lacks coherent composed HDR anisotropy response");
+        drop(capture);
+
+        // A fixed close-up of a high-luster, dark nylon calf is a positive
+        // visibility control. In a low-luster full-body view, quantization
+        // after tone mapping can hide small but genuine directional changes.
+        // Remove independent coat/fuzz and post effects, not the fabric optics.
+        let mut coupon = recipe.clone();
+        coupon.textile.denier = 45.0;
+        coupon.textile.base_color = [0.015; 3];
+        coupon.textile.oiliness = 0.75;
+        coupon.textile.sheen = 0.0;
+        coupon.textile.coat_weight_override = Some(0.0);
+        coupon.textile.specular_roughness_override = Some(0.35);
+        coupon.textile.specular_weight_override = Some(1.0);
+        coupon.textile.specular_anisotropy_override = Some(1.0);
+        coupon.style.lighting = LightingPreset::DramaticDark;
+        coupon.style.rim_strength = 0.0;
+        coupon.style.macro_dof = 0.0;
+        coupon.style.bloom_strength = 0.0;
+        coupon.style.flyaway_fuzz = 0.0;
+        {
+            let mut state = shared.lock().unwrap();
+            let [start, end] = coupon.silhouette.coverage_bounds();
+            state.camera.set_yarn_closeup(start, end);
+            state.camera.distance = 0.30;
+            state.camera.yaw = 0.35;
+            state.camera_revision = state.camera_revision.wrapping_add(1);
+            state.set_recipe(coupon.clone());
+        }
+        let mask = render_offscreen_with_format(&device, &queue, &mut diagnostic, SIZE, wgpu::TextureFormat::Rgba16Float);
+        let garment: Vec<bool> = mask.chunks_exact(8).map(|p| read(p)[2] < -0.5).collect();
+        let garment_samples = garment.iter().filter(|x| **x).count();
+        assert!(garment_samples > 1000, "insufficient close-up garment mask: {garment_samples}");
+
+        let mut capture_beauty = |strength, weight| {
+            coupon.textile.specular_anisotropy_override = Some(strength);
+            coupon.textile.specular_weight_override = Some(weight);
+            shared.lock().unwrap().set_recipe(coupon.clone());
+            let display = render_offscreen(&device, &queue, &mut beauty, SIZE);
+            let luma = composed_luma(&beauty);
+            (display, luma)
+        };
+        let (display_zero, hdr_zero) = capture_beauty(0.0, 1.0);
+        let (display_full, hdr_full) = capture_beauty(1.0, 1.0);
+        let (_, hdr_restored) = capture_beauty(0.0, 1.0);
+        let (_, hdr_off_zero) = capture_beauty(0.0, 0.0);
+        let (display_off_full, hdr_off_full) = capture_beauty(1.0, 0.0);
+        assert_eq!(garment.len(), hdr_zero.len());
+        for frame in [&hdr_full, &hdr_restored, &hdr_off_zero, &hdr_off_full] {
+            assert_eq!(garment.len(), frame.len());
+        }
+        let mut significant = 0;
+        let mut reversal_mismatches = 0;
+        let mut null_mismatches = 0;
+        let mut visible = 0;
+        let mut positive_visible = 0;
+        let mut changed_energy = 0.0_f64;
+        let mut primary_energy = 0.0_f64;
+        let mut repeat_energy = 0.0_f64;
+        for (i, is_garment) in garment.into_iter().enumerate() {
+            if !is_garment { continue; }
+            let z = hdr_zero[i];
+            let f = hdr_full[i];
+            let restore = hdr_restored[i];
+            let off_z = hdr_off_zero[i];
+            let off_f = hdr_off_full[i];
+            // Two FP16 relative ULPs plus a small absolute floor; compare
+            // direction response to actual A/B/A restoration noise as well.
+            let quantization: f32 = 0.002*z.max(f).max(restore).max(off_z).max(off_f).max(0.001) + 0.00001;
+            let repeat = (z-restore).abs();
+            let delta = (f-z).abs();
+            let null = (off_z-off_f).abs();
+            reversal_mismatches += usize::from(repeat > quantization);
+            null_mismatches += usize::from(null > quantization);
+            significant += usize::from(delta > quantization.max(4.0*repeat));
+            changed_energy += f64::from(delta);
+            primary_energy += f64::from((f-off_f).abs());
+            repeat_energy += f64::from(repeat);
+            visible += usize::from((0..3).any(|k| display_zero[i*4+k].abs_diff(display_full[i*4+k]) > 2));
+            positive_visible += usize::from((0..3).any(|k| display_off_full[i*4+k].abs_diff(display_full[i*4+k]) > 2));
+        }
+        let n = garment_samples as f64;
+        let mean_changed = changed_energy/n;
+        let mean_primary = primary_energy/n;
+        let mean_repeat = repeat_energy/n;
+        eprintln!("SPECULAR_ANISOTROPY_BEAUTY: {garment_samples} garment pixels; {significant} significant HDR, {visible} visible anisotropy, {positive_visible} visible primary; mean changed={mean_changed:.6}, primary={mean_primary:.6}, repeat={mean_repeat:.6}; restored mismatches={reversal_mismatches}, main-off mismatches={null_mismatches}");
+        assert!(reversal_mismatches < garment_samples/100 + 8, "isotropic render did not restore");
+        assert!(null_mismatches < garment_samples/100 + 8, "anisotropy altered actual beauty with primary disabled");
+        assert!(positive_visible > 25 && mean_primary > 0.003, "fixture does not expose primary reflection");
+        assert!(significant > (garment_samples/50).max(100), "insufficient spatial HDR anisotropy response");
+        assert!(mean_changed > 0.0005_f64.max(mean_primary*0.02).max(mean_repeat*6.0), "anisotropy signal too small relative to primary/noise");
+        assert!(visible > 25, "controlled beauty fixture did not visibly respond to anisotropy ({visible})");
     }
 
     #[test]
