@@ -17,9 +17,11 @@ pub mod presets;
 pub mod product;
 pub mod product_compiler;
 pub mod recipe;
+pub mod regional_strain;
 pub mod render_budget;
 pub mod sizing;
 pub mod strain;
+pub mod stitch_chart;
 pub mod tension;
 pub mod yarn_count;
 
