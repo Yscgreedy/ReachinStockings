@@ -1,0 +1,520 @@
+{
+  "schema": "reachin.pattern-layer-fixture.v1",
+  "document": {
+    "version": 1,
+    "piece_id": "piece:fixture",
+    "piece_scope": "both",
+    "assets": [
+      {
+        "key": {
+          "id": "mask:synthetic",
+          "revision": 1
+        },
+        "kind": "synthetic_mask",
+        "encoding": "linear_coverage",
+        "content_sha256": "c9c9e64972cbb142a19e9415527165ee1e1881260a0ea7d20c67026abe3a8871"
+      }
+    ],
+    "layers": [
+      {
+        "id": "under",
+        "scope": "both",
+        "enabled": true,
+        "source": {
+          "kind": "asset",
+          "key": {
+            "id": "mask:synthetic",
+            "revision": 1
+          }
+        },
+        "region": {
+          "kind": "full"
+        },
+        "transform": {
+          "offset": [
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1
+          ],
+          "rotation_deg": 0,
+          "mirror_u": false,
+          "mirror_v": false,
+          "address": [
+            "outside_zero",
+            "outside_zero"
+          ]
+        },
+        "mask_gain": 1,
+        "dye": {
+          "color_linear_rgb": [
+            1,
+            0,
+            0
+          ],
+          "weight": 0.6
+        },
+        "craft": "jacquard",
+        "craft_intensity": 0.4,
+        "overlap": "over"
+      },
+      {
+        "id": "over",
+        "scope": "left",
+        "enabled": true,
+        "source": {
+          "kind": "builtin",
+          "pattern": "polka_dot"
+        },
+        "region": {
+          "kind": "rect",
+          "min": [
+            0,
+            0
+          ],
+          "max": [
+            0.5,
+            1
+          ]
+        },
+        "transform": {
+          "offset": [
+            0.1,
+            0
+          ],
+          "scale": [
+            0.5,
+            1
+          ],
+          "rotation_deg": 0,
+          "mirror_u": false,
+          "mirror_v": false,
+          "address": [
+            "repeat",
+            "outside_zero"
+          ]
+        },
+        "mask_gain": 0.8,
+        "dye": {
+          "color_linear_rgb": [
+            0,
+            0,
+            1
+          ],
+          "weight": 1
+        },
+        "craft": "eyelet",
+        "craft_intensity": 0.5,
+        "overlap": "over"
+      },
+      {
+        "id": "disabled",
+        "scope": "both",
+        "enabled": false,
+        "source": {
+          "kind": "builtin",
+          "pattern": "eyelet_lace"
+        },
+        "region": {
+          "kind": "full"
+        },
+        "transform": {
+          "offset": [
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1
+          ],
+          "rotation_deg": 0,
+          "mirror_u": false,
+          "mirror_v": false,
+          "address": [
+            "outside_zero",
+            "outside_zero"
+          ]
+        },
+        "mask_gain": 1,
+        "dye": {
+          "color_linear_rgb": [
+            0,
+            1,
+            0
+          ],
+          "weight": 1
+        },
+        "craft": "plating",
+        "craft_intensity": 1,
+        "overlap": "over"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "id": "overlap-left",
+      "variant": "base",
+      "side": "left",
+      "design_uv": [
+        0.25,
+        0.75
+      ],
+      "samples": [
+        {
+          "id": "under",
+          "source_uv": [
+            0.25,
+            0.75
+          ],
+          "coverage": 0.5
+        },
+        {
+          "id": "over",
+          "source_uv": [
+            0.8,
+            0.75
+          ],
+          "coverage": 0.25
+        }
+      ],
+      "expected": {
+        "mask_coverage": 0.6,
+        "dye_coverage": 0.44,
+        "dye_premul_linear_rgb": [
+          0.24,
+          0,
+          0.2
+        ],
+        "craft_intent": [
+          0,
+          0.18,
+          0,
+          0.1
+        ]
+      }
+    },
+    {
+      "id": "shared-right",
+      "variant": "base",
+      "side": "right",
+      "design_uv": [
+        0.25,
+        0.75
+      ],
+      "samples": [
+        {
+          "id": "under",
+          "source_uv": [
+            0.25,
+            0.75
+          ],
+          "coverage": 0.5
+        }
+      ],
+      "expected": {
+        "mask_coverage": 0.5,
+        "dye_coverage": 0.3,
+        "dye_premul_linear_rgb": [
+          0.3,
+          0,
+          0
+        ],
+        "craft_intent": [
+          0,
+          0.2,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "all-zero-mask",
+      "variant": "base",
+      "side": "left",
+      "design_uv": [
+        0.25,
+        0.75
+      ],
+      "samples": [
+        {
+          "id": "under",
+          "source_uv": [
+            0.25,
+            0.75
+          ],
+          "coverage": 0
+        },
+        {
+          "id": "over",
+          "source_uv": [
+            0.8,
+            0.75
+          ],
+          "coverage": 0
+        }
+      ],
+      "expected": {
+        "mask_coverage": 0,
+        "dye_coverage": 0,
+        "dye_premul_linear_rgb": [
+          0,
+          0,
+          0
+        ],
+        "craft_intent": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "solid-outside-overlay",
+      "variant": "base",
+      "side": "left",
+      "design_uv": [
+        0.75,
+        0.75
+      ],
+      "samples": [
+        {
+          "id": "under",
+          "source_uv": [
+            0.75,
+            0.75
+          ],
+          "coverage": 1
+        }
+      ],
+      "expected": {
+        "mask_coverage": 1,
+        "dye_coverage": 0.6,
+        "dye_premul_linear_rgb": [
+          0.6,
+          0,
+          0
+        ],
+        "craft_intent": [
+          0,
+          0.4,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "order-reversed",
+      "variant": "reorder",
+      "side": "left",
+      "design_uv": [
+        0.25,
+        0.75
+      ],
+      "samples": [
+        {
+          "id": "under",
+          "source_uv": [
+            0.25,
+            0.75
+          ],
+          "coverage": 0.5
+        },
+        {
+          "id": "over",
+          "source_uv": [
+            0.8,
+            0.75
+          ],
+          "coverage": 0.25
+        }
+      ],
+      "expected": {
+        "mask_coverage": 0.6,
+        "dye_coverage": 0.44,
+        "dye_premul_linear_rgb": [
+          0.3,
+          0,
+          0.14
+        ],
+        "craft_intent": [
+          0,
+          0.2,
+          0,
+          0.08
+        ]
+      }
+    },
+    {
+      "id": "replace-supported",
+      "variant": "replace",
+      "side": "left",
+      "design_uv": [
+        0.25,
+        0.75
+      ],
+      "samples": [
+        {
+          "id": "over",
+          "source_uv": [
+            0.8,
+            0.75
+          ],
+          "coverage": 0.25
+        },
+        {
+          "id": "under",
+          "source_uv": [
+            0.25,
+            0.75
+          ],
+          "coverage": 0.5
+        }
+      ],
+      "expected": {
+        "mask_coverage": 0.2,
+        "dye_coverage": 0.2,
+        "dye_premul_linear_rgb": [
+          0,
+          0,
+          0.2
+        ],
+        "craft_intent": [
+          0,
+          0,
+          0,
+          0.1
+        ]
+      }
+    },
+    {
+      "id": "replace-mask-alone",
+      "variant": "replace_mask_only",
+      "side": "left",
+      "design_uv": [
+        0.25,
+        0.75
+      ],
+      "samples": [
+        {
+          "id": "over",
+          "source_uv": [
+            0.8,
+            0.75
+          ],
+          "coverage": 0.25
+        },
+        {
+          "id": "under",
+          "source_uv": [
+            0.25,
+            0.75
+          ],
+          "coverage": 0.5
+        }
+      ],
+      "expected": {
+        "mask_coverage": 0.2,
+        "dye_coverage": 0.3,
+        "dye_premul_linear_rgb": [
+          0.3,
+          0,
+          0
+        ],
+        "craft_intent": [
+          0,
+          0.2,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "all-off",
+      "variant": "off",
+      "side": "left",
+      "design_uv": [
+        0.25,
+        0.75
+      ],
+      "samples": [],
+      "expected": {
+        "mask_coverage": 0,
+        "dye_coverage": 0,
+        "dye_premul_linear_rgb": [
+          0,
+          0,
+          0
+        ],
+        "craft_intent": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "empty",
+      "variant": "empty",
+      "side": "right",
+      "design_uv": [
+        0,
+        0
+      ],
+      "samples": [],
+      "expected": {
+        "mask_coverage": 0,
+        "dye_coverage": 0,
+        "dye_premul_linear_rgb": [
+          0,
+          0,
+          0
+        ],
+        "craft_intent": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "id": "pure-dye-no-craft",
+      "variant": "pure_dye",
+      "side": "right",
+      "design_uv": [
+        0.25,
+        0.75
+      ],
+      "samples": [
+        {
+          "id": "under",
+          "source_uv": [
+            0.25,
+            0.75
+          ],
+          "coverage": 1
+        }
+      ],
+      "expected": {
+        "mask_coverage": 1,
+        "dye_coverage": 1,
+        "dye_premul_linear_rgb": [
+          1,
+          0,
+          0
+        ],
+        "craft_intent": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    }
+  ],
+  "note": "Analytic explicit masks and hand-computed expected values. Not existing built-in rasterization or fabric response."
+}
