@@ -31,6 +31,8 @@ Studio「材质 → 主高光粗糙度覆写」可独立设置共享基底粗糙
 
 独立主镜面反射权重：Studio 同名控件、配方 `textile.specular_weight_override` 和 CLI `--specular-weight <auto|0..1>` 均可控制，自动值为历史默认 1；显式 0 衰减主介质反射而不改变贴图、透肤、涂层、绒光或几何。Studio 对主 GGX/纤维高光、微闪、IBL 及软箱主反射贡献施加权重，不把被移除的主反射能量重新分配到透射；保留独立涂层、绒光、艺术化边缘和局部硅胶/线结高光。旧软箱采用主层和涂层共用的混合粗糙度，本控制仅调其中主层增益；Anime NPR 不使用该控制。原生 Blender Principled `Specular IOR Level = 0.5 × weight`，GLB 非默认值映射 `KHR_materials_specular.specularFactor`（读取器不支持扩展时保留旧反射，精确 IOR 仍在共享材质 IR）。UE 采用已有介质 F0 权重，兼容 Default Lit 路径映射可能夹限；不同宿主的掠射/多层反射及光学能量分配仍不等价。旧核心可能忽略新配方字段。
 
+独立基础涂层粗糙度：Studio「基础涂层覆写」、配方 `textile.coat_roughness_override` 或 CLI `--coat-roughness <auto|0..1>`，自动态恢复既有随油光及织法推导的数值，显式 0 与自动不同。它只改变共享涂层粗糙度；涂层权重、主粗糙度、主镜面权重和所有贴图保持不变。Studio 保留局部张力调制、GGX 采样下限和旧软箱混合粗糙度；Blender 与 GLB 使用 Coat Roughness / clearcoatRoughnessFactor；UE Substrate 映射为第二粗糙度而非真正独立表面涂层，兼容路径不支持涂层，不能期待相同视觉。0 即最低输入值，不表示宿主支持理想 δ 镜面。
+
 ## 导出
 
 ```sh
@@ -54,6 +56,10 @@ cargo run --release -p reachin-cli -- export --preset sheer_20d_black --body bod
 导出的 `stocking_subd.obj` 保留生成网格的四边面和其余三角面（例如闭合袜尖）。从内置 CC0 或外部人台生成的贴合网格裁自人物三角表面，不转成四边面；低阶 LOD 会尝试减少三角面，同时保留裁切边缘、UV 接缝及与未勒紧人台表面的间隙。无法安全折叠时保留更多面，不强求目标面数。实际面数见 `manifest.json` 的 `lod_budgets`（GLB）和 `obj_topology`（OBJ）。这个静态减面检查不消除原始贴合网格的穿插，也不保证勒紧、蒙皮或动画后的间隙。
 
 贴合网格按人台归一化高度裁切，低端（露趾时至少为 `0.065`）和高端都落实到实际网格边缘，并与预览和贴图覆盖范围一致。裁切不补建外部网格中缺失的面，不保证任意姿态下无穿插；外部人台没有面落入选定范围时，导出会报错。
+
+**实验性 LOD0 渲染面数。** 配方可设置 `export.render_triangle_budget`：`{"mode":"original"}`、`{"mode":"4x"}`、`{"mode":"16x"}` 或 `{"mode":"custom","triangles":40000}`。不设置或设为 `null` 时沿用原行为。只统计双腿袜体的 LOD0 三角面，不计人台和配饰。自定义面数不超过目标，在 1×、4×、16× 中选最高一档；目标低于原面数、超过 131072 面或细分无法通过几何、拓扑、UV、切线与资源校验时，拒绝导出而不是静默回退。`manifest.json` 的 `render_triangle_budget` 记录目标、实出面数、细分级数及未达目标的原因；C ABI 调用方可先检测再使用可选的 `reachin_assets_get_render_budget_json_v1`，旧库可能忽略新字段。
+
+启用细分时，静态 LOD0 的 GLB 与 OBJ 交付同一套三角面，重建 GLB 切线，并仅对加密 OBJ 保留浮点往返精度；LOD0 拓扑检查沿用原网格焊接身份及精确重心细分映射、验证实际边连通和接缝位置，避免把新生成的微小面误合并（lod0_weld_basis: "inherited_original_dyadic"），原固定距离重焊结果仍单列为 lod0_proximity_diagnostic；`static_contact_lod0` 仍以原始贴合网格为基准。其余 LOD、贴图、面料参数、求解和实时预览不变。线性细分是测试采样密度的对照，不会找回曲率，不声称改善贴合、物理或视觉拟真。当前只支持静态配方、文件和 C ABI，Blender 与 UE 插件尚未提供独立控制面板及新回执校验。旧库可能静默忽略配方字段，不能视为宿主已实现此功能。
 
 GLB 的默认几何保留配方设置的勒紧形状。启用 `export.export_body_squish_morph` 且程序化人台确有勒紧形变时，`BS_Stocking_ThighRelease` 从权重 `0` 的配方形状过渡到权重 `1` 的零力度形状（位置、法线、切线）；内置 CC0 和外部人台不导出无效的形态键。 静态贴图不会随形态键权重重新烘焙。`manifest.json` 的 `thigh_release` 记录实际导出的形态键和 LOD 文件。勒紧是解析形变，不是布料求解或防穿透保证；目标人台没有同步压痕时，选择导出「匹配原人台」，或在 CLI 加 `--fit-basis target-neutral`（配方 `export.fit_basis: "target_neutral"`）。导出网格和贴图均使用零压痕力度，保留设计力度与预览，只改变导出基准；`manifest.json` 的 `garment_fit` 记录两个力度。不选此项时沿用旧预览形状。该选项只消除人为压痕与原人台之间的差异，尖锐曲面或动态姿态仍可能穿插，必须检查实际贴合。GLB 提供的是参考/估算骨架，本工具不会保留外部角色的原始蒙皮或替代 Blender/UE 的重新绑定。
 

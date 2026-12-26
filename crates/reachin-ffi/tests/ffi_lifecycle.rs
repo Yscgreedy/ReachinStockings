@@ -54,6 +54,20 @@ fn asset_v1_fixture_matches_through_c_abi() {
     assert!(!handle.is_null());
     assert_eq!(reachin_last_error_len(), 0);
 
+    let mut unrequested_json = ptr::dangling();
+    let mut unrequested_len = 123;
+    assert_eq!(
+        unsafe {
+            reachin_assets_get_render_budget_json_v1(
+                handle, &mut unrequested_json, &mut unrequested_len,
+            )
+        },
+        REACHIN_STATUS_NOT_AVAILABLE,
+    );
+    assert!(unrequested_json.is_null());
+    assert_eq!(unrequested_len, 0);
+
+
     let ver = reachin_abi_version();
     assert_eq!(ver.abi_major, REACHIN_ABI_MAJOR);
     assert_eq!(ver.abi_minor, REACHIN_ABI_MINOR);
@@ -492,4 +506,62 @@ fn explicit_mesh_alignment_and_error_retry_lifecycle() {
         reachin_static_assets_free(h1);
         reachin_static_assets_free(h2);
     }
+}
+
+#[test]
+fn render_budget_receipt_matches_final_abi_geometry_and_invalid_target_fails_closed() {
+    let mut recipe: Value = serde_json::from_str(BLACK_RECIPE).unwrap();
+    recipe["export"]["macro_resolution"] = json!(256);
+    recipe["export"]["micro_resolution"] = json!(64);
+    recipe["export"]["render_triangle_budget"] = json!({"mode": "custom", "triangles": 30_000});
+    let json_bytes = serde_json::to_vec(&recipe).unwrap();
+    let mut handle = ptr::null_mut();
+    assert_eq!(
+        unsafe { reachin_generate_static_assets(&bundled_request(&json_bytes), &mut handle) },
+        REACHIN_STATUS_OK,
+        "{}", last_error(),
+    );
+    let mut receipt = ptr::null();
+    let mut len = 0;
+    assert_eq!(
+        unsafe { reachin_assets_get_render_budget_json_v1(handle, &mut receipt, &mut len) },
+        REACHIN_STATUS_OK,
+    );
+    let receipt = unsafe { CStr::from_ptr(receipt) }.to_bytes();
+    assert_eq!(len, receipt.len());
+    let receipt: Value = serde_json::from_slice(receipt).unwrap();
+
+    let mut view = MaybeUninit::<ReachinLodMeshView>::uninit();
+    assert_eq!(
+        unsafe { reachin_assets_get_lod_mesh(handle, 0, view.as_mut_ptr()) },
+        REACHIN_STATUS_OK,
+    );
+    let view = unsafe { view.assume_init() };
+    assert_eq!(receipt["target_triangles"], 30_000);
+    assert_eq!(receipt["subdivision_levels"], 1);
+    assert_eq!(receipt["shortfall"], "between_uniform_steps");
+    assert_eq!(receipt["actual_triangles"], view.triangle_count);
+    assert_eq!(receipt["topology_basis"], "inherited_original_dyadic");
+    assert!(receipt["proximity_diagnostic"].is_object());
+    assert_eq!(
+        receipt["original_triangles"].as_u64().unwrap() * 4,
+        view.triangle_count as u64,
+    );
+    assert_ne!(view.flags & REACHIN_LOD_HAS_TANGENTS, 0);
+    let vertices = unsafe { slice::from_raw_parts(view.vertices, view.vertex_count) };
+    assert!(vertices.iter().all(|v| {
+        matches!(v.tangent[3], -1.0 | 1.0) &&
+            v.tangent[..3].iter().any(|x| x.abs() > 1e-4)
+    }));
+    unsafe { reachin_static_assets_free(handle) };
+
+    recipe["export"]["render_triangle_budget"]["triangles"] = json!(1);
+    let json_bytes = serde_json::to_vec(&recipe).unwrap();
+    handle = ptr::null_mut();
+    assert_eq!(
+        unsafe { reachin_generate_static_assets(&bundled_request(&json_bytes), &mut handle) },
+        REACHIN_STATUS_INVALID_RECIPE,
+    );
+    assert!(handle.is_null());
+    assert!(last_error().starts_with("render_triangle_budget: "));
 }

@@ -14,7 +14,7 @@ reachin-core = { path = "../reachin-core" }
 reachin-export = { path = "../reachin-export" }
 reachin-geometry = { path = "../reachin-geometry" }
 reachin-textile = { path = "../reachin-textile" }
+serde_json.workspace = true
 
 [dev-dependencies]
 crc32fast = "1"
-serde_json.workspace = true

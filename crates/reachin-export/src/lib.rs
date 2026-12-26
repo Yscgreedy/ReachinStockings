@@ -26,7 +26,9 @@ use std::{
 };
 
 use reachin_body::{BodyAlignment, BodyPositionSpace, BodyScenePlacement, BodySource};
-use reachin_core::{ExportFitBasis, ExportProfile, OpenPbrSurface, Recipe};
+use reachin_core::{
+    ExportFitBasis, ExportProfile, OpenPbrSurface, Recipe, render_budget::RenderBudgetReport,
+};
 use reachin_geometry::{
     GarmentVertex,
     style_topology::{STYLE_WELD_TOLERANCE, StyleTopology},
@@ -43,6 +45,7 @@ pub struct ExportReport {
     pub lod1_tris: usize,
     pub lod2_tris: usize,
     pub accessory_lod0_tris: usize,
+    pub render_triangle_budget: Option<RenderBudgetReport>,
     pub topology_warnings: Vec<String>,
     pub tangent_warnings: Vec<String>,
 }
@@ -285,6 +288,7 @@ pub fn export_package_with_camera(
         optical_footprint,
         topology_warnings,
         tangent_warnings,
+        render_triangle_budget,
         ..
     } = static_assets::compile(recipe, body.as_ref(), body_source.is_external())?;
     let topology_reports: Vec<_> = lods
@@ -469,9 +473,15 @@ pub fn export_package_with_camera(
         files.push(acc_pbr_path);
     }
 
-    // 3. Offline OBJ with native quads and any remaining triangles.
+    // 3. Offline OBJ from the legacy source (native quads) or the opted-in render LOD0.
+    let is_refined = render_triangle_budget.is_some_and(|report| report.subdivision_levels > 0);
+    let export_lod0 = if is_refined { lods[0].mesh() } else { &assets.lod0 };
     let obj_path = out_dir.join("stocking_subd.obj");
-    let obj_export = obj::build_obj(&assets.lod0);
+    let obj_export = if is_refined {
+        obj::build_refined_obj(export_lod0)
+    } else {
+        obj::build_obj(export_lod0)
+    };
     fs::write(&obj_path, &obj_export.text).map_err(|e| format!("write obj failed: {e}"))?;
     files.push(obj_path);
 
@@ -551,7 +561,7 @@ pub fn export_package_with_camera(
             "files": release_files,
         })
     });
-    let contact_report = assets.contact.as_ref().map(|c| {
+    let mut contact_report = assets.contact.as_ref().map(|c| {
         use reachin_geometry::contact::{CONTACT_M, MAX_ITERATIONS, MAX_LIFT_M, TOLERANCE_M};
         let ankle = c.distribution(&assets.lod0, 0.09..=0.33).map(|stats| {
             serde_json::json!({
@@ -579,6 +589,9 @@ pub fn export_package_with_camera(
             "ankle": ankle,
         })
     });
+    if is_refined && let Some(contact) = &mut contact_report {
+        contact["geometry_basis"] = serde_json::json!("original_fitted_lod0");
+    }
     let mut manifest = serde_json::json!({
         "schema_version": recipe.schema_version,
         "material_standard": "OpenPBR 1.0 (MaterialX 1.39)",
@@ -608,8 +621,8 @@ pub fn export_package_with_camera(
         "thigh_release": thigh_release,
         "industrial_derived": glb_material::industrial_derived(recipe, &pbr),
         "lod_budgets": {
-            "lod0_tris": assets.lod0.tri_count(),
-            "lod0_quads": assets.lod0.quad_count(),
+            "lod0_tris": export_lod0.tri_count(),
+            "lod0_quads": export_lod0.quad_count(),
             "lod1_tris": assets.lod1.tri_count(),
             "lod2_tris": assets.lod2.tri_count(),
             "accessory_lod0_tris": accessory_lod0_tris,
@@ -622,6 +635,17 @@ pub fn export_package_with_camera(
         "obj_topology": {"quads": obj_export.quads, "triangles": obj_export.triangles},
         "files": exported_rel,
     });
+    if let Some(report) = render_triangle_budget {
+        manifest["render_triangle_budget"] = serde_json::json!(report);
+        if is_refined {
+            manifest["style_topology"]["lod0_weld_basis"] =
+                serde_json::json!("inherited_original_dyadic");
+            if let Some(proximity) = &lods[0].proximity_diagnostic {
+                manifest["style_topology"]["lod0_proximity_diagnostic"] =
+                    style_topology_json(lods[0].filename, proximity);
+            }
+        }
+    }
     if display_scene.is_some() {
         manifest["display_scene"] = serde_json::json!({
             "version": 1,
@@ -724,11 +748,12 @@ pub fn export_package_with_camera(
     Ok(ExportReport {
         out_dir: out_dir.to_path_buf(),
         files,
-        lod0_tris: assets.lod0.tri_count(),
-        lod0_quads: assets.lod0.quad_count(),
+        lod0_tris: export_lod0.tri_count(),
+        lod0_quads: export_lod0.quad_count(),
         lod1_tris: assets.lod1.tri_count(),
         lod2_tris: assets.lod2.tri_count(),
         accessory_lod0_tris,
+        render_triangle_budget,
         topology_warnings,
         tangent_warnings,
     })
@@ -740,6 +765,152 @@ mod tests {
     use reachin_body::ImportedBodyMesh;
     use reachin_core::find_preset;
     use reachin_geometry::{generate_stocking_assets, generate_stocking_assets_for_body};
+
+    #[test]
+    fn static_render_budget_is_reported_without_changing_default_or_baked_output() {
+        use reachin_core::render_budget::{RenderTriangleBudget, RenderTriangleCount};
+
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.silhouette.thigh_squish = 0.38;
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        recipe.export.optics_v1 = true;
+        let root = std::env::temp_dir()
+            .join(format!("reachin_render_budget_{}", std::process::id()));
+        let legacy = root.join("legacy");
+        let null = root.join("null");
+        let original = root.join("explicit_original");
+        let refined = root.join("refined");
+        let rejected = root.join("rejected");
+
+        let legacy_report = export_package(&recipe, &legacy).unwrap();
+        let mut json = serde_json::to_value(&recipe).unwrap();
+        assert!(json["export"].get("render_triangle_budget").is_none());
+        json["export"]["render_triangle_budget"] = serde_json::Value::Null;
+        let null_recipe: Recipe = serde_json::from_value(json).unwrap();
+        assert_eq!(null_recipe, recipe);
+        export_package(&null_recipe, &null).unwrap();
+
+        recipe.export.render_triangle_budget = Some(RenderTriangleBudget::Original {});
+        let original_report = export_package(&recipe, &original).unwrap();
+        assert_eq!(original_report.lod0_tris, legacy_report.lod0_tris);
+        let receipt = original_report.render_triangle_budget.unwrap();
+        assert_eq!(receipt.target_triangles, legacy_report.lod0_tris);
+        assert_eq!(receipt.actual_triangles, legacy_report.lod0_tris);
+        assert_eq!(receipt.shortfall, None);
+        recipe.export.render_triangle_budget = Some(RenderTriangleBudget::Fourfold {});
+        let refined_report = export_package(&recipe, &refined).unwrap();
+        assert_eq!(refined_report.lod0_quads, 0);
+        assert_eq!(refined_report.lod0_tris, legacy_report.lod0_tris * 4);
+        assert_eq!(legacy_report.files.len(), refined_report.files.len());
+
+        let read_json = |dir: &Path| -> serde_json::Value {
+            serde_json::from_slice(&fs::read(dir.join("manifest.json")).unwrap()).unwrap()
+        };
+        let mut coarse_contact = read_json(&legacy)["static_contact_lod0"].clone();
+        assert!(coarse_contact.is_object());
+        coarse_contact["geometry_basis"] = serde_json::json!("original_fitted_lod0");
+        let refined_manifest = read_json(&refined);
+        assert_eq!(refined_manifest["static_contact_lod0"], coarse_contact);
+        assert_eq!(refined_manifest["lod_budgets"]["lod0_tris"], refined_report.lod0_tris);
+        assert_eq!(refined_manifest["obj_topology"]["triangles"], refined_report.lod0_tris);
+        assert_eq!(refined_manifest["style_topology"]["lod0_weld_basis"], "inherited_original_dyadic");
+        assert!(refined_manifest["style_topology"]["lod0_proximity_diagnostic"].is_object());
+        assert_eq!(
+            refined_manifest["render_triangle_budget"],
+            serde_json::json!(refined_report.render_triangle_budget.unwrap()),
+        );
+        let glb = fs::read(refined.join("stocking_lod0.glb")).unwrap();
+        let (document, bytes) = read_glb_json(&glb);
+        let prim = &document["meshes"][0]["primitives"][0];
+        let count = |accessor: &serde_json::Value| -> usize {
+            document["accessors"][accessor.as_u64().unwrap() as usize]["count"]
+                .as_u64().unwrap() as usize
+        };
+        assert_eq!(count(&prim["indices"]), refined_report.lod0_tris * 3);
+        let vertices = count(&prim["attributes"]["POSITION"]);
+        // Read the real written OBJ and compare every position, UV, normal and face
+        // against the exact prepared static mesh/GLB. Six-decimal legacy output
+        // would lose the small refined edges.
+        let obj_text = fs::read_to_string(refined.join("stocking_subd.obj")).unwrap();
+        let read_attr = |prefix: &str| -> Vec<f32> {
+            obj_text.lines().filter_map(|line| line.strip_prefix(prefix))
+                .flat_map(|line| line.split_whitespace().map(|s| s.parse::<f32>().unwrap()))
+                .collect()
+        };
+        for (prefix, attribute) in [("v ", "POSITION"), ("vn ", "NORMAL"), ("vt ", "TEXCOORD_0")] {
+            let mut actual = read_attr(prefix);
+            if attribute == "TEXCOORD_0" {
+                for uv in actual.as_chunks_mut::<2>().0 {
+                    uv[1] = 1.0 - uv[1];
+                }
+            }
+            let expected = read_glb_attribute(&document, bytes, &prim["attributes"][attribute]);
+            assert_eq!(actual, expected, "refined OBJ {attribute} did not round-trip");
+        }
+        let obj_faces: Vec<u32> = obj_text.lines().filter_map(|line| line.strip_prefix("f "))
+            .flat_map(|line| {
+                let corners: Vec<_> = line.split_whitespace()
+                    .map(|s| {
+                        let ids: Vec<u32> = s.split('/').map(|id| id.parse().unwrap()).collect();
+                        assert_eq!(ids, vec![ids[0]; 3]);
+                        ids[0] - 1
+                    })
+                    .collect();
+                assert_eq!(corners.len(), 3);
+                corners
+            })
+            .collect();
+        let positions = read_attr("v ");
+        let uv = read_attr("vt ");
+        assert_eq!(positions.len(), vertices * 3);
+        assert_eq!(uv.len(), vertices * 2);
+        assert_eq!(obj_faces.len(), count(&prim["indices"]));
+        for ids in obj_faces.as_chunks::<3>().0 {
+            let [p0, p1, p2] = ids.map(|id| {
+                let i = id as usize * 3;
+                glam::DVec3::new(f64::from(positions[i]), f64::from(positions[i+1]), f64::from(positions[i+2]))
+            });
+            assert!((p1-p0).cross(p2-p0).length_squared() > 0.0);
+            let [a, b, c] = ids.map(|id| {
+                let i = id as usize * 2;
+                glam::DVec2::new(f64::from(uv[i]), f64::from(uv[i+1]))
+            });
+            assert_ne!((b-a).perp_dot(c-a), 0.0);
+        }
+        let glb_faces: Vec<_> = glb_accessor_bytes(&document, bytes, &prim["indices"])
+            .as_chunks::<4>().0.iter().map(|&bytes| u32::from_le_bytes(bytes)).collect();
+        assert_eq!(obj_faces, glb_faces);
+        let tangent = read_glb_attribute(&document, bytes, &prim["attributes"]["TANGENT"]);
+        assert_eq!(tangent.len(), 4 * vertices);
+        assert!(tangent.as_chunks::<4>().0.iter().all(|t| matches!(t[3], -1.0 | 1.0)));
+        for key in ["POSITION", "NORMAL", "TANGENT"] {
+            let delta = read_glb_attribute(&document, bytes, &prim["targets"][0][key]);
+            assert_eq!(delta.len(), 3 * vertices);
+            assert!(delta.iter().all(|v| v.is_finite()));
+            assert!(delta.iter().any(|v| v.abs() > 1e-5), "{key}");
+        }
+
+        for file in legacy_report.files {
+            let relative = file.strip_prefix(&legacy).unwrap();
+            let legacy_bytes = fs::read(&file).unwrap();
+            assert_eq!(legacy_bytes, fs::read(null.join(relative)).unwrap(), "{relative:?}");
+            if ["manifest.json", "recipe.rsk.json"].iter().any(|&p| relative == Path::new(p)) {
+                continue;
+            }
+            assert_eq!(legacy_bytes, fs::read(original.join(relative)).unwrap(), "{relative:?}");
+            if ["stocking_lod0.glb", "stocking_subd.obj"].iter().any(|&p| relative == Path::new(p)) {
+                continue;
+            }
+            assert_eq!(legacy_bytes, fs::read(refined.join(relative)).unwrap(), "{relative:?}");
+        }
+        recipe.export.render_triangle_budget = Some(RenderTriangleBudget::Custom {
+            triangles: RenderTriangleCount::try_from(1).unwrap(),
+        });
+        assert!(export_package(&recipe, &rejected).unwrap_err().starts_with("render_triangle_budget: "));
+        assert!(!rejected.exists(), "invalid request wrote a partial package");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn optics_v1_is_bounded_before_writing() {
@@ -1170,6 +1341,84 @@ mod tests {
             recipe.textile.specular_weight_override = Some(invalid);
             let error = export_package(&recipe, &missing).unwrap_err();
             assert!(error.contains("specular_weight_override"), "{error}");
+            assert!(!missing.exists());
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn independent_coat_roughness_changes_only_coating_and_recipe() {
+        let root = std::env::temp_dir().join(format!(
+            "reachin_coat_roughness_parity_{}", std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        recipe.export.optics_v1 = true;
+        recipe.textile.coat_weight_override = Some(0.3);
+        recipe.textile.specular_weight_override = Some(0.4);
+        recipe.textile.specular_roughness_override = Some(0.55);
+
+        let auto_dir = root.join("auto");
+        let baseline = export_package(&recipe, &auto_dir).unwrap();
+        let compiled = OpenPbrSurface::from_recipe(&recipe);
+        let coat_input = |roughness: f32| format!(
+            "<input name=\"coat_roughness\" type=\"float\" value=\"{roughness:.3}\" />"
+        );
+        for roughness in [0.0, 0.2, 0.5, 0.8, 1.0] {
+            recipe.textile.coat_roughness_override = Some(roughness);
+            let dest = root.join(roughness.to_string());
+            export_package(&recipe, &dest).unwrap();
+            let mut expected = compiled.clone();
+            expected.coat_roughness = roughness;
+            for path in &baseline.files {
+                let rel = path.strip_prefix(&auto_dir).unwrap();
+                let before = fs::read(path).unwrap();
+                let after = fs::read(dest.join(rel)).unwrap();
+                match rel.to_str().unwrap() {
+                    "recipe.rsk.json" => {
+                        let auto: serde_json::Value = serde_json::from_slice(&before).unwrap();
+                        let mut actual: serde_json::Value = serde_json::from_slice(&after).unwrap();
+                        let exported = actual["textile"].as_object_mut().unwrap()
+                            .remove("coat_roughness_override").unwrap();
+                        assert_eq!(serde_json::from_value::<f32>(exported).unwrap(), roughness);
+                        assert_eq!(actual, auto);
+                    }
+                    "openpbr_material.json" => {
+                        let actual: OpenPbrSurface = serde_json::from_slice(&after).unwrap();
+                        assert_eq!(actual, expected);
+                    }
+                    "stocking.mtlx" => {
+                        let original = std::str::from_utf8(&before).unwrap();
+                        assert_eq!(original.matches(&coat_input(compiled.coat_roughness)).count(), 1);
+                        assert_eq!(std::str::from_utf8(&after).unwrap(), original.replace(
+                            &coat_input(compiled.coat_roughness), &coat_input(roughness)
+                        ));
+                    }
+                    name if name.ends_with(".glb") => {
+                        let (original, old_bin) = read_glb_json(&before);
+                        let (mut actual, new_bin) = read_glb_json(&after);
+                        assert_eq!(old_bin, new_bin, "GLB binary payload changed");
+                        let coat = &mut actual["materials"][0]["extensions"]["KHR_materials_clearcoat"];
+                        assert_eq!(serde_json::from_value::<f32>(coat["clearcoatRoughnessFactor"].clone()).unwrap(), roughness);
+                        coat["clearcoatRoughnessFactor"] = original["materials"][0]["extensions"]
+                            ["KHR_materials_clearcoat"]["clearcoatRoughnessFactor"].clone();
+                        let surface = &mut actual["materials"][0]["extras"][glb_material::KEY]["openpbr_surface"];
+                        assert_eq!(serde_json::from_value::<OpenPbrSurface>(surface.clone()).unwrap(), expected);
+                        surface["coat_roughness"] = original["materials"][0]["extras"]
+                            [glb_material::KEY]["openpbr_surface"]["coat_roughness"].clone();
+                        assert_eq!(actual, original);
+                    }
+                    name => assert!(before == after, "{name} changed"),
+                }
+            }
+        }
+        let missing = root.join("invalid");
+        for invalid in [-0.1, 1.1, f32::INFINITY, f32::NAN] {
+            recipe.textile.coat_roughness_override = Some(invalid);
+            let error = export_package(&recipe, &missing).unwrap_err();
+            assert!(error.contains("coat_roughness_override"), "{error}");
             assert!(!missing.exists());
         }
         fs::remove_dir_all(&root).unwrap();

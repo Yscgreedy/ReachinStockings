@@ -1954,6 +1954,8 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
         let c_coat_mode = ctx.clone();
         let c_coat_weight = ctx.clone();
         let r_coat = ctx.recipe;
+        let c_coat_roughness_mode = ctx.clone();
+        let c_coat_roughness = ctx.clone();
         let c_roughness_mode = ctx.clone();
         let c_roughness_value = ctx.clone();
         let r_roughness = ctx.recipe;
@@ -2159,6 +2161,42 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                                     edit.mutate(|rc| {
                                         if let Some(weight) = &mut rc.textile.coat_weight_override {
                                             *weight = v;
+                                        }
+                                    })
+                                },
+                            )
+                        },
+                    ))
+                    .child(switch_row(
+                        "独立涂层粗糙度",
+                        move || r_coat.get().textile.coat_roughness_override.is_some(),
+                        move || {
+                            c_coat_roughness_mode.mutate(|rc| {
+                                rc.textile.coat_roughness_override =
+                                    if rc.textile.coat_roughness_override.is_some() {
+                                        None
+                                    } else {
+                                        Some(OpenPbrSurface::from_recipe(rc).coat_roughness)
+                                    };
+                            });
+                        },
+                    ))
+                    .child(when(
+                        move || r_coat.get().textile.coat_roughness_override.is_some(),
+                        move || {
+                            let edit = c_coat_roughness.clone();
+                            components::stepper_slider(
+                                "涂层粗糙度",
+                                "",
+                                0.0,
+                                1.0,
+                                0.02,
+                                move || r_coat.get().textile.coat_roughness_override.unwrap_or_default(),
+                                |v| format!("{v:.2}"),
+                                move |v| {
+                                    edit.mutate(|rc| {
+                                        if let Some(value) = &mut rc.textile.coat_roughness_override {
+                                            *value = v;
                                         }
                                     })
                                 },

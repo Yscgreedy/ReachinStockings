@@ -21,10 +21,10 @@ fn print_usage() {
         "  reachin-cli dynamic-experiment (--spec <spec.json> [--preset <id>] | --recipe <path.rsk.json>) --out <dir> [--region <knee|ankle>] [--dt <sec>] [--ablation]"
     );
     eprintln!(
-        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
+        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
     );
     eprintln!(
-        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
+        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
     );
     eprintln!("  --body-axes: y_up_positive_z | y_up_negative_z | z_up_positive_y | z_up_negative_y (pair with --body-units), or auto alone");
 }
@@ -51,6 +51,7 @@ struct ExportOverrides {
     coat_weight: Option<Option<f32>>,
     specular_roughness: Option<Option<f32>>,
     specular_weight: Option<Option<f32>>,
+    coat_roughness: Option<Option<f32>>,
     optics_v1: bool,
     gltf_weighted_sheen: Option<bool>,
     strict_topology: bool,
@@ -121,6 +122,9 @@ impl ExportOverrides {
         }
         if let Some(weight) = self.specular_weight {
             recipe.textile.specular_weight_override = weight;
+        }
+        if let Some(roughness) = self.coat_roughness {
+            recipe.textile.coat_roughness_override = roughness;
         }
         if self.optics_v1 {
             recipe.export.optics_v1 = true;
@@ -345,7 +349,7 @@ fn parse_common_flag(
             *i += 1;
             Ok(true)
         }
-        flag @ ("--coat-weight" | "--specular-roughness" | "--specular-weight") => {
+        flag @ ("--coat-weight" | "--specular-roughness" | "--specular-weight" | "--coat-roughness") => {
             let value = args
                 .get(*i + 1)
                 .ok_or_else(|| format!("Missing value for {flag}"))?;
@@ -354,6 +358,7 @@ fn parse_common_flag(
                 "--coat-weight" => overrides.coat_weight = parsed,
                 "--specular-roughness" => overrides.specular_roughness = parsed,
                 "--specular-weight" => overrides.specular_weight = parsed,
+                "--coat-roughness" => overrides.coat_roughness = parsed,
                 _ => unreachable!("only unit overrides match the arm"),
             }
             *i += 2;
