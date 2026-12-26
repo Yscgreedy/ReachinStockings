@@ -292,6 +292,53 @@ def measure_principled_specular_coupon(
     return float(0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2])
 
 
+def check_specular_roughness_override(tmp, abi, loaded_lib) -> list[dict]:
+    """Load recipes through the add-on; inspect the connected input and render a real coupon."""
+    authored = json.loads(FIXTURE_RECIPE.read_text(encoding="utf-8"))
+    settings = bpy.context.scene.reachin_stockings
+    settings.body_mode = "BUNDLED_MANNEQUIN"
+    settings.rebuild_material = True
+    source = tmp / "roughness.rsk.json"
+    measurements = []
+    unchanged = None
+    for value in (0.2, 0.5, 0.8):
+        authored["textile"]["specular_roughness_override"] = value
+        source.write_text(json.dumps(authored), encoding="utf-8")
+        assert "FINISHED" in bpy.ops.reachin.load_recipe_json(filepath=str(source))
+        assert "FINISHED" in bpy.ops.reachin.generate_stocking()
+        obj = settings.generated_bundled_object
+        mat = obj.data.materials[0]
+        with abi.generate_static_assets(loaded_lib, obj.reachin_stockings.recipe_json) as handle:
+            parameters = handle.material()
+            scalar = parameters.pop("specular_roughness")
+            assert math.isclose(scalar, value, abs_tol=1e-6), (scalar, value)
+            if unchanged is None:
+                unchanged = parameters
+            else:
+                assert parameters == unchanged, "Changed a non-roughness material parameter"
+        bsdf = next(node for node in mat.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+        roughness_link, = bsdf.inputs["Roughness"].links
+        assert roughness_link.from_socket.name == "Green"
+        assert roughness_link.from_node.type == "SEPARATE_COLOR"
+        texture_link, = roughness_link.from_node.inputs[0].links
+        orm = material_image(mat, "ORM")
+        assert texture_link.from_node.image == orm and orm.colorspace_settings.name == "Non-Color"
+        assert orm.packed_file is not None
+        pix = ((TEX_RES - 1 - CALF_PX[1]) * TEX_RES + CALF_PX[0]) * 4 + 1
+        measurements.append({
+            "authored": value,
+            "compiled": scalar,
+            "calf_orm_green": float(orm.pixels[pix]),
+            "cycles_linear_luma": measure_principled_specular_coupon(tmp, mat, f"roughness_{value}"),
+        })
+    a, b, c = measurements
+    assert a["calf_orm_green"] < b["calf_orm_green"] < c["calf_orm_green"], measurements
+    assert all(math.isfinite(m["cycles_linear_luma"]) and m["cycles_linear_luma"] >= 0.0
+               for m in measurements), measurements
+    assert abs(a["cycles_linear_luma"] - c["cycles_linear_luma"]) > 1e-4, measurements
+    return measurements
+
+
 def check_micro_normal_reference(recipe_module) -> None:
     """Frozen numeric controls for the core's effective span and f64 rounding.
 
@@ -564,6 +611,8 @@ def main() -> None:
         fallback_caps = json.loads(reopened_stock.data.materials[0]["reachin_optics_capabilities"])
         assert fallback_caps["optics_mode"] == "static_alpha_fallback"
 
+        roughness_override_checks = check_specular_roughness_override(tmp, abi, loaded_lib)
+
         report = {
             "schema": "reachin.blender-cycles-optics.v1",
             "blender_version": bpy.app.version_string,
@@ -586,6 +635,7 @@ def main() -> None:
                 "cpu_filament_high": cpu_high,
                 "note": "Cycles uses Principled BSDF (GGX/Aniso) rather than the cylindrical filament_lobe; absolute reflectance scale differs while monotonic gloss trend matches.",
             },
+            "specular_roughness_override": roughness_override_checks,
             "degradation_checks": {
                 "no_tangents_no_textures": deg_no_tan,
                 "optics_v1_disabled": fallback_caps["optics_mode"],

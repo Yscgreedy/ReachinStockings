@@ -27,6 +27,8 @@ Studio 新建时及内置预设都从无装饰的基本款开始，保留素面�
 
 Studio「材质」的「独立基础 PBR 涂层」允许单独减弱镜面涂层而保留油光所决定的基础粗糙度等参数；开启时从当前自动权重开始，关闭时重新随织法和油光计算。CLI 导出可用 `--coat-weight 0.0` 至 `--coat-weight 1.0` 或 `--coat-weight auto`（配方 `textile.coat_weight_override`；省略或 null 均为自动）。不传此参数会保留已保存的配方设置。它只改变 OpenPBR 基础涂层权重及 GLB、MaterialX 和 Blender 配套导入脚本读取的对应材质参数，不改变几何、透肤、贴图或基础镜面/涂层粗糙度参数；改变涂层混合强度自然会影响最终高光外观。不控制旧装饰中的局部硅胶效果或 Anime NPR 的高光条带，也不等于关闭全部镜面反射。
 
+Studio「材质 → 主高光粗糙度覆写」可独立设置共享基底粗糙度。也可在配方中设置 `textile.specular_roughness_override`，由 Blender「Load Recipe JSON」、UE 原生配方或 CLI 读取。CLI 的 `--specular-roughness 0.0` 至 `--specular-roughness 1.0` 覆写已保存值；`--specular-roughness auto` 恢复自动。省略或填 `null` 保留历史的织法、油光、材料和风格推导；显式 `0` 不是自动。独立值覆盖主镜面层标量，始终保留张力与织纹的局部调制；烘焙 ORM.G 及 Studio 的局部粗糙度仍限制在 0.12–0.92，不等于关闭镜面反射或做绝对无粗糙度的镜面。它不修改油光、涂层、绒光、法线、光学覆盖率或几何。旧核心虽可读取新配方但不执行此覆写，请使用包含本控制的核心重新生成。三端使用相同输入不代表渲染外观相同。
+
 ## 导出
 
 ```sh
