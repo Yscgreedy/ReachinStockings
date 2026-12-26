@@ -1,0 +1,382 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Reachin hosiery runner report V1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "input_schema",
+    "input_lock_sha256",
+    "input_asset_revision",
+    "mode",
+    "backends",
+    "samples",
+    "cases"
+  ],
+  "properties": {
+    "schema": {"const": "reachin.hosiery-runner-report.v1"},
+    "input_schema": {"const": "reachin.hosiery-samples.v1"},
+    "input_lock_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "input_asset_revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "mode": {"enum": ["plan", "cli"]},
+    "backends": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cli_cpu",
+        "studio_required_device",
+        "blender",
+        "unreal",
+        "linear_exr",
+        "display_png",
+        "physical",
+        "material_mass",
+        "deformation_recovery"
+      ],
+      "properties": {
+        "cli_cpu": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["actual_status", "binary_sha256"],
+          "properties": {
+            "actual_status": {"enum": ["not_run", "executed", "failed"]},
+            "binary_sha256": {"anyOf": [{"type": "string", "pattern": "^[0-9a-f]{64}$"}, {"type": "null"}]}
+          }
+        },
+        "studio_required_device": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["actual_status", "reason"],
+          "properties": {"actual_status": {"const": "not_run"}, "reason": {"type": "string", "minLength": 1}}
+        },
+        "blender": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["actual_status", "version", "reason"],
+          "properties": {
+            "actual_status": {"const": "not_run"},
+            "version": {"const": "5.3.0"},
+            "reason": {"type": "string", "minLength": 1}
+          }
+        },
+        "unreal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["actual_status", "version", "reason"],
+          "properties": {
+            "actual_status": {"const": "not_run"},
+            "version": {"const": "5.9"},
+            "reason": {"type": "string", "minLength": 1}
+          }
+        },
+        "linear_exr": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["actual_status", "reason"],
+          "properties": {"actual_status": {"const": "not_run"}, "reason": {"type": "string", "minLength": 1}}
+        },
+        "display_png": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["actual_status", "reason"],
+          "properties": {"actual_status": {"const": "not_run"}, "reason": {"type": "string", "minLength": 1}}
+        },
+        "physical": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["actual_status", "reason"],
+          "properties": {"actual_status": {"const": "uncalibrated"}, "reason": {"type": "string", "minLength": 1}}
+        },
+        "material_mass": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["actual_status", "reason"],
+          "properties": {"actual_status": {"const": "not_run"}, "reason": {"type": "string", "minLength": 1}}
+        },
+        "deformation_recovery": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["actual_status", "reason"],
+          "properties": {"actual_status": {"const": "unsupported"}, "reason": {"type": "string", "minLength": 1}}
+        }
+      }
+    },
+    "samples": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["black_20d", "opaque_100d", "white_rib", "terry_sport"],
+      "properties": {
+        "black_20d": {"$ref": "#/$defs/sample"},
+        "opaque_100d": {"$ref": "#/$defs/sample"},
+        "white_rib": {"$ref": "#/$defs/sample"},
+        "terry_sport": {"$ref": "#/$defs/sample"}
+      }
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "sample",
+          "body",
+          "rig_pose",
+          "state",
+          "fit_basis",
+          "gate",
+          "actual_status",
+          "command",
+          "recipe_sha256",
+          "elapsed_seconds",
+          "output_bytes",
+          "metrics",
+          "comparison",
+          "failure"
+        ],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "sample": {"enum": ["black_20d", "opaque_100d"]},
+          "body": {"enum": ["cc0_female_standard", "cc0_female_athletic"]},
+          "rig_pose": {"const": "bind"},
+          "state": {"const": "fitted"},
+          "fit_basis": {"enum": ["preview_shape", "target_neutral"]},
+          "gate": {"enum": ["asset_v1_frozen", "diagnostic_only"]},
+          "actual_status": {"enum": ["not_run", "observed", "pass", "failed"]},
+          "command": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "minItems": 6,
+                "maxItems": 6
+              },
+              {"type": "null"}
+            ]
+          },
+          "recipe_sha256": {"anyOf": [{"type": "string", "pattern": "^[0-9a-f]{64}$"}, {"type": "null"}]},
+          "elapsed_seconds": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+          "output_bytes": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+          "metrics": {"anyOf": [{"$ref": "#/$defs/metrics"}, {"type": "null"}]},
+          "comparison": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["material", "position_m", "normal", "tangent", "uv", "optics_rgb8", "alpha8"],
+                "properties": {
+                  "material": {"$ref": "#/$defs/comparison_component"},
+                  "position_m": {"$ref": "#/$defs/comparison_component"},
+                  "normal": {"$ref": "#/$defs/comparison_component"},
+                  "tangent": {"$ref": "#/$defs/comparison_component"},
+                  "uv": {"$ref": "#/$defs/comparison_component"},
+                  "optics_rgb8": {"$ref": "#/$defs/comparison_component"},
+                  "alpha8": {"$ref": "#/$defs/comparison_component"}
+                }
+              },
+              {"type": "null"}
+            ]
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["classification", "message", "returncode"],
+                "properties": {
+                  "classification": {"enum": ["cli_execution", "cli_timeout", "package_validation", "asset_v1_comparison"]},
+                  "message": {"type": "string"},
+                  "returncode": {"anyOf": [{"type": "integer"}, {"type": "null"}]}
+                }
+              },
+              {"type": "null"}
+            ]
+          }
+        }
+      },
+      "minItems": 5,
+      "maxItems": 5
+    }
+  },
+  "$defs": {
+    "sample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "expected_status", "actual_status", "planned_frames_per_host", "executed_frames"],
+      "properties": {
+        "source": {"const": "nominal"},
+        "expected_status": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["product", "state", "geometry", "optics", "host", "physical"],
+          "properties": {
+            "product": {"enum": ["supported", "unsupported", "not_run"]},
+            "state": {"enum": ["supported", "unsupported", "not_run"]},
+            "geometry": {"enum": ["supported", "unsupported", "not_run"]},
+            "optics": {"enum": ["supported", "unsupported", "not_run"]},
+            "host": {"const": "not_run"},
+            "physical": {"const": "uncalibrated"}
+          }
+        },
+        "actual_status": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["product", "state", "geometry", "optics", "host", "physical"],
+          "properties": {
+            "product": {"enum": ["observed", "not_run", "failed", "unsupported"]},
+            "state": {"enum": ["observed", "not_run", "failed", "unsupported"]},
+            "geometry": {"enum": ["observed", "not_run", "failed", "unsupported"]},
+            "optics": {"enum": ["observed", "not_run", "failed", "unsupported"]},
+            "host": {"const": "not_run"},
+            "physical": {"const": "uncalibrated"}
+          }
+        },
+        "planned_frames_per_host": {"type": "integer", "minimum": 1},
+        "executed_frames": {"const": 0}
+      }
+    },
+    "comparison_component": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "absolute_tolerance",
+        "max_absolute_error",
+        "max_relative_error_nonzero_ref",
+        "components",
+        "zero_reference_components"
+      ],
+      "properties": {
+        "absolute_tolerance": {"type": "number", "minimum": 0},
+        "max_absolute_error": {"type": "number", "minimum": 0},
+        "max_relative_error_nonzero_ref": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "components": {"type": "integer", "minimum": 1},
+        "zero_reference_components": {"type": "integer", "minimum": 0}
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["geometry", "optics", "files_sha256", "material"],
+      "properties": {
+        "geometry": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "space",
+            "vertex_count",
+            "triangles",
+            "index_crc32",
+            "surface_area_m2",
+            "bounds_m",
+            "design_thigh_squish",
+            "generation_thigh_squish",
+            "offset_envelope_gap"
+          ],
+          "properties": {
+            "space": {"const": "RH_Y_UP_m"},
+            "vertex_count": {"type": "integer", "minimum": 1},
+            "triangles": {"type": "integer", "minimum": 1},
+            "index_crc32": {"type": "string", "pattern": "^[0-9a-f]{8}$"},
+            "surface_area_m2": {"type": "number", "exclusiveMinimum": 0},
+            "bounds_m": {
+              "type": "array",
+              "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "design_thigh_squish": {"type": "number", "minimum": 0, "maximum": 1},
+            "generation_thigh_squish": {"type": "number", "minimum": 0, "maximum": 1},
+            "offset_envelope_gap": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["status", "reason"],
+                  "properties": {"status": {"const": "not_run"}, "reason": {"type": "string", "minLength": 1}}
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["status", "reference", "mean_m", "max_m"],
+                  "properties": {
+                    "status": {"const": "observed"},
+                    "reference": {"const": "mesher offset envelope"},
+                    "mean_m": {"type": "number", "minimum": 0},
+                    "max_m": {"type": "number", "minimum": 0}
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "optics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "domain",
+            "nominal_denier",
+            "coverage_mean",
+            "coverage_weighted_normal_transmission_mean",
+            "static_obstruction_mean",
+            "basecolor_alpha_mean"
+          ],
+          "properties": {
+            "domain": {"const": "all_texture_texels_not_surface_or_camera"},
+            "nominal_denier": {"type": "number", "exclusiveMinimum": 0},
+            "coverage_mean": {"type": "number", "minimum": 0, "maximum": 1},
+            "coverage_weighted_normal_transmission_mean": {"type": "number", "minimum": 0, "maximum": 1},
+            "static_obstruction_mean": {"type": "number", "minimum": 0, "maximum": 1},
+            "basecolor_alpha_mean": {"type": "number", "minimum": 0, "maximum": 1}
+          }
+        },
+        "files_sha256": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "recipe.rsk.json",
+            "manifest.json",
+            "stocking_lod0.glb",
+            "openpbr_material.json",
+            "textures/OpticsV1.png",
+            "textures/BaseColor.png"
+          ],
+          "properties": {
+            "recipe.rsk.json": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "manifest.json": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "stocking_lod0.glb": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "openpbr_material.json": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "textures/OpticsV1.png": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "textures/BaseColor.png": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+          }
+        },
+        "material": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["nominal_industrial", "compiled_openpbr"],
+          "properties": {
+            "nominal_industrial": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["estimated_denier", "areal_density_gsm", "cover_factor"],
+              "properties": {
+                "estimated_denier": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+                "areal_density_gsm": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+                "cover_factor": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]}
+              }
+            },
+            "compiled_openpbr": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["specular_roughness", "specular_roughness_anisotropy", "specular_ior"],
+              "properties": {
+                "specular_roughness": {"type": "number", "minimum": 0, "maximum": 1},
+                "specular_roughness_anisotropy": {"type": "number", "minimum": 0, "maximum": 1},
+                "specular_ior": {"type": "number", "exclusiveMinimum": 0}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

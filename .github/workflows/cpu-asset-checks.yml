@@ -72,6 +72,24 @@ jobs:
           done
           npm --prefix "${RUNNER_TEMP}/reachin-gltf-validator" install --ignore-scripts --no-audit --no-fund gltf-validator@2.0.0-dev.3.10
           node tools/check_glb_delivery.cjs "${RUNNER_TEMP}/reachin-gltf-validator/node_modules/gltf-validator" "$package"/stocking_lod{0,1,2}.glb
+      - name: 'Run hosiery sample CPU static receipts (#233)'
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          export PYTHONDONTWRITEBYTECODE=1
+          python="${RUNNER_TEMP}/reachin-contract-venv/bin/python"
+          "$python" -m unittest discover -s tools -p test_run_hosiery_samples.py
+          report="${RUNNER_TEMP}/hosiery-runner-v1/report.json"
+          status=0
+          "$python" tools/run_hosiery_samples.py --cli-bin target/debug/reachin-cli --out "${RUNNER_TEMP}/hosiery-runner-v1" --timeout 60 || status=$?
+          if test -f "$report"; then cat "$report"; fi
+          if test "$status" -ne 0; then
+            for log in "${RUNNER_TEMP}/hosiery-runner-v1/"*/cli.log; do
+              if test -f "$log"; then echo "=== $log ==="; cat "$log"; fi
+            done
+            exit "$status"
+          fi
+          "$python" tools/run_hosiery_samples.py --check-report "$report"
       - name: Run reachin-gpu CPU unit tests
         run: >-
           cargo +stable test --locked -p reachin-gpu --lib --
@@ -105,6 +123,7 @@ jobs:
           suite = unittest.TestSuite()
           for module, minimum in (
               ("test_check_hosiery_samples", 15),
+              ("test_check_image_observations", 29),
               ("test_measure_optical_coupon", 6),
               ("test_measure_dual_reference", 5),
               ("test_toe_gap_diagnostic", 8),
