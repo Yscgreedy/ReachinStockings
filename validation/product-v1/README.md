@@ -19,7 +19,7 @@ let snapshot = restored.to_recipe_json()?;
 let solver_input = restored.into_recipe()?;
 ```
 
-迁移时由调用方指定稳定命名空间，各资源以角色名为后缀，初始修订号为 1。已解析的 Rust Recipe 可使用 `from_recipe`。从文件迁移应直接使用 `migrate_json`，以便检查原始键和保留旧 QA 快照的 `name`。V1 沿用 Recipe 0.1.0 对缺失工业参数和旧调试视图名称的兼容规则，旧松弛尺寸保存在原工业参数中。未知版本、重复键、失效引用、未识别的嵌套字段和有损序列化会返回错误。
+迁移时由调用方指定稳定命名空间，各资源以角色名为后缀，初始修订号为 1。已解析的 Rust Recipe 可使用 `from_recipe`。从文件迁移应直接使用 `migrate_json`，以便检查原始键和保留旧 QA 快照的 `name`。V1 沿用 Recipe 0.1.0 对缺失工业参数和旧调试视图名称的兼容规则，旧松弛尺寸保存在原工业参数中。未知版本、重复键、失效引用、用位置数组代替对象、未识别的嵌套字段和有损序列化会返回错误。
 
 `to_recipe_json` 生成规范化旧快照，保留名称、旧人台开关和已退役的 `filament_optics` 标记。默认值省略、旧别名、字段顺序和空白可以变化。`into_recipe` 仅还原求解输入，名称与已退役的光学开关不属于 Rust Recipe。旧配方的求解默认值和资产门禁未更改。
 
@@ -27,4 +27,4 @@ let solver_input = restored.into_recipe()?;
 cargo test --locked -p reachin-core --test product
 ```
 
-测试覆盖全部内置预设的两种初始裁剪、六份旧配方、标称样例和错误输入。静态资产复验见 [Asset V1](../asset-v1/README.md)。
+测试覆盖全部内置预设的两种初始裁剪、六份旧配方、标称样例和错误输入。直接构造或编辑 Rust 文档也必须通过同一数据契约：拒绝非有限数、超出既有字段定义的覆盖值，以及保存后会改变的值。不改变旧 Recipe 独立读写行为或额外钳制可无损往返的有限值。静态资产复验见 [Asset V1](../asset-v1/README.md)。
