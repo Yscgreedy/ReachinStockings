@@ -19,6 +19,8 @@ pub mod strain;
 pub mod tension;
 pub mod yarn_count;
 
+pub mod wardrobe;
+
 pub use accessory::{
     ACCESSORY_KITS, AccessoryAnchor, AccessoryGeometryKey, AccessoryItem, AccessoryKind,
     AccessoryKit, AccessoryKitInfo, AccessoryMaterial, AccessoryMaterialPreset, CharmShape,
