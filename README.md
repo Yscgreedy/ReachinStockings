@@ -55,6 +55,10 @@ cargo run --release -p reachin-cli -- export --preset sheer_20d_black --body bod
 
 贴合网格按人台归一化高度裁切，低端（露趾时至少为 `0.065`）和高端都落实到实际网格边缘，并与预览和贴图覆盖范围一致。裁切不补建外部网格中缺失的面，不保证任意姿态下无穿插；外部人台没有面落入选定范围时，导出会报错。
 
+**实验性 LOD0 渲染面数。** 配方可设置 `export.render_triangle_budget`：`{"mode":"original"}`、`{"mode":"4x"}`、`{"mode":"16x"}` 或 `{"mode":"custom","triangles":40000}`。不设置或设为 `null` 时沿用原行为。只统计双腿袜体的 LOD0 三角面，不计人台和配饰。自定义面数不超过目标，在 1×、4×、16× 中选最高一档；目标低于原面数、超过 131072 面或细分无法通过几何、拓扑、UV、切线与资源校验时，拒绝导出而不是静默回退。`manifest.json` 的 `render_triangle_budget` 记录目标、实出面数、细分级数及未达目标的原因；C ABI 调用方可先检测再使用可选的 `reachin_assets_get_render_budget_json_v1`，旧库可能忽略新字段。
+
+启用细分时，静态 LOD0 的 GLB 与 OBJ 交付同一套三角面，重建 GLB 切线，并仅对加密 OBJ 保留浮点往返精度；LOD0 拓扑检查沿用原网格焊接身份及精确重心细分映射、验证实际边连通和接缝位置，避免把新生成的微小面误合并（lod0_weld_basis: "inherited_original_dyadic"），原固定距离重焊结果仍单列为 lod0_proximity_diagnostic；`static_contact_lod0` 仍以原始贴合网格为基准。其余 LOD、贴图、面料参数、求解和实时预览不变。线性细分是测试采样密度的对照，不会找回曲率，不声称改善贴合、物理或视觉拟真。当前只支持静态配方、文件和 C ABI，Blender 与 UE 插件尚未提供独立控制面板及新回执校验。旧库可能静默忽略配方字段，不能视为宿主已实现此功能。
+
 GLB 的默认几何保留配方设置的勒紧形状。启用 `export.export_body_squish_morph` 且程序化人台确有勒紧形变时，`BS_Stocking_ThighRelease` 从权重 `0` 的配方形状过渡到权重 `1` 的零力度形状（位置、法线、切线）；内置 CC0 和外部人台不导出无效的形态键。 静态贴图不会随形态键权重重新烘焙。`manifest.json` 的 `thigh_release` 记录实际导出的形态键和 LOD 文件。勒紧是解析形变，不是布料求解或防穿透保证；目标人台没有同步压痕时，选择导出「匹配原人台」，或在 CLI 加 `--fit-basis target-neutral`（配方 `export.fit_basis: "target_neutral"`）。导出网格和贴图均使用零压痕力度，保留设计力度与预览，只改变导出基准；`manifest.json` 的 `garment_fit` 记录两个力度。不选此项时沿用旧预览形状。该选项只消除人为压痕与原人台之间的差异，尖锐曲面或动态姿态仍可能穿插，必须检查实际贴合。GLB 提供的是参考/估算骨架，本工具不会保留外部角色的原始蒙皮或替代 Blender/UE 的重新绑定。
 
 GLB 导出在最终三角面上使用 MikkTSpace（纯 Rust 的 `bevy_mikktspace`，MIT/Apache-2.0 及 Zlib 许可）。不同角切线域共享一个源顶点时，按域复制 GLB 顶点及其蒙皮权重、UV 和变形目标数据，而不改变三角面顺序、预览网格或 OBJ 拓扑。GLB 的法线贴图采用 +Y 约定。无法生成有效角切线时，完整资产包通常在写入前报错。仅对不含真实变形目标的外部贴合网格，若缺失的 MikkTSpace 切线仅发生在 UV 面积恰为 0、几何面积非 0 的三角面上，且其他非退化 UV 面的切线均有效，则该 LOD 省略 GLB TANGENT，保留原有顶点、UV、面和蒙皮属性，允许导入器自行重建切线。CLI/Studio 提示与 `manifest.json` 的 `glb_tangent_space` 记录各 LOD 状态、受影响三角面和角数；坍缩的 UV 本身仍无法提供可靠方向性法线贴图，不保证这部分材质的渲染效果，可调整源网格或裁切（例如合理的开趾范围）。其他几何、非退化 UV 切线和变形端点错误仍会拒绝。Rust 低层 `try_build_glb` 同样返回错误；保留的 `build_glb` 兼容接口不得不回退时省略 TANGENT，交由导入器重建。

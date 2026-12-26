@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use glam::Vec3;
+use glam::{DVec3, Vec3};
 use reachin_core::{CutType, StockingSilhouette};
 
-use crate::GeneratedMesh;
+use crate::{GeneratedMesh, render_subdivision::LinearSubdivisionPlan};
 
 /// Weld UV seam copies for the diagnostic only; never modify exported geometry.
 /// Coordinates are in the mesh's position units.
@@ -197,6 +197,137 @@ pub fn inspect_style_topology(
     mesh: &GeneratedMesh,
     silhouette: &StockingSilhouette,
 ) -> StyleTopology {
+    let (welded, remap) = source_weld(mesh);
+    inspect_welded_style_topology(mesh, silhouette, &welded, &remap)
+}
+
+fn source_weld(mesh: &GeneratedMesh) -> (Weld, Vec<Option<usize>>) {
+    let mut welded = Weld::default();
+    let mut remap = vec![None; mesh.vertices.len()];
+    // Preserve the legacy first-corner order and representative choice.
+    for &index in mesh.indices.as_chunks::<3>().0.iter().flatten() {
+        let i = index as usize;
+        let Some(v) = mesh.vertices.get(i) else {
+            continue;
+        };
+        let position = Vec3::from_array(v.position);
+        if position.is_finite() && v.s_param.is_finite() {
+            remap[i].get_or_insert_with(|| welded.vertex(position, v.s_param));
+        }
+    }
+    (welded, remap)
+}
+
+type DyadicWeldKey = [(usize, u8); 3];
+
+/// Inspect a refined mesh using its original seam-weld identities and exact
+/// dyadic barycentric reference. Independently re-welding every refined point
+/// would collapse genuine submicrometre sampling edges and can make previous
+/// unambiguous seams ambiguous. Keep the coarse legacy weld tolerance and
+/// verify the physical witness of each inherited seam, then inspect actual
+/// fine edge incidence and opening loops; this is not a collision test.
+pub fn inspect_subdivision_style_topology(
+    source: &GeneratedMesh,
+    refined: &GeneratedMesh,
+    plan: &LinearSubdivisionPlan,
+    silhouette: &StockingSilhouette,
+) -> Result<StyleTopology, String> {
+    let (source_welded, source_remap) = source_weld(source);
+    let coarse = inspect_welded_style_topology(source, silhouette, &source_welded, &source_remap);
+    if !coarse.matches_style() {
+        return Err("source seam topology cannot be certified for render subdivision".into());
+    }
+    let denom = plan.denominator();
+    if denom <= 1
+        || !refined.indices.len().is_multiple_of(3)
+        || plan.reference_triangles().len() != refined.tri_count()
+        || source.tri_count().checked_mul(usize::from(denom).pow(2)) != Some(refined.tri_count())
+        || plan.stats().vertices != refined.vertices.len()
+    {
+        return Err("refined mesh does not match the dyadic reference dimensions".into());
+    }
+
+    let mut fine_welded = Weld::default();
+    let mut fine_remap = vec![None; refined.vertices.len()];
+    let mut identities = HashMap::<DyadicWeldKey, usize>::new();
+    let source_faces = source.indices.as_chunks::<3>().0;
+    for (face, reference) in refined.indices.as_chunks::<3>().0.iter().zip(plan.reference_triangles()) {
+        let source_face = source_faces.get(reference.source_triangle as usize)
+            .ok_or("invalid subdivision source face")?;
+        let source_ids = source_face.map(|i| source_remap[i as usize]);
+        let [Some(a), Some(b), Some(c)] = source_ids else {
+            return Err("unmapped subdivision source corner".into());
+        };
+        let ids = [a, b, c];
+        for (&vertex, bary) in face.iter().zip(reference.corners) {
+            if bary.iter().map(|&w| u16::from(w)).sum::<u16>() != u16::from(denom) {
+                return Err("invalid subdivision reference weights".into());
+            }
+            let mut key = [(usize::MAX, 0u8); 3];
+            let mut expected = DVec3::ZERO;
+            for (corner, &w) in bary.iter().enumerate() {
+                let weight = f64::from(w) / f64::from(denom);
+                expected += source_welded.points[ids[corner]].position.as_dvec3() * weight;
+                if w != 0 {
+                    key[corner] = (ids[corner], w);
+                }
+            }
+            key.sort_unstable();
+            let i = vertex as usize;
+            let v = refined.vertices.get(i).ok_or("invalid refined vertex ID")?;
+            let position = Vec3::from_array(v.position);
+            // A convex blend of source seam representatives stays within the
+            // old weld tolerance, apart from the f32 component rounding of
+            // the refined point. This conservative rounding bound is not a
+            // new proximity weld and cannot merge different dyadic identities.
+            let rounding = expected.abs().max_element() * f64::from(f32::EPSILON) * 2.0;
+            if !position.is_finite() || !v.s_param.is_finite()
+                || position.as_dvec3().distance(expected) > f64::from(STYLE_WELD_TOLERANCE) + rounding
+            {
+                return Err(format!("refined vertex {i} does not match its inherited seam witness"));
+            }
+            let id = *identities.entry(key).or_insert_with(|| {
+                let id = fine_welded.points.len();
+                fine_welded.points.push(WeldPoint {
+                    position,
+                    min_s: v.s_param,
+                    max_s: v.s_param,
+                });
+                id
+            });
+            if fine_remap[i].is_some_and(|previous| previous != id) {
+                return Err(format!("refined vertex {i} has inconsistent source identities"));
+            }
+            fine_remap[i] = Some(id);
+            let point = &mut fine_welded.points[id];
+            point.min_s = point.min_s.min(v.s_param);
+            point.max_s = point.max_s.max(v.s_param);
+        }
+        let [a,b,c] = face.map(|id| DVec3::from_array(refined.vertices[id as usize].position.map(f64::from)));
+        if (b-a).cross(c-a).length_squared() == 0.0 {
+            return Err("refined source topology contains an actual collapsed face".into());
+        }
+    }
+    let fine = inspect_welded_style_topology(refined, silhouette, &fine_welded, &fine_remap);
+    // Actual pieces are measured from the refined face graph. In particular
+    // no faces, boundary loops or pieces may disappear through the inherited weld.
+    let mut expected_piece_sizes: Vec<_> = coarse.pieces.iter()
+        .map(|piece| piece.triangles * usize::from(denom).pow(2)).collect();
+    let mut actual_piece_sizes: Vec<_> = fine.pieces.iter().map(|piece| piece.triangles).collect();
+    expected_piece_sizes.sort_unstable();
+    actual_piece_sizes.sort_unstable();
+    if !fine.matches_style() || expected_piece_sizes != actual_piece_sizes {
+        return Err(format!("refined source topology mismatch: {fine:?}"));
+    }
+    Ok(fine)
+}
+
+fn inspect_welded_style_topology(
+    mesh: &GeneratedMesh,
+    silhouette: &StockingSilhouette,
+    welded: &Weld,
+    remap: &[Option<usize>],
+) -> StyleTopology {
     let bounds = silhouette.coverage_bounds();
     let pantyhose = silhouette.cut_type == CutType::Pantyhose;
     let expected_pieces = if pantyhose { 1 } else { 2 };
@@ -208,22 +339,12 @@ pub fn inspect_style_topology(
     let mut invalid_faces = usize::from(!mesh.indices.len().is_multiple_of(3));
     let mut collapsed_faces = 0;
     let mut duplicate_faces = 0;
-    let mut welded = Weld::default();
-    let mut remap = vec![None; mesh.vertices.len()];
     let mut faces = FaceSets::default();
     let mut seen_faces = HashSet::new();
     let mut edges: HashMap<(usize, usize), Edge> = HashMap::new();
 
     for tri in mesh.indices.as_chunks::<3>().0 {
-        let resolved = tri.map(|index| {
-            let i = index as usize;
-            let v = mesh.vertices.get(i)?;
-            let position = Vec3::from_array(v.position);
-            if !position.is_finite() || !v.s_param.is_finite() {
-                return None;
-            }
-            Some(*remap[i].get_or_insert_with(|| welded.vertex(position, v.s_param)))
-        });
+        let resolved = tri.map(|index| remap.get(index as usize).copied().flatten());
         let [Some(a), Some(b), Some(c)] = resolved else {
             invalid_faces += 1;
             continue;
@@ -364,6 +485,31 @@ mod tests {
             assert_eq!(diagnostic.pieces[1].upper_loops, 1);
             assert_eq!(diagnostic.pieces[0].lower_loops, usize::from(open_bottom));
         }
+    }
+
+    #[test]
+    fn inherited_subdivision_topology_preserves_submicrometre_edges_and_checks_witnesses() {
+        use crate::render_subdivision::SubdivisionLimits;
+        let (mut mesh, silhouette) = twin_tubes(true);
+        // Move one tube's neighboring ring vertices close enough that the
+        // legacy proximity weld is well-defined at LOD0, but not at 16x.
+        for (a, b) in [(0,1), (9,10)] {
+            let p = Vec3::from_array(mesh.vertices[a].position);
+            let q = Vec3::from_array(mesh.vertices[b].position);
+            mesh.vertices[b].position = (p + (q-p).normalize() * 2.5e-6).to_array();
+        }
+        assert!(inspect_style_topology(&mesh, &silhouette).matches_style());
+        let plan = LinearSubdivisionPlan::new(&mesh.indices, mesh.vertices.len(), 2, SubdivisionLimits::default()).unwrap();
+        let (mut refined, _) = plan.apply_pair(&mesh, None).unwrap();
+        let raw = inspect_style_topology(&refined, &silhouette);
+        assert!(!raw.matches_style());
+        let inherited = inspect_subdivision_style_topology(&mesh, &refined, &plan, &silhouette).unwrap();
+        assert!(inherited.matches_style());
+        assert_eq!(inherited.pieces.iter().map(|p| p.triangles).sum::<usize>(), refined.tri_count());
+
+        let first = refined.indices[0] as usize;
+        refined.vertices[first].position[0] += 1e-4;
+        assert!(inspect_subdivision_style_topology(&mesh, &refined, &plan, &silhouette).is_err());
     }
 
     #[test]
