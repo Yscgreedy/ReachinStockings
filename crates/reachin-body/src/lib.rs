@@ -9,6 +9,7 @@
 mod alignment;
 pub mod metahuman;
 pub mod pose;
+pub mod semantic;
 pub mod skeleton;
 mod source;
 
