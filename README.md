@@ -2,6 +2,8 @@
 
 ReachinStockings 用 Rust 生成程序化丝袜网格、织物和材质。项目采用共享算法、宿主原生实现的架构，独立版用于工程验证，Blender 和 Unreal Engine 插件面向生产。
 
+**产品范围** 保留薄丝袜作为核心品类，并将普通棉袜、罗纹袜、运动袜、毛圈袜、羊毛及混纺袜、堆堆袜、腿套和分趾袜类纳入长期开发。各品类的支持进度见[针织袜类路线图](docs/ROADMAP.md#针织袜类产品范围)与 [#167](https://github.com/Yscgreedy/ReachinStockings/issues/167)。以下入口表说明现有交付能力。
+
 | 入口 | 当前状态 |
 | --- | --- |
 | Studio 与 CLI | 已有。macOS 和 Windows 上使用 NSH 与 wgpu 实时预览，CLI 可从配方生成 GLB、OBJ、MaterialX 和 PBR 贴图。 |
