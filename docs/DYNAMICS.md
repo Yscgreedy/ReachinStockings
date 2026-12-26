@@ -142,7 +142,9 @@ compression; it does not apply the shoe projection to the fit-basis probe.
 The results are recorded in the isolated `fit_basis_report.json`. The native
 reference replay writes `reference_summary.json` with observed bounded travel,
 minimum changed-vertex distances, and the explicitly checked control counts.
-Both reports describe geometry only.
+All 12 source hashes must remain unchanged, rejected geometry attempts must
+not create candidates, and a mismatched input hash must fail before creating
+its output directory. Both reports describe geometry only.
 
 This is a replay of named authored nominal custom-last rectangles and
 interference values; it does not search for a successful solution at run time.

@@ -464,6 +464,8 @@ def replay_reference(root, fixtures, out):
             **fixture,
         }
         reports.append(execute_case(source, spec, out / name))
+        if read_case(source)[1] != hashes:
+            raise RuntimeError(f"reference input {name} was modified")
     if not all(r["status"] == "accepted" for r in reports):
         raise RuntimeError("reference replay rejected one or more named cases")
 
@@ -493,18 +495,24 @@ def replay_reference(root, fixtures, out):
         ("reversed", lambda m: Mesh(m.vertices, [(a, c, b) for a, b, c in m.faces]),
          "liner must be a nondegenerate inward/downward-facing local panel"),
     ]
+    def require_rejection(report, directory, reason):
+        if report["status"] != "rejected" or report.get("reason") != reason:
+            raise RuntimeError(f"negative control {directory.name} did not reject for the intended constraint")
+        if any((directory / filename).exists() for filename in ("candidate_stocking.obj", "inner_last.obj")):
+            raise RuntimeError(f"negative control {directory.name} published candidate geometry")
+
     for key, change, reason in controls:
         altered = change(read_mesh(liner, False))
         path = out / f"control_{key}.obj"
         write_mesh(path, altered)
         bad_spec = {**explicit_spec, "liner_sha256": digest(path)}
-        report = execute_case(source, bad_spec, out / f"control_{key}", path)
-        if report["status"] != "rejected" or report.get("reason") != reason:
-            raise RuntimeError(f"negative control {key} did not reject for the intended constraint")
+        directory = out / f"control_{key}"
+        report = execute_case(source, bad_spec, directory, path)
+        require_rejection(report, directory, reason)
     bad_spec = {**first["spec"], "panel_bounds_m": [0.4, 0.43, 0.4, 0.44]}
-    report = execute_case(source, bad_spec, out / "control_no_support")
-    if report["status"] != "rejected" or report.get("reason") != "nominal panel lacks actual ray support":
-        raise RuntimeError("negative control missing ray support incorrectly passed")
+    directory = out / "control_no_support"
+    report = execute_case(source, bad_spec, directory)
+    require_rejection(report, directory, "nominal panel lacks actual ray support")
     # A spec must never accidentally apply to a changed input mesh.
     wrong_hash = {**explicit_spec, "input_sha256": {**hashes, "stocking.obj": "0" * 64}}
     try:
@@ -513,6 +521,8 @@ def replay_reference(root, fixtures, out):
         pass
     else:
         raise RuntimeError("mismatched input hash was accepted")
+    if (out / "control_wrong_hash").exists():
+        raise RuntimeError("mismatched input hash created an output directory")
     # The canonical label must bind the actual declared body/pose/side.
     # Exercise every field, not merely the directory-name match.
     altered_labels = {
@@ -564,6 +574,8 @@ def replay_reference(root, fixtures, out):
                 raise RuntimeError("negative seam control rejected for the wrong constraint") from error
         else:
             raise RuntimeError("seam move escaped the selected foot region")
+    if read_case(source)[1] != hashes:
+        raise RuntimeError("explicit and rejected controls modified the input")
     metrics = [r["metrics"] for r in reports]
     summary = {
         "schema": 1,
@@ -579,8 +591,11 @@ def replay_reference(root, fixtures, out):
         "new_body_intersections": sum(m["new_body_intersections"] for m in metrics),
         "affected_body_intersections": sum(m["affected_body_intersections"] for m in metrics),
         "explicit_liner_replay": "accepted",
-        "rejected_input_controls": 5,
-        "rejected_label_controls": 4,
+        "rejected_input_controls": len(controls) + 2,
+        "rejected_label_controls": len(altered_labels),
+        "unchanged_reference_inputs": len(reports),
+        "rejected_geometry_dirs_without_candidate": len(controls) + 1,
+        "wrong_hash_preflight_without_output": True,
         "rejected_seam_controls": 2,
         "limitation": "Observed fixed-pose geometric feasibility only; no measured pressure or validated physical fit.",
     }
