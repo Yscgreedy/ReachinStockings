@@ -68,6 +68,15 @@ FString BundleDigest(const FNativeMaterialPayload& P)
         Hash.Update(reinterpret_cast<const uint8*>(Tile),sizeof(Tile));
         Hash.Update(I.BGRA.GetData(),I.BGRA.Num());
     }
+    if (P.KnitAxis)
+    {
+        constexpr ANSICHAR KnitVersion[]="ReachinUE98KnitAxisV1";
+        Hash.Update(reinterpret_cast<const uint8*>(KnitVersion),sizeof(KnitVersion));
+        const auto& I=P.KnitAxis.GetValue();
+        const uint32 Shape[]{uint32(I.Width),uint32(I.Height),uint32(I.bSRGB),uint32(I.BGRA.Num())};
+        Hash.Update(reinterpret_cast<const uint8*>(Shape),sizeof(Shape));
+        Hash.Update(I.BGRA.GetData(),I.BGRA.Num());
+    }
     Hash.Final();
     uint8 Bytes[20];
     Hash.GetHash(Bytes);
@@ -102,18 +111,20 @@ TArray<FItem> Items(const FNativeMaterialPayload& P)
         {TEXT("M_Stocking"), UMaterial::StaticClass(), true},
         {TEXT("MI_Stocking"), UMaterialInstanceConstant::StaticClass(), true},
         {TEXT("TF_MicroNormal"), UTexture2D::StaticClass(), P.MicroNormal.IsSet()},
-        {TEXT("MF_LayeredNormals"), UMaterialFunction::StaticClass(), P.MicroNormal.IsSet()}
+        {TEXT("MF_LayeredNormals"), UMaterialFunction::StaticClass(), P.MicroNormal.IsSet()},
+        {TEXT("TF_KnitAxis"), UTexture2D::StaticClass(), P.KnitAxis.IsSet()}
     };
 }
 
 FNativeMaterialStage ToStage(const TArray<UObject*>& O)
 {
-    check(O.Num() == 9);
+    check(O.Num() == 10);
     FNativeMaterialStage Stage{ Cast<UMaterialFunction>(O[4]), Cast<UMaterial>(O[5]),
         Cast<UMaterialInstanceConstant>(O[6]), Cast<UTexture2D>(O[0]),
         Cast<UTexture2D>(O[1]), Cast<UTexture2D>(O[2]), Cast<UTexture2D>(O[3]) };
     Stage.MicroNormal=Cast<UTexture2D>(O[7]);
     Stage.LayeredNormalsFunction=Cast<UMaterialFunction>(O[8]);
+    Stage.KnitAxis=Cast<UTexture2D>(O[9]);
     return Stage;
 }
 
