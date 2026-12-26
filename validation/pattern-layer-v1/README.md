@@ -1,0 +1,108 @@
+# PatternLayer V1 · #190，独立输入与显式遮罩求值
+
+本阶段新增 `reachin_core::pattern_layer::PatternLayers`，一个可独立保存、
+严格校验的**单件织花数据**及共享合成样片求值。不向 `Recipe`、Product、
+Wardrobe、现有 GPU/WGSL、baker、ABI 或资产导出增加字段/自动行为；
+旧七类图案原路径保持不变。#157/#158/#168 的最终穿戴件、左右覆盖和
+产品引用集成尚待验证，#190/#159 不宣称完成整个产品链路。
+
+## 身份、来源、坐标与工艺
+
+- `version=1`，一个明确的 piece_id（现阶段只验证 ID 和查询一致性，
+  不验证外部 Wardrobe 图）。layer_id 在这一单件的两侧范围内唯一；
+  数组从后到前就是确定的合成顺序。piece_scope 和 layer.scope 采用
+  Wardrobe 的 Both/Left/Right；单侧服装的层不能声明对侧或 Both。查询
+  必须绑定本件和具体解剖 Left/Right，无所属侧时返回空图案结果，
+  不意味着几何生成或换侧操作。ID 不依赖摄像机方向。
+- 来源是已有 builtin 程序图案 ID，或精确引用声明的 mask asset：
+  id+非零 revision+内容 SHA-256，Raster PNG 灰度/alpha（线性灰度或线性
+  alpha），SVG/重复单元/合成遮罩（标准化线性 coverage）。这些都是来源
+  元数据，不是本模块已经实现 PNG/SVG 解码、矢量光栅化或资产存储管理。
+  丢失、错误版本、重复 ID、未支持来源编码拒绝，内容 SHA 为调用方
+  声明的不可变身份，未来真正加载器负责验真内容。
+- 仅目前合成的单位局部设计面 `(u,v)∈[0,1]²`：Full 或闭合 Rect，区域
+  在源变换之前判断。输入相对中心 .5 减平移，再按作者逆旋转、除正
+  缩放、按镜像反号、加 .5；每轴 OutsideZero 或 Repeat。Repeat 将源
+  局部相位折回 [0,1)，OutsideZero 区外无需采样。正交 90° 倍数明确使用
+  精确变换；任意旋转仍是 f64 合成坐标，未承诺物理针数、松弛至穿着
+  变形、跨缝连续、SVG 方向、毫米/针织坐标、UV 跨姿态漂移（#160）。
+- `PatternLayer` 是供编辑的 draft，只有 `PatternLayers::try_new` 或其
+  严格对象形状 Serde 入口/事务式编辑 API 是有效文档入口；未验证的 draft
+  不得作计算。source / region 严格为命名对象，kind 与所有枚举使用
+  字符串标签；拒绝数组、外部标签、数字枚举/位置 ID、unknown 字段及
+  错误变体字段。原始 JSON 文本保留重复字段检查（若调用方提前转为
+  Value，则重复键已被该步骤消除，无法还原；仍检查其余形状/字段）。
+  最多 256 层和 256 资产，ID 128 字节以内，平移绝对值≤1024、
+  尺度 1/1024…1024、旋转绝对值≤360°，所有单位区间数必须有限；
+  颜色三通道为工程统一的规范线性 Rec.709，不是物理纤维色谱。
+  `mask_gain`、染色 weight、craft_intensity 各自独立，均 [0,1]。
+
+## 双阶段共享求值
+
+`mask_requests(&SamplePoint)` 给出活跃层的精确 piece/side/layer/source
+身份（资产时含 revision/声明 SHA/编码）和变换后的源局部坐标。显式
+禁用、None、mask_gain=0、对侧、区外的层无需采样。调用方按请求提供
+`MaskValue { request, coverage }`；`evaluate` 重算需求，拒绝遗漏、
+重复、额外、旧引用/版本/坐标、错误身份或非有限越界值。输入值顺序
+无关；唯一合成顺序是文档层数组。调用方可返回真实空遮罩为零，不得
+把缺采样当零或白图。相同重复源坐标可合法重用相同源遮罩值。本地
+样例只有显式合成覆盖数，内置真实算法仍由原 legacy baker/GPU 执行。
+
+`PatternSample` 各通道保持分离：
+
+| 通道 | 含义 |
+| --- | --- |
+| mask_coverage | 图案遮罩支持，不是材料光学 opacity 或实际孔隙率。新 mask = sampled coverage × mask_gain。 |
+| dye_coverage / dye_premul_linear_rgb | 染色请求支持及预乘规范线性 RGB，alpha = mask × dye.weight；无 dye 或 weight=0 不动下层染色。 |
+| craft_intent[Print, Jacquard, Plating, Eyelet] | 请求工艺的独立支持向量，alpha = mask × craft_intensity；无强度不动下层。印花、提花、添纱、镂空只是枚举/请求，**没有**实际密度、纱向、厚度、粗糙度、孔洞、力学/材料参数更新。 |
+
+V1 显式提供两种重叠规则。Over：对每个通道按其自身支持做 source-over，
+色调通道使用其自身预乘权重，工艺向量向所选枚举注入请求权重；零支持
+不改变旧通道。ReplaceSupported：只替换**新非零支持的那个通道**，不隐式
+清除其它通道。因各通道独立，替换遮罩后留下上一层较高的染色支持是定义
+行为，不是光学能量约束。零遮罩所有通道 no-op，纯色/空层明确输出。
+新工艺和材质实际耦合属于 #161/#176，而非本项。
+
+`copy_layer` 要求新 ID，在来源后复制所有层字段并共享来源引用。
+`reorder` 必须是现有 ID 的完整唯一排列；`replace_content` 事务校验
+资产和层再替换，失败不部分修改。Serde 保存重开保留层 ID 和顺序。
+
+## 旧图案与缓存依赖诊断
+
+`read_legacy_pattern(&TextileParams)` 原样读取内置类型、数字 ID、
+pattern_scale、pattern_opacity、可选 pattern_color；None 仍是自动色调
+选择时的原始 optional 字段，不把它变成新层颜色/强度。稳定 ID 严格
+为 None 0、TopStripes 1、PolkaDot 2、Argyle 3、HeartMotif 4、
+DiamondJacquard 5、EyeletLace 6。历史图案算法、阈值及材质近似不一致
+不能凭一份 layer 数据自动宣称等价；未启用扩展时仍运行原 Recipe，
+V1 不自动迁移、写回或重复实现旧七类算法。
+
+`dependencies()` 是保守诊断而非真实缓存：按 ID 排序的采样依赖包括
+本件/侧别、启停与零 mask_gain 路由、区域/变换/来源及实际声明的资产
+revision/SHA/编码；有序合成依赖包括 mask_gain、dye、craft_intensity、
+工艺类别与重叠规则。仅改非零 mask_gain/染色/工艺/重排通常只重合成；
+区/变换/启停/来源变更标识影响的层；未引用资源变化不污染别的层。
+`impact_from` 报告新增、移除或变化的采样 ID 及是否需要合成；真正
+缓存还需要查询侧、源坐标、外部采样算法版本和验真的源资产字节，
+本模块不会缓存或改任何旧材质。
+
+## 冻结样例与验收
+
+[fixture.json](fixture.json) 给出 10 个明确输入与手工预期，包括纯色、
+空/全关、局部重叠、另一侧、二种重叠语义、独立染色/工艺、重排。
+Python 独立有理数计算已经实际 **6/6** 通过；它不是 Rust 实测。
+核心模块内的 Rust 测试覆盖此同一份 fixture、显式来源拒绝、无影响侧、
+旋转/镜像/重复、事务复制/重排、缓存分域、Serde 对象/重复/范围、
+直接非法数据、旧七 ID 和配方 JSON 往返。source / region 各变体另
+有原始 JSON 及 Value 的正向往返、位置数组/数字标签/错误字段的直接与
+嵌入反例，以及原始 JSON 的重复 kind / 变体字段反例。
+
+```sh
+python3 -m unittest discover -s tools -p test_pattern_layer_fixture.py -v
+cargo test --locked -p reachin-core --lib pattern_layer::tests::
+```
+
+本地环境没有 Rust 工具链，本项没有编译或运行 Rust 测试；实际 CI
+仍须通过新的核心测试和原有 CPU/资产门禁。合成数值精度容差不代表
+实物标定，也不证明 Blender/UE/Studio 消费、真实材质、实际旧导出
+位级结果（生产代码路径未改）。#190 实际配方/穿戴/跨宿主接入仍开放。
