@@ -31,6 +31,8 @@ Studio「材质 → 主高光粗糙度覆写」可独立设置共享基底粗糙
 
 独立主镜面反射权重：Studio 同名控件、配方 `textile.specular_weight_override` 和 CLI `--specular-weight <auto|0..1>` 均可控制，自动值为历史默认 1；显式 0 衰减主介质反射而不改变贴图、透肤、涂层、绒光或几何。Studio 对主 GGX/纤维高光、微闪、IBL 及软箱主反射贡献施加权重，不把被移除的主反射能量重新分配到透射；保留独立涂层、绒光、艺术化边缘和局部硅胶/线结高光。旧软箱采用主层和涂层共用的混合粗糙度，本控制仅调其中主层增益；Anime NPR 不使用该控制。原生 Blender Principled `Specular IOR Level = 0.5 × weight`，GLB 非默认值映射 `KHR_materials_specular.specularFactor`（读取器不支持扩展时保留旧反射，精确 IOR 仍在共享材质 IR）。UE 采用已有介质 F0 权重，兼容 Default Lit 路径映射可能夹限；不同宿主的掠射/多层反射及光学能量分配仍不等价。旧核心可能忽略新配方字段。
 
+独立基础涂层粗糙度：Studio「基础涂层覆写」、配方 `textile.coat_roughness_override` 或 CLI `--coat-roughness <auto|0..1>`，自动态恢复既有随油光及织法推导的数值，显式 0 与自动不同。它只改变共享涂层粗糙度；涂层权重、主粗糙度、主镜面权重和所有贴图保持不变。Studio 保留局部张力调制、GGX 采样下限和旧软箱混合粗糙度；Blender 与 GLB 使用 Coat Roughness / clearcoatRoughnessFactor；UE Substrate 映射为第二粗糙度而非真正独立表面涂层，兼容路径不支持涂层，不能期待相同视觉。0 即最低输入值，不表示宿主支持理想 δ 镜面。
+
 ## 导出
 
 ```sh
