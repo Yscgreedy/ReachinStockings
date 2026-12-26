@@ -1,6 +1,9 @@
 #include "ReachinNativeMaterial.h"
 
 #include "Engine/Texture2D.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "MaterialEditingLibrary.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialFunction.h"
@@ -11,6 +14,10 @@
 #include "Materials/MaterialExpressionClamp.h"
 #include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionConstant2Vector.h"
+#include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionCrossProduct.h"
+#include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionDivide.h"
 #include "Materials/MaterialExpressionDotProduct.h"
 #include "Materials/MaterialExpressionFunctionInput.h"
@@ -75,12 +82,15 @@ namespace
         const uint32 ExpectedSpace = Kind == ENativeMap::BaseColor ?
             REACHIN_COLORSPACE_SRGB_RGB_LINEAR_A : REACHIN_COLORSPACE_LINEAR;
         if (!V.data || V.width == 0 || V.width > 4096 || V.height != V.width ||
-            V.width != Info.texture_resolution || V.channels != ExpectedChannels ||
+            V.width != (Kind == ENativeMap::MicroNormal ? Info.micro_detail_resolution : Info.texture_resolution) ||
+            V.channels != ExpectedChannels ||
             V.color_space != ExpectedSpace ||
             V.byte_len != size_t(V.width) * V.height * ExpectedChannels)
         {
             return false;
         }
+        if (Kind == ENativeMap::MicroNormal)
+            return V.width >= 64 && V.width <= 1024 && (V.width & (V.width-1)) == 0;
         return !bOptics || ((Info.result_flags & REACHIN_RESULT_HAS_OPTICS_V1) != 0 &&
             V.width >= 256 && V.width <= 1024 &&
             Info.optics_v1_width == V.width && Info.optics_v1_height == V.height &&
@@ -96,7 +106,7 @@ namespace
         Image.bSRGB = Kind == ENativeMap::BaseColor;
         const int32 Count = Image.Width * Image.Height;
         Image.BGRA.SetNumUninitialized(Count * 4);
-        const bool bFlipGreen = Kind == ENativeMap::Normal &&
+        const bool bFlipGreen = (Kind == ENativeMap::Normal || Kind == ENativeMap::MicroNormal) &&
             (Flags & REACHIN_RESULT_NORMAL_DX) == 0;
         for (int32 I = 0; I < Count; ++I)
         {
@@ -117,7 +127,8 @@ namespace
         ReachinImageView View{};
         FString LastError;
         const int32 Status = Read(AbiKind, View, LastError);
-        if (Status == REACHIN_STATUS_NOT_AVAILABLE)
+        if (Status == REACHIN_STATUS_NOT_AVAILABLE ||
+            (Kind == ENativeMap::MicroNormal && Status == REACHIN_STATUS_OUT_OF_RANGE))
         {
             Warnings.Add(FString::Printf(TEXT("%s unavailable; use documented fallback."), Name));
             return true;
@@ -152,7 +163,7 @@ namespace
             && O->GetOutermost()->GetName().StartsWith(TEXT("/Game/"))
             && !FPackageName::DoesPackageExist(O->GetOutermost()->GetName());
     }
-    bool InitTexture(const TOptional<FNativeImage>& Data, UTexture2D* Texture, bool bUnregistered)
+    bool InitTexture(const TOptional<FNativeImage>& Data, UTexture2D* Texture, bool bUnregistered, bool bMicro = false)
     {
         if (!Data.IsSet())
         {
@@ -172,10 +183,10 @@ namespace
         Texture->CompressionNone = true;
         Texture->CompressionNoAlpha = false;
         Texture->bFlipGreenChannel = false;
-        Texture->MipGenSettings = TMGS_NoMipmaps;
+        Texture->MipGenSettings = bMicro ? TMGS_SimpleAverage : TMGS_NoMipmaps;
         Texture->AddressX = TA_Wrap;
-        Texture->AddressY = TA_Clamp;
-        Texture->Filter = TF_Bilinear;
+        Texture->AddressY = bMicro ? TA_Wrap : TA_Clamp;
+        Texture->Filter = bMicro ? TF_Trilinear : TF_Bilinear;
         Texture->NeverStream = true;
         Texture->VirtualTextureStreaming = false;
         Texture->PostEditChange();
@@ -213,9 +224,74 @@ bool FinishNativeTextures(TArrayView<UTexture2D* const> Textures, FString& Error
     return true;
 }
 
+bool ResolveMicroTileScale(const FString& Recipe, const ReachinAssetsInfo& Info, FVector2f& Scale)
+{
+    Scale = FVector2f(6,6);
+    if ((Info.result_flags & REACHIN_RESULT_HAS_REFERENCE) == 0) return false;
+    TSharedPtr<FJsonObject> Root;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Recipe), Root) || !Root) return false;
+    const TSharedPtr<FJsonObject>* Textile = nullptr;
+    const TSharedPtr<FJsonObject>* Silhouette = nullptr;
+    FString Weave;
+    if (!Root->TryGetObjectField(TEXT("textile"),Textile) || !Textile || !Textile->IsValid() ||
+        !(*Textile)->TryGetStringField(TEXT("weave_type"),Weave) || Weave != TEXT("plain_sheer_nylon") ||
+        !Root->TryGetObjectField(TEXT("silhouette"),Silhouette) || !Silhouette || !Silhouette->IsValid()) return false;
+    double Resolution = Info.texture_resolution;
+    const TSharedPtr<FJsonObject>* Export = nullptr;
+    if (Root->TryGetObjectField(TEXT("export"),Export) && Export && Export->IsValid() &&
+        (*Export)->HasField(TEXT("macro_resolution")) &&
+        !(*Export)->TryGetNumberField(TEXT("macro_resolution"),Resolution)) return false;
+    if (!FMath::IsFinite(Resolution) || Resolution < 256 || Resolution > 4096 ||
+        FMath::FloorToDouble(Resolution) != Resolution) return false;
+
+    // Nominal chart for pre-industrial plain-sheer recipes matches Blender
+    // DEFAULT_RECIPE (also frozen in validation/asset-v1/black.rsk.json).
+    double Circ=240, Length=600, WalesCm=20, CoursesCm=36;
+    const TSharedPtr<FJsonObject>* Industrial = nullptr;
+    if (Root->HasField(TEXT("industrial")))
+    {
+        if (!Root->TryGetObjectField(TEXT("industrial"),Industrial) || !Industrial || !Industrial->IsValid() ||
+            !(*Industrial)->TryGetNumberField(TEXT("relaxed_circumference_mm"),Circ) ||
+            !(*Industrial)->TryGetNumberField(TEXT("relaxed_length_mm"),Length) ||
+            !(*Industrial)->TryGetNumberField(TEXT("wales_per_cm"),WalesCm) ||
+            !(*Industrial)->TryGetNumberField(TEXT("courses_per_cm"),CoursesCm)) return false;
+    }
+    double RawStartD=0, RawEndD=0;
+    if (!(*Silhouette)->TryGetNumberField(TEXT("s_start"),RawStartD) ||
+        !(*Silhouette)->TryGetNumberField(TEXT("s_end"),RawEndD)) return false;
+    const float RawStart=float(RawStartD), RawEnd=float(RawEndD);
+    for (double V : {Circ,Length,WalesCm,CoursesCm})
+        if (!FMath::IsFinite(V) || V <= 0) return false;
+    if (!FMath::IsFinite(RawStart) || !FMath::IsFinite(RawEnd)) return false;
+    float Start=FMath::Clamp(RawStart,0.f,.9f);
+    const float EndFloor=FMath::Min(RawStart+.08f,1.f);
+    const float End=FMath::Min(FMath::Max(RawEnd,EndFloor),1.f);
+    bool bOpenToe=false;
+    (*Silhouette)->TryGetBoolField(TEXT("open_toe"),bOpenToe);
+    if (bOpenToe) Start=FMath::Max(Start,.065f);
+    const float Span=End-Start;
+    const double NW=Circ*WalesCm/10.0, NC=Length*CoursesCm/10.0;
+    if (Span <= 0 || !(NW>0 && NW<=1000000.5 && NC>0 && NC<=1000000.5)) return false;
+    // Rust rounds positive counts half away from zero; split the addition
+    // to avoid rounding across the midpoint before floor.
+    const auto RoundCount = [](double V)
+    {
+        const double I=FMath::FloorToDouble(V);
+        return I + (V-I >= .5 ? 1.0 : 0.0);
+    };
+    const float Wales=float(RoundCount(NW)), Courses=float(RoundCount(NC))/Span;
+    if (!(Wales>=1 && Wales<=1000000 && Courses>=1 && Courses<=1000000) ||
+        FMath::Max(Wales,Courses)<Resolution) return false;
+    // Wales is an integer, so division by five cannot land on a .5 tie.
+    const double Tiles=RoundCount(double(Wales)/5.0);
+    if (Tiles < 1 || FMath::Abs(5*Tiles-Wales)*100 > Wales) return false;
+    Scale=FVector2f(float(Tiles),float(double(Courses)/12.0));
+    return true;
+}
+
 bool CaptureNativeMaterial(const ReachinAssetsInfo& Info,
     const ReachinOpenPbrSurface& Surface, bool bHasTangents,
-    FReadTexture Read, FNativeMaterialPayload& Out, FString& Error)
+    FReadTexture Read, FNativeMaterialPayload& Out, FString& Error, const FString& Recipe, bool bEnableMicroNormal)
 {
     Error.Reset();
     FNativeMaterialPayload Stage;
@@ -244,6 +320,32 @@ bool CaptureNativeMaterial(const ReachinAssetsInfo& Info,
     else
     {
         Stage.Warnings.Add(TEXT("Missing valid tangents: mesh normals / isotropic fallback."));
+    }
+    if (bEnableMicroNormal)
+    {
+        if (!bHasTangents)
+        {
+            Stage.Warnings.Add(TEXT("Micro detail normal skipped: no valid tangent frame."));
+        }
+        else if (Info.micro_detail_resolution < 64 || Info.micro_detail_resolution > 1024)
+        {
+            Stage.Warnings.Add(TEXT("Micro detail normal unavailable or invalid resolution; legacy normal fallback."));
+        }
+        else if ((Info.micro_detail_resolution & (Info.micro_detail_resolution-1)) != 0)
+        {
+            // UE's generated mip path can clamp an NPOT source even when
+            // the declared address state is wrap. Do not approximate a
+            // periodic normal tile or silently resample its authored pixels.
+            Stage.Warnings.Add(TEXT("Micro detail normal is non-power-of-two; periodic mip sampling unsupported, use legacy normal fallback."));
+        }
+        else
+        {
+            if (!ReadMap(Info, Surface, Read, REACHIN_TEXTURE_MICRO_DETAIL_NORMAL, ENativeMap::MicroNormal,
+                TEXT("Micro detail normal"), Stage.MicroNormal, Stage.Warnings, Error))
+                return false;
+            if (Stage.MicroNormal && !ResolveMicroTileScale(Recipe, Info, Stage.MicroTileScale))
+                Stage.Warnings.Add(TEXT("Micro normal uses Blender's nominal 6x6 tile, no usable plain-sheer reference period."));
+        }
     }
     if ((Info.result_flags & REACHIN_RESULT_HAS_OPTICS_V1) != 0)
     {
@@ -330,7 +432,7 @@ namespace
             if (N) { N->ParameterName = FName(Name); N->DefaultValue = V; }
             return {N};
         }
-        FPort Texture(const TCHAR* Name, UTexture2D* Tex)
+        FPort Texture(const TCHAR* Name, UTexture2D* Tex, FPort UV = {})
         {
             auto* N = Add<UMaterialExpressionTextureSampleParameter2D>();
             if (N)
@@ -338,9 +440,10 @@ namespace
                 N->ParameterName = FName(Name);
                 N->Texture = Tex;
                 N->SamplerType = Tex->SRGB ? SAMPLERTYPE_Color : SAMPLERTYPE_LinearColor;
-                // Texture asset's UWrap/VClamp, not a shared-wrap override.
+                // Preserve the asset address modes, including wrap/wrap on the micro tile.
                 N->SamplerSource = SSM_FromTextureAsset;
                 N->ConstCoordinate = 0;
+                if (UV.Node) Link(N->Coordinates,UV);
             }
             return {N};
         }
@@ -356,6 +459,25 @@ namespace
         FPort Div(FPort A, FPort B) { return Binary<UMaterialExpressionDivide>(A, B); }
         FPort Max(FPort A, FPort B) { return Binary<UMaterialExpressionMax>(A, B); }
         FPort Dot(FPort A, FPort B) { return Binary<UMaterialExpressionDotProduct>(A, B); }
+        FPort Cross(FPort A, FPort B) { return Binary<UMaterialExpressionCrossProduct>(A,B); }
+        FPort Const2(float X,float Y)
+        {
+            auto* N=Add<UMaterialExpressionConstant2Vector>();
+            if (N) { N->R=X; N->G=Y; }
+            return {N};
+        }
+        FPort Const3(float X,float Y,float Z)
+        {
+            auto* N=Add<UMaterialExpressionConstant3Vector>();
+            if (N) N->Constant=FLinearColor(X,Y,Z,1);
+            return {N};
+        }
+        FPort UV0()
+        {
+            auto* N=Add<UMaterialExpressionTextureCoordinate>();
+            if (N) N->CoordinateIndex=0;
+            return {N};
+        }
         FPort Abs(FPort P)
         {
             auto* N = Add<UMaterialExpressionAbs>();
@@ -487,10 +609,64 @@ namespace
         return {Call,0};
     }
 
+    FPort MicroCoordinates(FGraph& G,FPort TopLeftUV,FVector2f Tile)
+    {
+        // Site #68 reflected the mesh UV to top-left. Tile in bottom-left,
+        // then reflect back into the wrapped texture. Keep the subtraction
+        // before scaling to avoid cancellation near v=1 on dense axial tiles.
+        const FPort CoreUV=G.Plus(G.Mul(TopLeftUV,G.Const2(1,-1)),G.Const2(0,1));
+        return G.Plus(G.Mul(CoreUV,G.Const2(Tile.X,-Tile.Y)),G.Const2(0,1));
+    }
+
+    FPort UnitOrSurface(FGraph& G, FPort Value, FPort Surface)
+    {
+        return G.Normalize(G.If(G.Dot(Value,Value),G.Const(1e-8f),Value,Surface,Surface));
+    }
+
+    bool BuildLayeredNormalsFunction(UMaterialFunction* Function)
+    {
+        FGraph G{nullptr,Function};
+        // Both normals are tangent-space vectors in UE's actual mesh frame.
+        // The shortest-arc rotation is orthogonally equivariant, including
+        // mirrored tangent frames; the host applies the mesh bitangent sign.
+        const FPort Surface=G.Const3(0,0,1);
+        const FPort Baked=UnitOrSurface(G,G.FunctionInput(TEXT("Baked"),FunctionInput_Vector3,0),Surface);
+        const FPort Encoded=G.FunctionInput(TEXT("MicroRGB"),FunctionInput_Vector3,1);
+        const FPort Raw=G.Minus(G.Mul(Encoded,G.Const(2)),G.Const(1));
+        // Blender tangent Normal Map strength scales XY and mixes Z to one
+        // before normalization, not after normalizing the encoded texel.
+        const FPort Detail=UnitOrSurface(G,G.Lerp(Surface,Raw,G.Const(.35f)),Surface);
+        const FPort Axis=G.Cross(Surface,Baked), Cosine=G.Dot(Surface,Baked);
+        const FPort First=G.Cross(Axis,Detail), Second=G.Cross(Axis,First);
+        const FPort Rotated=G.Plus(G.Plus(Detail,First),G.Div(Second,
+            G.Max(G.Plus(G.Const(1),Cosine),G.Const(1e-5f))));
+        const FPort Valid=G.If(Cosine,G.Const(-.99999f),Rotated,Baked,Baked);
+        if (!G.FunctionOutput(TEXT("Normal"),UnitOrSurface(G,Valid,Surface))) return false;
+        UMaterialEditingLibrary::UpdateMaterialFunction(Function);
+        return G.bOK;
+    }
+
+    FPort CallLayeredNormals(FGraph& G, UMaterialFunction* Fun, FPort Baked, FPort MicroRGB)
+    {
+        auto* Call=G.Add<UMaterialExpressionMaterialFunctionCall>();
+        if (!Call || !Call->SetMaterialFunction(Fun)) { G.bOK=false; return {}; }
+        int32 Connected=0;
+        for (FFunctionExpressionInput& Pin:Call->FunctionInputs)
+        {
+            if (!Pin.ExpressionInput) { G.bOK=false; continue; }
+            if (Pin.ExpressionInput->InputName==TEXT("Baked")) G.Link(Pin.Input,Baked);
+            else if (Pin.ExpressionInput->InputName==TEXT("MicroRGB")) G.Link(Pin.Input,MicroRGB);
+            else { G.bOK=false; continue; }
+            ++Connected;
+        }
+        if (Connected!=2 || Call->FunctionOutputs.Num()!=1) G.bOK=false;
+        return {Call,0};
+    }
+
     bool DistinctTargets(const FNativeMaterialStage& S)
     {
         TSet<const UObject*> Seen;
-        const UObject* Objects[]{S.OpticsFunction,S.Master,S.Instance,S.BaseColor,S.Normal,S.ORM,S.Optics};
+        const UObject* Objects[]{S.OpticsFunction,S.Master,S.Instance,S.BaseColor,S.Normal,S.ORM,S.Optics,S.MicroNormal,S.LayeredNormalsFunction};
         for (const UObject* O : Objects)
         {
             if (!O) continue;
@@ -507,6 +683,37 @@ namespace
     }
 }
 
+#if WITH_DEV_AUTOMATION_TESTS
+bool BuildMicroSamplingProbeForTest(UMaterial* Mat,UTexture2D* Texture,
+    const FNativeImage& Data,FVector2f Tile,FString& Error)
+{
+    if (!NewBuildTarget(Mat,false) || Data.Width<64 || Data.Width>1024 ||
+        (Data.Width & (Data.Width-1)) != 0 ||
+        !InitTexture(TOptional<FNativeImage>(Data),Texture,false,true))
+    {
+        Error=TEXT("Could not initialize micro sampling fixture");
+        return false;
+    }
+    UTexture2D* Textures[]{Texture};
+    if (!FinishNativeTextures(MakeArrayView(Textures),Error)) return false;
+    Mat->SetShadingModel(MSM_Unlit);
+    Mat->BlendMode=BLEND_Opaque;
+    FGraph G{Mat,nullptr};
+    const FPort UV=G.Mask(G.Vector(TEXT("ProbeUV"),FLinearColor(0,0,0,1)),true,true,false);
+    const FPort Sample=G.Texture(TEXT("ProbeMicro"),Texture,MicroCoordinates(G,UV,Tile));
+    G.Link(Mat->GetEditorOnlyData()->EmissiveColor,Sample);
+    if (!G.bOK) return false;
+    const auto Errors=UMaterialEditingLibrary::RecompileMaterial(Mat);
+    const FMaterialResource* Resource=Mat->GetMaterialResource(GMaxRHIShaderPlatform);
+    if (!Errors.IsEmpty() || !Resource || !Resource->GetGameThreadShaderMap() || !Resource->IsGameThreadShaderMapComplete())
+    {
+        Error=TEXT("Micro sampling probe compile failed: ")+FString::Join(Errors,TEXT("\n"));
+        return false;
+    }
+    return true;
+}
+#endif
+
 bool BuildNativeMaterialStage(const FNativeMaterialPayload& P,
     const FNativeMaterialStage& S, FNativeMaterialReceipt& OutReceipt, FString& Error)
 {
@@ -516,7 +723,9 @@ bool BuildNativeMaterialStage(const FNativeMaterialPayload& P,
         S.Instance->Parent != nullptr ||
         (P.Optics.IsSet() != (S.OpticsFunction != nullptr)) ||
         (S.OpticsFunction && !S.OpticsFunction->GetExpressionCollection().Expressions.IsEmpty()) ||
-        (P.Normal.IsSet() && !P.bHasTangents))
+        ((P.Normal.IsSet() || P.MicroNormal.IsSet()) && !P.bHasTangents) ||
+        (P.MicroNormal.IsSet() != (S.LayeredNormalsFunction != nullptr)) ||
+        (S.LayeredNormalsFunction && !S.LayeredNormalsFunction->GetExpressionCollection().Expressions.IsEmpty()))
     {
         Error = TEXT("Expected new, distinct unregistered staging assets and valid material payload");
         return false;
@@ -530,6 +739,12 @@ bool BuildNativeMaterialStage(const FNativeMaterialPayload& P,
     };
     if (!ValidateTarget(P.BaseColor,S.BaseColor,true) || !ValidateTarget(P.ORM,S.ORM,false) ||
         !ValidateTarget(P.Normal,S.Normal,false) || !ValidateTarget(P.Optics,S.Optics,false) ||
+        !ValidateTarget(P.MicroNormal,S.MicroNormal,false) ||
+        (P.MicroNormal && (P.MicroNormal->Width<64 || P.MicroNormal->Width>1024 ||
+            (P.MicroNormal->Width & (P.MicroNormal->Width-1)) != 0 ||
+            !FMath::IsFinite(P.MicroTileScale.X) || !FMath::IsFinite(P.MicroTileScale.Y) ||
+            P.MicroTileScale.X<1 || P.MicroTileScale.X>200000 ||
+            P.MicroTileScale.Y<=0 || P.MicroTileScale.Y>100000)) ||
         (P.Optics && (P.Optics->Width < 256 || P.Optics->Width > 1024 ||
             !FMath::IsFinite(P.Surface.stocking_ext.fresnel_beta) ||
             P.Surface.stocking_ext.fresnel_beta < 0.0f)))
@@ -550,17 +765,24 @@ bool BuildNativeMaterialStage(const FNativeMaterialPayload& P,
     if (!InitTexture(P.BaseColor,S.BaseColor,S.bAllowUnregisteredPackages) ||
         !InitTexture(P.Normal,S.Normal,S.bAllowUnregisteredPackages) ||
         !InitTexture(P.ORM,S.ORM,S.bAllowUnregisteredPackages) ||
-        !InitTexture(P.Optics,S.Optics,S.bAllowUnregisteredPackages))
+        !InitTexture(P.Optics,S.Optics,S.bAllowUnregisteredPackages) ||
+        !InitTexture(P.MicroNormal,S.MicroNormal,S.bAllowUnregisteredPackages,true))
     {
         Error=TEXT("Could not initialize a staging texture");
         return false;
     }
-    UTexture2D* Textures[]{S.BaseColor,S.Normal,S.ORM,S.Optics};
+    UTexture2D* Textures[]{S.BaseColor,S.Normal,S.ORM,S.Optics,S.MicroNormal};
     if (!FinishNativeTextures(MakeArrayView(Textures), Error, S.bAllowUnregisteredPackages))
         return false;
     if (S.OpticsFunction && !BuildOpticsFunction(S.OpticsFunction))
     {
         Error=TEXT("Could not build the native angular-opacity function");
+        return false;
+    }
+
+    if (S.LayeredNormalsFunction && !BuildLayeredNormalsFunction(S.LayeredNormalsFunction))
+    {
+        Error=TEXT("Could not build the native layered-normal function");
         return false;
     }
 
@@ -618,6 +840,17 @@ bool BuildNativeMaterialStage(const FNativeMaterialPayload& P,
     {
         Receipt.Normal=TEXT("Mesh normal; no normal map");
     }
+    if (S.MicroNormal)
+    {
+        const float U=P.MicroTileScale.X, V=P.MicroTileScale.Y;
+        const FPort TiledUV=MicroCoordinates(G,G.UV0(),P.MicroTileScale);
+        const FPort Micro=G.Texture(TEXT("Reachin_MicroNormal"),S.MicroNormal,TiledUV);
+        const FPort Baked=Normal.Node ? Normal : G.Const3(0,0,1);
+        Normal=CallLayeredNormals(G,S.LayeredNormalsFunction,Baked,Micro);
+        Receipt.Normal=FString::Printf(TEXT("%s in UE DX tangent frame (micro tile %.7g x %.7g, strength .35)"),
+            S.Normal ? TEXT("Layered macro + micro normal") : TEXT("Micro normal only"),U,V);
+        Receipt.Limitations.Add(TEXT("Micro detail uses linear, wrap/wrap, trilinear averaged mip sampling; host filtering/temporal appearance and GPU cost require separate scene validation."));
+    }
     const float F0=DielectricF0(M);
     const FPort Aniso=G.Scalar(TEXT("Reachin_Anisotropy"),
         P.bHasTangents ? M.specular_roughness_anisotropy : 0.0f);
@@ -666,8 +899,12 @@ bool BuildNativeMaterialStage(const FNativeMaterialPayload& P,
     }
 
     Receipt.Limitations.Add(TEXT("No separate geometry_opacity multiplier: baked alpha or Optics V1 is final coverage. No repeated stretch or denier attenuation."));
-    Receipt.Limitations.Add(TEXT("Unsupported: physical yarn directional scattering; exact OpenPBR base diffuse roughness, coat tint/IOR/anisotropy/darkening; advanced micro normal/tiling, bump/displacement and dynamic deformation. ORM AO may be ignored by translucent host; no fake darkening."));
-    Receipt.Limitations.Add(TEXT("Native transparency and anisotropy are host approximations; mesh section/object sort still applies. Reference textures use uncompressed single-mip sampling; minification/production filtered mip behavior is unverified. No true layered transmittance or calibrated visual equivalence claimed."));
+    Receipt.Limitations.Add(S.MicroNormal ?
+        TEXT("Unsupported: physical yarn directional scattering; exact OpenPBR base diffuse roughness, coat tint/IOR/anisotropy/darkening, bump/displacement and dynamic deformation. ORM AO may be ignored by translucent host; no fake darkening.") :
+        TEXT("Unsupported: physical yarn directional scattering; exact OpenPBR base diffuse roughness, coat tint/IOR/anisotropy/darkening; advanced micro normal/tiling, bump/displacement and dynamic deformation. ORM AO may be ignored by translucent host; no fake darkening."));
+    Receipt.Limitations.Add(S.MicroNormal ?
+        TEXT("Native transparency and anisotropy are host approximations; mesh section/object sort still applies. Base, macro-normal, ORM and Optics reference textures use uncompressed single-mip sampling; minification/production filtered mip behavior is unverified. No true layered transmittance or calibrated visual equivalence claimed.") :
+        TEXT("Native transparency and anisotropy are host approximations; mesh section/object sort still applies. Reference textures use uncompressed single-mip sampling; minification/production filtered mip behavior is unverified. No true layered transmittance or calibrated visual equivalence claimed."));
     if (M.base_weight != 1.0f)
         Receipt.Limitations.Add(TEXT("Nonunit OpenPBR base_weight is stored but not multiplied into the already baked base texture."));
     if (!G.bOK)

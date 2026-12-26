@@ -188,6 +188,45 @@ fn specular_roughness_flag_roundtrips_and_reset_restores_default_package() {
 }
 
 #[test]
+fn independent_specular_weight_cli_keeps_other_saved_controls() {
+    let root = std::env::temp_dir().join(format!("reachin-cli-spec-weight-{}", process::id()));
+    fs::create_dir(&root).unwrap();
+    let mut recipe = find_preset("sheer_20d_black").unwrap();
+    recipe.export.macro_resolution = 256;
+    recipe.export.micro_resolution = 64;
+    recipe.export.optics_v1 = true;
+    recipe.textile.specular_roughness_override = Some(0.55);
+    recipe.textile.coat_weight_override = Some(0.3);
+    let input = root.join("input.rsk.json");
+    fs::write(&input, recipe.to_json_pretty().unwrap()).unwrap();
+    let auto = root.join("auto");
+    assert!(export_recipe(&input, &auto).status.success());
+    let manual = root.join("manual");
+    let with_weight = |source: &Path, out: &Path, weight: &str| {
+        cli().args(["export", "--recipe"]).arg(source)
+            .args(["--specular-weight", weight, "--out"]).arg(out)
+            .output().unwrap()
+    };
+    let result = with_weight(&input, &manual, "0");
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let saved = manual.join("recipe.rsk.json");
+    let mut loaded = Recipe::from_json(&fs::read_to_string(&saved).unwrap()).unwrap();
+    assert_eq!(loaded.textile.specular_weight_override.take(), Some(0.0));
+    assert_eq!(loaded, Recipe::from_json(&fs::read_to_string(auto.join("recipe.rsk.json")).unwrap()).unwrap());
+    let reset = root.join("reset");
+    assert!(with_weight(&saved, &reset, "auto").status.success());
+    for file in relative_files(&auto, &auto) {
+        assert!(fs::read(auto.join(&file)).unwrap() == fs::read(reset.join(&file)).unwrap(), "{file:?}");
+    }
+    let missing = root.join("missing");
+    for invalid in ["-0.1", "1.1", "NaN", "Inf", "1e999"] {
+        assert!(!with_weight(&input, &missing, invalid).status.success());
+        assert!(!missing.exists());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn base_coat_override_roundtrips_and_resets_without_writes_on_invalid_input() {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
