@@ -49,13 +49,16 @@ The independent f64 evaluator uses the actual facet hash values provided by
 the GPU. It compares glint values at all 12,080 directions/cells/bands using
 absolute tolerance 1e−4 + 0.002 × expected, to allow f32 acos and normalization.
 This checks the angular and filter envelope *conditional on the hash*, not
-cross-backend hash identity. Near and mid bands must respond to viewing angle.
-CPU negative controls cover invalid directional response, distant leakage,
-and subcell instability.
+cross-backend hash identity. Instead, the exact zero origin, diverse cell
+hash triplets, and both active and suppressed spark gates must survive.
+Near and mid bands must show angular variation and differences between
+adjacent active facets. CPU negative controls cover invalid response,
+non-finite samples, collapsed hashes, distant leakage, and subcell instability.
 
 The printed GLINT_PROBE JSON records peak/mean, nonzero count, maximum
 one-degree change at a fixed material point, and maximum difference between
-adjacent hashed cells at zero degrees. It also records adapter type, explicit
+adjacent hashed cells at zero degrees, and maximum adjacent-active-cell
+difference across the complete sweep. It also records adapter type, explicit
 hardware status and actual CPU/GPU comparison error. These are linear shader
 signal statistics, not image flicker measurements or an SLA for frame time.
 The existing full-scene near/mid/far tests in filament_tests.rs still cover

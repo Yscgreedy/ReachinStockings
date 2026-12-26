@@ -1,5 +1,5 @@
 //! Synthetic fixed-material-point sweep of the actual microfacet sparkle function.
-use std::{env, process::ExitCode, time::Duration};
+use std::{collections::HashSet, env, process::ExitCode, time::Duration};
 
 use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
@@ -143,6 +143,9 @@ fn validate_row(s: Input, row: Row) -> Result<f64, String> {
         return Err("Subcell motion changed a fixed hashed facet".into());
     }
     let expected = predicted(s, hashes);
+    if !expected.is_finite() || expected < 0.0 {
+        return Err("Non-finite or negative conditioned reference".into());
+    }
     let error = (f64::from(actual) - expected).abs();
     // The narrow near lobe is sensitive to f32 normalization and acos near 1.
     // These are comparison tolerances, not calibrated reflectance tolerances.
@@ -221,6 +224,26 @@ fn run_gpu(device: &wgpu::Device, queue: &wgpu::Queue, inputs: &[Input]) -> Resu
     Ok(first)
 }
 
+/// Backend-invariant checks make the conditioned oracle detect a broken hash
+/// distribution without demanding bit-identical nonzero hashes across drivers.
+fn validate_hashes(hashes: &[[f32; 3]]) -> Result<(), String> {
+    if hashes.len() != CELLS || hashes[0] != [0.0; 3]
+        || !hashes.iter().flatten().all(|x| (0.0..1.0).contains(x))
+    {
+        return Err("Invalid origin or range of facet hashes".into());
+    }
+    let distinct: HashSet<_> = hashes.iter().map(|h| h.map(|x| {
+        if x == 0.0 { 0 } else { x.to_bits() }
+    })).collect();
+    if distinct.len() < CELLS / 2 {
+        return Err("Collapsed facet hash distribution".into());
+    }
+    if !hashes.iter().any(|h| h[2] <= 0.55) || !hashes.iter().any(|h| h[2] > 0.55) {
+        return Err("Spark gate does not distinguish suppressed and active cells".into());
+    }
+    Ok(())
+}
+
 fn summarize(inputs: &[Input], rows: &[Row]) -> Result<(serde_json::Value, f64), String> {
     if inputs.len() != BANDS.len() * CELLS * ANGLES || rows.len() != inputs.len() {
         return Err("Wrong sweep size".into());
@@ -233,6 +256,7 @@ fn summarize(inputs: &[Input], rows: &[Row]) -> Result<(serde_json::Value, f64),
         let curves = &rows[base..base + CELLS * ANGLES];
         let hashes: Vec<_> = curves.chunks_exact(ANGLES)
             .map(|curve| [curve[0][0][0], curve[0][0][1], curve[0][0][2]]).collect();
+        validate_hashes(&hashes)?;
         if let Some(previous) = &previous_hashes && previous != &hashes {
             return Err("Fixed cells changed orientation with footprint".into());
         }
@@ -241,6 +265,7 @@ fn summarize(inputs: &[Input], rows: &[Row]) -> Result<(serde_json::Value, f64),
         let mut sum = 0.0_f64;
         let mut max_angle_step = 0.0_f32;
         let mut max_boundary_delta = 0.0_f32;
+        let mut max_adjacent_active_delta = 0.0_f32;
         let mut nonzero = 0;
         for (cell, curve) in curves.chunks_exact(ANGLES).enumerate() {
             for (j, row) in curve.iter().enumerate() {
@@ -266,10 +291,17 @@ fn summarize(inputs: &[Input], rows: &[Row]) -> Result<(serde_json::Value, f64),
                 max_boundary_delta = max_boundary_delta.max(
                     (curve[ANGLES / 2][0][3] - curves[next * ANGLES + ANGLES / 2][0][3]).abs()
                 );
+                if hashes[cell][2] > 0.55 && hashes[next][2] > 0.55 {
+                    for j in 0..ANGLES {
+                        max_adjacent_active_delta = max_adjacent_active_delta.max(
+                            (curve[j][0][3] - curves[next * ANGLES + j][0][3]).abs()
+                        );
+                    }
+                }
             }
         }
-        if i < 2 && (peak == 0.0 || max_angle_step == 0.0) {
-            return Err("Active glint band has no view-angle response".into());
+        if i < 2 && (peak == 0.0 || max_angle_step == 0.0 || max_adjacent_active_delta == 0.0) {
+            return Err("Active glint band has no angular or adjacent active-cell response".into());
         }
         reports.push(json!({
             "band": band.name,
@@ -281,6 +313,7 @@ fn summarize(inputs: &[Input], rows: &[Row]) -> Result<(serde_json::Value, f64),
             "mean": sum / curves.len() as f64,
             "max_one_degree_step": max_angle_step,
             "max_adjacent_cell_delta_at_zero_deg": max_boundary_delta,
+            "max_adjacent_active_cell_delta_over_sweep": max_adjacent_active_delta,
         }));
     }
     Ok((json!(reports), worst_error))
@@ -377,6 +410,26 @@ mod tests {
         s.cell[2] = 0.36;
         let leak = [[hashes[0],hashes[1],hashes[2],1e-6], [1e-6,0.0,0.0,0.0]];
         assert!(validate_row(s, leak).unwrap_err().contains("still glints"));
+    }
+
+    #[test]
+    fn cpu_rejects_collapsed_hashes_and_nonfinite_rows() {
+        let mut collapsed = [[0.2, 0.3, 0.9]; CELLS];
+        collapsed[0] = [0.0; 3];
+        assert!(validate_hashes(&collapsed).unwrap_err().contains("Collapsed"));
+        let mut no_spark = std::array::from_fn::<_, CELLS, _>(|i| [i as f32 / 32.0, 0.0, 0.0]);
+        assert!(validate_hashes(&no_spark).unwrap_err().contains("Spark gate"));
+        no_spark[3][0] = f32::NAN;
+        assert!(validate_hashes(&no_spark).is_err());
+        let mut s = inputs()[45];
+        let hashes = [0.5, 0.5, 0.9];
+        let value = predicted(s, hashes) as f32;
+        let positive = [[hashes[0], hashes[1], hashes[2], value], [value, 0.0, 0.0, 0.0]];
+        let mut invalid = positive;
+        invalid[0][3] = f32::NAN;
+        assert!(validate_row(s, invalid).is_err());
+        s.material[0] = f32::NAN;
+        assert!(validate_row(s, positive).unwrap_err().contains("conditioned reference"));
     }
 
     #[test]
