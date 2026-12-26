@@ -66,16 +66,22 @@ pub(crate) fn resolve_recipe(wardrobe: &Wardrobe, overrides: &LegOverrides) -> R
 /// it is exported separately as a neutral preview OBJ, not a garment mesh.
 /// The destination must not exist. Invalid inputs fail before any writes.
 pub fn export_single_leg_package(wardrobe: &Wardrobe, overrides: &LegOverrides, out: &Path) -> Result<(), String> {
-    export_single_leg_package_inner(wardrobe, overrides, out, None)
+    export_single_leg_package_inner(wardrobe, overrides, out, None, false)
 }
 
 /// Opt-in actual LOD0 source/corner chart diagnostics. Chart addresses are
 /// explicit nominal authoring, not inferred anatomy or applied material UVs.
 pub fn export_single_leg_package_with_chart_map(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:&str)->Result<(),String>{
-    export_single_leg_package_inner(wardrobe,overrides,out,Some(ChartMap::parse(chart_map)?))
+    export_single_leg_package_inner(wardrobe,overrides,out,Some(ChartMap::parse(chart_map)?),false)
 }
 
-fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:Option<ChartMap>)->Result<(),String>{
+/// Keep the existing V1 chart_samples.json unchanged and additionally report
+/// exact ordered face retention for LOD1/2. Requires an authored chart map.
+pub fn export_single_leg_package_with_retained_lods(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:&str)->Result<(),String>{
+    export_single_leg_package_inner(wardrobe,overrides,out,Some(ChartMap::parse(chart_map)?),true)
+}
+
+fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:Option<ChartMap>, retained_lods:bool)->Result<(),String>{
     match fs::symlink_metadata(out) {
         Ok(_) => return Err("single-leg output directory already exists".into()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
@@ -85,7 +91,7 @@ fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, 
     let piece = wardrobe.piece(&overrides.input().piece_id).ok_or("unknown piece")?;
     let template = wardrobe.template(&piece.product).ok_or("unresolved template")?;
     if let Some(map)=&chart_map { map.validate_binding(piece,template,side)?; }
-    let (mut compiled, source, faces) = compile_single_leg(&recipe, side, chart_map.as_ref())?;
+    let (mut compiled, source, faces, retained) = compile_single_leg(&recipe, side, chart_map.as_ref(), retained_lods)?;
     let bc = encode_png(&compiled.textures.base_color)?;
     let orm = encode_png(&compiled.textures.orm)?;
     if recipe.export.normal_convention == NormalConvention::DirectX {
@@ -152,8 +158,14 @@ fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, 
         if let Some(entry)=unsupported.iter_mut().find(|entry|entry.as_str()==Some("anatomical corner chart")) {
             *entry=json!("full anatomical chart and higher LOD correspondence");
         }
+        if let Some(retained)=retained {
+            let receipt=crate::chart_retained_lods::samples(&compiled,&retained,&samples,&map_bytes,
+                [&files[0].1,&files[1].1,&files[2].1],side)?;
+            manifest["chart_retained_lods"]=json!({"file":"chart_retained_lods.json","version":1,"v1_lod0_reference":"chart_samples.json"});
+            files.push(("chart_retained_lods.json",receipt));
+        } else if retained_lods {return Err("retained LOD observation missing from compiled garment".into());}
         files.push(("chart_map.json",map_bytes));
-        files.push(("chart_samples.json",samples));
+        files.push(("chart_samples.json",samples.into_bytes()));
     } else if chart_map.is_some() { return Err("chart observation missing from compiled garment".into()); }
     files.push(("body_preview.obj", crate::obj::build_obj(preview).text.into_bytes()));
     files.push(("wardrobe.json", wardrobe_bytes));
