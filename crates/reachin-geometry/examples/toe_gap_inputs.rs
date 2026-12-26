@@ -22,7 +22,7 @@ fn dump(path: &Path, mesh: &GeneratedMesh) -> io::Result<()> {
     out.flush()
 }
 
-fn suite(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn suite(root: &Path, contact: bool) -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir(root)?;
     for (id, mannequin, source_obj) in [
         (
@@ -50,9 +50,20 @@ fn suite(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         recipe.silhouette.open_toe = false;
         recipe.silhouette.s_end = 0.90;
         recipe.silhouette.thigh_squish = 0.0;
-        let assets = generate_stocking_assets_for_body(&recipe, body.as_ref());
+        let assets = if contact {
+            let (assets, report) =
+                reachin_geometry::toe_contact::generate_with_toe_contact(&recipe, body.as_ref());
+            eprintln!("{id}: {report:?}");
+            fs::write(path.join("toe-contact.txt"), format!("{report:#?}"))?;
+            assets
+        } else {
+            generate_stocking_assets_for_body(&recipe, body.as_ref())
+        };
         dump(&path.join("body.obj"), &assets.body_preview)?;
-        for (lod, sock) in [&assets.lod0, &assets.lod1, &assets.lod2].into_iter().enumerate() {
+        for (lod, sock) in [&assets.lod0, &assets.lod1, &assets.lod2]
+            .into_iter()
+            .enumerate()
+        {
             dump(&path.join(format!("stocking-lod{lod}.obj")), sock)?;
         }
         fs::write(path.join("recipe.rsk.json"), recipe.to_json_pretty()?)?;
@@ -105,8 +116,8 @@ fn suite(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().collect();
-    if args.len() != 2 {
-        return Err("usage: toe_gap_inputs <new-output-directory>".into());
+    if args.len() != 2 && !(args.len() == 3 && args[2] == "--contact") {
+        return Err("usage: toe_gap_inputs <new-output-directory> [--contact]".into());
     }
-    suite(Path::new(&args[1]))
+    suite(Path::new(&args[1]), args.len() == 3)
 }
