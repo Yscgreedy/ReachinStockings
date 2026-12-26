@@ -9,6 +9,7 @@ pub mod glb;
 pub mod glb_material;
 pub mod materialx;
 pub mod single_leg;
+mod chart_reference;
 pub mod obj;
 pub mod templates;
 pub mod yarn;
