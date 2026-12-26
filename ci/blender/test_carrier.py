@@ -418,5 +418,37 @@ class CarrierTests(unittest.TestCase):
             c.source_head('https://example.org/source',P)
 
 
+    def test_publisher_requires_one_id_and_flat_pinned_action_layout(self):
+        path = Path(c.__file__).resolve().parents[2]/'.github/workflows/publish-blender-carrier.yml'
+        workflow = path.read_text(encoding='utf-8')
+        publisher = workflow.split('  publish:\n', 1)[1]
+        guard = '[[ "$VERIFIED_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+        self.assertLess(publisher.index(guard),publisher.index('actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093'))
+        download = publisher.split('actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093',1)[1].split('      - name:',1)[0]
+        self.assertIn("artifact-ids: ${{ needs['verify-main'].outputs['artifact-id'] }}",download)
+        self.assertIn('merge-multiple: true',download)
+        self.assertIn('path: ${{ runner.temp }}/blender-verified-artifact',download)
+        for other in ('name:', 'pattern:', 'github-token:', 'repository:', 'run-id:'):
+            self.assertNotIn(other,download)
+        for value in ('17922148507','1','1,2','','0','-1',' 1','1.2','1x'):
+            result=subprocess.run(['bash','-c',guard],env={'VERIFIED_ARTIFACT_ID':value},capture_output=True)
+            self.assertEqual(result.returncode==0,value in ('17922148507','1'))
+
+    def test_transfer_rejects_named_subdirectory_layout(self):
+        profile, context, source, consumer = self.approved_fixture()
+        binding = c.transfer_binding('a'*40,'748','1')
+        parent = self.root/'downloaded'
+        parent.mkdir()
+        nested = parent/'blender-verified-748-1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+        with patch.dict(c.PROFILES,{profile.version:profile}):
+            c.stage_transfer(self.release,consumer,context,source,nested,binding)
+            # Artifact ID download's default layout adds a directory. Do not
+            # silently recurse or search for an alternate archive.
+            with self.assertRaisesRegex(ValueError,'unexpected same-run artifact contents'):
+                c.verify_transfer(self.release,consumer,parent,self.root/'bad',binding)
+            self.assertFalse((self.root/'bad').exists())
+
+
+
 if __name__ == '__main__':
     unittest.main()
