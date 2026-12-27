@@ -127,10 +127,11 @@ impl Pair {
         } else {
             predicted + mobility * friction
         };
-        // Exact constant-acceleration interval only. Split at a stop or direction change.
+        // Even at zero friction an active anchor records distance, so its
+        // chord must not span a stop or turn. Only zero load discards history.
         let end_v = 2. * slip / dt - v;
         if moving
-            && self.mu_k * n > 0.
+            && n > 0.
             && (end_v.dot(v.normalize()) < -1e-10 || end_v.cross(v.normalize()).length() > 1e-10)
         {
             return Err("split sliding interval");

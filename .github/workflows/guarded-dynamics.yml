@@ -92,3 +92,23 @@ jobs:
           do
             grep -Fx "test $suite::$test ... ok" "$log"
           done
+      - name: Verify nominal two-surface friction and history rollback in Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/nominal-friction.log"
+          cargo +stable test --locked --release -p reachin-geometry --test nominal_friction \
+            -- --include-ignored --show-output | tee "$log"
+          for test in \
+            compression_loop_is_separate_from_friction \
+            exit_reentry_reset_and_atomic_rejection \
+            frictionless_turn_requires_split_with_active_anchor \
+            known_load_and_incline \
+            moving_contact_splits_at_stop_even_without_kinetic_friction \
+            objectivity_stick_migration_and_identity \
+            reversal_and_replay \
+            self_fold_and_invalid_inputs \
+            threshold_bracket
+          do
+            grep -Fx "test $test ... ok" "$log"
+          done

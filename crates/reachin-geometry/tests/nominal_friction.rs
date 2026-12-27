@@ -372,15 +372,18 @@ fn self_fold_and_invalid_inputs() {
 }
 #[test]
 fn threshold_bracket() {
-    for sign in [-1., 1.] {
-        for delta in [-1e-6, 0., 1e-6] {
-            let mut rig = Rig::new(0.25, false, false);
-            let r = rig.step(1. / 120., 1., sign * (0.25 + delta), 0.).unwrap();
-            assert_eq!(r.sticking, delta <= 0.);
-            close(
-                total(r.nodes_n[0]).x,
-                -sign * if delta <= 0. { 0.25 + delta } else { 0.2 },
-            );
+    for mu_k in [0., 0.2, 0.25] {
+        for sign in [-1., 1.] {
+            for delta in [-1e-6, 0., 1e-6] {
+                let mut rig = Rig::new(0.25, false, false);
+                rig.pair.mu_k = mu_k;
+                let r = rig.step(1. / 120., 1., sign * (0.25 + delta), 0.).unwrap();
+                assert_eq!(r.sticking, delta <= 0.);
+                close(
+                    total(r.nodes_n[0]).x,
+                    -sign * if delta <= 0. { 0.25 + delta } else { mu_k },
+                );
+            }
         }
     }
 }
@@ -415,4 +418,59 @@ fn compression_loop_is_separate_from_friction() {
         close(rig.state.friction_j, 0.);
         close(rig.state.tangential_drive_j, 0.);
     }
+}
+
+#[test]
+fn moving_contact_splits_at_stop_even_without_kinetic_friction() {
+    for mu_s in [0.25, 0.] {
+        let mut rig = Rig::new(mu_s, false, false);
+        rig.pair.mu_k = 0.;
+        rig.step(1. / 60., 1., 0.5, 0.).unwrap();
+        let speed = 0.5 / 60.;
+        close(rig.state.v[0].x, speed);
+        let state = rig.state.clone();
+        let receipts = rig.material.each_ref().map(Session::accepted);
+        // Sub-threshold braking crosses zero after 1/24 s. Even when
+        // mu_s=0 the chord would undercount distance in the active anchor.
+        assert_eq!(
+            rig.step(0.1, 1., -0.2, 0.).unwrap_err(),
+            "split sliding interval"
+        );
+        assert_eq!(rig.state, state);
+        assert_eq!(rig.material.each_ref().map(Session::accepted), receipts);
+
+        // Without contact there is no path history to retain.
+        let mut detached = rig.clone();
+        detached.step(0.1, 0., -0.2, 0.).unwrap();
+        assert!(detached.state.anchor.is_none());
+        close(detached.state.v[0].x, speed - 0.02);
+
+        let stop = speed / 0.2;
+        rig.step(stop, 1., -0.2, 0.).unwrap();
+        close(rig.state.v[0].x, 0.);
+        let at_stop = rig.state.x[0].x;
+        close(at_stop, state.x[0].x + 0.5 * speed * stop);
+        let rest = 0.1 - stop;
+        let response = rig.step(rest, 1., -0.2, 0.).unwrap();
+        assert_eq!(response.sticking, mu_s > 0.);
+        let back = if mu_s > 0. { 0. } else { 0.1 * rest * rest };
+        close(rig.state.x[0].x, at_stop - back);
+        close(rig.state.anchor.unwrap().path_m, at_stop + back);
+        close(rig.state.friction_j, 0.);
+    }
+}
+
+#[test]
+fn frictionless_turn_requires_split_with_active_anchor() {
+    let mut rig = Rig::new(0., false, false);
+    rig.state.v[0] = V::Y * 0.01;
+    rig.step(1. / 60., 1., 0., 0.).unwrap();
+    let state = rig.state.clone();
+    let receipts = rig.material.each_ref().map(Session::accepted);
+    assert_eq!(
+        rig.step(0.1, 0.5, 0.2, 0.).unwrap_err(),
+        "split sliding interval"
+    );
+    assert_eq!(rig.state, state);
+    assert_eq!(rig.material.each_ref().map(Session::accepted), receipts);
 }
