@@ -175,6 +175,48 @@ fn assert_equal(a: &Piece, b: &Piece) {
 }
 
 #[test]
+fn wrong_flex_region_rejects_without_mutation() {
+    let dt = 1. / 60.;
+    for (region, wrong, matched, expected) in [
+        (
+            DynamicRegion::Knee,
+            AnkleFlex,
+            KneeFlex,
+            "scenario ankle_flex requires ankle region, configured knee",
+        ),
+        (
+            DynamicRegion::Ankle,
+            KneeFlex,
+            AnkleFlex,
+            "scenario knee_flex requires knee region, configured ankle",
+        ),
+    ] {
+        let mut solver = scene(region, vec![layer()]).unwrap();
+        let stationary = solver.advance(dt, Stationary, &[]).unwrap();
+        assert_eq!(stationary.report.verdict, Verdict::CertifiedClear);
+        assert!(stationary.advanced_sec > 0.);
+
+        let before = solver.pieces[0].clone();
+        let (_, receipt, frame) = solver.piece(1).unwrap();
+        let controls = [(1, Control::PressurePa(1000.))];
+        assert_eq!(solver.advance(dt, wrong, &controls).unwrap_err(), expected);
+        let (_, after_receipt, after_frame) = solver.piece(1).unwrap();
+        assert_eq!(after_receipt, receipt);
+        assert_eq!(after_frame.state_digest_sha256, frame.state_digest_sha256);
+        assert_equal(&before, &solver.pieces[0]);
+        assert_eq!(
+            solver.pieces[0].solver.skin_offset_m,
+            before.solver.skin_offset_m
+        );
+
+        let correct = solver.advance(dt, matched, &controls).unwrap();
+        assert_eq!(correct.report.verdict, Verdict::CertifiedClear);
+        assert!(correct.advanced_sec > 0.);
+        assert_eq!(solver.piece(1).unwrap().1.pressure_pa, 1000.);
+    }
+}
+
+#[test]
 #[ignore = "release motion audit, full scene CCD"]
 fn replay() {
     for scenario in [AnkleFlex, Stationary, KneeFlex, CrossedLeg] {
