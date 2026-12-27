@@ -1846,6 +1846,7 @@ dependencies = [
  "png 0.17.16",
  "reachin-core",
  "reachin-export",
+ "reachin-textile",
  "serde_json",
  "sha2",
 ]

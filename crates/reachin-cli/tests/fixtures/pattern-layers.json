@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "piece_id": "demo",
+  "piece_scope": "both",
+  "assets": [],
+  "layers": [
+    {
+      "id": "dots",
+      "scope": "both",
+      "enabled": true,
+      "source": {"kind": "builtin", "pattern": "polka_dot"},
+      "region": {"kind": "full"},
+      "transform": {
+        "offset": [0, 0], "scale": [1, 1], "rotation_deg": 0,
+        "mirror_u": false, "mirror_v": false, "address": ["repeat", "repeat"]
+      },
+      "mask_gain": 0.5,
+      "dye": {"color_linear_rgb": [1, 0, 0], "weight": 0.5},
+      "craft": "print",
+      "craft_intensity": 0.25,
+      "overlap": "over"
+    },
+    {
+      "id": "accent",
+      "scope": "left",
+      "enabled": true,
+      "source": {"kind": "builtin", "pattern": "polka_dot"},
+      "region": {"kind": "full"},
+      "transform": {
+        "offset": [0, 0], "scale": [1, 1], "rotation_deg": 0,
+        "mirror_u": false, "mirror_v": false, "address": ["repeat", "repeat"]
+      },
+      "mask_gain": 1,
+      "dye": {"color_linear_rgb": [0, 0, 1], "weight": 1},
+      "craft": "jacquard",
+      "craft_intensity": 0.5,
+      "overlap": "over"
+    }
+  ]
+}

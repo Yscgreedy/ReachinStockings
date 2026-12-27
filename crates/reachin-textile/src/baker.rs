@@ -233,8 +233,12 @@ fn hash11(p: f32) -> f32 {
     s - s.floor()
 }
 
-/// Evaluates procedural decorative pattern overlay matching `PatternType`.
-/// Returns `(coverage_mask, relief_height)` in `[0, 1]`.
+/// Coverage only on a normalized design plane with unit cuff and scale.
+pub fn builtin_design_mask(pattern: PatternType, [u, v]: [f64; 2]) -> f32 {
+    eval_pattern(pattern, u as f32, v as f32, 1.0, 1.0).0
+}
+
+/// Returns (coverage mask, relief height) in [0, 1].
 fn eval_pattern(pattern: PatternType, u: f32, v: f32, s_end: f32, scale: f32) -> (f32, f32) {
     let sc = scale.clamp(0.25, 4.0);
     match pattern {
