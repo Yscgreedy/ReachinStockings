@@ -11,6 +11,7 @@ on:
       - 'docs/tension-v1.json'
       - 'docs/REFERENCE_SHELL.md'
       - 'docs/PERIODIC_WRINKLE.md'
+      - 'docs/COMPRESSION_COUPON.md'
   push:
     branches: [main]
     paths:
@@ -22,6 +23,7 @@ on:
       - 'docs/tension-v1.json'
       - 'docs/REFERENCE_SHELL.md'
       - 'docs/PERIODIC_WRINKLE.md'
+      - 'docs/COMPRESSION_COUPON.md'
 
 permissions:
   contents: read
@@ -86,3 +88,32 @@ jobs:
           do
             grep -Fx "test $test ... ok" "$log"
           done
+
+      - name: Verify solved single-fold compression (5 fixture tests + 2 solver tests)
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture_log="$RUNNER_TEMP/compression-coupon.log"
+          cargo +stable test --locked --release -p reachin-geometry --test compression_coupon \
+            -- --show-output | tee "$fixture_log"
+          for test in \
+            solve_grid \
+            path_and_failure \
+            reaction_is_energy_derivative_and_tension_is_not_a_fold \
+            invalid_parameters_fail_closed \
+            quasi_static_clamp_work_matches_elastic_energy_change
+          do
+            grep -Fx "test $test ... ok" "$fixture_log"
+          done
+          grep -E '^test result: ok\. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$fixture_log"
+
+          unit_log="$RUNNER_TEMP/compression-coupon-unit.log"
+          cargo +stable test --locked --release -p reachin-geometry --lib compression_coupon::tests \
+            -- --show-output | tee "$unit_log"
+          for test in \
+            reduced_gradient_matches_directional_energy_difference \
+            rejected_graph_and_actual_iteration_exhaustion
+          do
+            grep -Fx "test compression_coupon::tests::$test ... ok" "$unit_log"
+          done
+          grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$unit_log"

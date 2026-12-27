@@ -3,6 +3,7 @@
 
 pub mod accessories;
 pub mod attribute_consistency;
+pub mod compression_coupon;
 mod conformal_clearance;
 mod conformal_cut;
 mod toe_box;
