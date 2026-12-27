@@ -244,6 +244,68 @@ fn closed_body_burial_without_nearby_surface_and_wrong_winding() {
 }
 
 #[test]
+fn edge_connected_body_with_two_vertex_fans_is_not_a_signed_shell() {
+    fn indented_cube(pinched: bool) -> Vec<Face> {
+        // The eight side walls connect the top and bottom inward cones.
+        // When the tips share a physical vertex, the directed edges still
+        // pair and the volume stays positive, but that vertex has two fans.
+        let mut shell = cube().split_off(4);
+        let mut points = [
+            V::ZERO,
+            V::X,
+            V::X + V::Y,
+            V::Y,
+            V::Z,
+            V::X + V::Z,
+            V::ONE,
+            V::Y + V::Z,
+            V::splat(0.5),
+            V::splat(0.5),
+        ];
+        let upper_tip = if pinched {
+            8
+        } else {
+            points[8].z = 0.45;
+            points[9].z = 0.55;
+            9
+        };
+        for (i, ids) in [
+            [1, 0, 8],
+            [2, 1, 8],
+            [3, 2, 8],
+            [0, 3, 8],
+            [4, 5, upper_tip],
+            [5, 6, upper_tip],
+            [6, 7, upper_tip],
+            [7, 4, upper_tip],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            shell.push(Face {
+                surface: Surface::Body,
+                ..face(0, (12 + i) as u32, ids, ids.map(|id| points[id as usize]))
+            });
+        }
+        shell
+    }
+
+    assert_eq!(certify(&indented_cube(false)).verdict, CertifiedClear);
+    let mut pinched: Vec<_> = indented_cube(true)
+        .into_iter()
+        .map(|f| shift(f, 0.125 * V::X))
+        .collect();
+    let accepted: Vec<_> = pinched.iter().map(|f| f.start).collect();
+    let report = try_step(&mut pinched);
+    assert!(!report.candidates.is_empty());
+    assert!(report.candidates.iter().all(|c| c.verdict == CertifiedClear));
+    assert_eq!(report.verdict, Unknown);
+    assert!(pinched.iter().zip(accepted).all(|(f, old)| f.start == old));
+    pinched.reverse();
+    assert_eq!(certify(&pinched), report);
+}
+
+#[test]
 fn bvh_includes_distant_fast_mover_and_all_expanded_neighbors() {
     let mut s: Vec<_> = (0..32).map(|i| plane(i, i as f64 * 0.003)).collect();
     s.push(shift(plane(32, 2.), -4. * V::Z));
