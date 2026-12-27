@@ -614,6 +614,9 @@ fn run_decoupled_dynamics(args: &[String]) -> Result<(), String> {
         }
     }
 
+    if max_level > 2 {
+        return Err("max-level must be 0, 1, or 2".into());
+    }
     let out_dir = out_dir.ok_or("Missing --out <dir>")?;
     let (recipe, label) = match (recipe_path, spec_path, preset_id) {
         (Some(path), None, None) => {
@@ -654,7 +657,7 @@ fn run_decoupled_dynamics(args: &[String]) -> Result<(), String> {
         );
         for b in &s.budgets {
             println!(
-                "  {:<3} same={} {:>6} tris | bind={:.2}ms xfer={:.2}ms/f (max {:.2}ms) mem={:.1}KB | seam={:.4}mm pen={:.3}mm adj={:.3}mm contacts={}/{}/{} fallback={}",
+                "  {:<3} same={} {:>6} requested tris | bind={:.2}ms xfer={:.2}ms/f (max {:.2}ms) mem={:.1}KB | seam={:.4}mm pen={:.3}mm adj={:.3}mm ({} samples, {} switches) contacts={}/{}/{} ({} frames)",
                 b.budget_label,
                 b.same_mesh_path,
                 b.render_triangles,
@@ -665,11 +668,24 @@ fn run_decoupled_dynamics(args: &[String]) -> Result<(), String> {
                 b.max_seam_gap_mm,
                 b.worst_physical_penetration_mm,
                 b.max_adjacent_frame_displacement_mm,
+                b.adjacent_frame_samples,
+                b.adjacent_topology_switches,
                 b.peak_render_surface_contacts.active_band.body_surface_contacts,
                 b.peak_render_surface_contacts.transition.body_surface_contacts,
                 b.peak_render_surface_contacts.pinned.body_surface_contacts,
-                b.fallback_triggered,
+                b.contact_sampled_frames,
             );
+            if let Some(fallback) = &b.fallback {
+                println!(
+                    "      fallback={} frame(s) at {} tris; contacts={}/{}/{} ({} frames)",
+                    fallback.frames,
+                    fallback.render_triangles,
+                    fallback.peak_render_surface_contacts.active_band.body_surface_contacts,
+                    fallback.peak_render_surface_contacts.transition.body_surface_contacts,
+                    fallback.peak_render_surface_contacts.pinned.body_surface_contacts,
+                    fallback.contact_sampled_frames,
+                );
+            }
         }
     }
     println!(
