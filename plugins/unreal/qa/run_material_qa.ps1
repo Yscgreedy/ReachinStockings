@@ -14,6 +14,7 @@ if (Test-Path -LiteralPath $Out) { throw "Refusing to reuse QA directory: $Out" 
 $Editor = Join-Path $Engine 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
 foreach ($Required in @($Editor, (Join-Path $Plugin 'ReachinStockings.uplugin'),
     (Join-Path $Plugin 'Binaries\ThirdParty\Reachin\Win64\reachin_ffi.dll'),
+    (Join-Path $Plugin 'Resources\qa\cc0_female_lower.obj'),
     (Join-Path $Plugin 'Resources\black.rsk.json'))) {
     if (!(Test-Path -LiteralPath $Required -PathType Leaf)) { throw "Missing QA prerequisite: $Required" }
 }
@@ -90,6 +91,9 @@ if ($Adapter.Count -ne 1 -or $Adapter[0].Line -match 'Microsoft Basic Render Dri
     throw 'Actual non-software DX12 SM6 adapter required'
 }
 $Markers = @('0deg','60deg','75deg','invalid-partition-linear-A-fallback','low-gloss-linear-ORM-G','high-gloss-linear-ORM-G')
+foreach ($Probe in @('hole','opaque','20d','20d-stretched','100d','100d-stretched')) {
+    $Markers += @("skin-$Probe-0", "skin-$Probe-60")
+}
 foreach ($Label in $Markers) {
     if (@($Lines | Select-String ('REACHIN_UE69_LINEAR ' + [regex]::Escape($Label) + ' ')).Count -ne 1) {
         throw "Missing or repeated native linear coupon marker: $Label"
@@ -100,7 +104,7 @@ if (!($Lines | Select-String 'REACHIN_UE69_STAGE Substrate thin Slab\+Weight' -Q
 }
 Write-Host $Adapter[0].Line
 $Lines | Select-String 'REACHIN_UE69_STAGE|REACHIN_UE69_LINEAR|Test Completed'
-Write-Host "Native material QA passed both tests and six physical GPU readbacks: $Log"
+Write-Host "Native material QA passed both tests and $($Markers.Count) physical GPU readbacks: $Log"
 
 
 # Run generation and reopen in different real-RHI editor processes, against

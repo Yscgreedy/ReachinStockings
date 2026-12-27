@@ -113,14 +113,17 @@ do not infer render quality from graph presence.
 ## Reproducing the focused native test
 
 Stage the packaged UE plugin with the frozen recipe and CC0 resources using
-the existing stage_plugin.py and UE BuildPlugin workflow. Run the new
+`stage_plugin.py --with-qa` and the UE BuildPlugin workflow. Run the
 PowerShell runner against the packaged plugin, not an existing user project:
 
     ./plugins/unreal/qa/run_material_qa.ps1 -Engine <engine-root> -Plugin <packaged-plugin> -Out <new-QA-dir>
 
 The runner uses an isolated project and writable cache, the installed UE DDC
 read-only when available, actual DX12 SM6, native Substrate, and exact
-automation report states plus six readback markers. Unreal can exit zero
+automation report states plus 18 readback markers. The additional 12 evaluate
+the native opacity function at two angles for open and blocked controls and
+four [#232 synthetic inputs](../../../docs/SKIN_COUPLING.md). They do not
+exercise skin shading, shadowing or translucency sorting. Unreal can exit zero
 despite a failing test; the JSON report is authoritative. A cold shader
 bootstrap timeout is not a test pass. A dedicated existing QA cache may
 be explicitly supplied with -LocalCache for repeated QA only.

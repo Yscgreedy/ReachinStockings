@@ -57,6 +57,23 @@ namespace
         return S;
     }
 
+    bool SkinTransmissionMatches(const FLinearColor& Sample, float Expected,
+                                 const TOptional<FLinearColor>& Opaque)
+    {
+        if (!FMath::IsFinite(Expected) || Expected < 0.f || Expected > 1.f)
+            return false;
+        // A 0.015 absolute-only tolerance hides all of the 3/255 signal.
+        const float Tolerance = Expected == 0.f ? .002f : FMath::Min(.015f, .25f * Expected);
+        const FLinearColor Dark = Opaque.IsSet() ? Opaque.GetValue() : FLinearColor::Black;
+        const auto Matches = [&](float Value, float DarkValue)
+        {
+            return FMath::IsFinite(Value) && FMath::IsNearlyEqual(Value, Expected, Tolerance) &&
+                (Expected == 0.f || Expected == 1.f ||
+                 (Opaque.IsSet() && Value - DarkValue >= .5f * Expected));
+        };
+        return Matches(Sample.R, Dark.R) && Matches(Sample.G, Dark.G) && Matches(Sample.B, Dark.B);
+    }
+
     FNativeImage Image(uint8 R,uint8 G,uint8 B,uint8 A,bool bSRGB)
     {
         FNativeImage I;
@@ -78,6 +95,20 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReachinMaterialPayloadTest,
 
 bool FReachinMaterialPayloadTest::RunTest(const FString&)
 {
+    // Portable controls for the exact predicate used by the native GPU probes.
+    const TOptional<FLinearColor> Dark(FLinearColor(0.f, 0.f, 0.f));
+    constexpr float ThinSignal = 3.f / 255.f;
+    const FLinearColor NearOpaque(ThinSignal, ThinSignal, ThinSignal);
+    TestTrue(TEXT("#232 preserves detectable near-black transmission"),
+        SkinTransmissionMatches(NearOpaque, ThinSignal, Dark));
+    TestFalse(TEXT("#232 rejects one channel collapsed to opaque"),
+        SkinTransmissionMatches(FLinearColor(ThinSignal, 0.f, ThinSignal), ThinSignal, Dark));
+    TestFalse(TEXT("#232 rejects near-black 100D used as the opaque control"),
+        SkinTransmissionMatches(NearOpaque, 0.f, {}));
+    const FLinearColor Low(.001f, .001f, .001f);
+    TestFalse(TEXT("#232 rejects a positive reading indistinguishable from measured opaque"),
+        SkinTransmissionMatches(Low, .001f, TOptional<FLinearColor>(Low)));
+
     ReachinAssetsInfo Info{};
     Info.texture_resolution=2;
     static const uint8 RGBA[]{11,22,33,44, 55,66,77,88, 99,111,123,135, 147,159,171,183};
@@ -284,7 +315,8 @@ bool VerifyNativeOpticsCoupon(FAutomationTestBase& Test, UMaterialFunction* Func
     Target->ClearColor=FLinearColor::Black;
     Target->InitCustomFormat(32,32,PF_A32B32G32R32F,true);
     Target->UpdateResourceImmediate(true);
-    auto Measure=[&](float NdotV,float Expected,const TCHAR* Label)
+    auto Measure=[&](float NdotV,float Expected,const TCHAR* Label,
+                     TOptional<FLinearColor>* SkinOpaque = nullptr)
     {
         MID->SetScalarParameterValue(TEXT("ProbeCosine"),NdotV);
         UKismetRenderingLibrary::ClearRenderTarget2D(World,Target.Get(),FLinearColor::Black);
@@ -300,8 +332,11 @@ bool VerifyNativeOpticsCoupon(FAutomationTestBase& Test, UMaterialFunction* Func
         const FLinearColor Sample=Pixels[16*32+16];
         Test.AddInfo(FString::Printf(TEXT("REACHIN_UE69_LINEAR %s n.v=%.6f expected=%.7f actual=(%.7f %.7f %.7f)"),
             Label,NdotV,Expected,Sample.R,Sample.G,Sample.B));
-        const bool bOK=FMath::IsNearlyEqual(Sample.R,Expected,.015f)&&
-            FMath::IsNearlyEqual(Sample.G,Expected,.015f)&&FMath::IsNearlyEqual(Sample.B,Expected,.015f);
+        const bool bOK = SkinOpaque ? SkinTransmissionMatches(Sample, Expected, *SkinOpaque) :
+            FMath::IsNearlyEqual(Sample.R,Expected,.015f) && FMath::IsNearlyEqual(Sample.G,Expected,.015f) &&
+            FMath::IsNearlyEqual(Sample.B,Expected,.015f);
+        if (bOK && SkinOpaque && Expected == 0.f)
+            *SkinOpaque = Sample;
         return Test.TestTrue(FString::Printf(TEXT("Linear GPU coupon %s"),Label),bOK);
     };
     bool bOK=true;
@@ -331,6 +366,46 @@ bool VerifyNativeOpticsCoupon(FAutomationTestBase& Test, UMaterialFunction* Func
     }
     MID->SetTextureParameterValue(TEXT("ProbeOptics"),Bad.Get());
     bOK &= Measure(.5f,1-55.0f/255,TEXT("invalid-partition-linear-A-fallback"));
+    // #232: frozen RGB8 and f32 reference from reachin-export's skin_coupling
+    // example. B-only 100D is independent of Beta. No skin shading in this probe.
+    struct FThroughProbe
+    {
+        const TCHAR* Name;
+        uint8 R, G, B;
+        float Normal, Oblique;
+    };
+    const FThroughProbe Probes[] = {
+        {TEXT("hole"), 0, 0, 0, 1.f, 1.f},
+        {TEXT("opaque"), 255, 0, 0, 0.f, 0.f},
+        {TEXT("20d"), 159, 60, 0, .61176467f, .45936280f},
+        {TEXT("20d-stretched"), 116, 66, 0, .80392158f, .68661743f},
+        {TEXT("100d"), 0, 0, 252, .01176471f, .01176471f},
+        {TEXT("100d-stretched"), 0, 0, 216, .15294117f, .15294117f}
+    };
+    // Compare the material against the measured opaque control at each angle.
+    TOptional<FLinearColor> OpaqueNormal, OpaqueOblique;
+    for (const FThroughProbe& Probe : Probes)
+    {
+        TStrongObjectPtr<UTexture2D> Layer(NewObject<UTexture2D>(GetTransientPackage(), NAME_None, RF_Transient));
+        const uint8 Pixel[] = {Probe.B, Probe.G, Probe.R, 255};
+        Layer->Source.Init(1, 1, 1, 1, TSF_BGRA8, Pixel);
+        Layer->SRGB = false;
+        Layer->CompressionNone = true;
+        Layer->MipGenSettings = TMGS_NoMipmaps;
+        Layer->NeverStream = true;
+        Layer->VirtualTextureStreaming = false;
+        Layer->PostEditChange();
+        UTexture2D* Textures[] = {Layer.Get()};
+        if (!FinishNativeTextures(MakeArrayView(Textures), ReadyError))
+        {
+            Test.AddError(ReadyError);
+            return false;
+        }
+        MID->SetTextureParameterValue(TEXT("ProbeOptics"), Layer.Get());
+        bOK &= Measure(1.f, Probe.Normal, *FString::Printf(TEXT("skin-%s-0"), Probe.Name), &OpaqueNormal);
+        bOK &= Measure(.5f, Probe.Oblique, *FString::Printf(TEXT("skin-%s-60"), Probe.Name), &OpaqueOblique);
+    }
+    MID->SetTextureParameterValue(TEXT("ProbeOptics"), Optics);
     // A second controlled core recipe differs only in oiliness; independently
     // sample the native ORM G channel on GPU. This validates roughness
     // *inputs*, not a specular beauty/coupon lobe or calibrated gloss.
