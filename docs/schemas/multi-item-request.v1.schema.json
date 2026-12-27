@@ -22,11 +22,11 @@
         "host_from_canonical"
       ],
       "properties": {
-        "source_units": { "type": "string" },
+        "source_units": { "enum": ["m", "dm", "cm", "mm"] },
         "source_up": { "enum": ["y_up", "z_up"] },
         "source_handedness": { "enum": ["right_handed", "left_handed"] },
         "canonical_from_source": { "type": "array", "items": { "type": "number" }, "minItems": 16, "maxItems": 16 },
-        "host_units": { "type": "string" },
+        "host_units": { "enum": ["m", "dm", "cm", "mm"] },
         "host_up": { "enum": ["y_up", "z_up"] },
         "host_handedness": { "enum": ["right_handed", "left_handed"] },
         "host_from_canonical": { "type": "array", "items": { "type": "number" }, "minItems": 16, "maxItems": 16 }
@@ -74,6 +74,7 @@
     },
     "inner_to_outer": {
       "type": "array",
+      "uniqueItems": true,
       "items": { "type": "string", "minLength": 1 }
     }
   }
