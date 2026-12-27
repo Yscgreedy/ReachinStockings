@@ -131,6 +131,7 @@ jobs:
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
       - run: cargo +stable test --locked -p reachin-gpu --example optical_diagnostic
       - run: cargo +stable test --locked -p reachin-gpu --example optical_parity -- --nocapture
+      - run: cargo +stable check --locked -p reachin-gpu --example grazing
       - name: Verify CPU filament microglint reference and fault controls
         run: cargo +stable test --locked -p reachin-gpu --example filament_glint -- cpu_
       - name: Export the CPU optical parity report
@@ -158,6 +159,7 @@ jobs:
               ("test_check_hosiery_samples", 15),
               ("test_check_image_observations", 29),
               ("test_measure_optical_coupon", 6),
+              ("test_grazing", 12),
               ("test_skin_metrics", 17),
               ("test_measure_dual_reference", 5),
               ("test_toe_gap_diagnostic", 8),
