@@ -337,7 +337,7 @@ bool VerifyNativeOpticsCoupon(FAutomationTestBase& Test, UMaterialFunction* Func
     {
         const TCHAR* Name;
         uint8 R, G, B;
-        float Normal, Oblique;
+        float Normal = -1.f, Oblique = -1.f;
     };
     const FThroughProbe Probes[] = {
         {TEXT("hole"), 0, 0, 0, 1.f, 1.f},
@@ -345,7 +345,10 @@ bool VerifyNativeOpticsCoupon(FAutomationTestBase& Test, UMaterialFunction* Func
         {TEXT("20d"), 159, 60, 0, .61176467f, .45936280f},
         {TEXT("20d-stretched"), 116, 66, 0, .80392158f, .68661743f},
         {TEXT("100d"), 0, 0, 252, .01176471f, .01176471f},
-        {TEXT("100d-stretched"), 0, 0, 216, .15294117f, .15294117f}
+        {TEXT("100d-stretched"), 0, 0, 216, .15294117f, .15294117f},
+        {TEXT("full"), 255, 128, 0},
+        {TEXT("invalid"), 32, 64, 0},
+        {TEXT("coupon"), 121, 66, 0}
     };
     for (const FThroughProbe& Probe : Probes)
     {
@@ -365,8 +368,18 @@ bool VerifyNativeOpticsCoupon(FAutomationTestBase& Test, UMaterialFunction* Func
             return false;
         }
         MID->SetTextureParameterValue(TEXT("ProbeOptics"), Layer.Get());
-        bOK &= Measure(1.f, Probe.Normal, *FString::Printf(TEXT("skin-%s-0"), Probe.Name));
-        bOK &= Measure(.5f, Probe.Oblique, *FString::Printf(TEXT("skin-%s-60"), Probe.Name));
+        if (Probe.Normal >= 0.f)
+        {
+            bOK &= Measure(1.f, Probe.Normal, *FString::Printf(TEXT("skin-%s-0"), Probe.Name));
+            bOK &= Measure(.5f, Probe.Oblique, *FString::Printf(TEXT("skin-%s-60"), Probe.Name));
+        }
+        const FVector3f Channels(Probe.R/255.f, Probe.G/255.f, Probe.B/255.f);
+        for (int32 Degrees : {0, 45, 60, 75, 85})
+        {
+            const float Mu = FMath::Cos(FMath::DegreesToRadians(float(Degrees)));
+            const float Gain = 1.f - NativeOpacityReference(Channels, 55.f/255, Mu, Beta->R);
+            bOK &= Measure(Mu, Gain, *FString::Printf(TEXT("grazing-%s-%d"), Probe.Name, Degrees));
+        }
     }
     MID->SetTextureParameterValue(TEXT("ProbeOptics"), Optics);
     // A second controlled core recipe differs only in oiliness; independently

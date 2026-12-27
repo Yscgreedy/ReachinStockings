@@ -120,9 +120,10 @@ PowerShell runner against the packaged plugin, not an existing user project:
 
 The runner uses an isolated project and writable cache, the installed UE DDC
 read-only when available, actual DX12 SM6, native Substrate, and exact
-automation report states plus 18 readback markers. The additional 12 evaluate
+automation report states plus 63 readback markers. Of these, 12 evaluate
 the native opacity function at two angles for open and blocked controls and
-four [#232 synthetic inputs](../../../docs/SKIN_COUPLING.md). They do not
+four [#232 synthetic inputs](../../../docs/SKIN_COUPLING.md). Another 45 cover
+[the #100 grazing sweep](../../../docs/GRAZING.md) on nine inputs. They do not
 exercise skin shading, shadowing or translucency sorting. Unreal can exit zero
 despite a failing test; the JSON report is authoritative. A cold shader
 bootstrap timeout is not a test pass. A dedicated existing QA cache may
