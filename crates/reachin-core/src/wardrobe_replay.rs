@@ -44,7 +44,35 @@ pub enum Command {
 struct History {
     wardrobe_replay_version: u32,
     initial: Wardrobe,
+    #[serde(deserialize_with = "read_commands")]
     commands: Vec<Command>,
+}
+
+// Keep the command index on wire errors too. Decode directly so duplicate
+// object fields are not lost through a serde_json::Value intermediary.
+fn read_commands<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Command>, D::Error> {
+    struct Commands;
+    impl<'de> serde::de::Visitor<'de> for Commands {
+        type Value = Vec<Command>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a commands array")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut commands = Vec::new();
+            while let Some(cmd) = seq.next_element().map_err(|e| {
+                serde::de::Error::custom(format!("commands[{}]: {e}", commands.len()))
+            })? {
+                commands.push(cmd);
+            }
+            Ok(commands)
+        }
+    }
+    d.deserialize_seq(Commands)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

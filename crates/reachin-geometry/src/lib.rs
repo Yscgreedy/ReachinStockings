@@ -37,3 +37,4 @@ pub use mesher::{
 };
 pub mod envelope;
 pub mod static_layers;
+pub mod wardrobe_cache;
