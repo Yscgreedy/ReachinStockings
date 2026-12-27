@@ -1,0 +1,49 @@
+name: Decoupled dynamics release audit
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/decoupled-dynamics.yml'
+      - 'Cargo.lock'
+      - 'crates/reachin-body/**'
+      - 'crates/reachin-core/src/dynamics.rs'
+      - 'crates/reachin-geometry/**'
+      - 'docs/tension-v1.json'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/decoupled-dynamics.yml'
+      - 'Cargo.lock'
+      - 'crates/reachin-body/**'
+      - 'crates/reachin-core/src/dynamics.rs'
+      - 'crates/reachin-geometry/**'
+      - 'docs/tension-v1.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  release-transfer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: decoupled-dynamics-release
+      - name: Verify all four scenarios across the 1x, 4x and 16x render budgets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_name=render_binding::tests::decoupled_audit_all_scenarios_invariant_and_continuous
+          cargo +stable test --locked --release -p reachin-geometry --lib "$test_name" -- --exact \
+            | tee "$RUNNER_TEMP/decoupled-dynamics.log"
+          grep -Fx "test $test_name ... ok" "$RUNNER_TEMP/decoupled-dynamics.log"
