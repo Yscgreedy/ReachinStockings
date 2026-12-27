@@ -1,6 +1,6 @@
 # Optics V1：覆盖与透过量
 
-> 本文定义导出包的角度遮挡近似。[CPU 光学参考与扫角向量](OPTICAL_REFERENCE.md) 分别验证此格式和单丝方向响应。插件规划见[路线图](ROADMAP.md)。
+> 本文定义导出包的角度遮挡近似。[CPU 光学参考与扫角向量](OPTICAL_REFERENCE.md) 分别验证此格式和单丝方向响应。原生插件的验证范围见[路线图](ROADMAP.md)。
 
 ```sh
 cargo run --release -p reachin-cli -- export --preset sheer_20d_black --out exports/optics --resolution 512 --optics-v1
@@ -12,7 +12,7 @@ Studio 在「导出 → 透明度方案」可选择 Optics V1（默认静态）�
 
 ## 数据与过滤
 
-`textures/OpticsV1.png` 是 **线性 RGB8 数据图**，与 `BaseColor.png` 同尺寸、UV 和行方向。U 重复、V Clamp；不要套用颜色管理或对通道分别进行非线性处理。GLB、BaseColor 及 DenierStretchAlpha 不变。使用导出包自带的 `import_blender.py` 时，导入器只在清单和贴图有效时替换导入材质的 Alpha 接线；缺失或不受支持时保留 GLB 的静态透明度。
+`textures/OpticsV1.png` 是 **线性 RGB8 数据图**，与 `BaseColor.png` 同尺寸、UV 和行方向。U 重复、V Clamp；不要套用颜色管理或对通道分别进行非线性处理。BaseColor 与 DenierStretchAlpha 保持不变。[GLB 材质 V1](GLB_MATERIAL_V1.md) 嵌入光学贴图，并保留通用查看器可读取的静态 alpha。使用导出包自带的 `import_blender.py` 时，导入器只在清单和贴图有效时替换导入材质的 Alpha 接线；缺失或不受支持时保留 GLB 的静态透明度。
 
 | 通道 | 含义 |
 | --- | --- |

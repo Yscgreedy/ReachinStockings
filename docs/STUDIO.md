@@ -1,0 +1,59 @@
+# Studio 材质与预览
+
+[启动 Studio](../README.md#预览) · [工业规格与单位](INDUSTRIAL.md) · [导出资产](EXPORT.md)
+
+## 从薄袜预设开始
+
+选择光学等效 20D 薄纱，在「材质 → 外观 → 光学外观」调节透肤对拉伸的敏感度和微纤维丝光；全部四种织法均按松弛态工业参考与双轴应变计算微观织纹。普通视距下，薄纱按整个线圈的平均覆盖率着色。点击「纱线」进入微距，查看针织孔隙、交叠和沿纱线走向变化的高光。网眼、天鹅绒和罗纹保留各自的工业包覆与结构特征。
+
+在「材质 → 外观 → 织物组织与提花」设置花型、平铺密度和强度。旧配方中的显式装饰仍可预览和导出。需要素面款时，选择「款式 → 只移除装饰」。旧预设 ID 会生成基本款，复现旧装饰请用 `--recipe` 读取原配方。
+
+## 材质面板
+
+| 子标签 | 常用操作 |
+| --- | --- |
+| 外观 | 选择织法、纱线工艺和提花，调整颜色、肤色、透肤和丝光 |
+| 纱线 | 检查截面与组分，设置包覆方式、松弛尺寸和密度 |
+| 力学 | 对照双向张力曲线，设置静态接触和局部动态参数 |
+| 渲染 | 选择渲染风格和调试视图，调整影棚光学、主高光与涂层，检查 OpenPBR 参数 |
+
+开启「工程」可查看包覆常数和张力本构参数。成纱旦数联动、标称值与实测值的区别见[工业规格](INDUSTRIAL.md)。
+
+## 高光与涂层
+
+以下 CLI 参数接受 `0` 到 `1` 或 `auto`。省略参数会保留配方设置。
+
+| 调整目标 | CLI 参数 | 配方字段 |
+| --- | --- | --- |
+| 基础涂层权重 | `--coat-weight` | `textile.coat_weight_override` |
+| 主高光粗糙度 | `--specular-roughness` | `textile.specular_roughness_override` |
+| 主镜面反射权重 | `--specular-weight` | `textile.specular_weight_override` |
+| 基础涂层粗糙度 | `--coat-roughness` | `textile.coat_roughness_override` |
+| 主各向异性 | `--anisotropy` | `textile.anisotropy_override` |
+| 纤维轴旋转 | `--axis-rotation` | `textile.axis_rotation_override` |
+| 微法线强度 | `--micro-normal` | `textile.micro_normal_override` |
+| 粗糙度变化 | `--roughness-variation` | `textile.roughness_variation_override` |
+
+### 基础涂层权重
+
+Studio「材质 → 渲染 → 基础涂层覆写」允许单独减弱镜面涂层而保留油光所决定的基础粗糙度等参数；开启时从当前自动权重开始，关闭时重新随织法和油光计算。CLI 导出可用 `--coat-weight 0.0` 至 `--coat-weight 1.0` 或 `--coat-weight auto`（配方 `textile.coat_weight_override`；省略或 null 均为自动）。不传此参数会保留已保存的配方设置。它只改变 OpenPBR 基础涂层权重及 GLB、MaterialX 和 Blender 配套导入脚本读取的对应材质参数，不改变几何、透肤、贴图或基础镜面/涂层粗糙度参数；改变涂层混合强度自然会影响最终高光外观。不控制旧装饰中的局部硅胶效果或 Anime NPR 的高光条带，也不等于关闭全部镜面反射。
+
+### 主高光粗糙度
+
+Studio「材质 → 渲染 → 主高光粗糙度覆写」可独立设置共享基底粗糙度。也可在配方中设置 `textile.specular_roughness_override`，由 Blender「Load Recipe JSON」、UE 原生配方或 CLI 读取。CLI 的 `--specular-roughness 0.0` 至 `--specular-roughness 1.0` 覆写已保存值；`--specular-roughness auto` 恢复自动。省略或填 `null` 保留历史的织法、油光、材料和风格推导；显式 `0` 不是自动。独立值覆盖主镜面层标量，始终保留张力与织纹的局部调制；烘焙 ORM.G 及 Studio 的局部粗糙度仍限制在 0.12–0.92，不等于关闭镜面反射或做绝对无粗糙度的镜面。它不修改油光、涂层、绒光、法线、光学覆盖率或几何。旧核心虽可读取新配方但不执行此覆写，请使用包含本控制的核心重新生成。三端使用相同输入不代表渲染外观相同。
+
+### 主镜面反射权重
+
+独立主镜面反射权重：Studio 同名控件、配方 `textile.specular_weight_override` 和 CLI `--specular-weight <auto|0..1>` 均可控制，自动值为历史默认 1；显式 0 衰减主介质反射而不改变贴图、透肤、涂层、绒光或几何。Studio 对主 GGX/纤维高光、微闪、IBL 及软箱主反射贡献施加权重，不把被移除的主反射能量重新分配到透射；保留独立涂层、绒光、艺术化边缘和局部硅胶/线结高光。旧软箱采用主层和涂层共用的混合粗糙度，本控制仅调其中主层增益；Anime NPR 不使用该控制。原生 Blender Principled `Specular IOR Level = 0.5 × weight`，GLB 非默认值映射 `KHR_materials_specular.specularFactor`（读取器不支持扩展时保留旧反射，精确 IOR 仍在共享材质 IR）。UE 采用已有介质 F0 权重，兼容 Default Lit 路径映射可能夹限；不同宿主的掠射/多层反射及光学能量分配仍不等价。旧核心可能忽略新配方字段。
+
+### 基础涂层粗糙度
+
+独立基础涂层粗糙度：Studio「基础涂层覆写」、配方 `textile.coat_roughness_override` 或 CLI `--coat-roughness <auto|0..1>`，自动态恢复既有随油光及织法推导的数值，显式 0 与自动不同。它只改变共享涂层粗糙度；涂层权重、主粗糙度、主镜面权重和所有贴图保持不变。Studio 保留局部张力调制、GGX 采样下限和旧软箱混合粗糙度；Blender 与 GLB 使用 Coat Roughness / clearcoatRoughnessFactor；UE Substrate 映射为第二粗糙度而非真正独立表面涂层，兼容路径不支持涂层，不能期待相同视觉。0 即最低输入值，不表示宿主支持理想 δ 镜面。
+
+### 主高光与微结构
+
+Studio 的「材质 → 渲染 → 主高光与微结构」可分别覆写「各向异性」「纤维轴旋转」「微法线强度」「粗糙度变化」。关闭相应开关、配方字段缺省或为 `null`、CLI 使用 `auto`，均恢复原自动值；显式 `0` 不是自动。纤维轴旋转以半圈为单位，0 与 1 等价，0.5 对应 90°。Blender 的旋转需开启针织方向并提供有效切线，平针薄丝和微罗纹可使用方向图；无轴图回退 UV 切线，无切线禁用各向异性。UE Substrate 使用 Generate + Knit Direction 的 kind 7 纹理，Default Lit 使用标量与网格切线。各宿主回退、参数细节及验证范围见 [#95 主高光与微结构](HIGHLIGHTS.md)，本次 UE 路径仅核对源码，不代表完成视觉实测。
+
+## 纤维束散射实验预览
+
+在「材质 → 渲染 → 纤维束散射 · 实验预览」开启「分层反射与透射」，再按需开启「方向分布过滤」，即可对照同一配方下的视口。两项默认关闭；启动时的 `REACHIN_BUNDLE_SCATTERING=1` 和 `REACHIN_BUNDLE_FILTER=1` 仅设置初始开关值，不锁定界面。单独启用过滤无效。开关只影响当前视口，不修改配方、静态导出或宿主材质。有效针织参考域、正常写实 PBR 着色与适用包覆纱是必要条件；首个适用帧构建表可能稍慢，不支持时保持原着色路径。面板的「纤维束表已加载」只表示该绘制满足表的条件，具体片元仍需要有效应变和非零单丝权重。实验与对照方法见[分层单丝散射](BUNDLE_SCATTERING.md)及[方向分布过滤](BUNDLE_FOOTPRINT.md)。

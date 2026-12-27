@@ -38,4 +38,4 @@ python tools/skin_metrics.py target/skin232-final --inputs target/skin232.json -
 
 ## 宿主边界
 
-[UE 原生门禁](../plugins/unreal/docs/NATIVE_MATERIAL_V1.md#reproducing-the-focused-native-test) 使用带 `--with-qa` 的包。UE 5.9 DX12 SM6 在真实材质函数中分别对纯孔、完全遮挡和四种冻结 RGB8 进行正视和 60° 线性 GPU 回读。保留原无效分区回退至烘焙 Alpha、缺图退化和资产重开检查。UE 全腿、皮肤分量和投影仍未验证。Cycles 缺失 Optics V1 时本实验失败，未用静态替代补齐。两端均无实物透肤标定，不能据此推断全局光照下的简化等式或声称照片复刻完成。
+[UE 原生门禁](../plugins/unreal/docs/NATIVE_MATERIAL_V1.md#复现原生材质专项测试) 使用带 `--with-qa` 的包。UE 5.9 DX12 SM6 在真实材质函数中分别对纯孔、完全遮挡和四种冻结 RGB8 进行正视和 60° 线性 GPU 回读。保留原无效分区回退至烘焙 Alpha、缺图退化和资产重开检查。UE 全腿、皮肤分量和投影仍未验证。Cycles 缺失 Optics V1 时本实验失败，未用静态替代补齐。两端均无实物透肤标定，不能据此推断全局光照下的简化等式或声称照片复刻完成。

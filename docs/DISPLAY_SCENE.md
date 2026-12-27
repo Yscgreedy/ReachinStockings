@@ -1,4 +1,6 @@
-# Display Scene V1
+# 展示姿势与镜头 V1
+
+启用 `--display-scene` 可另存展示副本。工程 GLB 仍使用绑定姿势。
 
 The export keeps the engineering `stocking_lod*.glb` files in bind pose. Enable
 **附导出展示姿势与镜头** in Studio's Export tab or use the CLI for two optional
@@ -51,7 +53,7 @@ mannequin must be brought in separately, and other renderer settings can
 change appearance. This is not a guarantee against skin intersections in
 arbitrary poses.
 
-## Other hosts
+## 其他宿主
 
 The descriptor is non-executable data. A host can apply the named joint
 transforms to the matching exported rig, convert the camera to its own axes
@@ -59,7 +61,7 @@ and units, and separately rebuild lighting. UE import/retargeting is not
 automated or verified by this feature. Continue using the engineering GLBs
 for rig integration.
 
-## Verification
+## 验证方法
 
 For a non-bind pose such as Seated, check a real import, pose and camera
 transforms, and save/reopen:

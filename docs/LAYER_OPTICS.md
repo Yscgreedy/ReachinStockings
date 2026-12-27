@@ -1,4 +1,6 @@
-# Independent component optics (#147)
+# 纱线组分光学（#147）
+
+在配方根节点声明可选组分，旧配方无需迁移。双件穿着顺序见[叠穿光学](ORDERED_WEAR_OPTICS.md)。
 
 Optional at the recipe root. Empty lists are omitted on write. Existing
 recipes need no migration. An example for industrial-v1 follows.

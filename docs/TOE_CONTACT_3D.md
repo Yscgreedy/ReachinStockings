@@ -1,4 +1,6 @@
-# Closed-toe contact on the generated cap (#119)
+# 闭趾袜尖三维接触（#119）
+
+通过可选生成入口检查袜尖接触、修复记录与安全边界。
 
 The opt-in Rust entry point `toe_contact::generate_with_toe_contact` returns
 the ordinary asset bundle and a fit report. It runs after normal generation
@@ -6,7 +8,7 @@ and existing contact, retaining all original indices, UVs, skin weights,
 stretch attributes and LOD budgets. It leaves existing generator, ABI and
 host defaults alone. It is a static shape correction, not a pressure solver.
 
-## Domain and safety
+## 适用范围与安全条件
 
 * Record the actual constructor range after the cut loop, carry it through
   clipping, wrapped copies and the exact retained representatives of the
@@ -72,7 +74,7 @@ single-vertex sweep and its nonincident check; the new guard is scoped to
 this #119 opt-in fitter. The smoothing stage and collision backtracking
 are separate from the quadratic objective.
 
-## Reproduction and measurements
+## 复现与测量
 
 Use fresh output directories. Run the #118 diagnostic on each pair with
 identical arguments except the directory, for both sides and LODs 0–2.
@@ -119,7 +121,7 @@ Generic lacks reliable #117 transition evidence and retained the baseline
 byte-for-byte in the OBJ comparison. Repeated runs matched all twelve
 body and stocking OBJ files. No default appearance change is implied.
 
-## Synchronous/incident/ancestry repair receipt
+## 同步检查、邻接关系与来源修复记录
 
 The correction was tested on the exact original #141 owner head
 `08741e425912e05947e03c1249e6f9f08b97cf4c`, with its original #140

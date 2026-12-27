@@ -1,4 +1,6 @@
-# Linear periodic strip stability (#254, A2)
+# 周期条带起皱稳定性（#254）
+
+计算一维线性稳定谱，用于识别失稳模式，不能直接给出三维折层轮廓。
 
 The optional `reachin_geometry::periodic_wrinkle::periodic_spectrum`
 is a fixed-reference, one-dimensional, linear stability coupon. It
@@ -7,7 +9,7 @@ to a transverse-invariant strip with a nominal Winkler foundation.
 It does not calculate a nonlinear equilibrium wrinkle shape, change the
 existing VBD solver, or produce a garment mesh or texture.
 
-## Reference and units
+## 参考状态与单位
 
 Use the hoop chart coordinate `x` in metres, period `L`, and (n)
 distinct cyclic samples with spacing (h=L/n); the endpoint is not
@@ -32,7 +34,7 @@ other material tensor components, nonlinear membrane relaxation, and
 contact evolution are not solved. The foundation is a declared fixture,
 not a measured contact pressure or thickness law.
 
-## Full finite-grid spectrum
+## 有限网格的完整频谱
 
 Use the forward cyclic difference (D_1 z_j=(z_{j+1}-z_j)/h) and
 centred second difference (D_2 z_j=(z_{j-1}-2z_j+z_{j+1})/h²).
@@ -80,7 +82,7 @@ and comparison to the actual period remain necessary. Invalid
 parameters, fewer than four or more than 65,536 distinct nodes, and
 unrepresentable spectra are rejected.
 
-## Acceptance fixture
+## 验收样例
 
 ```sh
 cargo test --locked --release -p reachin-geometry --test periodic_wrinkle -- --show-output

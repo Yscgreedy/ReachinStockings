@@ -1,11 +1,13 @@
-# Covered filament directions v1 (#143)
+# 包覆纱单丝方向 V1（#143）
+
+从螺旋包覆配方建立局部方向，检查坐标系与采样权重。
 
 Use `covered::directions::Directions::new(&bundle)` once per helical recipe.
 The legacy 9 × 4 f32 Table remains the default. Plain and ACY return None.
 ACY has radial nip excursions and no persistent handed helix. Its existing RMS
 approximation stays in Table. No GPU binding, host or ABI change.
 
-## Local frame and measure
+## 局部坐标系与度量
 
 Take X along the oriented loop spine, Y along sheet normal cross X, Z along
 X cross Y, as in the circular straight swatch. For a #96 double-angle director,
@@ -40,7 +42,7 @@ sample average. The axial core is separate. Visibility (#144), footprint
 filtering (#145), optical weighting (#146), bent spine curvature and section
 flattening are outside this local model.
 
-## Reproduction
+## 复现步骤
 
 ```sh
 cargo run --locked --release -p reachin-geometry --example yarn_directions > directions.csv

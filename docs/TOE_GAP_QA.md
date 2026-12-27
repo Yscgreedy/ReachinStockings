@@ -1,10 +1,12 @@
-# Forefoot gap baseline and diagnostic (#118A)
+# 前足间隙基线（#118A）
+
+测量既有袜尖包络与人台的间隙，诊断过程不修改网格。
 
 This diagnostic records geometry of the **current envelope**, not a corrected
 toe box. It does not change the solver, materials, LODs, or a user's meshes.
 Separation is not material thickness; proximity is not pressure or comfort.
 
-## Reproduce neutral inputs and observations
+## 复现中立姿态输入与观测
 
 From a checkout with the Rust toolchain and a standard Python 3 interpreter:
 
@@ -37,7 +39,7 @@ it reports the uppermost intersection along Y separately for each shell. A
 missing intersection is `null`. Use these section probes on registered
 forefoot geometry, not as anatomical detection or an inter-toe cap constraint.
 
-## Two measurement tracks
+## 两种测量方法
 
 - **Historical:** nearest point on the full body for each unweighted,
   whole-face stocking centroid. Each neutral band starts 1 mm ahead of the
@@ -66,7 +68,7 @@ stocking; that is not penetration. The test is discrete and conservative
 about uncertainty, not proof of disjoint surfaces, clean topology, no
 self-intersection, or continuous pose clearance.
 
-## Observations recovered from the prior native baseline
+## 历史原生基线的观测结果
 
 The cloud replay used the prior actual ABI build at
 `68b7bada5030e672b54ae138c9aab4556ffdcbbd`, library SHA-256

@@ -1,4 +1,6 @@
-# Native OpenPBR mapping audit (#99)
+# OpenPBR 跨宿主映射（#99）
+
+历史基线按提交解释。当前 Blender 5.3 交换能力见[专项审计](BLENDER53_EXCHANGE_AUDIT.md)。
 
 The following pre-change baseline at 7f6eba70 is historical evidence, not
 an active compatibility claim. Blender 4.x is retired; current native CI
@@ -16,7 +18,7 @@ It names four routes: Studio Photoreal, Blender Principled, UE Substrate, and
 UE Default Lit (no Substrate). Some Studio style-specific exceptions are
 annotated rather than generalized to its NPR pipeline.
 
-## Current gaps and precedence
+## 已知差异与优先级
 
 - **Main roughness:** Blender and both UE routes take linear ORM.G, including a
   literal zero channel, before falling back to the compiled scalar when the
@@ -57,7 +59,7 @@ annotated rather than generalized to its NPR pipeline.
   background. The Studio portable-equation parity probe is not evidence
   that its production fragment reads baked Optics V1.
 
-## Baseline probe
+## 基线探针
 
 Run outside an interactive editor in a disposable process:
 
@@ -84,7 +86,7 @@ The baseline's Studio and UE matrix entries are source evidence, not runtime
 coverage. Keep an observed “missing”, “ignored”, or “path conditional”
 classification until the relevant route demonstrates an actual effect.
 
-## Acceptance gates for follow-up
+## 后续验收条件
 
 1. **Shared field isolation (#95/#99):** use unchanged base recipe, implicit
    default, explicit null, valid zero where in domain, low/high nonzero, and

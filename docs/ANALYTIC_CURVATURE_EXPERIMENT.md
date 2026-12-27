@@ -1,4 +1,6 @@
-# Analytic curvature experiment (#110, partial)
+# 解析曲面重建实验（#110）
+
+在合成曲面上比较重建误差和共面细分，结果仅适用于声明的曲面和采样范围。
 
 This CPU-only synthetic experiment asks whether changing the geometry, rather
 than merely adding coplanar triangles, improves an exactly known curved surface.
@@ -6,7 +8,7 @@ It is not a body fitter, garment simulation, new export option, or inferred
 clearance map. It uses only authored analytic spheres and cylinders; no scanned,
 human, rigged or private asset enters this test.
 
-## Reproduce
+## 复现步骤
 
 ```sh
 python tools/analytic_curvature.py --surface both
@@ -18,7 +20,7 @@ prints JSON. Times describe this diagnostic's construction and certificate
 (not the renderer or mesher). The area-weighted RMS figures use four fixed
 interior barycentric samples per triangle; they are not exact integrals.
 
-## Experiment and admissible domain
+## 实验与适用范围
 
 - Use explicit concentric reference and offset surfaces with a known radial
   direction: sphere centered at the origin or finite circular cylinder on Z.
@@ -52,7 +54,7 @@ interior barycentric samples per triangle; they are not exact integrals.
   distance, but not the reverse RMS. Floating-point near-degenerate minima
   are conservatively bounded; invalid geometry is rejected.
 
-## Example execution
+## 运行示例
 
 Radius 50 mm, offset 3 mm, allowed gap 1–3 mm; cylinder height 120 mm.
 Original vs 16x linear vs 16x reconstructed:
