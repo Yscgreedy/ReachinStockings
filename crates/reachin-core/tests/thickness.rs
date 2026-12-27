@@ -148,6 +148,33 @@ fn pressure_handoff_keeps_branch_volume_work_and_permanent_set() {
 }
 
 #[test]
+fn full_elastic_rebound_handoff_holds_zero_pressure() {
+    let p = ThicknessProfile::coupons(true)[1].clone();
+    assert_eq!(p.curve[0].unload, 0.);
+    let mut s = Session::new(p.clone(), [1.; 2]).unwrap();
+    let peak = s.apply(PressurePa(2500.)).unwrap();
+    let released = s.apply(PressurePa(0.)).unwrap();
+    assert_eq!(released.pressure_pa, 0.);
+    assert_eq!(released.closure_m, 0.);
+    assert!(!released.unloading);
+    assert!(released.work_j_m2 > 0.);
+    let expected_free_m = Session::new(p, [1.5, 1.]).unwrap().accepted().thickness_m;
+    let moved = s.restretch([1.5, 1.]).unwrap();
+    assert_eq!(moved.pressure_pa, 0.);
+    assert_eq!(moved.closure_m, 0.);
+    assert!(!moved.unloading);
+    close(moved.thickness_m, expected_free_m);
+    close(
+        moved.work_j_m2 * moved.area_m2,
+        released.work_j_m2 * released.area_m2,
+    );
+    close(moved.maximum_closure_m, peak.closure_m);
+    let reloaded = s.apply(PressurePa(1000.)).unwrap();
+    assert!(!reloaded.unloading);
+    assert_eq!(reloaded.peak_pa, 1000.);
+}
+
+#[test]
 fn coupon_resolution_and_repeatability() {
     for splits in [1, 4, 16] {
         let mut runs = 0;

@@ -355,12 +355,13 @@ impl Session {
 
     fn handoff(&mut self, mut next: Self) -> Checked<Receipt> {
         let old = self.accepted;
-        // Reconstruct the normalized branch, including permanent set. The
-        // virtual replay contributes no work to the fixed-metric step ledger.
-        next.apply(Control::PressurePa(old.peak_pa))?;
+        // Reconstruct the normalized branch, including permanent set. A fully
+        // rebounded zero-residual state restarts on the primary loading branch
+        // at 0 Pa. The virtual replay contributes no work to the step ledger.
         if old.unloading {
-            next.apply(Control::PressurePa(old.pressure_pa))?;
+            next.apply(Control::PressurePa(old.peak_pa))?;
         }
+        next.apply(Control::PressurePa(old.pressure_pa))?;
         let r = &mut next.accepted;
         r.work_j_m2 = old.work_j_m2 * (old.area_m2 / r.area_m2);
         if !r.work_j_m2.is_finite() {
