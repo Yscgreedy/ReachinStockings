@@ -527,3 +527,81 @@ fn rgba_uses_only_explicit_alpha() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+// Write valid chunk CRCs even for malformed image streams. Splitting after the
+// first byte puts the zlib header itself across the IDAT boundary.
+fn gray_pixel(stream: &[u8], split: bool) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut writer = png::Encoder::new(&mut bytes, 1, 1).write_header().unwrap();
+    let mut rest = stream;
+    if split {
+        writer.write_chunk(png::chunk::IDAT, &stream[..1]).unwrap();
+        rest = &stream[1..];
+    }
+    writer.write_chunk(png::chunk::IDAT, rest).unwrap();
+    writer.finish().unwrap();
+    bytes
+}
+
+#[test]
+fn png_requires_exact_filtered_bytes_and_completed_zlib_stream() {
+    let root = setup("png-stream");
+    let valid = fdeflate::compress_to_vec(&[0, 159]);
+    let mut trailing = valid.clone();
+    trailing.extend_from_slice(b"extra");
+    let mut corrupt = valid.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    for (name, stream, split, error) in [
+        ("split", valid.clone(), true, None),
+        ("trailing", trailing, false, None),
+        (
+            "extra",
+            fdeflate::compress_to_vec(b"\x00\x9fextra"),
+            false,
+            Some("scanline length"),
+        ),
+        (
+            "long",
+            fdeflate::compress_to_vec(&vec![0; 1024 * 1024]),
+            true,
+            Some("scanline length"),
+        ),
+        (
+            "short",
+            fdeflate::compress_to_vec(&[0]),
+            true,
+            Some("scanline length"),
+        ),
+        (
+            "truncated",
+            valid[..valid.len() - 1].to_vec(),
+            true,
+            Some("zlib"),
+        ),
+        ("adler", corrupt, false, Some("zlib")),
+    ] {
+        let bytes = gray_pixel(&stream, split);
+        let sha = hash(&bytes);
+        let mut doc = external(&sha);
+        doc["assets"][0]["encoding"] = json!("linear_gray");
+        fs::write(root.join("doc"), doc.to_string()).unwrap();
+        fs::write(root.join("pixel.png"), bytes).unwrap();
+        let args = ["doc", "--png", &sha, "pixel.png", "--out", name];
+        if let Some(reason) = error {
+            let result = run(&root, &args);
+            let err = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                !result.status.success() && err.contains(reason),
+                "{name}: {err}"
+            );
+            assert!(!root.join(name).exists());
+        } else {
+            ok(&root, &args);
+            assert_eq!(
+                pixels(root.join(name).join("left-mask.png")),
+                vec![159; 4096]
+            );
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}

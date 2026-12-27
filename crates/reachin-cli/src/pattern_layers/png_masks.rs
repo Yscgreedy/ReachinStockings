@@ -19,11 +19,11 @@ struct Image {
 
 // Restrict V1 to bare static PNGs. In particular no animation, transparency
 // keys, profiles or compressed metadata. png checks CRC and the image stream.
-fn check_chunks(bytes: &[u8]) -> Result<(), String> {
+fn check_chunks(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let Some(mut tail) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") else {
         return Err("invalid PNG signature".into());
     };
-    let mut idat = false;
+    let mut idat = Vec::with_capacity(bytes.len());
     for i in 0..4096 {
         if tail.len() < 12 {
             return Err("truncated PNG".into());
@@ -34,8 +34,8 @@ fn check_chunks(bytes: &[u8]) -> Result<(), String> {
         }
         match &tail[4..8] {
             b"IHDR" if i == 0 && len == 13 => {}
-            b"IDAT" if i > 0 => idat = true,
-            b"IEND" if idat && len == 0 && tail.len() == 12 => return Ok(()),
+            b"IDAT" if i > 0 => idat.extend_from_slice(&tail[8..8 + len]),
+            b"IEND" if !idat.is_empty() && len == 0 && tail.len() == 12 => return Ok(idat),
             chunk => {
                 return Err(format!(
                     "unsupported or misplaced PNG chunk {:?}",
@@ -48,9 +48,42 @@ fn check_chunks(bytes: &[u8]) -> Result<(), String> {
     Err("PNG exceeds 4096 chunks".into())
 }
 
+// png can finish the requested rows without detecting surplus decompressed
+// bytes. Check the whole first zlib stream with space for one overflow byte.
+// Raw IDAT bytes after that stream do not count as filtered image data.
+fn check_scanlines(
+    idat: &[u8],
+    width: usize,
+    height: usize,
+    color: ColorType,
+) -> Result<(), String> {
+    let expected = width
+        .checked_mul(color.samples())
+        .and_then(|row| row.checked_add(1))
+        .and_then(|row| row.checked_mul(height))
+        .ok_or("PNG scanline size overflow")?;
+    let mut filtered = vec![
+        0;
+        expected
+            .checked_add(1)
+            .ok_or("PNG scanline size overflow")?
+    ];
+    let mut zlib = fdeflate::Decompressor::new();
+    let (_, produced) = zlib
+        .read(idat, &mut filtered, 0, true)
+        .map_err(|e| format!("invalid PNG zlib stream: {e:?}"))?;
+    if produced != expected {
+        return Err("incorrect PNG filtered scanline length".into());
+    }
+    if !zlib.is_done() {
+        return Err("incomplete PNG zlib stream".into());
+    }
+    Ok(())
+}
+
 impl Image {
     fn decode(original: Vec<u8>) -> Result<Self, String> {
-        check_chunks(&original)?;
+        let idat = check_chunks(&original)?;
         let mut decoder = png::Decoder::new(original.as_slice());
         decoder.ignore_checksums(false);
         decoder.set_limits(png::Limits { bytes: 8 * MIB });
@@ -75,6 +108,8 @@ impl Image {
                     .into(),
             );
         }
+        check_scanlines(&idat, width, height, color)?;
+        drop(idat);
         let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
         let mut pixels = vec![0; reader.output_buffer_size()];
         reader.next_frame(&mut pixels).map_err(|e| e.to_string())?;
