@@ -266,6 +266,7 @@ pub struct StockingRenderer {
     bundle_enabled: bool,
     bundle_attempted: bool,
     bundle_status: BundleStatus,
+    drawn_recipe_revision: Option<u64>,
     filter_enabled: bool,
     deviations: [f32; 2],
     groups: Option<crate::bundle::Preview>,
@@ -300,6 +301,13 @@ pub enum BundleStatus {
 impl StockingRenderer {
     pub fn bundle_status(&self) -> BundleStatus {
         self.bundle_status
+    }
+
+    /// Material status and recipe revision used by the last encoded frame.
+    /// No receipt is published when a draw was not encoded.
+    pub fn drawn_bundle_status(&self) -> Option<(u64, BundleStatus)> {
+        self.drawn_recipe_revision
+            .map(|revision| (revision, self.bundle_status))
     }
 
     /// Opt into the synthetic #145 footprint model within #146.
@@ -413,6 +421,7 @@ impl StockingRenderer {
             bundle_enabled: false,
             bundle_attempted: false,
             bundle_status: BundleStatus::Off,
+            drawn_recipe_revision: None,
             filter_enabled: false,
             deviations: [0.; 2],
             groups: Default::default(),
@@ -2034,6 +2043,7 @@ impl StockingRenderer {
         encoder: &mut wgpu::CommandEncoder,
         time_sec: f32,
     ) {
+        self.drawn_recipe_revision = None;
         if self.shader.is_none() {
             self.prepare(device, queue);
         }
@@ -2999,6 +3009,7 @@ impl StockingRenderer {
                 }
             }
         }
+        self.drawn_recipe_revision = Some(rev);
     }
 }
 

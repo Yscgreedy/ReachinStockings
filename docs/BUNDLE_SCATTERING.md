@@ -4,8 +4,11 @@ Open Studio → 材质 → 渲染 → 纤维束散射 · 实验预览 and enable
 方向分布过滤 additionally enables the [#145 footprint](BUNDLE_FOOTPRINT.md).
 Both switches default off. REACHIN_BUNDLE_SCATTERING=1 and
 REACHIN_BUNDLE_FILTER=1 set initial switch positions. Toggling does not
-modify recipes or exports. The renderer also exposes set_bundle_scattering(bool),
-set_bundle_filter(bool) and bundle_status() for the last material selection.
+modify recipes or exports. The renderer also exposes `set_bundle_scattering(bool)`,
+`set_bundle_filter(bool)` and `bundle_status()` for the last material selection.
+`drawn_bundle_status()` pairs that status with the recipe revision actually
+encoded. Studio clears the status on an edit and reschedules any superseded
+frame instead of reporting its result for the new recipe.
 A loaded table means the draw is eligible. Individual fragments still require
 valid strain measurements and nonzero filament weight. The panel distinguishes
 a disabled path, a non-shaded or non-photoreal view, missing reference chart,

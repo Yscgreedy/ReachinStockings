@@ -3,7 +3,7 @@ use nsh_platform_macos as studio_host;
 #[cfg(target_os = "windows")]
 use nsh_platform_windows as studio_host;
 
-#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod accessories_ui;
 #[cfg(any(test, target_os = "macos", target_os = "windows"))]
 mod body_input;
@@ -13,7 +13,7 @@ mod export_budget;
 mod industrial;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod ui;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
 mod viewport;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]

@@ -210,19 +210,19 @@ fn bundle_frame() {
     state.camera.distance = 0.35;
     let mut renderer = StockingRenderer::new(Arc::new(Mutex::new(state)));
     renderer.prepare(&device, &queue);
+    assert_eq!(renderer.drawn_bundle_status(), None);
     let mut run = |enabled| {
         renderer.set_bundle_scattering(enabled);
         let t = Instant::now();
         let a = render_offscreen(&device, &queue, &mut renderer, 512);
         let cold = t.elapsed();
-        assert_eq!(
-            renderer.bundle_status(),
-            if enabled {
-                BundleStatus::Ready
-            } else {
-                BundleStatus::Off
-            }
-        );
+        let material_path = if enabled {
+            BundleStatus::Ready
+        } else {
+            BundleStatus::Off
+        };
+        assert_eq!(renderer.bundle_status(), material_path);
+        assert_eq!(renderer.drawn_bundle_status(), Some((1, material_path)));
         let t = Instant::now();
         for _ in 0..5 {
             let b = render_offscreen(&device, &queue, &mut renderer, 512);
@@ -266,10 +266,13 @@ fn bundle_frame() {
     let mut edited = renderer.state.lock().unwrap().recipe.clone();
     edited.industrial.dcy.as_mut().unwrap().outer_turns_per_m = 1600.;
     renderer.state.lock().unwrap().set_recipe(edited);
+    assert_eq!(renderer.drawn_bundle_status(), Some((1, BundleStatus::UnsupportedYarn)));
     let _ = render_offscreen(&device, &queue, &mut renderer, 512);
     assert!(!renderer.bundle_attempted && renderer.groups.is_none());
+    assert_eq!(renderer.drawn_bundle_status(), Some((2, BundleStatus::Off)));
     renderer.set_bundle_scattering(true);
     let _ = render_offscreen(&device, &queue, &mut renderer, 512);
+    assert_eq!(renderer.drawn_bundle_status(), Some((2, BundleStatus::Ready)));
     assert_eq!(renderer.bundle_status(), BundleStatus::Ready);
     if let Some(path) = std::env::var_os("REACHIN_BUNDLE_PAIR") {
         let mut pixels = Vec::new();

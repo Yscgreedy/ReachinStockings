@@ -24,7 +24,9 @@ use crate::body_input::{
 };
 use crate::export_budget;
 use crate::industrial::Draft;
-use crate::viewport::{BundlePreview, NshStockingAdapter, SharedBundlePreview, WakerHandle};
+use crate::viewport::{
+    BundlePreview, NshStockingAdapter, SharedBundlePreview, WakerHandle, edit_viewport_recipe,
+};
 
 // ── Refined Studio Dark Palette ───────────────────────────────────────────────
 
@@ -407,14 +409,19 @@ impl StudioCtx {
     }
 
     fn sync_stats(&self) {
-        let preview = *self.bundle.lock().unwrap_or_else(|e| e.into_inner());
+        let (preview, s, body_mesh_error, body_mesh_pending) = {
+            let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            let preview = *self.bundle.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                preview,
+                guard.stats,
+                guard.body_mesh_error.clone(),
+                guard.body_mesh_pending,
+            )
+        };
         if self.bundle_ui.get() != preview {
             self.bundle_ui.set(preview);
         }
-        let (s, body_mesh_error, body_mesh_pending) = {
-            let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            (guard.stats, guard.body_mesh_error.clone(), guard.body_mesh_pending)
-        };
         self.body_mesh_pending.set(body_mesh_pending);
         self.body_mesh_error.set(body_mesh_error.clone());
         if body_mesh_pending {
@@ -447,11 +454,7 @@ impl StudioCtx {
     }
 
     pub(super) fn mutate(&self, f: impl FnMut(&mut Recipe)) {
-        let next = {
-            let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            guard.update_recipe(f);
-            guard.recipe.clone()
-        };
+        let next = edit_viewport_recipe(&self.shared, &self.bundle, |state| state.update_recipe(f));
         self.sync_stats();
         self.active_preset.set(None);
         self.recipe.set(next);
@@ -488,11 +491,7 @@ impl StudioCtx {
     }
 
     fn set_loaded_recipe(&self, recipe: Recipe) {
-        let next = {
-            let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            guard.set_recipe(recipe);
-            guard.recipe.clone()
-        };
+        let next = edit_viewport_recipe(&self.shared, &self.bundle, |state| state.set_recipe(recipe));
         self.sync_stats();
         self.active_preset.set(None);
         self.body_input_draft.set(BodyInputDraft::from_recipe(&next));
