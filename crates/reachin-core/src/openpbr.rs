@@ -173,8 +173,12 @@ impl OpenPbrSurface {
                 .unwrap_or_else(|| {
                     ((specular_roughness + opt.roughness_bias) * style_spec_scale).clamp(0.06, 0.95)
                 }),
-            specular_roughness_anisotropy: (specular_roughness_anisotropy * opt.aniso_mult)
-                .clamp(0.05, 0.95),
+            specular_roughness_anisotropy: tex
+                .anisotropy_override
+                .filter(|value| (0.0..=1.0).contains(value))
+                .unwrap_or_else(|| {
+                    (specular_roughness_anisotropy * opt.aniso_mult).clamp(0.05, 0.95)
+                }),
             specular_ior: opt.ior,
 
             coat_weight: tex
@@ -357,6 +361,17 @@ mod tests {
                 }
                 recipe.textile.specular_weight_override = None;
             }
+        }
+    }
+
+    #[test]
+    fn independent_anisotropy_preserves_other_surface_fields() {
+        let mut recipe = Recipe::default();
+        let mut expected = OpenPbrSurface::from_recipe(&recipe);
+        for value in [0.0, 0.45, 1.0] {
+            recipe.textile.anisotropy_override = Some(value);
+            expected.specular_roughness_anisotropy = value;
+            assert_eq!(OpenPbrSurface::from_recipe(&recipe), expected);
         }
     }
 

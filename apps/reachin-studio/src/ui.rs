@@ -1627,6 +1627,59 @@ impl MaterialSubTab {
     }
 }
 
+fn highlight_control(
+    ctx: &StudioCtx,
+    label: &'static str,
+    field: fn(&mut Recipe) -> &mut Option<f32>,
+    automatic: fn(&Recipe) -> f32,
+    degrees: bool,
+) -> impl IntoElement {
+    let recipe = ctx.recipe;
+    let toggle = ctx.clone();
+    let slider = ctx.clone();
+    view()
+        .flex_col()
+        .child(switch_row(
+            label,
+            move || field(&mut recipe.get()).is_some(),
+            move || {
+                toggle.mutate(|rc| {
+                    let initial = automatic(rc);
+                    let value = field(rc);
+                    *value = value.is_none().then_some(initial);
+                });
+            },
+        ))
+        .child(when(
+            move || field(&mut recipe.get()).is_some(),
+            move || {
+                let edit = slider.clone();
+                components::stepper_slider(
+                    label,
+                    "",
+                    0.0,
+                    1.0,
+                    0.01,
+                    move || field(&mut recipe.get()).unwrap_or_default(),
+                    move |v| {
+                        if degrees {
+                            format!("{:.1}°", v * 180.0)
+                        } else {
+                            format!("{:.0}%", v * 100.0)
+                        }
+                    },
+                    move |v| {
+                        edit.mutate(|rc| {
+                            if let Some(value) = field(rc) {
+                                *value = v;
+                            }
+                        })
+                    },
+                )
+            },
+        ))
+}
+
 fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoElement {
     let subtab = signal(MaterialSubTab::Look);
     let expert_mode = signal(false);
@@ -2329,6 +2382,16 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                             )
                         },
                     )),
+            )
+            .child(
+                card()
+                    .child(card_title("主高光与微结构"))
+                    .child(highlight_control(&ctx, "各向异性", |r| &mut r.textile.anisotropy_override,
+                        |r| OpenPbrSurface::from_recipe(r).specular_roughness_anisotropy, false))
+                    .child(highlight_control(&ctx, "纤维轴旋转", |r| &mut r.textile.axis_rotation_override, |_| 0.0, true))
+                    .child(highlight_control(&ctx, "微法线强度", |r| &mut r.textile.micro_normal_override, |_| 1.0, false))
+                    .child(highlight_control(&ctx, "粗糙度变化", |r| &mut r.textile.roughness_variation_override, |_| 1.0, false))
+                    .child(subtle_label("关闭恢复自动值。Blender 旋转需开启针织方向并提供有效切线。")),
             )
             .child(
                 card()

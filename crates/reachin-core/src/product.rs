@@ -580,6 +580,10 @@ fn known_omission(path: &str, key: &str, value: &Value) -> bool {
             "/textile" | "/knit/data/legacy",
             "coat_weight_override"
             | "coat_roughness_override"
+            | "anisotropy_override"
+            | "axis_rotation_override"
+            | "micro_normal_override"
+            | "roughness_variation_override"
             | "specular_weight_override"
             | "specular_roughness_override",
         ) => true,

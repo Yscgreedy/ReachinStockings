@@ -84,6 +84,35 @@ def width(profile):
     return crossing(right-1,right)-crossing(left,left+1)
 
 
+def highlight_rows(lum, mask, w, h):
+    """Describe contiguous half-height bands on each masked scanline, in ROI pixels."""
+    rows = []
+    for y in range(h):
+        xs = [x for x in range(w) if mask[y*w+x]]
+        row = {"y": y, "status": "insufficient"}
+        rows.append(row)
+        if len(xs) < 3 or xs[-1] - xs[0] + 1 != len(xs):
+            continue
+        p = [lum[y*w+x] for x in xs]
+        base, peak = min(p), max(p)
+        row.update(baseline=base, excess=peak-base)
+        if peak-base < 1e-8:
+            row.update(status="flat")
+            continue
+        half = (base+peak)/2
+        bands = sum(v >= half and (i == 0 or p[i-1] < half) for i, v in enumerate(p))
+        row.update(peak_x=xs[p.index(peak)], bands=bands)
+        if bands > 1:
+            row.update(status="multiple")
+        elif p[0] >= half or p[-1] >= half:
+            row.update(status="clipped")
+        else:
+            span = width(p)
+            row.update(status="single", fwhm_px=span, fwhm_over_mask_width=span/len(xs))
+    gaps = [r["y"] for r in rows if r["status"] != "single"]
+    return {"rows": rows, "unresolved_rows": gaps, "single_fraction": 1-len(gaps)/h}
+
+
 def roi_metrics(roi,size):
     rect=roi.get("rect_xywh")
     if not isinstance(rect,list) or len(rect)!=4 or any(type(v)!=int for v in rect):
@@ -120,6 +149,8 @@ def roi_metrics(roi,size):
             profile.append(statistics.median(column) if column else None)
         result[domain]={"status":"observed","p50":statistics.median(valid),"p95_minus_p50":percentile(valid,.95)-statistics.median(valid),
                         "profile_horizontal":profile,"profile_fwhm_px":width(profile)}
+        if domain == "linear_rgb":
+            result[domain]["highlight"] = highlight_rows(lum, mask, w, h)
     if all(result[d]["status"]!="observed" for d in ("encoded_rgb8","linear_rgb")):
         raise ValueError("ROI has no measured domain")
     return result

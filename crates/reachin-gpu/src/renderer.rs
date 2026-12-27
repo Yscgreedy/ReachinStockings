@@ -91,6 +91,7 @@ struct Uniforms {
     loads: [[f32;4];65],
     pbr_controls: [f32; 4],
     groups: crate::bundle::Preview,
+    highlight: [f32; 4],
 }
 
 #[repr(C)]
@@ -495,6 +496,7 @@ impl StockingRenderer {
             pbr_ext: [0.52, 0.030, 1.05, 1.0],
             groups: Default::default(),
             pbr_controls: [1.0, 0.0, 0.0, 0.0],
+            highlight: [0.0, 1.0, 1.0, 0.0],
             flags: [0, 0, 0, 0],
             extra_flags: [0, 0, 42, 0],
         };
@@ -1878,6 +1880,7 @@ impl StockingRenderer {
             pbr_ext: [0.5, 1.0, 0.0, 0.0],
             groups: Default::default(),
             pbr_controls: [1.0, 0.0, 0.0, 0.0],
+            highlight: [0.0, 1.0, 1.0, 0.0],
             flags: [0; 4],
             extra_flags: [0; 4],
         };
@@ -2390,6 +2393,12 @@ impl StockingRenderer {
             ],
             groups,
             pbr_controls: [pbr.specular_weight, inner_sd, outer_sd, 0.0],
+            highlight: [
+                recipe.textile.axis_rotation_radians(),
+                recipe.textile.micro_normal_gain(),
+                recipe.textile.roughness_variation(),
+                u8::from(recipe.textile.anisotropy_override.is_some()) as f32,
+            ],
             flags: [
                 recipe.textile.weave_type.as_u32(),
                 recipe.style.profile.as_u32(),
@@ -2540,6 +2549,7 @@ impl StockingRenderer {
                     ],
                     groups: Default::default(),
                     pbr_controls: [acc_pbr.specular_weight, 0.0, 0.0, 0.0],
+                    highlight: [0.0, 1.0, 1.0, 0.0],
                     flags: [
                         0,
                         recipe.style.profile.as_u32(),
@@ -3204,7 +3214,8 @@ mod tests {
     #[test]
     fn uniforms_struct_is_16_byte_aligned() {
         assert_eq!(std::mem::size_of::<Uniforms>() % 16, 0);
-        assert_eq!(std::mem::size_of::<Uniforms>(), 1744);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 1760);
+        assert_eq!(std::mem::offset_of!(Uniforms, highlight), 1744);
         assert_eq!(std::mem::offset_of!(Uniforms, pbr_controls), 1488);
         assert_eq!(std::mem::offset_of!(Uniforms, groups), 1504);
         assert_eq!(std::mem::size_of::<crate::bundle::Preview>(), 240);
@@ -3215,6 +3226,21 @@ mod tests {
         assert_eq!(std::mem::size_of::<BloomUniforms>(), 16);
         assert_eq!(std::mem::size_of::<SssUniforms>() % 16, 0);
         assert_eq!(std::mem::size_of::<SssUniforms>(), 16);
+    }
+
+    fn read_linear_rgb16(pixel: &[u8]) -> [f32; 3] {
+        std::array::from_fn(|k| {
+            let bits = u16::from_le_bytes([pixel[k * 2], pixel[k * 2 + 1]]);
+            let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
+            let mantissa = f32::from(bits & 1023);
+            let exp = i32::from((bits >> 10) & 31);
+            assert!(exp < 31, "nonfinite shader readback");
+            sign * if exp == 0 {
+                mantissa * 2.0_f32.powi(-24)
+            } else {
+                (1.0 + mantissa / 1024.0) * 2.0_f32.powi(exp - 15)
+            }
+        })
     }
 
     #[test]
@@ -3252,7 +3278,8 @@ mod tests {
         let instrumented = source.replace(marker, &format!(
             "if (!in_solid_region) {{
              let main = spec_k + spec_f + dot(main_ibl, vec3<f32>(0.33333333)) +
-                        glint_k * 1.25 * specular_weight + strip_gain - coat_strip_gain;
+                        glint_k * 1.25 * specular_weight +
+                        (legacy_strip_gain - coat_strip_gain) * specular_weight;
              let retained = coat_k + dot(coat_ibl + fuzz_energy, vec3<f32>(0.33333333)) + coat_strip_gain;
              return vec4<f32>(main, retained, -1.0 - transmittance, 1.0);
              }}
@@ -3273,19 +3300,7 @@ mod tests {
         let half_weight = capture(&mut diagnostic, Some(0.5), None, wgpu::TextureFormat::Rgba16Float);
         let zero = capture(&mut diagnostic, Some(0.0), None, wgpu::TextureFormat::Rgba16Float);
 
-        let half = |lo, hi| {
-            let bits = u16::from_le_bytes([lo, hi]);
-            let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
-            let mantissa = f32::from(bits & 1023);
-            let exp = i32::from((bits >> 10) & 31);
-            sign * if exp == 0 {
-                mantissa * 2.0_f32.powi(-24)
-            } else {
-                assert!(exp < 31, "nonfinite shader probe");
-                (1.0 + mantissa / 1024.0) * 2.0_f32.powi(exp - 15)
-            }
-        };
-        let read = |p: &[u8]| [half(p[0], p[1]), half(p[2], p[3]), half(p[4], p[5])];
+        let read = |p: &[u8]| read_linear_rgb16(p);
         let near = |a: f32, b: f32| (a-b).abs() <= 0.003 + 0.004 * a.abs().max(b.abs());
         let mut samples = 0;
         let mut energetic = 0;
@@ -3345,6 +3360,151 @@ mod tests {
             .count();
         assert!(deltas > 100, "real viewport principal reflection was unchanged ({deltas})");
         eprintln!("SPECULAR_WEIGHT_PROBE: {samples} garment pixels, {energetic} main response, {retained} retained coating/fuzz, {deltas} beauty pixels");
+
+        recipe.textile.coat_roughness_override = None;
+        recipe.textile.anisotropy_override = Some(0.9);
+        let probe = |r: &reachin_core::Recipe, renderer: &mut StockingRenderer| {
+            shared.lock().unwrap().set_recipe(r.clone());
+            render_offscreen_with_format(
+                &device,
+                &queue,
+                renderer,
+                768,
+                wgpu::TextureFormat::Rgba16Float,
+            )
+        };
+        // Plain knit detail is intentionally filtered out at full-leg distance.
+        {
+            let mut state = shared.lock().unwrap();
+            state
+                .camera
+                .set_yarn_closeup(recipe.silhouette.s_start, recipe.silhouette.s_end);
+            state.camera.distance = 0.14;
+            state.snap_pose();
+        }
+        let baseline = probe(&recipe, &mut diagnostic);
+        for mode in ["rotation", "isotropic", "uniform", "flat"] {
+            let mut variant = recipe.clone();
+            match mode {
+                "rotation" => variant.textile.axis_rotation_override = Some(0.5),
+                "isotropic" => variant.textile.anisotropy_override = Some(0.0),
+                "uniform" => variant.textile.roughness_variation_override = Some(0.0),
+                _ => variant.textile.micro_normal_override = Some(0.0),
+            }
+            let changed = probe(&variant, &mut diagnostic);
+            let mut count = 0;
+            for (a, b) in baseline.chunks_exact(8).zip(changed.chunks_exact(8)) {
+                let (a, b) = (read(a), read(b));
+                if a[2] < -0.5 && b[2] < -0.5 {
+                    if mode != "flat" {
+                        assert!(near(a[2], b[2]), "{mode} changed transmission");
+                        assert!(near(a[1], b[1]), "{mode} changed coat/fuzz");
+                    }
+                    count += usize::from((a[0] - b[0]).abs() > 0.0001);
+                }
+            }
+            eprintln!("HIGHLIGHT_PROBE {mode}: {count}");
+            assert!(count > 10, "no {mode} response");
+        }
+    }
+
+    #[test]
+    fn roughness_variation_does_not_reshape_retained_coat_in_beauty() {
+        let Some((device, queue)) = request_test_device() else {
+            assert!(
+                std::env::var_os("REACHIN_REQUIRE_TEST_GPU").is_none(),
+                "a wgpu adapter is required for the retained coat beauty regression"
+            );
+            eprintln!("No adapter available for the retained coat beauty regression");
+            return;
+        };
+        let mut recipe = find_preset("sheer_20d_black").unwrap();
+        recipe.textile.specular_roughness_override = Some(0.65);
+        recipe.textile.coat_weight_override = Some(0.6);
+        recipe.textile.coat_roughness_override = Some(0.3);
+        recipe.textile.sheen = 0.6;
+        recipe.silhouette.lace_welt = false;
+        recipe.silhouette.back_seam = false;
+        recipe.pose.preset = PosePreset::APose;
+        recipe.pose.animate_walk = false;
+        recipe.pose.transition_duration = 0.0;
+        recipe.pose.knee_bend = 0.0;
+        recipe.pose.hip_shift = 0.0;
+        if let Some(tension) = recipe.industrial.tension.as_mut() {
+            tension.contact = false;
+        }
+        let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
+        {
+            let mut state = shared.lock().unwrap();
+            state
+                .camera
+                .set_yarn_closeup(recipe.silhouette.s_start, recipe.silhouette.s_end);
+            state.camera.distance = 0.14;
+            state.snap_pose();
+        }
+        let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.prepare(&device, &queue);
+        let mut capture = |style, weight, coat, variation, format| {
+            recipe.style.profile = style;
+            recipe.textile.specular_weight_override = Some(weight);
+            recipe.textile.coat_weight_override = Some(coat);
+            recipe.textile.roughness_variation_override = variation;
+            shared.lock().unwrap().set_recipe(recipe.clone());
+            render_offscreen_with_format(&device, &queue, &mut renderer, 384, format)
+        };
+        let beauty = wgpu::TextureFormat::Rgba8Unorm;
+        let linear = wgpu::TextureFormat::Rgba16Float;
+        for style in [
+            reachin_core::StyleProfile::PhotorealPbr,
+            reachin_core::StyleProfile::StylizedPbr,
+        ] {
+            // Both captures run the unchanged production shader. The beauty
+            // image includes tonemapping; the raw linear target also catches
+            // smaller shifts that fall below the beauty quantization step.
+            let retained_auto = capture(style, 0.0, 0.6, None, beauty);
+            let retained_uniform = capture(style, 0.0, 0.6, Some(0.0), beauty);
+            assert_frames_match(
+                &retained_auto,
+                &retained_uniform,
+                1,
+                24,
+                "roughness variation reshaped the retained coat",
+            );
+            let retained_linear = capture(style, 0.0, 0.6, None, linear);
+            let uniform_linear = capture(style, 0.0, 0.6, Some(0.0), linear);
+            let uncoated = capture(style, 0.0, 0.0, None, linear);
+            let glossy_auto = capture(style, 1.0, 0.6, None, linear);
+            let glossy_uniform = capture(style, 1.0, 0.6, Some(0.0), linear);
+            let count_changes = |a: &[u8], b: &[u8], relative_tolerance: f32| {
+                a.chunks_exact(8)
+                    .zip(b.chunks_exact(8))
+                    .filter(|(a, b)| {
+                        read_linear_rgb16(a)
+                            .into_iter()
+                            .zip(read_linear_rgb16(b))
+                            .any(|(a, b)| {
+                                (a - b).abs() > 0.00003 + relative_tolerance * a.abs().max(b.abs())
+                            })
+                    })
+                    .count()
+            };
+            let retained_changes = count_changes(&retained_linear, &uniform_linear, 0.002);
+            let coat_response = count_changes(&retained_linear, &uncoated, 0.002);
+            let primary_response = count_changes(&glossy_auto, &glossy_uniform, 0.0005);
+            eprintln!(
+                "COAT_VARIATION_BEAUTY {style:?}: {retained_changes} retained, \
+                 {coat_response} coat and {primary_response} primary-variation linear pixels"
+            );
+            assert!(
+                retained_changes <= 24,
+                "{style:?}: retained coat shifted in linear light"
+            );
+            assert!(coat_response > 100, "{style:?}: no retained coat response");
+            assert!(
+                primary_response > 25,
+                "{style:?}: variation did not affect the enabled primary lobe"
+            );
+        }
     }
 
     #[test]

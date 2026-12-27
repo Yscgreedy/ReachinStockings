@@ -234,6 +234,7 @@ def measure_principled_specular_coupon(
     tmp: Path,
     mat: bpy.types.Material,
     label: str,
+    *, uv_radius: float = 0.0, light_size: float = 0.5,
 ) -> float:
     """Measure linear Cycles specular reflection of the addon-built Principled BSDF at -30/+30 deg."""
     scene = bpy.data.scenes.new(f"SpecProbe_{label}")
@@ -249,7 +250,11 @@ def measure_principled_specular_coupon(
     mesh = bpy.data.meshes.new(f"SpecCoupon_{label}")
     mesh.from_pydata([(-0.5, -0.5, 0), (0.5, -0.5, 0), (0.5, 0.5, 0), (-0.5, 0.5, 0)], [], [(0, 1, 2, 3)])
     uv_layer = mesh.uv_layers.new(name="UVMap")
-    uv_layer.data.foreach_set("uv", [u, v_blender] * 4)
+    # A non-degenerate chart is essential for the Mikk tangent frame.
+    uv_layer.data.foreach_set("uv", [
+        c for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+        for c in (u + x * uv_radius, v_blender + y * uv_radius)
+    ])
     mesh.update()
     plane = bpy.data.objects.new(f"SpecCoupon_{label}", mesh)
     plane.data.materials.append(mat)
@@ -268,7 +273,7 @@ def measure_principled_specular_coupon(
     scene.camera = cam
 
     ld = bpy.data.lights.new(f"SpecLight_{label}", type="AREA")
-    ld.size = 0.5
+    ld.size = light_size
     ld.energy = 25.0
     lo = bpy.data.objects.new(f"SpecLight_{label}", ld)
     lo.location = Vector((2.0 * math.sin(light_rad), 0.0, 2.0 * math.cos(light_rad)))
@@ -290,6 +295,38 @@ def measure_principled_specular_coupon(
     bpy.data.scenes.remove(scene)
     bpy.data.worlds.remove(world)
     return float(0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2])
+
+
+def check_highlight_controls(tmp):
+    settings = bpy.context.scene.reachin_stockings
+    old_axis = settings.micro_knit_axis
+    source = tmp / "highlight.rsk.json"
+    authored = json.loads(FIXTURE_RECIPE.read_text(encoding="utf-8"))
+    controls = dict(anisotropy_override=0.95, axis_rotation_override=0.0,
+                    micro_normal_override=1.0, roughness_variation_override=1.0,
+                    coat_weight_override=0.0, specular_roughness_override=0.35,
+                    specular_weight_override=1.0, sheen=0.0)
+    results = {}
+    try:
+        for label, patch in [
+            ("base", {}), ("rotated", {"axis_rotation_override": 0.5}),
+            ("isotropic", {"anisotropy_override": 0.0}),
+            ("flat", {"micro_normal_override": 0.0}),
+            ("uniform", {"roughness_variation_override": 0.0}),
+        ]:
+            authored["textile"].update(controls | patch)
+            source.write_text(json.dumps(authored), encoding="utf-8")
+            assert "FINISHED" in bpy.ops.reachin.load_recipe_json(filepath=str(source))
+            settings.micro_knit_axis = True
+            assert "FINISHED" in bpy.ops.reachin.generate_stocking()
+            mat = settings.generated_bundled_object.data.materials[0]
+            assert json.loads(mat["reachin_optics_capabilities"])["tangent_mode"] == "micro_knit_axis"
+            results[label] = measure_principled_specular_coupon(tmp, mat, label, uv_radius=0.002, light_size=0.18)
+    finally:
+        settings.micro_knit_axis = old_axis
+    assert all(math.isfinite(v) and v >= 0 for v in results.values()), results
+    assert all(abs(v - results["base"]) > 1e-6 for k, v in results.items() if k != "base"), results
+    return results
 
 
 def check_specular_roughness_override(tmp, abi, loaded_lib) -> list[dict]:
@@ -725,6 +762,7 @@ def main() -> None:
             "specular_roughness_override": roughness_override_checks,
             "specular_weight_override": specular_weight_checks,
             "coat_roughness_override": coat_roughness_checks,
+            "highlight_coupon_linear_luma": check_highlight_controls(tmp),
             "degradation_checks": {
                 "no_tangents_no_textures": deg_no_tan,
                 "optics_v1_disabled": fallback_caps["optics_mode"],

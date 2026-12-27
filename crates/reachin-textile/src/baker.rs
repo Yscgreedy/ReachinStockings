@@ -491,6 +491,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
 
     let sil = &recipe.silhouette;
     let tex = &recipe.textile;
+    let variation = tex.roughness_variation();
     let pbr = OpenPbrSurface::from_recipe(recipe);
     let contrast_tint = tex.motif_dye();
     let top = tex.top_color.unwrap_or(pbr.base_color);
@@ -729,10 +730,16 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
 
             // Use the already-compiled base roughness (automatic or overridden),
             // then apply the same local strain and textile modulation.
-            let roughness = (pbr.specular_roughness * (1.06 - 0.30 * tension)
+            let local_roughness = (pbr.specular_roughness * (1.06 - 0.30 * tension)
                 + 0.03 * (1.0 - weave_mask)
                 + roughness_mod)
                 .clamp(0.12, 0.92);
+            let roughness = if variation == 1.0 {
+                local_roughness
+            } else {
+                let base = pbr.specular_roughness.clamp(0.12, 0.92);
+                base + variation * (local_roughness - base)
+            };
             let yarn_r = linear_to_srgb(yarn_rgb[0]);
             let yarn_g = linear_to_srgb(yarn_rgb[1]);
             let yarn_b = linear_to_srgb(yarn_rgb[2]);
@@ -794,7 +801,8 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
             height: micro_size,
             pixels: Vec::with_capacity(mlen),
         });
-    let (sin2, cos2) = (2.0 * micro_winding[2]).sin_cos();
+    let (sin2, cos2) = (2.0 * (micro_winding[2] + tex.axis_rotation_radians())).sin_cos();
+    let micro_relief = tex.fiber_relief * tex.micro_normal_gain();
     for y in 0..micro_size {
         let v = 1.0 - (y as f32 + 0.5) / micro_size as f32;
         for x in 0..micro_size {
@@ -827,8 +835,8 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
                     255,
                 ]);
             }
-            let rx = (micro_cs * nx - micro_sn * ny) * tex.fiber_relief;
-            let ry = (micro_sn * nx + micro_cs * ny) * tex.fiber_relief;
+            let rx = (micro_cs * nx - micro_sn * ny) * micro_relief;
+            let ry = (micro_sn * nx + micro_cs * ny) * micro_relief;
             let inv_len = 1.0 / (rx * rx + ry * ry + nz * nz).sqrt();
             let nnx = rx * inv_len;
             let nny = (if flip_y { -ry } else { ry }) * inv_len;
@@ -1377,6 +1385,73 @@ mod tests {
             dots.base_color.pixels,
             bake_textile_maps(&r).base_color.pixels
         );
+    }
+
+    #[test]
+    fn highlight_maps_preserve_optics_and_unrelated_channels() {
+        let mut r = Recipe::default();
+        r.export.macro_resolution = 256;
+        r.export.micro_resolution = 64;
+        r.textile.specular_roughness_override = Some(0.4);
+        let bake = |r: &Recipe| bake_textile_maps_with_optics_v1(r, |_| 1.1).unwrap();
+        let (base, optics) = bake(&r);
+        let axis = |m: &BakedTextureSet| m.micro_knit_axis.as_ref().unwrap().pixels.clone();
+        for mode in ["rotation", "period", "flat", "uniform", "isotropic"] {
+            let mut edited = r.clone();
+            match mode {
+                "rotation" => edited.textile.axis_rotation_override = Some(0.5),
+                "period" => edited.textile.axis_rotation_override = Some(1.0),
+                "flat" => edited.textile.micro_normal_override = Some(0.0),
+                "uniform" => edited.textile.roughness_variation_override = Some(0.0),
+                _ => edited.textile.anisotropy_override = Some(0.0),
+            }
+            let (m, o) = bake(&edited);
+            assert_eq!(o.pixels_rgb, optics.pixels_rgb);
+            assert_eq!(m.normal.pixels, base.normal.pixels);
+            assert_eq!(m.base_color.pixels, base.base_color.pixels);
+            assert_eq!(m.displacement_u16, base.displacement_u16);
+            if mode == "rotation" {
+                assert_ne!(axis(&m), axis(&base));
+                for (a, b) in axis(&m).chunks_exact(4).zip(axis(&base).chunks_exact(4)) {
+                    assert_eq!(a[2..], b[2..]);
+                    for c in 0..2 {
+                        assert!((a[c] as i32 + b[c] as i32 - 256).abs() <= 1);
+                    }
+                }
+            } else {
+                assert_eq!(axis(&m), axis(&base));
+            }
+            if mode == "flat" {
+                assert!(
+                    m.micro_detail_normal
+                        .pixels
+                        .chunks_exact(4)
+                        .all(|p| p == [128, 128, 255, 255])
+                );
+                assert_ne!(
+                    m.micro_detail_normal.pixels,
+                    base.micro_detail_normal.pixels
+                );
+            } else {
+                assert_eq!(
+                    m.micro_detail_normal.pixels,
+                    base.micro_detail_normal.pixels
+                );
+            }
+            if mode == "uniform" {
+                assert_ne!(m.orm.pixels, base.orm.pixels);
+                for (a, b) in m
+                    .orm
+                    .pixels
+                    .chunks_exact(4)
+                    .zip(base.orm.pixels.chunks_exact(4))
+                {
+                    assert_eq!(a, [b[0], 102, b[2], b[3]]);
+                }
+            } else {
+                assert_eq!(m.orm.pixels, base.orm.pixels);
+            }
+        }
     }
 
     #[test]

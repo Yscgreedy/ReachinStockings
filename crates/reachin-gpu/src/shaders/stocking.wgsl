@@ -21,6 +21,7 @@ struct Uniforms {
     loads: array<vec4<f32>, 65>,
     pbr_controls: vec4<f32>, // x = primary specular weight, yz = layer tilt deviations, w reserved
     groups: array<vec4<f32>,15>, // #146 role-aware effective coefficients
+    highlight: vec4<f32>, // rotation (rad), micro gain, roughness variation, explicit anisotropy
     // pass_flags bitmask: 1=is_stocking, 2=has_welt, 4=lace_welt, 8=back_seam, 16=reinf_toe, 32=reinf_heel, 64=reinf_gusset, 128=srgb_encode
 };
 
@@ -743,6 +744,37 @@ fn eval_strip_softbox(
     // Conserve energy as roughness widens the strip.
     let energy_norm = mix(1.0, 0.30, clamp(roughness, 0.0, 1.0));
     return edge * vert_fade * fresnel_boost * energy_norm;
+}
+
+struct StripShape {
+    widths: vec2<f32>,
+    roughness: f32,
+};
+
+fn eval_strip_pair(r_dir: vec3<f32>, n: vec3<f32>, v_dir: vec3<f32>, rig: StudioRig,
+                   shape: StripShape) -> vec3<f32> {
+    let left = eval_strip_softbox(r_dir, n, v_dir, rig.sb_left_dir, shape.widths.x, shape.roughness);
+    let right = eval_strip_softbox(r_dir, n, v_dir, rig.sb_right_dir, shape.widths.y, shape.roughness);
+    return rig.sb_left_col * left + rig.sb_right_col * right;
+}
+
+fn eval_weighted_strip_pair(
+    r_dir: vec3<f32>, n: vec3<f32>, v_dir: vec3<f32>, rig: StudioRig,
+    primary_shape: StripShape, retained_shape: StripShape,
+    total_gain: f32, coat_gain: f32, specular_weight: f32, roughness_variation: f32,
+) -> vec3<f32> {
+    // Preserve the legacy operation order at the default shape and avoid
+    // sampling a second lobe when there is no retained coat contribution.
+    if (roughness_variation == 1.0 || coat_gain == 0.0) {
+        return eval_strip_pair(r_dir, n, v_dir, rig, primary_shape)
+            * weighted_strip_gain(total_gain, coat_gain, specular_weight);
+    }
+    let retained = eval_strip_pair(r_dir, n, v_dir, rig, retained_shape) * coat_gain;
+    if (specular_weight == 0.0) {
+        return retained;
+    }
+    return retained + eval_strip_pair(r_dir, n, v_dir, rig, primary_shape)
+        * ((total_gain - coat_gain) * specular_weight);
 }
 
 fn closest_point_on_segment(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>) -> vec4<f32> {
@@ -1876,7 +1908,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     // Procedural patterns & structural knit layers (stripes, dots, argyle, hearts, jacquard, eyelet lace).
     let pose_wr = eval_pose_wrinkles(in.uv, in.s_param, knee_flex_leg, ankle_dorsi_leg, ankle_plantar_leg, uv_fw);
-    n_pert *= u.top_dye.w * (1.0 + 0.24 * grain);
+    n_pert *= u.top_dye.w * (1.0 + 0.24 * grain) * u.highlight.y;
     n_pert.y += pose_wr.x;
     n_pert.x += pose_wr.y;
     denier *= 1.0 + pose_wr.z * 0.45;
@@ -2148,8 +2180,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // explicit base roughness. Apply only the local textile modulation here.
     let rough = u.pbr_spec.y * (1.06 - 0.30 * tension) + 0.06 * grain + winding_roughness
         + 0.03 * (1.0 - weave_alpha) + 0.05 * pat;
-    let spec_rough = clamp(sqrt(sqr(rough) + fiber_variance), 0.12, 0.92);
-    let spec_aniso = min(0.95, u.pbr_spec.z * (0.48 + 0.52 * coherence) + 0.16 * tension);
+    let local_rough = clamp(sqrt(sqr(rough) + fiber_variance), 0.12, 0.92);
+    let spec_rough = mix(clamp(u.pbr_spec.y, 0.12, 0.92), local_rough, u.highlight.z);
+    let filtered_aniso = u.pbr_spec.z * (0.48 + 0.52 * coherence);
+    let manual_aniso = u.highlight.w > 0.5;
+    let spec_aniso = select(min(0.95, filtered_aniso + 0.16 * tension), filtered_aniso, manual_aniso);
+    // Rotate only the primary reflection frame. Keep transmission and coat in the fabric frame.
+    let cs = cos(u.highlight.x);
+    let sn = sin(u.highlight.x);
+    let main_t = cs * fiber_t + sn * fiber_b;
+    let main_b = cs * fiber_b - sn * fiber_t;
+    let directional_weight = filament_weight * select(1.0, u.pbr_spec.z, manual_aniso);
     let spec_ior = u.pbr_spec.w;
     let specular_weight = u.pbr_controls.x;
     let coat_weight = clamp(u.pbr_coat.x + silicone_band * 0.45, 0.0, 1.0);
@@ -2204,44 +2245,45 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let matte_floor = mix(0.12, 0.58, oiliness) + 0.24 * sheen;
         let max_luster = mix(0.26 + 0.44 * sheen, 1.0, smoothstep(0.06, 0.65, oiliness));
         let tension_luster = clamp(mix(matte_floor, max_luster, smoothstep(0.12, 0.80, tension)), 0.10, 1.0);
-        var spec_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0) * tension_luster;
-        var spec_f = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_fill, spec_rough, spec_aniso, spec_f0) * tension_luster;
+        var spec_k = eval_ggx_aniso(n, main_t, main_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0) * tension_luster;
+        var spec_f = eval_ggx_aniso(n, main_t, main_b, v_dir, rig.l_fill, spec_rough, spec_aniso, spec_f0) * tension_luster;
         if (filament_weight > 0.0) {
-            let axis = normalize(fiber_b + tilt * fiber_t);
+            let axis = normalize(main_b + tilt * main_t);
             let spread = 0.24 * (1.0 - coherence) + winding_roughness + 0.12 * (1.0 - spec_aniso)
                 + 0.18 * (1.0 - tension) * (1.0 - oiliness);
             if (use_bundle) {
-                let k_bundle = filtered_lobe(u.groups, fiber_b, n, v_dir, rig.l_key, spec_rough, spread, tau, spec_ior, filter_data);
-                let f_bundle = filtered_lobe(u.groups, fiber_b, n, v_dir, rig.l_fill, spec_rough, spread, tau, spec_ior, filter_data);
-                spec_k = mix(spec_k, k_bundle * tension_luster, filament_weight);
-                spec_f = mix(spec_f, f_bundle * tension_luster, filament_weight);
+                let k_bundle = filtered_lobe(u.groups, main_b, n, v_dir, rig.l_key, spec_rough, spread, tau, spec_ior, filter_data);
+                let f_bundle = filtered_lobe(u.groups, main_b, n, v_dir, rig.l_fill, spec_rough, spread, tau, spec_ior, filter_data);
+                spec_k = mix(spec_k, k_bundle * tension_luster, directional_weight);
+                spec_f = mix(spec_f, f_bundle * tension_luster, directional_weight);
             } else {
                 let fk = filament_budget(1.0, tau, dot(n_geo, rig.l_key), spec_ior).z;
                 let ff = filament_budget(1.0, tau, dot(n_geo, rig.l_fill), spec_ior).z;
                 // surface_cover is applied once at composite time.
-                spec_k = mix(spec_k, fk * filament_lobe(n, axis, v_dir, rig.l_key, spec_rough, spread) * tension_luster, filament_weight);
-                spec_f = mix(spec_f, ff * filament_lobe(n, axis, v_dir, rig.l_fill, spec_rough, spread) * tension_luster, filament_weight);
+                spec_k = mix(spec_k, fk * filament_lobe(n, axis, v_dir, rig.l_key, spec_rough, spread) * tension_luster, directional_weight);
+                spec_f = mix(spec_f, ff * filament_lobe(n, axis, v_dir, rig.l_fill, spec_rough, spread) * tension_luster, directional_weight);
             }
         }
         spec_k *= specular_weight;
         spec_f *= specular_weight;
         let coat_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, coat_rough, 0.25, coat_f0) * coat_weight;
 
-        // Dual vertical strip softbox reflections driven by OpenPBR specular & coat roughness.
-        let sb_rough = mix(spec_rough, coat_rough, coat_weight * 0.65);
-        // Unresolved fiber orientations spread the softbox into a wide,
-        // low-intensity lobe. Stretch gathers the lobe along the leg.
-        // Restrained because the studio IBL already bakes both softbox strips.
+        // Keep the retained coating strip in the legacy automatic shape.
+        // Only the primary strip widens or narrows with roughness variation.
         let satin = silk * (1.0 - overlay) * sheen * (1.0 - 0.25 * tension);
-        let sb_w = mix(0.16, 0.095, tension) + 0.14 * satin + 0.65 * fiber_variance;
-        let sb_l = eval_strip_softbox(r_dir, n, v_dir, rig.sb_left_dir, sb_w, sb_rough);
-        let sb_r = eval_strip_softbox(r_dir, n, v_dir, rig.sb_right_dir, sb_w * 0.85, sb_rough);
+        let base_width = mix(0.16, 0.095, tension) + 0.14 * satin;
+        let fiber_width = 0.65 * fiber_variance;
+        let main_width = base_width + fiber_width * u.highlight.z;
+        let auto_width = base_width + fiber_width;
+        let main_strip = StripShape(vec2<f32>(main_width, main_width * 0.85),
+                                   mix(spec_rough, coat_rough, coat_weight * 0.65));
+        let retained_strip = StripShape(vec2<f32>(auto_width, auto_width * 0.85),
+                                       mix(local_rough, coat_rough, coat_weight * 0.65));
         let legacy_strip_gain = mix(0.015, 0.16, coat_weight * 0.70 + oiliness * 0.30)
             + 0.22 * satin * (0.30 + 0.70 * oiliness);
         let coat_strip_gain = (0.16 - 0.015) * 0.70 * coat_weight;
-        let strip_gain = weighted_strip_gain(legacy_strip_gain, coat_strip_gain, specular_weight);
-        let strip_energy = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r)
-            * strip_gain
+        let strip_energy = eval_weighted_strip_pair(r_dir, n, v_dir, rig, main_strip, retained_strip,
+                                                   legacy_strip_gain, coat_strip_gain, specular_weight, u.highlight.z)
             * mix(0.28, 1.0, yarn_cover)
             * tension_luster;
 
@@ -2295,15 +2337,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             + (sss_bleed + spec_total * fold_ao) * surface_cover;
     } else if (style == 1u) {
         // Stylized PBR (OpenPBR 1.0 + sculpted satin ribbon + boosted rim silhouette).
-        let spec_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0) * specular_weight;
+        let spec_k = eval_ggx_aniso(n, main_t, main_b, v_dir, rig.l_key, spec_rough, spec_aniso, spec_f0) * specular_weight;
         let coat_k = eval_ggx_aniso(n, fiber_t, fiber_b, v_dir, rig.l_key, coat_rough, 0.22, coat_f0) * coat_weight;
         let band = smoothstep(1.0 - hi_width * 0.65, 1.0 - hi_width * 0.2, ndoth);
-        let sb_rough = mix(spec_rough, coat_rough, coat_weight * 0.60);
-        let sb_l = eval_strip_softbox(r_dir, n, v_dir, rig.sb_left_dir, 0.095, sb_rough);
-        let sb_r = eval_strip_softbox(r_dir, n, v_dir, rig.sb_right_dir, 0.085, sb_rough);
+        let strip_widths = vec2<f32>(0.095, 0.085);
+        let main_strip = StripShape(strip_widths, mix(spec_rough, coat_rough, coat_weight * 0.60));
+        let retained_strip = StripShape(strip_widths, mix(local_rough, coat_rough, coat_weight * 0.60));
         let coat_strip_gain = 0.28 * coat_weight;
-        let strip_gain = weighted_strip_gain(0.16 + coat_strip_gain, coat_strip_gain, specular_weight);
-        let strip_energy = (rig.sb_left_col * sb_l + rig.sb_right_col * sb_r) * strip_gain;
+        let strip_energy = eval_weighted_strip_pair(r_dir, n, v_dir, rig, main_strip, retained_strip,
+                                                   0.16 + coat_strip_gain, coat_strip_gain,
+                                                   specular_weight, u.highlight.z);
 
         let fuzz_k = eval_charlie_fuzz(n, v_dir, rig.l_key, fuzz_rough);
         let fuzz_rim = safe_pow(1.0 - ndotv, 2.6) * fuzz_weight;
