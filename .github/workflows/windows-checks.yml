@@ -28,6 +28,24 @@ jobs:
         with:
           shared-key: windows-checks-opt1-v1
       - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli -p reachin-studio
+      - name: Replay both actual 400 mm CLI packages in the Studio controller
+        timeout-minutes: 4
+        shell: pwsh
+        env:
+          REACHIN_KEEP_WEAR_FIXTURE: "1"
+        run: |
+          $fixtures = Join-Path $env:RUNNER_TEMP 'static-wear-fixtures.log'
+          cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-cli --test single_leg_cli actual_400mm_static_wear_targets_replay_preserves_one_bind_asset -- --exact --nocapture 2>&1 | Tee-Object -FilePath $fixtures
+          if ($LASTEXITCODE -ne 0) { throw 'Actual CLI fixture export/replay failed' }
+          $left = @(Select-String -LiteralPath $fixtures -Pattern '^wear fixture Left (.+)$')
+          $right = @(Select-String -LiteralPath $fixtures -Pattern '^wear fixture Right (.+)$')
+          if ($left.Count -ne 1 -or $right.Count -ne 1) { throw 'Expected one actual fixture for each side' }
+          $env:REACHIN_WEAR_LEFT = $left[0].Matches[0].Groups[1].Value
+          $env:REACHIN_WEAR_RIGHT = $right[0].Matches[0].Groups[1].Value
+          $receipt = Join-Path $env:RUNNER_TEMP 'studio-static-wear-replay.log'
+          cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-studio --bin reachin-studio ui::wear::tests::studio_replays_both_cli_fixtures -- --exact --include-ignored 2>&1 | Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { throw 'Studio controller replay failed' }
+          if (@(Select-String -LiteralPath $receipt -Pattern '^test ui::wear::tests::studio_replays_both_cli_fixtures \.\.\. ok$').Count -ne 1) { throw 'Required actual Studio controller test did not run' }
       - name: Run reachin-gpu CPU unit tests
         run: >-
           cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib --
