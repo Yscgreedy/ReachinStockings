@@ -119,6 +119,7 @@ impl Default for TransferPolicy {
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum UnavailableReason {
     MissingBinding,
+    InvalidBindPosition,
     SourceTopologyChanged,
     CrossSideBinding {
         expected: SemanticSide,
@@ -211,6 +212,8 @@ pub struct TransferredRigMesh {
     pub rig_id: String,
     pub rig_revision: u32,
     pub source_topology_sha256: String,
+    /// Digest of the exact validated host rig, including weights and shape targets.
+    pub source_rig_sha256: String,
     pub vertices: Vec<TransferredVertexRig>,
     pub bound_count: usize,
     pub unavailable_count: usize,
@@ -258,6 +261,9 @@ fn finalize_influences(
     policy: &TransferPolicy,
     verification_poses: &[HostPose],
 ) -> Result<(Vec<JointInfluence>, usize, f64, f64, Option<QuantizationDiagnostics>), UnavailableReason> {
+    if bind_position.iter().any(|component| !component.is_finite()) {
+        return Err(UnavailableReason::InvalidBindPosition);
+    }
     let mut entries: Vec<JointInfluence> = weights_map
         .into_iter()
         .filter(|(_, w)| *w > 0.0)
@@ -490,6 +496,7 @@ fn interpolate_vertex_shape_deltas(
 fn tally_mesh(
     lod: u8,
     rig: &HostRigV1,
+    source_rig_sha256: String,
     vertices: Vec<TransferredVertexRig>,
     max_weight_norm_error: f64,
 ) -> TransferredRigMesh {
@@ -520,6 +527,7 @@ fn tally_mesh(
         rig_id: rig.as_input().rig_id.clone(),
         rig_revision: rig.as_input().rig_revision,
         source_topology_sha256: rig.as_input().bind_mesh.topology_sha256.clone(),
+        source_rig_sha256,
         vertices,
         bound_count,
         unavailable_count,
@@ -531,14 +539,20 @@ fn tally_mesh(
     }
 }
 
-/// Transfers host rig weights and shape targets onto LOD0 vertices using
-/// explicit source-triangle bindings and constrained same-side bridge anchors.
-pub fn transfer_rig_to_lod0(
+fn validate_transfer_context(
     rig: &HostRigV1,
-    bindings: &[VertexBindingInput],
     verification_poses: &[HostPose],
     policy: &TransferPolicy,
-) -> Result<TransferredRigMesh, String> {
+) -> Result<(), String> {
+    if !policy.max_truncation_loss.is_finite()
+        || !(0.0..=1.0).contains(&policy.max_truncation_loss)
+    {
+        return Err("max_truncation_loss must be finite and in [0, 1]".into());
+    }
+    if !policy.max_pose_prediction_spread_m.is_finite() || policy.max_pose_prediction_spread_m < 0.0
+    {
+        return Err("max_pose_prediction_spread_m must be finite and nonnegative".into());
+    }
     if policy.require_external_host_rig {
         rig.require_external_host_rig()?;
     }
@@ -553,7 +567,36 @@ pub fn transfer_rig_to_lod0(
     for pose in verification_poses {
         rig.validate_pose(pose)?;
     }
+    Ok(())
+}
 
+fn require_matching_host_rig(rig: &HostRigV1, transferred: &TransferredRigMesh) -> Result<(), String> {
+    let input = rig.as_input();
+    if transferred.version != RIG_TRANSFER_VERSION {
+        return Err(format!("unsupported rig transfer version {}", transferred.version));
+    }
+    if transferred.rig_id != input.rig_id || transferred.rig_revision != input.rig_revision {
+        return Err("host rig identity or revision differs from the transfer source".into());
+    }
+    if transferred.source_topology_sha256 != input.bind_mesh.topology_sha256 {
+        return Err("host topology digest differs from the transfer source".into());
+    }
+    if transferred.source_rig_sha256 != rig.digest_sha256()? {
+        return Err("host rig content digest differs from the transfer source".into());
+    }
+    Ok(())
+}
+
+/// Transfers host rig weights and shape targets onto LOD0 vertices using
+/// explicit source-triangle bindings and constrained same-side bridge anchors.
+pub fn transfer_rig_to_lod0(
+    rig: &HostRigV1,
+    bindings: &[VertexBindingInput],
+    verification_poses: &[HostPose],
+    policy: &TransferPolicy,
+) -> Result<TransferredRigMesh, String> {
+    validate_transfer_context(rig, verification_poses, policy)?;
+    let source_rig_sha256 = rig.digest_sha256()?;
     let bind_mesh = &rig.as_input().bind_mesh;
     let source_tris = bind_mesh.indices.as_chunks::<3>().0;
     let mut results: Vec<Option<TransferredVertexRig>> = vec![None; bindings.len()];
@@ -619,6 +662,11 @@ pub fn transfer_rig_to_lod0(
                         *weights_map.entry(inf.joint_id.clone()).or_insert(0.0) += inf.weight * w;
                     }
                 }
+                let bind_err = (interp_bind - DVec3::from_array(*bind_position)).length();
+                if !bind_err.is_finite() {
+                    results[vi] = Some(fail_or_unavail(UnavailableReason::InvalidBindPosition)?);
+                    continue;
+                }
                 match finalize_influences(
                     rig,
                     *side,
@@ -629,7 +677,6 @@ pub fn transfer_rig_to_lod0(
                 ) {
                     Ok((influences, raw_count, dropped, norm_err, quantization)) => {
                         max_norm_err = max_norm_err.max(norm_err);
-                        let bind_err = (interp_bind - DVec3::from_array(*bind_position)).length();
                         let shape_deltas = interpolate_shape_deltas(rig, &vw);
                         results[vi] = Some(TransferredVertexRig {
                             status: VertexRigStatus::Bound,
@@ -693,6 +740,7 @@ pub fn transfer_rig_to_lod0(
         }
         let mut wsum = 0.0_f64;
         let mut invalid: Option<UnavailableReason> = None;
+        let mut primary_anchors = Vec::with_capacity(anchors.len());
         for a in anchors {
             if !a.weight.is_finite() || a.weight < 0.0 {
                 invalid = Some(UnavailableReason::UnreliableBridgeNeighborhood {
@@ -701,12 +749,23 @@ pub fn transfer_rig_to_lod0(
                 break;
             }
             wsum += a.weight;
-            let Some(Some(anchor_rig)) = results.get(a.garment_vertex as usize) else {
+            let anchor_index = a.garment_vertex as usize;
+            let Some(VertexBindingInput::SourceTriangle {
+                bind_position: anchor_position,
+                ..
+            }) = bindings.get(anchor_index)
+            else {
                 invalid = Some(UnavailableReason::UnreliableBridgeNeighborhood {
                     detail: format!(
-                        "anchor {} is missing or not resolved from a primary source triangle",
+                        "anchor {} must name a primary source triangle binding",
                         a.garment_vertex
                     ),
+                });
+                break;
+            };
+            let Some(Some(anchor_rig)) = results.get(anchor_index) else {
+                invalid = Some(UnavailableReason::UnreliableBridgeNeighborhood {
+                    detail: format!("anchor {} is unresolved", a.garment_vertex),
                 });
                 break;
             };
@@ -726,6 +785,7 @@ pub fn transfer_rig_to_lod0(
                 });
                 break;
             }
+            primary_anchors.push((a, anchor_rig, *anchor_position));
         }
         if invalid.is_none() && (wsum - 1.0).abs() > WEIGHT_NORM_TOLERANCE {
             invalid = Some(UnavailableReason::UnreliableBridgeNeighborhood {
@@ -741,13 +801,7 @@ pub fn transfer_rig_to_lod0(
         let mut max_spread = 0.0_f64;
         for pose in verification_poses {
             let mut disps = Vec::with_capacity(anchors.len());
-            for a in anchors {
-                let ai = a.garment_vertex as usize;
-                let a_rig = results[ai].as_ref().unwrap();
-                let a_bind = match &bindings[ai] {
-                    VertexBindingInput::SourceTriangle { bind_position, .. } => *bind_position,
-                    _ => unreachable!(),
-                };
+            for &(_, a_rig, a_bind) in &primary_anchors {
                 let deltas_ref: Vec<(&str, [f64; 3])> = a_rig
                     .shape_deltas
                     .iter()
@@ -774,9 +828,7 @@ pub fn transfer_rig_to_lod0(
         let mut weights_map: BTreeMap<String, f64> = BTreeMap::new();
         let mut anchor_deltas: Vec<(&[TransferredShapeDelta], f64)> = Vec::new();
         let mut anchor_vertices = Vec::with_capacity(anchors.len());
-        for a in anchors {
-            let ai = a.garment_vertex as usize;
-            let a_rig = results[ai].as_ref().unwrap();
+        for (a, a_rig, _) in primary_anchors {
             anchor_vertices.push(a.garment_vertex);
             anchor_deltas.push((&a_rig.shape_deltas, a.weight));
             for inf in &a_rig.influences {
@@ -821,7 +873,7 @@ pub fn transfer_rig_to_lod0(
         .enumerate()
         .map(|(_i, v)| v.unwrap_or_else(|| unavailable_vertex(SemanticSide::Left, UnavailableReason::MissingBinding, None)))
         .collect();
-    Ok(tally_mesh(0, rig, vertices, max_norm_err))
+    Ok(tally_mesh(0, rig, source_rig_sha256, vertices, max_norm_err))
 }
 
 /// Converts actual mesher `SourceFaceReference`s into per-vertex bindings.
@@ -876,6 +928,8 @@ pub fn transfer_across_subdivision(
     policy: &TransferPolicy,
     verification_poses: &[HostPose],
 ) -> Result<TransferredRigMesh, String> {
+    require_matching_host_rig(rig, coarse)?;
+    validate_transfer_context(rig, verification_poses, policy)?;
     if coarse.vertices.len() != plan.coarse_vertex_count()
         || coarse_bind_positions.len() != plan.coarse_vertex_count()
     {
@@ -966,7 +1020,13 @@ pub fn transfer_across_subdivision(
             }
         }
     }
-    Ok(tally_mesh(coarse.lod, rig, out, max_norm_err))
+    Ok(tally_mesh(
+        coarse.lod,
+        rig,
+        coarse.source_rig_sha256.clone(),
+        out,
+        max_norm_err,
+    ))
 }
 
 /// Transfers LOD0 rig bindings to a simplified LOD1/LOD2 strictly along
@@ -1027,9 +1087,17 @@ pub fn transfer_to_retained_lod(
     for (vi, entry) in mapped.into_iter().enumerate() {
         match entry {
             Some((_, v)) => {
-                if v.status == VertexRigStatus::Bound {
-                    let sum: f64 = v.influences.iter().map(|i| i.weight).sum();
-                    max_norm_err = max_norm_err.max((sum - 1.0).abs());
+                match &v.status {
+                    VertexRigStatus::Bound => {
+                        let sum: f64 = v.influences.iter().map(|i| i.weight).sum();
+                        max_norm_err = max_norm_err.max((sum - 1.0).abs());
+                    }
+                    VertexRigStatus::Unavailable { reason } if fail_on_unavailable => {
+                        return Err(format!(
+                            "LOD{lod_index} vertex {vi} has unavailable retained binding: {reason:?}"
+                        ));
+                    }
+                    VertexRigStatus::Unavailable { .. } => {}
                 }
                 out.push(v);
             }
@@ -1056,6 +1124,7 @@ pub fn transfer_to_retained_lod(
         rig_id: lod0_rig.rig_id.clone(),
         rig_revision: lod0_rig.rig_revision,
         source_topology_sha256: lod0_rig.source_topology_sha256.clone(),
+        source_rig_sha256: lod0_rig.source_rig_sha256.clone(),
         bound_count: out
             .iter()
             .filter(|v| v.status == VertexRigStatus::Bound)
@@ -1124,6 +1193,7 @@ pub fn transfer_across_corner_split(
         rig_id: raw_rig.rig_id.clone(),
         rig_revision: raw_rig.rig_revision,
         source_topology_sha256: raw_rig.source_topology_sha256.clone(),
+        source_rig_sha256: raw_rig.source_rig_sha256.clone(),
         bound_count: vertices
             .iter()
             .filter(|v| v.status == VertexRigStatus::Bound)
@@ -1151,13 +1221,24 @@ pub fn verify_pose_side_and_readback(
     expected_posed_positions: Option<&[[f64; 3]]>,
     max_err_m: f64,
 ) -> Result<PoseVerificationReport, String> {
+    require_matching_host_rig(rig, transferred)?;
+    rig.validate_pose(pose)?;
+    if !max_err_m.is_finite() || max_err_m < 0.0 {
+        return Err("posed readback tolerance must be finite and nonnegative".into());
+    }
     if transferred.vertices.len() != bind_positions.len() {
         return Err("transferred rig and bind_positions length mismatch".into());
     }
-    if let Some(exp) = expected_posed_positions
-        && exp.len() != bind_positions.len()
-    {
-        return Err("expected_posed_positions length mismatch".into());
+    if bind_positions.iter().flatten().any(|component| !component.is_finite()) {
+        return Err("non-finite posed readback bind position".into());
+    }
+    if let Some(expected) = expected_posed_positions {
+        if expected.len() != bind_positions.len() {
+            return Err("expected_posed_positions length mismatch".into());
+        }
+        if expected.iter().flatten().any(|component| !component.is_finite()) {
+            return Err("non-finite expected posed readback position".into());
+        }
     }
     let mut checked = 0usize;
     let mut unavailable = 0usize;
@@ -1184,8 +1265,14 @@ pub fn verify_pose_side_and_readback(
             .map(|d| (d.target_id.as_str(), d.position_delta))
             .collect();
         let actual = rig.evaluate_point(bind_positions[i], &v.influences, &deltas_ref, pose)?;
+        if actual.iter().any(|component| !component.is_finite()) {
+            return Err(format!("vertex {i} has a non-finite posed readback position"));
+        }
         if let Some(exp) = expected_posed_positions {
             let err = (DVec3::from_array(actual) - DVec3::from_array(exp[i])).length();
+            if !err.is_finite() {
+                return Err(format!("vertex {i} has a non-finite posed readback error"));
+            }
             max_err = Some(max_err.map_or(err, |m| m.max(err)));
             if err > max_err_m {
                 return Err(format!(
