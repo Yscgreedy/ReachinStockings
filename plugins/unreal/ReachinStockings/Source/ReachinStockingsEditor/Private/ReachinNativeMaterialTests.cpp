@@ -331,6 +331,44 @@ bool VerifyNativeOpticsCoupon(FAutomationTestBase& Test, UMaterialFunction* Func
     }
     MID->SetTextureParameterValue(TEXT("ProbeOptics"),Bad.Get());
     bOK &= Measure(.5f,1-55.0f/255,TEXT("invalid-partition-linear-A-fallback"));
+    // #232: frozen RGB8 and f32 reference from reachin-export's skin_coupling
+    // example. B-only 100D is independent of Beta. No skin shading in this probe.
+    struct FThroughProbe
+    {
+        const TCHAR* Name;
+        uint8 R, G, B;
+        float Normal, Oblique;
+    };
+    const FThroughProbe Probes[] = {
+        {TEXT("hole"), 0, 0, 0, 1.f, 1.f},
+        {TEXT("opaque"), 255, 0, 0, 0.f, 0.f},
+        {TEXT("20d"), 159, 60, 0, .61176467f, .45936280f},
+        {TEXT("20d-stretched"), 116, 66, 0, .80392158f, .68661743f},
+        {TEXT("100d"), 0, 0, 252, .01176471f, .01176471f},
+        {TEXT("100d-stretched"), 0, 0, 216, .15294117f, .15294117f}
+    };
+    for (const FThroughProbe& Probe : Probes)
+    {
+        TStrongObjectPtr<UTexture2D> Layer(NewObject<UTexture2D>(GetTransientPackage(), NAME_None, RF_Transient));
+        const uint8 Pixel[] = {Probe.B, Probe.G, Probe.R, 255};
+        Layer->Source.Init(1, 1, 1, 1, TSF_BGRA8, Pixel);
+        Layer->SRGB = false;
+        Layer->CompressionNone = true;
+        Layer->MipGenSettings = TMGS_NoMipmaps;
+        Layer->NeverStream = true;
+        Layer->VirtualTextureStreaming = false;
+        Layer->PostEditChange();
+        UTexture2D* Textures[] = {Layer.Get()};
+        if (!FinishNativeTextures(MakeArrayView(Textures), ReadyError))
+        {
+            Test.AddError(ReadyError);
+            return false;
+        }
+        MID->SetTextureParameterValue(TEXT("ProbeOptics"), Layer.Get());
+        bOK &= Measure(1.f, Probe.Normal, *FString::Printf(TEXT("skin-%s-0"), Probe.Name));
+        bOK &= Measure(.5f, Probe.Oblique, *FString::Printf(TEXT("skin-%s-60"), Probe.Name));
+    }
+    MID->SetTextureParameterValue(TEXT("ProbeOptics"), Optics);
     // A second controlled core recipe differs only in oiliness; independently
     // sample the native ORM G channel on GPU. This validates roughness
     // *inputs*, not a specular beauty/coupon lobe or calibrated gloss.
