@@ -114,3 +114,29 @@ jobs:
           do
             grep -Fx "test $test ... ok" "$log"
           done
+      - name: Verify source-backed fixed-body inertial shell
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/fixed-body-inertial-shell.log"
+          suite=dynamics::guarded::frozen_replay::inertial_shell::tests
+          cargo +stable test --locked --release -p reachin-geometry --lib "$suite" \
+            -- --include-ignored --show-output --test-threads=1 | tee "$log"
+          for test in genuine_fixed_body_step_mass_and_dt_sensitivity inertial_step_refuses_invalid_or_contacting_trials_atomically
+          do
+            grep -Fx "test $suite::$test ... ok" "$log"
+          done
+          test "$(grep -Ec '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$log")" -eq 1
+      - name: Verify transactional moving-body inertial shell
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/moving-body-inertial-shell.log"
+          suite=dynamics::guarded::frozen_replay::inertial_shell::moving_body::tests
+          cargo +stable test --locked --release -p reachin-geometry --lib "$suite" \
+            -- --include-ignored --show-output --test-threads=1 | tee "$log"
+          for test in moving_ankle_two_steps_carry_velocity_and_source moving_trial_refuses_stale_and_contacting_state_atomically
+          do
+            grep -Fx "test $suite::$test ... ok" "$log"
+          done
+          test "$(grep -Ec '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$log")" -eq 1

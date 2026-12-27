@@ -145,8 +145,7 @@ fn pose_bits(pose: &PoseParams) -> Option<[u32; 4]> {
 /// The replay's private source template, skeleton and recipe are frozen at
 /// construction. A target receipt still checks its current time/pose/palette
 /// and every source-body position against that immutable motion definition.
-fn verify_current_motion(replay: &FrozenRimReplay) -> Result<(), &'static str> {
-    let frame = &replay.current;
+fn verify_motion_frame(replay: &FrozenRimReplay, frame: &ReplayFrame) -> Result<(), &'static str> {
     let (pose, _, skin) = evaluate_loading_palette(
         &replay.skeleton,
         &replay.recipe.pose,
@@ -329,12 +328,21 @@ impl KinematicTargetMap {
     /// the immutable replay. The read-only call returns a complete frame or
     /// an error, never a partially updated set of constraints.
     pub fn targets(&self, replay: &FrozenRimReplay) -> Result<KinematicTargetFrame, &'static str> {
+        self.targets_for_frame(replay, &replay.current)
+    }
+
+    // Internal proposal attestation. The caller must also certify the
+    // physical source transition before using a prospective frame.
+    pub(super) fn targets_for_frame(
+        &self,
+        replay: &FrozenRimReplay,
+        frame: &ReplayFrame,
+    ) -> Result<KinematicTargetFrame, &'static str> {
         if self.identity != TargetIdentity::from_replay(replay)
             || self.support_count != replay.supports.len()
         {
             return Err("kinematic replay identity or source count mismatch");
         }
-        let frame = &replay.current;
         let frozen = &replay.frozen;
         let env = &frame.geometry.envelope;
         let h = env.offsets();
@@ -363,7 +371,7 @@ impl KinematicTargetMap {
         {
             return Err("kinematic frame source or topology mismatch");
         }
-        verify_current_motion(replay)?;
+        verify_motion_frame(replay, frame)?;
         for ((face, &dense), frozen_face) in self.faces.iter().zip(env.faces()).zip(&frozen.faces) {
             if face.dense_vertices != dense
                 || face.stable_id != frozen_face.stable_id

@@ -224,6 +224,24 @@ impl Envelope {
     /// Area-weighted normals in physical vertex order. The guarded scene
     /// separately checks body and inter-piece clearance with frozen radii.
     pub(crate) fn deformed(middle: Vec<DVec3>, faces: &[Face], h: Offsets) -> Checked<Self> {
+        Self::deformed_surface(middle, faces)?.build(h, None, None)
+    }
+
+    /// Use the actual deformed cloth normals while retaining independent
+    /// original-body side, hard-gap and explicit offset-surface checks.
+    pub(crate) fn deformed_against_body(
+        &self,
+        middle: Vec<DVec3>,
+        body: &GeneratedMesh,
+    ) -> Checked<Self> {
+        Self::deformed_surface(middle, &self.faces)?.build(
+            self.offsets,
+            Some(&BodySurface::new(body)),
+            None,
+        )
+    }
+
+    fn deformed_surface(middle: Vec<DVec3>, faces: &[Face]) -> Checked<Surface> {
         let mut normal = vec![DVec3::ZERO; middle.len()];
         for &face in faces {
             if face.iter().any(|&id| id as usize >= middle.len()) {
@@ -238,12 +256,11 @@ impl Envelope {
         for n in &mut normal {
             *n = n.try_normalize().ok_or("undefined deformed normal")?;
         }
-        Surface {
+        Ok(Surface {
             middle,
             normal,
             faces: faces.to_vec(),
-        }
-        .build(h, None, None)
+        })
     }
 
     /// Certify the explicit linear skin trajectories, including cut walls.
@@ -251,6 +268,15 @@ impl Envelope {
     /// here would charge them twice. The middle-surface gate covers other
     /// pieces and the body by convexity of the frozen radius bound.
     pub(crate) fn certify_linear_to(&self, end: &Self) -> Checked<()> {
+        self.certify_linear_report(end).map(|_| ())
+    }
+
+    /// The same #250 gate, with independent shell certificate details for
+    /// opt-in experiments. Candidate counts here refer to the explicit skin.
+    pub(crate) fn certify_linear_report(
+        &self,
+        end: &Self,
+    ) -> Checked<crate::continuous_contact::Report> {
         use crate::continuous_contact as contact;
         if self.faces != end.faces
             || self.shell != end.shell
@@ -285,8 +311,9 @@ impl Envelope {
                 activation_m: 0.,
             })
             .collect();
-        match contact::certify(&faces).verdict {
-            contact::Verdict::CertifiedClear => Ok(()),
+        let report = contact::certify(&faces);
+        match report.verdict {
+            contact::Verdict::CertifiedClear => Ok(report),
             contact::Verdict::PotentialContact { .. } => Err("possible swept shell intersection"),
             contact::Verdict::Unknown => Err("unresolved shell trajectory"),
         }
