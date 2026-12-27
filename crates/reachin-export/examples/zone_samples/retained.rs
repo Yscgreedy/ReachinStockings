@@ -87,11 +87,13 @@ fn check_ledger(report: &Report, library: &[Asset<Program>]) {
     assert_eq!(report.totals.len(), 2);
     for panel in &report.panels {
         let ([w, l], [n, h]) = panel.panel().domain.dimensions();
+        let cell_area_mm2 = w * l / (f64::from(n) * f64::from(h));
         assert_eq!(panel.rows().len(), 3);
         for (i, row) in panel.rows().iter().enumerate() {
             assert!(row.unsupported.is_none());
             assert_eq!(row.mode, Mode::Replace);
             assert_eq!(row.cut.weighted_stitches, 0.);
+            assert_eq!(row.cut.area_mm2, 0.);
             let p = &library
                 .iter()
                 .find(|a| a.key == row.binding.program)
@@ -108,6 +110,7 @@ fn check_ledger(report: &Report, library: &[Asset<Program>]) {
                 .unwrap();
             let count: f64 = (0..h).map(|y| weights(y, h / 2)[i] * f64::from(n)).sum();
             near(row.kept.weighted_stitches, count);
+            near(row.kept.area_mm2, count * cell_area_mm2);
             assert_eq!(row.kept.feeds.len(), swatch.ledger.feeds.len());
             for (usage, feed) in row.kept.feeds.iter().zip(&swatch.ledger.feeds) {
                 assert_eq!(usage.role, feed.role);
@@ -132,6 +135,7 @@ fn check_ledger(report: &Report, library: &[Asset<Program>]) {
                 );
             }
         }
+        near(panel.rows().iter().map(|r| r.kept.area_mm2).sum(), w * l);
     }
     for total in &report.totals {
         assert_eq!(
@@ -147,6 +151,11 @@ fn check_ledger(report: &Report, library: &[Asset<Program>]) {
             total.kept.weighted_stitches,
             rows.clone().map(|r| r.kept.weighted_stitches).sum(),
         );
+        near(
+            total.kept.area_mm2,
+            rows.clone().map(|r| r.kept.area_mm2).sum(),
+        );
+        assert_eq!(total.cut.area_mm2, 0.);
         for feed in &total.kept.feeds {
             let uses = rows
                 .clone()
@@ -156,6 +165,17 @@ fn check_ledger(report: &Report, library: &[Asset<Program>]) {
             near(feed.mass_g, uses.map(|f| f.mass_g).sum());
         }
     }
+    near(
+        report.totals.iter().map(|t| t.kept.area_mm2).sum(),
+        report
+            .panels
+            .iter()
+            .map(|p| {
+                let ([w, l], _) = p.panel().domain.dimensions();
+                w * l
+            })
+            .sum(),
+    );
 }
 
 pub(super) fn audit() -> Value {
