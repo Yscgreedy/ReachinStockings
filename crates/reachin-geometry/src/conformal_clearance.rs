@@ -47,16 +47,16 @@ struct Triangle {
     bounds: Bounds,
 }
 
-enum Node {
-    Leaf(Bounds, Box<[Triangle]>),
-    Branch(Bounds, Box<Node>, Box<Node>),
+enum Node<T = Triangle> {
+    Leaf(Bounds, Box<[T]>),
+    Branch(Bounds, Box<Node<T>>, Box<Node<T>>),
 }
 
-impl Node {
-    fn build(mut triangles: Vec<Triangle>) -> Self {
+impl<T> Node<T> {
+    fn build_by(mut triangles: Vec<T>, bounds_of: fn(&T) -> Bounds) -> Self {
         let bounds = triangles
             .iter()
-            .map(|triangle| triangle.bounds)
+            .map(bounds_of)
             .reduce(Bounds::union)
             .unwrap();
         if triangles.len() <= 8 {
@@ -65,11 +65,21 @@ impl Node {
         let span = bounds.max - bounds.min;
         let axis = (0..3).max_by(|&a, &b| span[a].total_cmp(&span[b])).unwrap();
         triangles.sort_unstable_by(|a, b| {
-            (a.bounds.min[axis] + a.bounds.max[axis])
-                .total_cmp(&(b.bounds.min[axis] + b.bounds.max[axis]))
+            let (a, b) = (bounds_of(a), bounds_of(b));
+            (a.min[axis] + a.max[axis]).total_cmp(&(b.min[axis] + b.max[axis]))
         });
         let right = triangles.split_off(triangles.len() / 2);
-        Self::Branch(bounds, Box::new(Self::build(triangles)), Box::new(Self::build(right)))
+        Self::Branch(
+            bounds,
+            Box::new(Self::build_by(triangles, bounds_of)),
+            Box::new(Self::build_by(right, bounds_of)),
+        )
+    }
+}
+
+impl Node {
+    fn build(triangles: Vec<Triangle>) -> Self {
+        Self::build_by(triangles, |t| t.bounds)
     }
 
     fn overlaps(&self, sweep: &[DVec3; 4], bounds: Bounds) -> bool {
@@ -87,6 +97,39 @@ impl Node {
             }
         }
     }
+}
+
+/// Reuse the static tree with caller-supplied swept and padded leaf bounds.
+/// Ordinals index the input, independently of the BVH partition order.
+pub(crate) fn swept_pairs(boxes: &[(DVec3, DVec3)]) -> Vec<(usize, usize)> {
+    fn visit(node: &Node<(usize, Bounds)>, i: usize, query: Bounds, pairs: &mut Vec<(usize, usize)>) {
+        match node {
+            Node::Leaf(b, triangles) if query.overlaps(*b) => {
+                for &(j, b) in triangles {
+                    if i < j && query.overlaps(b) {
+                        pairs.push((i, j));
+                    }
+                }
+            }
+            Node::Branch(b, left, right) if query.overlaps(*b) => {
+                visit(left, i, query, pairs);
+                visit(right, i, query, pairs);
+            }
+            _ => {}
+        }
+    }
+    let mut pairs = Vec::new();
+    if !boxes.is_empty() {
+        let entries = boxes.iter().enumerate()
+            .map(|(i, &(min, max))| (i, Bounds { min, max }))
+            .collect();
+        let tree = Node::build_by(entries, |entry| entry.1);
+        for (i, &(min, max)) in boxes.iter().enumerate() {
+            visit(&tree, i, Bounds { min, max }, &mut pairs);
+        }
+        pairs.sort_unstable();
+    }
+    pairs
 }
 
 pub(crate) struct BodySurface(Option<Node>);
