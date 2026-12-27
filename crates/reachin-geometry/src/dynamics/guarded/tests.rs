@@ -6,6 +6,8 @@ use reachin_core::{
 };
 use std::time::Instant;
 
+mod response_audit;
+
 const POLICY: Policy = Policy {
     inner_fraction: 0.5,
     air_m: 0.00001,
@@ -149,12 +151,27 @@ fn assert_equal(a: &Piece, b: &Piece) {
     assert_eq!(x.time_sec, y.time_sec);
     assert_eq!(x.total_substeps, y.total_substeps);
     assert_eq!(x.last_palette.matrices, y.last_palette.matrices);
+    assert_eq!(x.skin_offset_m, y.skin_offset_m);
+    assert_eq!(x.step_penetration, y.step_penetration);
+    assert_eq!(x.nodes.len(), y.nodes.len());
+    assert_eq!(x.body_verts.len(), y.body_verts.len());
+    for (a, b) in x.body_verts.iter().zip(&y.body_verts) {
+        assert_eq!(
+            (a.prev_pos, a.curr_pos, a.normal),
+            (b.prev_pos, b.curr_pos, b.normal)
+        );
+    }
     for (i, j) in x.nodes.iter().zip(&y.nodes) {
         assert_eq!(
             (
                 i.pos,
                 i.vel,
                 i.prev_pos,
+                i.kin_pos,
+                i.predicted,
+                i.skin_pos,
+                i.gap,
+                i.penetration,
                 i.slip,
                 i.initial_tangent,
                 i.ref_tri
@@ -163,6 +180,11 @@ fn assert_equal(a: &Piece, b: &Piece) {
                 j.pos,
                 j.vel,
                 j.prev_pos,
+                j.kin_pos,
+                j.predicted,
+                j.skin_pos,
+                j.gap,
+                j.penetration,
                 j.slip,
                 j.initial_tangent,
                 j.ref_tri
@@ -452,7 +474,14 @@ fn repair_requires_budget_and_unknown_never_advances() {
     let result = s
         .advance(1. / 60., Stationary, &[(1, Control::PressurePa(1000.))])
         .unwrap();
+    let response = s
+        .advance_with_body_contact(1. / 60., Stationary, &[(1, Control::PressurePa(1000.))])
+        .unwrap();
+    assert!(response.correction.is_none());
+    assert_eq!(response.step.attempts, result.attempts);
+    assert_eq!(response.step.report, result.report);
     assert_eq!(result.attempts, vec![Verdict::Unknown; 5]);
     assert_eq!(result.advanced_sec, 0.);
+    assert_eq!(response.step.advanced_sec, 0.);
     assert_equal(&before[0], &s.pieces[0]);
 }
