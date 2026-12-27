@@ -1,10 +1,9 @@
-# #223 静态穿着目标解析和同一生成资产回执（部分）
+# 静态穿着编辑与 Studio / CLI 回放（#223、#224）
 
 在 #218 已验证选侧实际 LOD0 bind mesh 的基础上，比较**用户声明的
 穿着状态目标**与同一不可变生成资产。该命令并不施加位移、进行
 仿真、改动设计、改写 `ProductDocument::WearState` 或根据碰撞预测
-压力；#212 的组合命令缓存、#173/#179 的实际褶皱/自接触和 #181 的
-实际固定件仍待开发。此处是 #223 的可执行目标诊断/纯回放阶段。
+压力。真实褶皱、自接触、固定件分别归 #173、#179、#181。
 
 ```sh
 reachin-cli wear-targets --package selected-leg --fit-input regional-request.json \
@@ -17,6 +16,27 @@ GLB/wardrobe/overrides SHA-256、产品/人台/side/参考版型 revision。
 保存的目标回执不改动原资产、原 #218 回执或原项目；复用完整报告
 同目录独占临时文件 + 原子 no-clobber 发布，文件系统不支持时拒绝。
 假定可信输出目录，哈希是字节一致性绑定而非签名。
+
+## Studio 操作
+
+在「人台 → 静态穿着回放」填写单腿包目录、分区请求和穿着快照三个路径，
+点击「载入」。资产经过校验后进入对应的左腿或右腿槽位，替换该侧原有回放。
+两侧独立操作。当前工作区的视口配方不参与计算。重新载入前先保存所需编辑。
+
+- 载入后定位到末步。起点、上一步、下一步和末步从同一参考域重放。第 0 步为基线。
+  保存中间步骤得到截至该步的快照。重新载入这个快照可从此处分支。
+- 在末步可升降 10 mm、扭转 5°、恢复，或输入完整的单条命令，例如
+  `{"op":"reset","id":"restore-again"}`。升降和扭转仅调整对应的名义目标，未声明扭转时从 0° 开始。保留其余控制，
+  不自动推算滑移、压缩或褶皱。可在 set 命令中声明这些目标及预留区间。
+- 「保存快照」与「导出报告」分别填写新的输出文件路径。快照可直接作为
+  上述 CLI 的 `--input`。保存失败不会覆盖已有文件。不要将诊断报告当作快照。
+- 底层共用 `WearSession`。每次载入重验实际资产。侧别键由
+  [组合命令](../validation/wardrobe-v1/README.md) 和 #214 的选侧记录推导。
+  `wear_key` 另绑定参考资产、分区请求、目标坐标系、锚点和生效目标。
+  拒绝操作保留原键，恢复回到基线键。原始请求的 `plan_sha256` 仍记录具体文件字节。
+- `fold_handoff` V1 给出六区参考尺寸和针数、已验证的稀疏材料路径与针织地址、
+  目标及锚点优先级、预留和未分配区间、冲突及回退原因。仅覆盖已声明路径，
+  不按新高度重投影图案。物理可行性保持未知。历史各步见 `events`。
 
 ## 输入契约（V1）
 
@@ -74,9 +94,9 @@ GLB/wardrobe/overrides SHA-256、产品/人台/side/参考版型 revision。
 
 `cargo test --locked -p reachin-cli --test single_leg_cli actual_400mm_static_wear_targets_replay_preserves_one_bind_asset -- --nocapture`
 
-真实 hosted CLI 测试创建独立的名义 KneeHigh 400 mm 设计（legacy
+CLI 测试创建独立的白色 MicroRib 名义 KneeHigh 400 mm 设计（legacy
 relaxed length 明确为400，另有6区新合成 #199 chart 总长度400），
-真实生成并保存一个开口左腿。稀疏 #193 source map 在合成 calf 区
+分别生成并保存开口左腿和右腿。这里验证合成穿着目标，未标定棉纤维。稀疏 #193 source map 在合成 calf 区
 150 mm 中声明 local 0/55/110 mm 的 U-恒定路径，实际输出须独立
 从 packed GLB 索引/POSITION 重新测量；这是来源可复算的实际生成
 路径，不是实际小腿解剖测量，也不是把前一轮300 mm材料区重新命名。
@@ -98,6 +118,22 @@ python3 tools/check_wear_targets_223.py
 ```
 
 独立 Decimal/CC0 源夹具预检可验证名义区间补集、目标优先级和来源
-拓扑 SHA，原 BODY 路径与实际生成 GLB 路径不可混用。本地无 Rust
-工具链，实际 CLI 和旧门禁由正常 hosted CI 执行；当前不能宣称真实
-GLB 测量已通过，更不宣称四个物理穿法已生成、实际地拟真或恢复。
+拓扑 SHA。原 BODY 路径与实际生成 GLB 路径不可混用。
+
+保留左右样例并执行 Studio 控制器回归（macOS 或 Windows，以下为 POSIX shell）。
+测试输出两条 `wear fixture` 路径，每一侧的三个输入依次为目录下的
+`knee-high-400/`、`fit-request.json`、`wear-state-request.json`。
+
+```sh
+log=$(mktemp)
+REACHIN_KEEP_WEAR_FIXTURE=1 cargo test --locked -p reachin-cli --test single_leg_cli actual_400mm -- --nocapture >"$log" &&
+REACHIN_WEAR_LEFT="$(sed -n 's/^wear fixture Left //p' "$log")" \
+REACHIN_WEAR_RIGHT="$(sed -n 's/^wear fixture Right //p' "$log")" \
+cargo test --locked -p reachin-studio --bin reachin-studio \
+  ui::wear::tests::studio_replays_both_cli_fixtures -- --exact --include-ignored
+cat "$log"
+```
+
+每侧逐步比对基线、下滑、重叠拒绝、踝部预留、恢复五份报告的完整字节。
+Windows CI 显式执行这项 Studio 控制器测试，并检查测试确实运行成功。
+它还检查单侧调整和恢复，未做屏幕像素对比。

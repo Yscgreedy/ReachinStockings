@@ -27,6 +27,7 @@ pub mod thickness;
 pub mod yarn_count;
 
 pub mod wardrobe;
+pub mod wardrobe_replay;
 
 pub use accessory::{
     ACCESSORY_KITS, AccessoryAnchor, AccessoryGeometryKey, AccessoryItem, AccessoryKind,

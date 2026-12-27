@@ -324,6 +324,7 @@ fn apply_viewpoint(shared: &SharedViewportState, waker: &WakerHandle, vp: Camera
 
 #[derive(Clone)]
 pub(super) struct StudioCtx {
+    wear: wear::Panel,
     pub(super) shared: SharedViewportState,
     pub(super) waker: WakerHandle,
     pub(super) recipe: Signal<Recipe>,
@@ -366,6 +367,7 @@ impl StudioCtx {
         Self {
             shared,
             waker,
+            wear: wear::Panel::new(),
             industrial_draft: signal(Draft::new(&initial.industrial)),
             denier_linked: signal(true),
             recipe: signal(initial),
@@ -1596,6 +1598,7 @@ fn optional_color(
 }
 
 mod components;
+mod wear;
 mod industrial_panel;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2769,7 +2772,7 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
             )),
     );
 
-    panel
+    panel.child(ctx.wear.view())
 }
 
 fn optics_export_hint(profile: &ExportProfile) -> String {
