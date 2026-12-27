@@ -117,3 +117,22 @@ jobs:
             grep -Fx "test compression_coupon::tests::$test ... ok" "$unit_log"
           done
           grep -E '^test result: ok\. 2 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$unit_log"
+
+      - name: Verify periodic source-backed worn-incremental shell (5 actual tests)
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/periodic-source-shell.log"
+          suite=reference_shell::periodic_source::tests
+          cargo +stable test --locked --release -p reachin-geometry --lib "$suite" \
+            -- --show-output | tee "$log"
+          for test in \
+            real_athletic_build \
+            actual_seam_lift_reindex_and_rigid_frame_invariance \
+            actual_gradient_across_seam_and_away \
+            ideal_tube_refines_and_uniform_negative_chart_winding_is_supported \
+            topology_and_lift_negatives_fail_closed
+          do
+            grep -Fx "test $suite::$test ... ok" "$log"
+          done
+          grep -E '^test result: ok\. 5 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$log"

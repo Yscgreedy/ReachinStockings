@@ -8,6 +8,9 @@ use std::fmt;
 
 use glam::{DVec2, DVec3};
 
+mod periodic_source;
+pub use periodic_source::{PeriodicShellError, PeriodicSourceShell};
+
 const CHART_RANK_TOLERANCE: f64 = 1e-10;
 const STIFFNESS_PIVOT_TOLERANCE: f64 = 64.0 * f64::EPSILON;
 const STENCIL_RADIUS_RINGS: usize = 3;
@@ -540,6 +543,16 @@ fn quadratic_weights(
         return None;
     }
     let offsets: Vec<_> = indices.iter().map(|&i| chart[i] - chart[center]).collect();
+    quadratic_weights_from_offsets(indices, offsets)
+}
+
+fn quadratic_weights_from_offsets(
+    indices: &[usize],
+    offsets: Vec<DVec2>,
+) -> Option<Vec<(usize, [f64; FIT_TERMS])>> {
+    if indices.len() < FIT_TERMS || offsets.len() != indices.len() {
+        return None;
+    }
     let scale = offsets
         .iter()
         .fold(0.0_f64, |a, p| a.max(p.abs().max_element()));
