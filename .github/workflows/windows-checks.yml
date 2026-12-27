@@ -64,10 +64,15 @@ jobs:
         env:
           REACHIN_REQUIRE_GLINT_ADAPTER: "1"
         run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example filament_glint -- --nocapture
-      - name: Verify independent specular weight, coat roughness and optical channels
+      - name: Verify independent primary and coat reflections and optical channels
         env:
           REACHIN_REQUIRE_TEST_GPU: "1"
-        run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib specular_weight_changes_only_primary_lobes -- --nocapture
+        shell: pwsh
+        run: |
+          $receipt = Join-Path $env:RUNNER_TEMP 'independent-highlights.log'
+          cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib -- --nocapture --test-threads=1 specular_weight_changes_only_primary_lobes roughness_variation_does_not_reshape_retained_coat_in_beauty 2>&1 | Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { throw 'Independent highlight render checks failed' }
+          if (@(Select-String -LiteralPath $receipt -Pattern '^test result: ok\. 2 passed; 0 failed; 0 ignored;').Count -ne 1) { throw 'Both actual highlight tests must run' }
       - name: Verify static contact fixtures and gap diagnostic controls
         env:
           REACHIN_REQUIRE_TEST_GPU: "1"
