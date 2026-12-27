@@ -12,6 +12,7 @@ const POLICY: Policy = Policy {
 
 #[test]
 fn mannequins() {
+    let (mut accepted, mut hard_clearance_refusals, mut body_side_refusals) = (0, 0, 0);
     for mannequin in BuiltinMannequin::ALL {
         let mut recipe = Recipe::default();
         recipe.pose.mannequin = mannequin;
@@ -56,6 +57,12 @@ fn mannequins() {
                     assert!(result.is_ok(), "{mannequin:?} {preset:?} {thickness}");
                 } else if let Err(reason) = &result {
                     assert_eq!(*reason, "hard body clearance");
+                }
+                match result.as_ref().err().copied() {
+                    None => accepted += 1,
+                    Some("hard body clearance") => hard_clearance_refusals += 1,
+                    Some("unknown or negative body side") => body_side_refusals += 1,
+                    Some(reason) => panic!("unexpected matrix refusal: {reason}"),
                 }
                 if let Ok(e) = &result {
                     assert!(e.body_gap_m().unwrap().into_iter().all(|d| d >= 0.));
@@ -115,6 +122,17 @@ fn mannequins() {
             }
         }
     }
+    let total = accepted + hard_clearance_refusals + body_side_refusals;
+    assert_eq!(total, 48);
+    assert_eq!(body_side_refusals, 12);
+    assert!(accepted >= 18);
+    // Write directly to stderr: the summary remains visible in captured CI tests.
+    use std::io::Write as _;
+    writeln!(
+        std::io::stderr().lock(),
+        "THICKNESS_ENVELOPE_MATRIX total={total} accepted={accepted} hard_clearance_refusals={hard_clearance_refusals} body_side_refusals={body_side_refusals}"
+    )
+    .expect("write envelope matrix summary");
 }
 fn flat() -> Surface {
     Surface {
