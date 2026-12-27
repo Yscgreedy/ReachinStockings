@@ -3,7 +3,8 @@ use crate::{
     fabric::{Fabric, Role},
     knit_structure::{Boundary, Chart, Extra, Pattern},
     product::{Asset, AssetRef},
-    stitch_chart::{ReferenceCorner, StitchChart},
+    sizing::Region,
+    stitch_chart::{ReferenceCorner, StitchChart, valid_id as valid_chart_id},
 };
 use serde::Serialize;
 use std::ops::Range;
@@ -340,8 +341,15 @@ impl Report {
     }
 }
 
-fn valid_key(key: &AssetRef) -> bool {
-    !key.id.trim().is_empty() && key.revision > 0
+fn base_matches_region(zone: Zone, region: Region) -> bool {
+    match region {
+        Region::Foot => matches!(zone, Zone::Foot | Zone::Toe | Zone::Heel | Zone::Sole),
+        Region::Ankle => zone == Zone::Ankle,
+        Region::Calf => zone == Zone::Calf,
+        Region::Knee => zone == Zone::Knee,
+        Region::Shaft => zone == Zone::Shaft,
+        Region::Cuff => zone == Zone::Cuff,
+    }
 }
 
 fn validate(panel: &Panel) -> Result<(), String> {
@@ -353,10 +361,11 @@ fn validate(panel: &Panel) -> Result<(), String> {
         rest_pattern,
         ..
     } = &panel.domain
-        && (piece_id.trim().is_empty()
-            || chart_id.trim().is_empty()
+        && (!valid_chart_id(piece_id)
+            || !valid_chart_id(chart_id)
             || *mapping_version == 0
-            || !valid_key(rest_pattern))
+            || !valid_chart_id(&rest_pattern.id)
+            || rest_pattern.revision == 0)
     {
         return Err("invalid shared panel identity".into());
     }
@@ -370,13 +379,24 @@ fn validate(panel: &Panel) -> Result<(), String> {
         return Err("invalid panel dimensions or cut".into());
     }
     for b in std::iter::once(&panel.base).chain(panel.rules.iter().map(|r| &r.binding)) {
-        if !valid_key(&b.program) || !valid_key(&b.craft) {
+        if !b.program.has_valid_identity() || !b.craft.has_valid_identity() {
             return Err("invalid binding".into());
         }
         let shared = matches!(b.zone, Zone::Waistband | Zone::Panty | Zone::Gusset);
         if shared != matches!(panel.domain, Domain::Shared { .. }) {
             return Err("zone ownership mismatch".into());
         }
+    }
+    // Rules name explicit craft applications; only the base assigns the
+    // whole chart's anatomical material domain.
+    if let Domain::Leg(chart) = &panel.domain
+        && !base_matches_region(panel.base.zone, chart.identity().region)
+    {
+        return Err(format!(
+            "base zone {:?} does not match chart region {:?}",
+            panel.base.zone,
+            chart.identity().region
+        ));
     }
     for rule in &panel.rules {
         match rule.mask {
@@ -479,11 +499,11 @@ pub fn compile(
     programs: &[Asset<Program>],
     craft: impl Fn(&Domain, [u32; 2]) -> Option<CraftSample>,
 ) -> Result<Report, String> {
-    if !valid_key(product) || panels.is_empty() {
+    if !product.has_valid_identity() || panels.is_empty() {
         return Err("missing product or panels".into());
     }
     for (i, p) in programs.iter().enumerate() {
-        if !valid_key(&p.key) || programs[..i].iter().any(|a| a.key == p.key) {
+        if !p.key.has_valid_identity() || programs[..i].iter().any(|a| a.key == p.key) {
             return Err("invalid or duplicate program key".into());
         }
     }
