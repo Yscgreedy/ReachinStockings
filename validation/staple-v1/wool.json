@@ -1,0 +1,69 @@
+{
+  "fabric": [
+    {
+      "role": "ground",
+      "yarn": {
+        "covering": "Plain",
+        "strands": [
+          {
+            "source": "nominal",
+            "count": {
+              "value": 30,
+              "system": "tex"
+            },
+            "construction": {
+              "spun": {
+                "staple_length_mm": 60
+              }
+            },
+            "fibers": [
+              {
+                "material": "wool_staple",
+                "mass_fraction": 1.0,
+                "density": {
+                  "kg_m3": 1310,
+                  "source": "nominal"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "profile": {
+    "version": 1,
+    "length_mm": {
+      "min": 50,
+      "max": 70,
+      "source": "nominal"
+    },
+    "diameter_um": {
+      "min": 20,
+      "max": 28,
+      "source": "nominal"
+    },
+    "twist_turns_m": {
+      "min": 300,
+      "max": 450,
+      "source": "nominal"
+    },
+    "crimp_rad": {
+      "min": 0.2,
+      "max": 0.4,
+      "source": "nominal"
+    },
+    "hair_mm": {
+      "min": 1,
+      "max": 4,
+      "source": "nominal"
+    },
+    "hairs_per_mm": {
+      "min": 0.8,
+      "max": 1.2,
+      "source": "nominal"
+    }
+  },
+  "seed": 208,
+  "material_id": 231
+}

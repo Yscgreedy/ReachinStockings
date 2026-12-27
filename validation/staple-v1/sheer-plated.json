@@ -1,0 +1,99 @@
+{
+  "fabric": [
+    {
+      "role": "ground",
+      "yarn": {
+        "covering": "Plain",
+        "strands": [
+          {
+            "source": "nominal",
+            "count": {
+              "value": 20,
+              "system": "tex"
+            },
+            "construction": {
+              "spun": {
+                "staple_length_mm": 28
+              }
+            },
+            "fibers": [
+              {
+                "material": "cotton_staple",
+                "mass_fraction": 1.0,
+                "density": {
+                  "kg_m3": 1540,
+                  "source": "nominal"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "role": "plating",
+      "yarn": {
+        "covering": "Plain",
+        "strands": [
+          {
+            "source": "nominal",
+            "count": {
+              "value": 22,
+              "system": "dtex"
+            },
+            "construction": {
+              "filament": {
+                "filaments": 1
+              }
+            },
+            "fibers": [
+              {
+                "material": "elastane",
+                "mass_fraction": 1.0,
+                "density": {
+                  "kg_m3": 1200,
+                  "source": "nominal"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "profile": {
+    "version": 1,
+    "length_mm": {
+      "min": 24,
+      "max": 32,
+      "source": "nominal"
+    },
+    "diameter_um": {
+      "min": 13,
+      "max": 19,
+      "source": "nominal"
+    },
+    "twist_turns_m": {
+      "min": 600,
+      "max": 800,
+      "source": "nominal"
+    },
+    "crimp_rad": {
+      "min": 0.03,
+      "max": 0.09,
+      "source": "nominal"
+    },
+    "hair_mm": {
+      "min": 0.5,
+      "max": 2,
+      "source": "nominal"
+    },
+    "hairs_per_mm": {
+      "min": 0.3,
+      "max": 0.5,
+      "source": "nominal"
+    }
+  },
+  "seed": 208,
+  "material_id": 231
+}

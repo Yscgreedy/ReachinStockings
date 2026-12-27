@@ -21,6 +21,7 @@ pub mod recipe;
 pub mod regional_strain;
 pub mod render_budget;
 pub mod sizing;
+pub mod staple;
 pub mod strain;
 pub mod stitch_chart;
 pub mod tension;
