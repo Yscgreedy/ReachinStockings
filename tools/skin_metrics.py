@@ -10,6 +10,17 @@ import statistics
 from pathlib import Path
 
 
+REGION_NAMES = ("thigh", "knee", "calf", "ankle", "instep")
+VIEW_BANDS = ("front", "middle", "rim")
+REQUIRED_ZONES = {(name, band) for name in REGION_NAMES for band in VIEW_BANDS}
+MIN_REGION_PIXELS = 8
+SAMPLE_STRETCHES = tuple(
+    (sample, hoop, axial)
+    for sample in ("black_20d", "opaque_100d")
+    for hoop, axial in ((1, 1), (1.5, 1.25))
+)
+
+
 def edge(profile, step_mm):
     """Use plateaus on both sides and interpolate first downward crossings."""
     if (
@@ -43,35 +54,55 @@ def edge(profile, step_mm):
 
 
 def summary(report):
-    """Pair the two stretches under the same conditions. Exclude sparse ROIs."""
+    """Validate the fixed light/gap/material/skin and region/view matrix."""
     cases = report["cases"]
-    index = {c["key"]: c for c in cases}
+    index = {case["key"]: case for case in cases}
     expected = {
-        f"l{l}-g{g}-r{r}-s{s}"
-        for l in range(2)
-        for g in (0, 1, 4)
-        for r in range(4)
-        for s in range(3)
+        f"l{light}-g{gap}-r{material}-s{skin}": (light, gap, skin, *stretch)
+        for light in range(2)
+        for gap in (0, 1, 4)
+        for material, stretch in enumerate(SAMPLE_STRETCHES)
+        for skin in range(3)
     }
-    if len(index) != len(cases) or set(index) != expected:
+    if len(index) != len(cases) or set(index) != set(expected):
         raise ValueError("incomplete or duplicate capture")
-    names = ("thigh", "knee", "calf", "ankle", "instep")
-    bands = ("front", "middle", "rim")
     results = {}
     errors = []
+    sparse = []
     for key, case in index.items():
-        rows = {(r["region"], r["band"]): r for r in case["regions"]}
-        if len(case["regions"]) != 15 or set(rows) != {(n, b) for n in names for b in bands}:
-            raise ValueError("missing or duplicate region")
+        labels = ("light", "gap_mm", "skin", "sample", "hoop", "axial")
+        if tuple(case.get(field) for field in labels) != expected[key]:
+            raise ValueError(f"capture labels disagree with the fixed matrix: {key}")
+        rows = {(row["region"], row["band"]): row for row in case["regions"]}
+        if len(case["regions"]) != len(REQUIRED_ZONES) or set(rows) != REQUIRED_ZONES:
+            raise ValueError(f"missing or duplicate region/view band: {key}")
         for (name, band), row in rows.items():
-            if row["accepted"] < 8:
+            label = f"{key}/{name}/{band}"
+            accepted, dim = row.get("accepted"), row.get("dim")
+            if any(type(count) is not int or count < 0 for count in (accepted, dim)):
+                raise ValueError(f"invalid pixel counts: {label}")
+            if accepted < MIN_REGION_PIXELS:
+                sparse.append(f"{label}={accepted}")
                 continue
             rgb = row["transmission_rgb"]
             if len(rgb) != 3 or not all(math.isfinite(v) for v in [*rgb, row["reference"]]):
-                raise ValueError("invalid transmission")
+                raise ValueError(f"invalid transmission: {label}")
             errors.append(max(abs(v - row["reference"]) for v in rgb))
             results[key, name, band] = statistics.mean(rgb)
+    if sparse:
+        sample = ", ".join(sparse[:6])
+        raise ValueError(
+            f"insufficient ROI coverage: {len(sparse)} required regions/view bands below "
+            f"{MIN_REGION_PIXELS} valid pixels ({sample})"
+        )
     return results, errors
+
+
+def skin_probe_tolerance(reference):
+    """A positive near-black coupon must not pass as an opaque control."""
+    if not math.isfinite(reference) or not 0.0 <= reference <= 1.0:
+        raise ValueError("invalid UE transmission reference")
+    return 0.002 if reference == 0 else min(0.015, 0.25 * reference)
 
 
 def ue_probes(log, inputs):
@@ -93,8 +124,19 @@ def ue_probes(log, inputs):
         for label, ref in references.items():
             name = f"{label}-{angle}"
             mu, rgb = found.pop(name, (None, []))
-            if mu != i / 1000 or len(rgb) != 3 or not all(abs(x - ref) <= 0.015 for x in rgb):
+            tolerance = skin_probe_tolerance(ref)
+            if (
+                mu != i / 1000
+                or len(rgb) != 3
+                or not all(math.isfinite(x) and abs(x - ref) <= tolerance for x in rgb)
+            ):
                 raise ValueError("missing or mismatched UE probe: " + name)
+            if label == "opaque":
+                opaque = rgb
+            elif label != "hole" and (
+                ref <= 0 or not all(value - dark >= 0.5 * ref for value, dark in zip(rgb, opaque))
+            ):
+                raise ValueError("UE probe not distinct from opaque: " + name)
             rows.append((name, ref, rgb))
     if found:
         raise ValueError("unexpected UE probes")
@@ -131,10 +173,6 @@ function update() {
         const row = readings['l'+l+'-g'+g+'-r'+r+'-s'+s][n+'-'+b]
         cell.style.background = ''
         cell.title = ''
-        if (row.accepted < 8) {
-            cell.textContent = '—'
-            continue
-        }
         const rgb = row[field]
         const value = channel < 0 ? (rgb[0]+rgb[1]+rgb[2])/3 : rgb[channel]
         const fill = Math.min(100, Math.abs(value)*100) + '%'
@@ -168,7 +206,8 @@ def write_page(directory, ue_log=None, inputs=None):
         "<h1>透肤与投影 · Cycles</h1>",
         (
             "<p>合成人台与均匀应变。透过量取场景线性白底减黑底。"
-            "绿色表示正值，橙色表示负值，色条在绝对值 1 处饱和。少于 8 个有效像素时显示 —。</p>"
+            "绿色表示正值，橙色表示负值，色条在绝对值 1 处饱和。"
+            f"每组区域与视角至少有 {MIN_REGION_PIXELS} 个有效像素。</p>"
         ),
         (
             f"<p>共 {len(errors)} 个有效观测，逐区域最大通道绝对误差的均值为 "
