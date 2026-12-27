@@ -20,7 +20,7 @@ match compile_product(&document)? {
 ## 能力与依赖范围
 
 - 只交付 legacy Stocking 的 Recipe 输入，三种已有内置 CC0 人台按原 mannequin 标识选取。保持原姿势参数、材质、造型风格和导出设置，不自动钳位；旧求解器仍保留原人台开关；已退役的 filament_optics 只保存在原产品文档和完整产品摘要中，不重新引入旧求解器。
-- `legacy_input_available` 表示可取得旧求解输入，不保证任意数值、任意输入网格、生成结果或实际宿主验收。包含外部路径、需要外部人体或外部坐标解释时为 `requires_external_body`，返回明确路径诊断，不退回内置人台；相应的真实人体与调度适配仍属后续工作。其他衣类、名义棉平针、毛圈或类型化 Fabric 保持原始模型，在此 adapter 返回 `unsupported`，无 Recipe。非法文档优先报错。
+- `legacy_input_available` 表示可取得旧求解输入，不保证任意数值、任意输入网格、生成结果或实际宿主验收。包含外部路径、需要外部人体或外部坐标解释时为 `requires_external_body`，返回明确路径诊断，不退回内置人台；CLI 可显式补充外部网格，见下文。其他衣类、名义棉平针、毛圈或类型化 Fabric 保持原始模型，在此 adapter 返回 `unsupported`，无 Recipe。非法文档优先报错。
 - `hosts` 仅描述 **直接消费 ProductDocument 的入口**，CLI 的 `cli_product_document` 与 `solver_input` 一致：可取旧求解输入、未支持或需外部人体。Studio、Blender、UE 仍为 `not_integrated`，不是说旧 Recipe 入口失效；Rust compiler 报告本身不会执行任何宿主或声称已拟合/烘焙。
 
 依赖摘要采用 `reachin.product-compiler.dependency.v1/sha256`，先对 JSON 对象键递归排序（数组保持顺序），用锁定的 serde_json 编码紧凑 JSON，再 SHA-256 计算：scheme UTF-8、NUL、domain UTF-8、NUL、JSON bytes。输入版本、编码或依赖分组变化时升版。这不是通用 RFC 8785 跨语言承诺。
@@ -53,11 +53,24 @@ target/release/reachin-cli migrate-product --recipe validation/asset-v1/black.rs
 target/release/reachin-cli export-product --document product.v1.json --out product-package > product-export-report.v1.json
 ```
 
-- 支持的输入是已校验的旧 Stocking 资源组合以及明确的三种内置 CC0 人台。类型化 Fabric、标称棉袜/毛圈袜、其他衣类和外部人体都不自动降级或回落。不存在隐式预设。
+- 支持的输入是已校验的旧 Stocking 资源组合，人体可以是三种内置 CC0 人台之一，也可按下文显式绑定外部网格。类型化 Fabric、标称棉袜/毛圈袜和其他衣类仍会被拒绝。不存在隐式预设。
 - 与既有 `export` 复用同一公共参数解析、覆盖、`Recipe::sanitize()`、显示镜头和导出器；除 `--body`、`--body-axes`、`--body-units` 外可使用原有公共导出选项。不可指定 `--preset`、`--recipe` 或 `--industrial` 替换已校验文档，不能重复选项或同时指定两种配饰来源。正常化和命令行覆盖只作用于本次旧 Recipe，不写回产品、尺寸、人体身份或引用。旧导出命令不变。
 - `--out` 必须是不存在的新目录，父目录须已存在；不会复用现有目录（即使为空）、文件或符号链接。输入检查和不支持的分支在预留输出目录之前完成；预留后若求解或文件写出失败，退出非零并保留可能不完整的新目录供诊断，而不会删除或覆盖已有目录。
 - 成功时 stdout 是 `report_version: 1, status: "exported"` 的 JSON，`compiler_input` 记录**原始文档**的能力、诊断和依赖摘要，`effective_recipe_changed` 记录旧 CLI 正常化/覆盖是否改变输入 Recipe，`effective_recipe` 指向包内实际的 `recipe.rsk.json`。记录启用展示场景时的实际镜头、实际文件数、LOD 统计及警告；错误文字和拓扑/切线警告走 stderr。报告和文档放在资产包外，不会改变普通资产包的文件列表或内容。有效但未支持的文档返回非零并输出 `status: "unsupported"` 的能力报告，没有有效 Recipe 或资产回执；非法输入直接报错。
 - `compiler_input` 摘要不是输出指纹：覆盖、镜头以及正常化后的实际 Recipe 不在原文档摘要内。没有实际资产缓存、真实物理标定、ProductDocument 原生插件或新面料求解器的承诺。Blender 接收的仍是原有工程 GLB/材质包。
+
+### 为穿着实例绑定外部人体（#168）
+
+已有外部人体资产包的 `recipe.rsk.json` 会保留 `body_mesh_required: true`。可迁移该文件并重新指定人体，产品定义和穿着实例引用保持原样。
+
+```sh
+target/release/reachin-cli migrate-product --recipe external-package/recipe.rsk.json --namespace catalog/external > external.product.json
+target/release/reachin-cli export-product --document external.product.json --external-body body.obj --out rebound-package > rebound-report.json
+```
+
+- 仅当原文档的 `solver_input` 为 `requires_external_body` 时允许绑定。此时 `body.data` 声明了 `mesh_required`、`mesh_path` 或 `input`。省略参数维持原有未支持回执，文档中的路径不会自动打开。内置人台不能通过该参数替换。
+- 接受 OBJ 或 GLB 文件，按当前工作目录解释相对路径。若文档已有非空值的 `mesh_path`，命令行路径字符串须完全一致。坐标轴和单位沿用文档的 `input`，缺省时使用原自动识别。文件检查和网格解析在预留目录前完成。
+- 成功时 `route` 为 `legacy_recipe_external_body`。原始 `compiler_input` 仍报告需要外部人体。`external_body_sha256` 是本次实际解析的文件字节摘要，不含坐标解释和求解参数，不能单独作为缓存键。`effective_recipe_changed` 比较绑定及覆盖后的求解输入与原配方。包内快照沿用旧导出器的隐私处理，清除本机路径并设置 `body_mesh_required`。再次导出须重新提供网格。
 
 ```sh
 cargo test --locked -p reachin-cli --test product_commands

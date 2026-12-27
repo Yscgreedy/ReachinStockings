@@ -112,8 +112,8 @@ fn display_scene_companion_preserves_the_engineering_assets() {
         let bv = &posed["bufferViews"][number(&accessor["bufferView"])];
         let offset = number(&bv["byteOffset"]);
         let size = number(&bv["byteLength"]);
-        posed_bin[offset..offset + size].chunks_exact(4)
-            .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+        posed_bin[offset..offset + size].as_chunks::<4>().0.iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
             .collect::<Vec<_>>()
     };
     for channel in channels {

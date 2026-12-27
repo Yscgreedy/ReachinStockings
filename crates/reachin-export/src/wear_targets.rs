@@ -174,7 +174,11 @@ fn same_unoriented_axis(a:DVec3,b:DVec3)->bool{
 fn interval_report(ctx:&Context<'_>,target:&SurfaceTarget)->Result<Value,String>{
     let len=checked_interval(ctx.fit,target.region,target.reference)?;
     let desired=positive(target.surface_mm)?;
-    if let Some(p)=target.projection_mm{if nonnegative(p)?>desired{return Err("target projection exceeds target surface path".into());}}
+    if let Some(p) = target.projection_mm
+        && nonnegative(p)? > desired
+    {
+        return Err("target projection exceeds target surface path".into());
+    }
     let stretch=positive(desired/len)?;
     let index=region_index(ctx.fit,target.region)?;
     let region=&ctx.fit.regional.regions[index];
@@ -190,11 +194,15 @@ fn interval_report(ctx:&Context<'_>,target:&SurfaceTarget)->Result<Value,String>
     let surface=actual.and_then(|s|s.axial_surface_mm);
     let projection=actual.and_then(|s|s.projected_axial_mm);
     let actual_axis=if actual.is_some(){verified_projection_axis(ctx,target)?}else{None};
-    let projection_status=if target.projection_mm.is_none(){"not_requested"}
-        else if actual.is_none(){"no_exact_generated_interval"}
-        else if projection.is_none()||actual_axis.is_none(){"no_verified_projection"}
-        else if same_unoriented_axis(ctx.axis,DVec3::from_array(actual_axis.unwrap())){"same_explicit_axis"}
-        else{"axis_mismatch"};
+    let projection_status = match (target.projection_mm, actual, projection.zip(actual_axis)) {
+        (None, _, _) => "not_requested",
+        (_, None, _) => "no_exact_generated_interval",
+        (_, _, None) => "no_verified_projection",
+        (_, _, Some((_, axis))) if same_unoriented_axis(ctx.axis, DVec3::from_array(axis)) => {
+            "same_explicit_axis"
+        }
+        _ => "axis_mismatch",
+    };
     let projection_deviation=if projection_status=="same_explicit_axis"{
         projection.zip(target.projection_mm).map(|(x,y)|x-y)
     }else{None};
@@ -292,8 +300,16 @@ fn resolve(ctx:&Context<'_>,targets:&Targets)->Result<Value,String>{
     if let Some(c)=targets.axial{c.check()?;}
     if let Some(x)=targets.wear_height_mm{nonnegative(x)?;}
     for x in [targets.twist_deg,targets.heel_offset_mm].into_iter().flatten(){finite(x)?;}
-    if let Some(x)=targets.toe_allowance_mm{if nonnegative(x)?>=ctx.size.heel_position_mm{return Err("toe allowance target exceeds immutable foot/heel reference".into());}}
-    if let Some(x)=targets.cuff_roll_mm{if nonnegative(x)?>region_length(ctx.fit,Region::Cuff)?{return Err("cuff roll target exceeds immutable cuff reference".into());}}
+    if let Some(x) = targets.toe_allowance_mm
+        && nonnegative(x)? >= ctx.size.heel_position_mm
+    {
+        return Err("toe allowance target exceeds immutable foot/heel reference".into());
+    }
+    if let Some(x) = targets.cuff_roll_mm
+        && nonnegative(x)? > region_length(ctx.fit,Region::Cuff)?
+    {
+        return Err("cuff roll target exceeds immutable cuff reference".into());
+    }
     let (partition,intervals)=reference_partition(ctx,targets)?;
     let anchors=resolved_anchors(ctx,targets)?;
     let top=ctx.plan.anchors.iter().find(|a|a.role==Role::Top);

@@ -23,7 +23,7 @@ fn print_usage() {
     eprintln!("  reachin-cli list-presets");
     eprintln!("  reachin-cli list-accessory-kits");
     eprintln!("  reachin-cli migrate-product --recipe <path.rsk.json> --namespace <id>");
-    eprintln!("  reachin-cli export-product --document <product.json> --out <new-dir> [export options, except --body/--body-axes/--body-units; no --preset/--recipe/--industrial]");
+    eprintln!("  reachin-cli export-product --document <product.json> --out <new-dir> [--external-body <path.obj|path.glb>] [export options, except --body/--body-axes/--body-units; no --preset/--recipe/--industrial]");
     eprintln!("  reachin-cli yarn-sample --spec <spec.json> --out <dir> [--stretch <0.75..2.75>]");
     eprintln!("  reachin-cli validate-industrial (--spec <spec.json> | --recipe <path.rsk.json>) [--coupon-json]");
     eprintln!(

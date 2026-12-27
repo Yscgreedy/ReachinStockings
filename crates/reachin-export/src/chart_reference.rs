@@ -263,10 +263,19 @@ impl ChartMap {
         Ok(digest)
     }
 
-    pub(crate) fn samples(&self,body:&GeneratedMesh,raw:&GeneratedMesh,prepared:&GeneratedMesh,faces:&[SourceFaceReference],
-        glb:&[u8],wardrobe:&[u8],overrides:&[u8],map_bytes:&[u8],other_lods:[(&str,usize);2])->Result<ChartSamples,String>{
-        let digest=self.validate_source(body,faces)?;
-        if faces.len()!=raw.tri_count() || raw.indices.len()!=prepared.indices.len() || raw.indices.len()%3!=0 {
+    pub(crate) fn samples(
+        &self,
+        compiled: &crate::StaticAssets,
+        faces: &[SourceFaceReference],
+        glb: &[u8],
+        wardrobe: &[u8],
+        overrides: &[u8],
+        map_bytes: &[u8],
+    ) -> Result<ChartSamples, String> {
+        let digest = self.validate_source(&compiled.assets.body_preview, faces)?;
+        let raw = &compiled.assets.lod0;
+        let prepared = compiled.lods[0].mesh();
+        if faces.len()!=raw.tri_count() || raw.indices.len()!=prepared.indices.len() || !raw.indices.len().is_multiple_of(3) {
             return Err("chart face reference count does not match actual prepared corner stream".into());
         }
         let mut triangles=Vec::new();
@@ -297,8 +306,8 @@ impl ChartMap {
         let mapped=triangles.len();
         let mut lods=vec![json!({"lod":0,"file":"stocking_lod0.glb","glb_sha256":sha256(glb),"status":"sparse_mapped",
             "total_triangles":raw.tri_count(),"mapped_triangles":mapped,"unprovided_triangles":raw.tri_count()-mapped,"triangles":triangles})];
-        for (i,(file,total)) in other_lods.into_iter().enumerate(){
-            lods.push(json!({"lod":i+1,"file":file,"status":"unavailable_lod","reason":"lod_collapse_reference_not_implemented","total_triangles":total,"mapped_triangles":0}));
+        for (i, lod) in compiled.lods.iter().enumerate().skip(1) {
+            lods.push(json!({"lod":i,"file":lod.filename,"status":"unavailable_lod","reason":"lod_collapse_reference_not_implemented","total_triangles":lod.mesh().tri_count(),"mapped_triangles":0}));
         }
         ChartSamples::from_value(json!({"version":1,"piece_id":self.chart.identity().piece_id,"product":self.product,"body_asset":self.body_asset,
             "rest_pattern":self.rest_pattern,"side":self.chart.identity().side,"body_topology_sha256":digest,"chart":self.chart,

@@ -45,7 +45,7 @@ cargo run --release -p reachin-cli -- export --preset sheer_20d_black --out expo
 cargo run --release -p reachin-cli -- export --recipe exports/sheer/recipe.rsk.json --out exports/rebake
 ```
 
-单件产品交换 V1 的旧 Recipe 可以迁移并通过明确的 ProductDocument CLI 入口交付现有静态资产包（目前只支持旧袜类资源和内置 CC0 人台，其他有效产品会给出未支持诊断，不自动降级）：
+单件产品交换 V1 的旧 Recipe 可以迁移并通过明确的 ProductDocument CLI 入口交付现有静态资产包（旧袜类资源支持内置 CC0 人台，也可以用 `--external-body` 为声明外部人体的文档绑定 OBJ 或 GLB。其他有效产品会给出未支持诊断）：
 
 ```sh
 cargo run --release -p reachin-cli -- migrate-product --recipe exports/sheer/recipe.rsk.json --namespace catalog/sheer > sheer.product.json

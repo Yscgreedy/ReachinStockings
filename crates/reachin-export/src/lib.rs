@@ -277,6 +277,55 @@ pub fn export_package_with_camera(
     static_assets::validate_recipe(recipe)?;
     let body_source = BodySource::from_recipe(recipe)?;
     let body = body_source.load()?;
+    export_loaded_package(recipe, out_dir, camera, &body_source, body.as_ref())
+}
+
+/// Parse and fingerprint the same external mesh snapshot before reserving a new
+/// directory. The digest covers raw file bytes, not axes, units or solver inputs.
+pub fn export_new_external_package(
+    recipe: &Recipe,
+    out_dir: &Path,
+    camera: DisplayCamera,
+) -> Result<(ExportReport, String), String> {
+    use reachin_body::ImportedBodyMesh;
+
+    static_assets::validate_recipe(recipe)?;
+    let source = BodySource::from_recipe(recipe)?;
+    let path = match &source {
+        BodySource::External(path) | BodySource::ExternalConfigured(path, _) => path,
+        BodySource::Bundled(_) => return Err("Expected an external body".into()),
+    };
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or_default();
+    if !ext.eq_ignore_ascii_case("obj") && !ext.eq_ignore_ascii_case("glb") {
+        return Err("Expected an external .obj or .glb file".into());
+    }
+    if !path.is_file() {
+        return Err("External body must be an existing file".into());
+    }
+    let bytes = fs::read(path).map_err(|e| format!("Cannot read external body: {e}"))?;
+    let body = if ext.eq_ignore_ascii_case("obj") {
+        let text = std::str::from_utf8(&bytes).map_err(|e| format!("Invalid OBJ: {e}"))?;
+        ImportedBodyMesh::from_obj_with_input(text, recipe.body_input)?
+    } else {
+        ImportedBodyMesh::from_glb_with_input(&bytes, recipe.body_input)?
+    };
+    let digest = regional_fit::sha(&bytes);
+    drop(bytes);
+    fs::create_dir(out_dir).map_err(|e| {
+        format!("Cannot reserve new output directory {}: {e}", out_dir.display())
+    })?;
+    let report = export_loaded_package(recipe, out_dir, camera, &source, &body)
+        .map_err(|e| format!("Export failed in newly reserved {}: {e}", out_dir.display()))?;
+    Ok((report, digest))
+}
+
+fn export_loaded_package(
+    recipe: &Recipe,
+    out_dir: &Path,
+    camera: DisplayCamera,
+    body_source: &BodySource,
+    body: &dyn reachin_body::BodyProfile,
+) -> Result<ExportReport, String> {
     let skeleton = body.skeleton();
     let display_scene = recipe
         .export
@@ -295,7 +344,7 @@ pub fn export_package_with_camera(
         tangent_warnings,
         render_triangle_budget,
         ..
-    } = static_assets::compile(recipe, body.as_ref(), body_source.is_external())?;
+    } = static_assets::compile(recipe, body, body_source.is_external())?;
     let topology_reports: Vec<_> = lods
         .iter()
         .map(|lod| style_topology_json(lod.filename, &lod.topology))

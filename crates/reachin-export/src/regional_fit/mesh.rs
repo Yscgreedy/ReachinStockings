@@ -87,9 +87,9 @@ fn validate_skin(doc:&Value,bin:&[u8],expected:&Skeleton)->Result<(),String>{
     }
     let (ibm,count)=accessor(doc,bin,&skin["inverseBindMatrices"],"MAT4",5126,64)?;
     if count!=14{return Err("noncanonical generated inverse bind count".into());}
-    for (j,data) in expected.joints.iter().zip(ibm.chunks_exact(64)){
-        for (chunk,x) in data.chunks_exact(4).zip(j.inverse_bind_matrix.to_cols_array()){
-            let value=f32::from_le_bytes(chunk.try_into().unwrap());
+    for (j,data) in expected.joints.iter().zip(ibm.as_chunks::<64>().0){
+        for (chunk,x) in data.as_chunks::<4>().0.iter().zip(j.inverse_bind_matrix.to_cols_array()){
+            let value=f32::from_le_bytes(*chunk);
             if !value.is_finite()||value!=x{return Err("noncanonical generated inverse bind matrix".into());}
         }
     }
@@ -148,7 +148,7 @@ pub(super) fn read_lod(bytes:&[u8],side:LegSide,expected:&Skeleton,lod:usize)->R
     let (w,nw)=accessor(&doc,bin,&primitive["attributes"]["WEIGHTS_0"],"VEC4",5126,16)?;
     if n!=nj||n!=nw{return Err("GLB selected-leg skin stream count mismatch".into());}
     if n>1_000_000||ni>6_000_000||!ni.is_multiple_of(3){return Err("unsupported GLB mesh bounds".into());}
-    for (j,w) in j.chunks_exact(8).zip(w.chunks_exact(16)){
+    for (j,w) in j.as_chunks::<8>().0.iter().zip(w.as_chunks::<16>().0){
         let mut total=0_f64;let mut own=false;
         for k in 0..4{
             let joint=usize::from(u16::from_le_bytes(j[k*2..k*2+2].try_into().unwrap()));
@@ -163,9 +163,9 @@ pub(super) fn read_lod(bytes:&[u8],side:LegSide,expected:&Skeleton,lod:usize)->R
         }
         if !own||(total-1.).abs()>1e-4{return Err("unresolved actual GLB leg ownership".into());}
     }
-    let positions:Vec<[f32;3]>=p.chunks_exact(12).map(|p|std::array::from_fn(|i|f32::from_le_bytes(p[i*4..i*4+4].try_into().unwrap()))).collect();
+    let positions:Vec<[f32;3]>=p.as_chunks::<12>().0.iter().map(|p|std::array::from_fn(|i|f32::from_le_bytes(p[i*4..i*4+4].try_into().unwrap()))).collect();
     if positions.iter().flatten().any(|v|!v.is_finite()) { return Err("non-finite GLB position".into()); }
-    let triangles:Vec<[u32;3]>=i.chunks_exact(12).map(|t|std::array::from_fn(|i|u32::from_le_bytes(t[i*4..i*4+4].try_into().unwrap()))).collect();
+    let triangles:Vec<[u32;3]>=i.as_chunks::<12>().0.iter().map(|t|std::array::from_fn(|i|u32::from_le_bytes(t[i*4..i*4+4].try_into().unwrap()))).collect();
     if triangles.iter().any(|t|t.iter().any(|&i|i as usize>=positions.len())) { return Err("GLB triangle index out of bounds".into()); }
     Ok(Mesh{positions,triangles,identity})
 }

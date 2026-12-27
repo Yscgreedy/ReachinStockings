@@ -204,7 +204,7 @@ fn edge(a: usize, b: usize) -> (usize, usize) {
 
 fn arc_paths(value: &Value, mesh: &GeneratedMesh, rest: &[Option<DVec3>]) -> Result<Vec<Value>, String> {
     let paths = value.as_array().ok_or("arc_paths must be an array")?;
-    let edges: HashSet<_> = mesh.indices.chunks_exact(3).flat_map(|t| {
+    let edges: HashSet<_> = mesh.indices.as_chunks::<3>().0.iter().flat_map(|t| {
         [edge(t[0] as usize, t[1] as usize), edge(t[1] as usize, t[2] as usize), edge(t[2] as usize, t[0] as usize)]
     }).collect();
     paths.iter().map(|path| {
@@ -256,7 +256,7 @@ fn report(mesh: &GeneratedMesh, binding: &Value, reference: &Value) -> Result<Va
     };
     let mut total = Coverage::default();
     let mut regions: BTreeMap<&str, Coverage> = BTreeMap::new();
-    let faces = mesh.indices.chunks_exact(3).zip(domains).map(|(t, domain)| {
+    let faces = mesh.indices.as_chunks::<3>().0.iter().zip(domains).map(|(t, domain)| {
         let [a, b, c] = [t[0] as usize, t[1] as usize, t[2] as usize];
         let worn = [a, b, c].map(|i| DVec3::from_array(mesh.vertices[i].position.map(f64::from)));
         let area = (worn[1] - worn[0]).cross(worn[2] - worn[0]).length() / 2.0;
