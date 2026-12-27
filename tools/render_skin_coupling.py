@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_hosiery_samples as contract
 import render_optical_coupon_blender as coupon
 from blender_compare_worker import load_normalized_body_obj
+from skin_metrics import MIN_REGION_PIXELS, REQUIRED_ZONES, SAMPLE_STRETCHES, edge, summary
 
 SKINS = [(0.12, 0.052, 0.031), (0.38, 0.183, 0.108), (0.72, 0.46, 0.33)]
 LIGHTS = [(0.55, -1.4, 0.85), (-0.95, -1.1, 0.85)]
@@ -114,8 +115,6 @@ def material(row):
 
 
 def plane_controls(scene, cam, lamp, skin, backing, emit, rows, mats, render):
-    from skin_metrics import edge
-
     scene.render.resolution_x, scene.render.resolution_y = 192, 32
     scene.cycles.samples = max(32, scene.cycles.samples)
     cam.data.ortho_scale = 0.024
@@ -207,9 +206,7 @@ def main(args):
     data = contract.load()
     contract.validate(data)
     rows = json.loads(args.inputs.read_bytes())
-    if [(r["sample"], r["hoop"], r["axial"]) for r in rows] != [
-        (s, h, a) for s in ("black_20d", "opaque_100d") for h, a in ((1, 1), (1.5, 1.25))
-    ]:
+    if tuple((r["sample"], r["hoop"], r["axial"]) for r in rows) != SAMPLE_STRETCHES:
         raise ValueError("unexpected sample matrix")
     if [r["optics_rgb8"] for r in rows] != [[159, 60, 0], [116, 66, 0], [0, 0, 252], [0, 0, 216]]:
         raise ValueError("frozen #232 optics changed, review UE probes")
@@ -293,8 +290,13 @@ def main(args):
             if gap not in geometry:
                 geometry[gap] = zones(body, shell)
             groups = geometry[gap]
-            if len(groups) != 3 * len(REGIONS):
-                raise ValueError("missing bands in registered regions")
+            undersampled = {
+                f"{region}/{band}": len(groups.get((region, band), ()))
+                for region, band in sorted(REQUIRED_ZONES)
+                if len(groups.get((region, band), ())) < MIN_REGION_PIXELS
+            }
+            if undersampled:
+                raise ValueError(f"insufficient registered rays at {gap} mm: {undersampled}")
             for ri, row in enumerate(rows):
                 shell.data.materials[0] = mats[ri]
                 tag = f"l{li}-g{gap}-r{ri}"
@@ -331,10 +333,8 @@ def main(args):
     body.hide_render = shell.hide_render = True
     report["plane"] = plane_controls(scene, cam, lamp, skin, backing, emit, rows, mats, render)
     report["plane"]["samples"] = scene.cycles.samples
-    from skin_metrics import summary
-
     _, errors = summary(report)
-    if not errors or max(errors) > 0.1:
+    if max(errors) > 0.1:
         raise ValueError("large linear transmission discrepancy")
     (out / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
 
