@@ -6,6 +6,7 @@ use reachin_core::Recipe;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod material;
+pub(crate) mod material_handoff;
 mod overlay;
 pub(crate) mod replay;
 mod topology;

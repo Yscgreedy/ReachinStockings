@@ -83,7 +83,7 @@ pub struct ReplayGeometry {
     pub arcs: Vec<RimArc>,
 }
 
-fn source_frame(
+pub(crate) fn source_frame(
     body: &GeneratedMesh,
     supports: &[SourceSupport],
 ) -> Result<(Vec<DVec3>, Vec<DVec3>), &'static str> {
