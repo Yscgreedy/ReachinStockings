@@ -1,0 +1,351 @@
+use super::{Bed, Boundary, Chart, Graph, Operation};
+use crate::{
+    fabric::{Fabric, Role, Source},
+    industrial::Covering,
+    mass_ledger::*,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Face {
+    Front,
+    Back,
+}
+#[derive(Debug, Clone, Copy)]
+pub enum Extra {
+    None,
+    Plate(Face),
+    Pile {
+        face: Face,
+        height_mm: f64,
+        half: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Route {
+    pub course: usize,
+    pub role: Role,
+    pub points_mm: Vec<[f64; 3]>,
+    pub length_mm: f64,
+}
+
+/// Additive yarn length by feed, alongside projected area coverage.
+#[derive(Debug)]
+pub struct Level {
+    pub side: usize,
+    pub lengths_mm: Vec<[f64; 3]>,
+    pub coverage: Vec<f64>,
+}
+#[derive(Debug)]
+pub struct Swatch {
+    pub graph: Graph,
+    pub routes: Vec<Route>,
+    pub size_mm: [f64; 3],
+    pub ledger: LedgerReceipt,
+    pub mips: Vec<Level>,
+}
+
+const ROLES: [Role; 3] = [Role::Ground, Role::Plating, Role::Pile];
+const STEPS: usize = 64;
+const SIDE: usize = 128;
+
+impl Chart {
+    /// Pitch is [wale spacing, course spacing]. One optional extra feed per course.
+    /// Loop links spanning multiple courses are supported by `validate`, but
+    /// not by swatch geometry or its derived measurements.
+    pub fn swatch(
+        &self,
+        fabric: &Fabric,
+        pitch: [f64; 2],
+        diameter_mm: f64,
+        extra: &[Extra],
+    ) -> Result<Swatch, String> {
+        let graph = self.validate()?;
+        let h = self.needles.len() / self.wales;
+        for &(held, consuming) in &graph.links {
+            let next_course = held / self.wales + 1;
+            let next_course = match self.boundary {
+                Boundary::Finite => next_course,
+                Boundary::Periodic => next_course % h,
+            };
+            if consuming / self.wales != next_course {
+                return Err(format!(
+                    "swatch geometry does not support multi-course loop link {held} -> {consuming}; use Chart::validate for topology only"
+                ));
+            }
+        }
+        if extra.len() != h
+            || pitch
+                .into_iter()
+                .chain([diameter_mm])
+                .any(|x| !(0.001..=100.).contains(&x))
+        {
+            return Err("check course count, pitch and diameter (mm)".into());
+        }
+        if pitch.iter().any(|&p| diameter_mm > p) {
+            return Err("diameter exceeds sample pitch".into());
+        }
+        let width = pitch[0] * self.wales as f64;
+        let height = pitch[1] * h as f64;
+        let mut routes = vec![];
+        let mut lengths = [0.; 3];
+        let mut zmin = f64::INFINITY;
+        let mut zmax = f64::NEG_INFINITY;
+        for (course, &mode) in extra.iter().enumerate() {
+            let mut feeds = vec![(0, 0., 0.)];
+            match mode {
+                Extra::None => (),
+                Extra::Plate(face) => feeds.push((1, sign(face), 0.)),
+                Extra::Pile {
+                    face,
+                    height_mm,
+                    half,
+                } => {
+                    if !(0.0..=100.).contains(&height_mm) {
+                        return Err("invalid pile height".into());
+                    }
+                    if height_mm > 0. {
+                        if half
+                            && self.boundary == Boundary::Periodic
+                            && (!self.wales.is_multiple_of(2) || !h.is_multiple_of(2))
+                        {
+                            return Err("incomplete half pile repeat".into());
+                        }
+                        feeds.push((2, sign(face), height_mm));
+                    }
+                }
+            }
+            for (channel, side, pile) in feeds {
+                let mut points_mm = Vec::with_capacity(self.wales * STEPS + 1);
+                for x in 0..self.wales {
+                    let i = course * self.wales + x;
+                    let needle = self.needles[i];
+                    let switch = graph.next[i].is_some_and(|j| self.needles[j].bed != needle.bed);
+                    let raised =
+                        !matches!(mode, Extra::Pile { half: true, .. }) || (x + course) % 2 == 0;
+                    if pile > 0. && needle.op == Operation::Miss && raised {
+                        return Err("pile on missed needle".into());
+                    }
+                    let lift = if raised { pile } else { 0. };
+                    for step in 0..STEPS {
+                        let t = step as f64 / STEPS as f64;
+                        let local = loop_point(needle, t, pitch, diameter_mm, side, lift, switch);
+                        points_mm.push([
+                            x as f64 * pitch[0] + local[0],
+                            course as f64 * pitch[1] + local[1],
+                            local[2],
+                        ]);
+                        zmin = zmin.min(local[2]);
+                        zmax = zmax.max(local[2]);
+                    }
+                }
+                points_mm.push([width, course as f64 * pitch[1], side * diameter_mm]);
+                let length_mm = points_mm.windows(2).map(distance).sum();
+                lengths[channel] += length_mm;
+                routes.push(Route {
+                    course,
+                    role: ROLES[channel],
+                    points_mm,
+                    length_mm,
+                });
+            }
+        }
+        let ledger = account(fabric, width * height, lengths)?;
+        let mips = atlas(&routes, [width, height], diameter_mm, self.boundary);
+        Ok(Swatch {
+            graph,
+            routes,
+            size_mm: [width, height, zmax - zmin + diameter_mm],
+            ledger,
+            mips,
+        })
+    }
+}
+
+fn sign(face: Face) -> f64 {
+    if face == Face::Front { 1. } else { -1. }
+}
+
+// Analytic needle span. The envelope and its derivative vanish at both
+// ends, leaving a common course tangent for every operation and bed.
+fn loop_point(
+    needle: super::Needle,
+    t: f64,
+    [dx, dy]: [f64; 2],
+    d: f64,
+    side: f64,
+    lift: f64,
+    switch: bool,
+) -> [f64; 3] {
+    use std::f64::consts::PI;
+    let env = (PI * t).sin().powi(2);
+    let wave = (2. * PI * t).sin();
+    let bed = if needle.bed == Bed::Front { 1. } else { -1. };
+    let (bend, rise, depth) = match needle.op {
+        Operation::Miss => (0., 0., -d),
+        Operation::Knit | Operation::Purl => (0.32, 1.25, bed * d * (1. + 1.5 * wave)),
+        _ => unreachable!("validated swatch geometry"),
+    };
+    let bump = if t >= 0.75 {
+        (4. * PI * (t - 0.75)).sin().powi(2)
+    } else {
+        0.
+    };
+    // Extra sinker excursion to the opposite bed. The pile leans
+    // along the wale, bounded to a quarter course even for tall loops.
+    let sinker = if switch { bed * d * bump } else { 0. };
+    [
+        dx * (t + bend * wave * env),
+        dy * rise * env - lift.min(dy * 0.25) * bump,
+        depth * env + sinker + side * (d + lift * bump),
+    ]
+}
+
+fn distance(pair: &[[f64; 3]]) -> f64 {
+    (0..3)
+        .map(|i| (pair[1][i] - pair[0][i]).powi(2))
+        .sum::<f64>()
+        .sqrt()
+}
+
+fn account(fabric: &Fabric, area: f64, mut lengths: [f64; 3]) -> Result<LedgerReceipt, String> {
+    let mut feeds = vec![];
+    for feed in fabric.uses() {
+        let role = feed.role;
+        let covering = feed.yarn.covering;
+        let index = ROLES
+            .iter()
+            .position(|&r| r == role)
+            .ok_or("unsupported swatch feed")?;
+        if covering != Covering::Plain || feeds.iter().any(|f: &FeedInput| f.role == role) {
+            return Err("expected one plain yarn per role".into());
+        }
+        let value = std::mem::take(&mut lengths[index]);
+        let source = Source::Nominal;
+        let input = if value == 0. {
+            StrandInput::Unused { source }
+        } else {
+            StrandInput::Active {
+                boundary: MassBoundary::Retained,
+                count: CountBasis::AuthoredFinished,
+                length: LengthBasis::Plain {
+                    effective: Some(Length {
+                        value,
+                        unit: LengthUnit::Mm,
+                        source,
+                    }),
+                },
+                losses: Losses::default(),
+            }
+        };
+        feeds.push(FeedInput {
+            role,
+            covering,
+            strands: vec![input],
+        });
+    }
+    if lengths.iter().any(|&l| l > 0.) {
+        return Err("missing yarn for active route".into());
+    }
+    evaluate(
+        fabric,
+        &LedgerInput {
+            version: LEDGER_VERSION,
+            feeds,
+            area: Some(Area {
+                value: area,
+                unit: AreaUnit::Mm2,
+                basis: AreaBasis::RelaxedMaterial,
+                source: Source::Nominal,
+            }),
+        },
+    )
+}
+
+fn atlas(routes: &[Route], size: [f64; 2], diameter: f64, boundary: Boundary) -> Vec<Level> {
+    let mut base = Level {
+        side: SIDE,
+        lengths_mm: vec![[0.; 3]; SIDE * SIDE],
+        coverage: vec![0.; SIDE * SIDE],
+    };
+    let index = |v: f64, n: f64| {
+        let u = v / n;
+        let u = if boundary == Boundary::Periodic {
+            u.rem_euclid(1.)
+        } else {
+            u.clamp(0., 1.)
+        };
+        ((u * SIDE as f64) as usize).min(SIDE - 1)
+    };
+    for route in routes {
+        let channel = ROLES.iter().position(|&r| r == route.role).unwrap();
+        for segment in route.points_mm.windows(2) {
+            let [a, b] = [segment[0], segment[1]];
+            let i = index((a[0] + b[0]) / 2., size[0]) + SIDE * index((a[1] + b[1]) / 2., size[1]);
+            base.lengths_mm[i][channel] += distance(segment);
+            // Union of projected capsules, sampled at texel centres.
+            let r = diameter / 2.;
+            let cell = size.map(|v| v / SIDE as f64);
+            let range = |k: usize| {
+                let lo = ((a[k].min(b[k]) - r) / cell[k]).floor() as i32;
+                let hi = ((a[k].max(b[k]) + r) / cell[k]).floor() as i32;
+                lo..=hi
+            };
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            for y in range(1) {
+                for x in range(0) {
+                    let u = (x as f64 + 0.5) * cell[0];
+                    let v = (y as f64 + 0.5) * cell[1];
+                    if boundary == Boundary::Finite
+                        && (u < 0. || v < 0. || u >= size[0] || v >= size[1])
+                    {
+                        continue;
+                    }
+                    let (sx, sy) = (u - a[0], v - a[1]);
+                    let t = ((sx * dx + sy * dy) / (dx * dx + dy * dy).max(f64::MIN_POSITIVE))
+                        .clamp(0., 1.);
+                    if (sx - t * dx).powi(2) + (sy - t * dy).powi(2) <= r * r {
+                        base.coverage[index(u, size[0]) + SIDE * index(v, size[1])] = 1.;
+                    }
+                }
+            }
+        }
+    }
+    let mut levels = vec![base];
+    while let Some(prev) = levels.last().filter(|l| l.side > 1) {
+        let side = prev.side / 2;
+        let mut next = Level {
+            side,
+            lengths_mm: vec![[0.; 3]; side * side],
+            coverage: vec![0.; side * side],
+        };
+        for (i, lengths) in prev.lengths_mm.iter().enumerate() {
+            let j = i / prev.side / 2 * side + i % prev.side / 2;
+            for (total, value) in next.lengths_mm[j].iter_mut().zip(lengths) {
+                *total += value
+            }
+            next.coverage[j] += prev.coverage[i] * 0.25;
+        }
+        levels.push(next);
+    }
+    levels
+}
+
+#[test]
+fn needle_seams_have_common_position_and_tangent() {
+    use super::Needle;
+    for op in [Operation::Knit, Operation::Purl, Operation::Miss] {
+        let bed = if op == Operation::Purl {
+            Bed::Back
+        } else {
+            Bed::Front
+        };
+        let point = |t| loop_point(Needle { bed, op }, t, [1., 1.], 0.2, -1., 3., true);
+        for (t, dt) in [(0., 1e-8), (1., -1e-8)] {
+            for k in 0..3 {
+                assert!((point(t)[k] - [t, 0., -0.2][k]).abs() < 1e-10);
+                assert!(((point(t + dt)[k] - point(t)[k]) / dt - [1., 0., 0.][k]).abs() < 1e-5);
+            }
+        }
+    }
+}
