@@ -235,3 +235,295 @@ fn cached_pixels_match_checked_point_evaluator_for_all_builtins() {
         }
     }
 }
+
+fn image(color: png::ColorType, width: u32, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, width, 2);
+    enc.set_color(color);
+    enc.write_header().unwrap().write_image_data(data).unwrap();
+    out
+}
+
+fn hash(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn external(sha: &str) -> Value {
+    let mut doc: Value = serde_json::from_str(INPUT).unwrap();
+    for (i, id, side, encoding) in [
+        (0, "a", "right", "linear_alpha"),
+        (1, "g", "left", "linear_gray"),
+    ] {
+        let key = json!({"id":id,"revision":1});
+        doc["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"key":key,"kind":"png_mask","encoding":encoding,"content_sha256":sha}));
+        let layer = &mut doc["layers"][i];
+        layer["scope"] = json!(side);
+        layer["mask_gain"] = json!(1);
+        layer["source"] = json!({"kind":"asset","key":key});
+    }
+    doc
+}
+
+#[test]
+fn png_plane_centres_and_address_edges() {
+    let root = setup("planes");
+    let data = image(
+        png::ColorType::GrayscaleAlpha,
+        2,
+        &[17, 0, 49, 255, 95, 32, 127, 64],
+    );
+    let sha = hash(&data);
+    fs::write(root.join("source"), &data).unwrap();
+    let mut doc = external(&sha);
+    fs::write(root.join("doc"), doc.to_string()).unwrap();
+    ok(&root, &["doc", "--png", &sha, "source", "--out", "out"]);
+    assert_eq!(package(root.join("out")).len(), 8);
+    for (side, plane) in [("left", [17, 49, 95, 127]), ("right", [0, 255, 32, 64])] {
+        let mask = pixels(root.join(format!("out/{side}-mask.png")));
+        for (i, v) in mask.into_iter().enumerate() {
+            assert_eq!(v, plane[(i / 2048) * 2 + (i % 64) / 32]);
+        }
+    }
+    // Exact u = 1 at x=47 and u=0 at x=15. y=0 stays in the first row.
+    for layer in doc["layers"].as_array_mut().unwrap() {
+        layer["transform"]["offset"] = json!([-0.0078125, 0]);
+        layer["transform"]["scale"] = json!([0.5, 1]);
+    }
+    doc["layers"][1]["transform"]["address"][0] = json!("outside_zero");
+    fs::write(root.join("doc"), doc.to_string()).unwrap();
+    ok(&root, &["doc", "--png", &sha, "source", "--out", "edges"]);
+    let left = pixels(root.join("edges/left-mask.png"));
+    let right = pixels(root.join("edges/right-mask.png"));
+    assert_eq!(
+        [14, 15, 30, 31, 47, 48].map(|x| left[x]),
+        [0, 17, 17, 49, 49, 0]
+    );
+    assert_eq!(
+        [14, 15, 30, 31, 47, 48].map(|x| right[x]),
+        [255, 0, 0, 255, 0, 0]
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn png_edit_cache_and_cold_package() {
+    let root = setup("png-edits");
+    let data = image(png::ColorType::GrayscaleAlpha, 1, &[128, 0, 64, 127]);
+    let gray = image(png::ColorType::Grayscale, 1, &[0, 255]);
+    let a = hash(&data);
+    let b = hash(&gray);
+    fs::write(root.join("source"), &data).unwrap();
+    fs::write(root.join("changed"), &gray).unwrap();
+    let mut doc = external(&a);
+    let mut extra = serde_json::from_str::<Value>(INPUT).unwrap()["layers"][1].clone();
+    extra["id"] = json!("base");
+    doc["layers"].as_array_mut().unwrap().push(extra);
+    fs::write(root.join("start"), doc.to_string()).unwrap();
+    doc["layers"][1]["dye"]["color_linear_rgb"] = json!([0, 1, 0]);
+    fs::write(root.join("color"), doc.to_string()).unwrap();
+    doc["assets"][1]["key"]["revision"] = json!(2);
+    doc["layers"][1]["source"]["key"]["revision"] = json!(2);
+    fs::write(root.join("rev"), doc.to_string()).unwrap();
+    doc["assets"][1]["content_sha256"] = json!(b);
+    fs::write(root.join("change"), doc.to_string()).unwrap();
+    let result = ok(
+        &root,
+        &[
+            "start",
+            "--png",
+            &a,
+            "source",
+            "--edit",
+            "color",
+            "--png",
+            &a,
+            "source",
+            "--order",
+            r#"["base","dots","accent"]"#,
+            "--edit",
+            "rev",
+            "--png",
+            &a,
+            "source",
+            "--edit",
+            "change",
+            "--png",
+            &a,
+            "source",
+            "--png",
+            &b,
+            "changed",
+            "--out",
+            "out",
+        ],
+    );
+    let steps = result["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 5);
+    for step in &steps[1..] {
+        assert_eq!(step["right"]["sampler_calls"], 0);
+        assert_eq!(step["right"]["recomposed"], false);
+        assert_eq!(step["left"]["recomposed"], true);
+    }
+    for step in &steps[1..3] {
+        assert_eq!(step["left"]["sampler_calls"], 0);
+    }
+    for step in &steps[3..] {
+        assert_eq!(step["left"]["rebuilt"], json!(["accent"]));
+        assert_eq!(step["left"]["sampler_calls"], 4096);
+        assert_eq!(step["left"]["reused"], json!(["base"]));
+    }
+    for (path, sha, bytes) in [("source", a, data), ("changed", b, gray)] {
+        fs::remove_file(root.join(path)).unwrap();
+        assert_eq!(
+            fs::read(root.join(format!("out/png-mask-v1-{sha}.png"))).unwrap(),
+            bytes
+        );
+    }
+    ok(&root, &["out/layers.json", "--out", "cold"]);
+    let saved = package(root.join("out"));
+    assert_eq!(saved.len(), 9);
+    assert_eq!(saved, package(root.join("cold")));
+    assert!(
+        !run(&root, &["out/layers.json", "--out", "out"])
+            .status
+            .success()
+    );
+    assert_eq!(saved, package(root.join("out")));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn png_rejections_do_not_publish_or_overwrite() {
+    use png::ColorType::*;
+    let root = setup("png-errors");
+    ok(&root, &["input", "--out", "saved"]);
+    let original = package(root.join("saved"));
+    let good = image(GrayscaleAlpha, 1, &[7, 8, 9, 10]);
+    let mut sixteen = Vec::new();
+    let mut encoder = png::Encoder::new(&mut sixteen, 1, 1);
+    encoder.set_depth(png::BitDepth::Sixteen);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&[0, 255])
+        .unwrap();
+    let mut corrupt = good.clone();
+    corrupt[29] ^= 1;
+    let reject = |doc: Value, args: &[&str], reason: &str| {
+        fs::write(root.join("doc"), doc.to_string()).unwrap();
+        for dest in ["saved", "new"] {
+            let mut command = vec!["input", "--edit", "doc"];
+            command.extend_from_slice(args);
+            command.extend(["--out", dest]);
+            let result = run(&root, &command);
+            let err = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                !result.status.success() && err.contains(reason),
+                "{reason}: {err}"
+            );
+            assert_eq!(package(root.join("saved")), original);
+            assert!(!root.join("new").exists());
+        }
+    };
+    for (bytes, reason) in [
+        (b"<svg/>".to_vec(), "signature"),
+        (good[..good.len() - 1].to_vec(), "truncated"),
+        (corrupt, "CRC"),
+        (sixteen, "8-bit"),
+        (vec![0; 4194305], "4 MiB"),
+        (image(Grayscale, 2049, &[0; 4098]), "2048"),
+        (image(Rgb, 1, &[0; 6]), "no RGB luminance"),
+        (image(Grayscale, 1, &[0; 2]), "LinearAlpha"),
+        (image(Rgba, 1, &[0; 8]), "LinearGray"),
+    ] {
+        let sha = hash(&bytes);
+        fs::write(root.join("bad"), bytes).unwrap();
+        reject(external(&sha), &["--png", &sha, "bad"], reason);
+    }
+    let sha = hash(&good);
+    let mut doc = external(&sha);
+    reject(doc.clone(), &["--png", &sha, "bad"], "SHA-256 mismatch");
+    reject(doc.clone(), &[], "external mask unavailable");
+    reject(
+        doc.clone(),
+        &["--png", &sha, "bad", "--png", &sha, "bad"],
+        "duplicate",
+    );
+    reject(doc.clone(), &["--png", "other", "bad"], "unknown");
+    let sibling = root.join(format!("png-mask-v1-{sha}.png"));
+    fs::write(&sibling, b"tampered").unwrap();
+    reject(doc.clone(), &[], "SHA-256 mismatch");
+    fs::write(&sibling, good).unwrap();
+    doc["assets"][0]["kind"] = json!("svg_mask");
+    doc["assets"][0]["encoding"] = json!("linear_coverage");
+    reject(doc.clone(), &[], "unsupported mask kind");
+    doc["assets"][0]["kind"] = json!("tiff");
+    reject(doc, &[], "unknown variant");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn decoder_version_invalidates_external_rasters_only() {
+    use reachin_core::{
+        pattern_layer::{
+            MaskAsset, PatternLayers,
+            preview::{AssetSampler, Preview},
+        },
+        wardrobe::Scope,
+    };
+    use reachin_textile::baker::builtin_design_mask;
+    struct Counter(&'static str, std::cell::Cell<usize>);
+    impl AssetSampler for Counter {
+        fn version(&self) -> &'static str {
+            self.0
+        }
+        fn sample(&self, _: &MaskAsset, _: [f64; 2]) -> Result<f32, String> {
+            self.1.set(self.1.get() + 1);
+            Ok(0.5)
+        }
+    }
+    let mut data = external(&"a".repeat(64));
+    data["layers"][0] = serde_json::from_str::<Value>(INPUT).unwrap()["layers"][0].clone();
+    let mut preview = Preview::new(Scope::Left, builtin_design_mask).unwrap();
+    let mut counter = Counter("v1", Default::default());
+    let update = |p: &mut Preview, d: &Value, s: &Counter| {
+        let doc: PatternLayers = serde_json::from_value(d.clone()).unwrap();
+        p.update_with_assets(&doc, Some(s)).unwrap()
+    };
+    update(&mut preview, &data, &counter);
+    assert_eq!(counter.1.replace(0), 4096);
+    data["layers"][1]["dye"]["weight"] = json!(0.3);
+    update(&mut preview, &data, &counter);
+    data["layers"].as_array_mut().unwrap().reverse();
+    update(&mut preview, &data, &counter);
+    assert_eq!(counter.1.get(), 0);
+    counter.0 = "v2";
+    let work = update(&mut preview, &data, &counter);
+    assert_eq!(counter.1.get(), 4096);
+    assert_eq!(work.rebuilt, ["accent"]);
+    assert_eq!(work.reused, ["dots"]);
+}
+
+#[test]
+fn rgba_uses_only_explicit_alpha() {
+    let root = setup("rgba");
+    let bytes = image(png::ColorType::Rgba, 1, &[0, 0, 0, 203, 255, 255, 255, 1]);
+    let sha = hash(&bytes);
+    let mut doc = external(&sha);
+    doc["assets"][1]["encoding"] = json!("linear_alpha");
+    fs::write(root.join("doc"), doc.to_string()).unwrap();
+    fs::write(root.join("source"), bytes).unwrap();
+    ok(&root, &["doc", "--png", &sha, "source", "--out", "saved"]);
+    for side in ["left", "right"] {
+        let values = pixels(root.join(format!("saved/{side}-mask.png")));
+        assert_eq!(values, [vec![203; 2048], vec![1; 2048]].concat());
+    }
+    fs::remove_dir_all(root).unwrap();
+}

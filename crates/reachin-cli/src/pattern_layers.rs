@@ -1,3 +1,5 @@
+mod png_masks;
+use png_masks::Masks;
 use reachin_core::{
     pattern_layer::{
         PatternLayers,
@@ -55,7 +57,13 @@ fn maps(view: &Preview) -> Result<[Vec<u8>; 3], png::EncodingError> {
     ])
 }
 
-fn save(out: &Path, doc: &PatternLayers, left: &Preview, right: &Preview) -> Result<(), String> {
+fn save(
+    out: &Path,
+    doc: &PatternLayers,
+    left: &Preview,
+    right: &Preview,
+    masks: &Masks,
+) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(doc).map_err(|e| e.to_string())?;
     // Guard against precision loss at a region edge on reopen.
     let reopened: PatternLayers = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
@@ -72,11 +80,15 @@ fn save(out: &Path, doc: &PatternLayers, left: &Preview, right: &Preview) -> Res
     // A save is a new revision. Never replace a prior package, even an empty directory.
     fs::create_dir(out).map_err(|e| format!("create {}: {e}", out.display()))?;
     let mut created = Vec::new();
-    for (name, data) in files {
+    for (name, data) in files
+        .iter()
+        .map(|(n, d)| (n.clone(), d.as_slice()))
+        .chain(masks.files())
+    {
         let path = out.join(name);
         let result = fs::File::create_new(&path).and_then(|mut f| {
             created.push(path);
-            f.write_all(&data)?;
+            f.write_all(data)?;
             f.sync_all()
         });
         if let Err(e) = result {
@@ -91,17 +103,20 @@ fn save(out: &Path, doc: &PatternLayers, left: &Preview, right: &Preview) -> Res
 }
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
-    let mut args = args.iter().map(String::as_str);
+    let mut args = args.iter().map(String::as_str).peekable();
     if args.next() != Some("--input") {
         return Err("expected --input first".into());
     }
-    let mut doc = load(args.next().ok_or("missing layer input")?)?;
+    let path = args.next().ok_or("missing layer input")?;
+    let mut doc = load(path)?;
+    let mut masks = Masks::default();
+    masks.load(&doc, path, &mut args)?;
     let mut left = Preview::new(Scope::Left, builtin_design_mask)?;
     let mut right = Preview::new(Scope::Right, builtin_design_mask)?;
     let mut steps = Vec::new();
     loop {
-        let l = left.update(&doc)?;
-        let r = right.update(&doc)?;
+        let l = left.update_with_assets(&doc, Some(&masks))?;
+        let r = right.update_with_assets(&doc, Some(&masks))?;
         steps.push(serde_json::json!({"left":l,"right":r}));
         match args.next().ok_or("missing --out")? {
             "--out" => {
@@ -109,15 +124,17 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
                 if args.next().is_some() {
                     return Err("--out must be last".into());
                 }
-                save(Path::new(out), &doc, &left, &right)?;
+                save(Path::new(out), &doc, &left, &right, &masks)?;
                 println!("{}", serde_json::json!({"steps":steps,"size":SIZE}));
                 return Ok(());
             }
             "--edit" => {
-                let edit = load(args.next().ok_or("missing edit path")?)?;
+                let path = args.next().ok_or("missing edit path")?;
+                let edit = load(path)?;
                 if edit.piece_id() != doc.piece_id() || edit.piece_scope() != doc.piece_scope() {
                     return Err("edit must keep piece identity and scope".into());
                 }
+                masks.load(&edit, path, &mut args)?;
                 doc = edit;
             }
             "--copy" => doc.copy_layer(

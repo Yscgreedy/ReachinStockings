@@ -19,7 +19,7 @@ Wardrobe、现有 GPU/WGSL、baker、ABI 或资产导出增加字段/自动行�
   alpha），SVG/重复单元/合成遮罩（标准化线性 coverage）。这些都是来源
   元数据，不是本模块已经实现 PNG/SVG 解码、矢量光栅化或资产存储管理。
   丢失、错误版本、重复 ID、未支持来源编码拒绝，内容 SHA 为调用方
-  声明的不可变身份，未来真正加载器负责验真内容。
+  声明的不可变身份，下文 CLI 的 PNG 加载器负责验真内容。
 - 仅目前合成的单位局部设计面 `(u,v)∈[0,1]²`：Full 或闭合 Rect，区域
   在源变换之前判断。输入相对中心 .5 减平移，再按作者逆旋转、除正
   缩放、按镜像反号、加 .5；每轴 OutsideZero 或 Repeat。Repeat 将源
@@ -138,5 +138,54 @@ cargo test --locked -p reachin-cli --test pattern_layers
   仅缓存本次运行的有效层原始遮罩。采样依赖变化仅重建相应层，
   移除或关闭即淘汰。有效层顺序或强度变化只重合成受影响侧。
   保存重开会冷启动，测试逐字节比较七个文件。
-- 这是独立设计面样片。未接入 Studio、穿着 chart、PNG/SVG 资源导入、
+- 这是独立设计面样片。未接入 Studio、穿着 chart、SVG 资源导入、
   实际织物响应或跨宿主材质。工艺通道不会改写旧配方、几何或光学参数。
+
+## CLI 的 PNG 数据蒙版（#191 第一阶段，仍开放）
+
+在上述 V1 文档的 `assets` 中声明例如
+`{"key":{"id":"ink","revision":1},"kind":"png_mask","encoding":"linear_gray","content_sha256":"<原始文件的64位小写十六进制SHA-256>"}`，
+层的 `source` 写作 `{"kind":"asset","key":{"id":"ink","revision":1}}`。
+同一 ID 在一版文档中只能声明一次，revision 必须精确匹配。
+已知 SHA 后，以下命令在两个全新目录保存、冷重开。
+
+```sh
+sha=$(sha256sum ink.png | cut -d' ' -f1)
+cargo run --locked --release -p reachin-cli -- pattern-layers \
+  --input layers.json --png "$sha" ink.png --out swatch
+cargo run --locked --release -p reachin-cli -- pattern-layers \
+  --input swatch/layers.json --out replay
+diff -r swatch replay
+```
+
+- 每个 `--input` 或 `--edit` 文件后紧跟零至多个 `--png SHA 路径`，
+  仅对该文档生效。路径相对当前工作目录。拒绝未声明或重复映射。
+  无显式映射时仅查 JSON 同目录的 `png-mask-v1-<SHA>.png`。
+  文件名由版本和摘要构造，ID 不参与路径。要求常规文件，拒绝末端符号链接。
+  所有声明（包括停用层和未引用资源）均需验真，失败不回退其他路径。
+  保存时在原七个文件之外，按摘要各写一份末版验真的原始字节。
+  相同摘要可跨 ID 和通道共享。包中不存外部路径。
+- `png-mask-v1` 仅接受 8 位非交错静态 PNG，仅允许 IHDR、IDAT、IEND。
+  含附加块（包括色彩配置、文本、tRNS）、调色板、动画均拒绝。
+  `linear_gray` 读 Gray 或 GrayAlpha 的灰度；`linear_alpha` 读
+  GrayAlpha 或 RGBA 的显式 alpha。每个值直接除以 255，两者不相乘。
+  无色彩转换、RGB 亮度或 SVG 支持。每文件 ≤4 MiB、≤4096 块，
+  每轴 ≤2048、总像素 ≤1048576，png 解码器限制 8 MiB。
+  每版按摘要去重的原文件和解码像素合计 ≤32 MiB，编辑切换时新旧版可共存。
+- 先按上文求源坐标，左上为原点，向右和向下递增。每轴取
+  `min(floor(q*N), N-1)`，无插值；Repeat 在整数处取首格，
+  OutsideZero 在 1 处取末格，闭区间外不采样。侧别独立，原层缓存键含
+  ID、revision、摘要、编码和变换等，外部层另外比较解码及采样版本。
+  每次加载复验摘要，上一版相同摘要复用解码结果，改色和重排无需重采样。
+  旧内置文档无需 PNG。仅验证合成设计面，不表示实物标定或跨宿主一致性。
+
+复跑下列测试。最后一项的第一个参数为从基线
+`cc903fac9c19fbc26548c21f15b4742f2e840738` 单独构建并留存的 release CLI，
+第二个为当前构建；如设置 CARGO_TARGET_DIR，请相应调整路径。
+
+```sh
+cargo test --locked --release -p reachin-core --lib pattern_layer
+cargo test --locked --release -p reachin-cli --test pattern_layers
+cargo build --locked --release -p reachin-cli
+python3 tools/compare_pattern_exports.py /path/to/base-cli target/release/reachin-cli
+```
