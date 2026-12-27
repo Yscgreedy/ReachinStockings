@@ -105,9 +105,9 @@ fn glb_check(path: &Path, side: LegSide, expected_lod: usize, lod: &Value) {
     let (uv,uvcount) = accessor(&doc,bin,&a["TEXCOORD_0"],8,5126);
     assert_eq!((ncount,tcount,uvcount),(count,count,count));
     for bytes in [positions,normals,tangents,uv,weights] {
-        assert!(bytes.chunks_exact(4).all(|v| f32::from_le_bytes(v.try_into().unwrap()).is_finite()));
+        assert!(bytes.as_chunks::<4>().0.iter().all(|v| f32::from_le_bytes(*v).is_finite()));
     }
-    for (j,w) in joints.chunks_exact(8).zip(weights.chunks_exact(16)) {
+    for (j,w) in joints.as_chunks::<8>().0.iter().zip(weights.as_chunks::<16>().0) {
         let mut active = false;
         let mut sum = 0f32;
         for k in 0..4 {
@@ -125,7 +125,7 @@ fn glb_check(path: &Path, side: LegSide, expected_lod: usize, lod: &Value) {
     }
     let (indices,n) = accessor(&doc,bin,&primitive["indices"],4,5125);
     assert_eq!(n/3,uint(&lod["export_triangles"]));
-    assert!(n>0 && n%3==0 && indices.chunks_exact(4).all(|i| u32le(i)<count));
+    assert!(n>0 && n%3==0 && indices.as_chunks::<4>().0.iter().all(|i| u32le(i)<count));
 }
 
 #[test]
@@ -259,7 +259,7 @@ fn explicit_shorter_open_toe_and_motif_override_reach_the_actual_glb() {
         let primitive = &doc["meshes"][0]["primitives"][0];
         let (uv, _) = accessor(&doc, &bin, &primitive["attributes"]["TEXCOORD_0"], 8, 5126);
         // GLB stores 1-s, so actual UV bounds witness the selected cut.
-        let longitudinal = uv.chunks_exact(8).map(|uv| 1.0-f32::from_le_bytes(uv[4..8].try_into().unwrap()));
+        let longitudinal = uv.as_chunks::<8>().0.iter().map(|uv| 1.0-f32::from_le_bytes(uv[4..8].try_into().unwrap()));
         let (lo, hi) = longitudinal.fold((f32::INFINITY,f32::NEG_INFINITY), |(lo,hi),s| (lo.min(s),hi.max(s)));
         assert!((lo-0.065).abs()<1e-5 && (hi-0.48).abs()<1e-5, "{lo}..{hi}");
         let material=&doc["materials"][uint(&primitive["material"])];
@@ -280,7 +280,7 @@ fn explicit_shorter_open_toe_and_motif_override_reach_the_actual_glb() {
         for (y,row) in pixels[..info.buffer_size()].chunks_exact(info.width as usize*4).enumerate() {
             let s=1.0-(y as f32+0.5)/info.height as f32;
             if s<=0.08 || s>=0.40 { continue; }
-            for p in row.chunks_exact(4).filter(|p|p[3]>0) {
+            for p in row.as_chunks::<4>().0.iter().filter(|p|p[3]>0) {
                 if p[..3]==[0,255,0] { green+=1; }
                 else { not_green+=1; }
             }
@@ -399,7 +399,9 @@ fn lifted(c:&Value)->[f64;2]{
     [num(&c["u_winding"])*100.0+num(&c["needle"]["index"])+num(&c["needle"]["fraction"]),
         num(&c["course"]["index"])+num(&c["course"]["fraction"])]
 }
-fn preview_source(path:&Path)->(Vec<[f64;3]>,Vec<[f64;3]>,Vec<[usize;3]>){
+type PreviewSource = (Vec<[f64; 3]>, Vec<[f64; 3]>, Vec<[usize; 3]>);
+
+fn preview_source(path: &Path) -> PreviewSource {
     let mut points=Vec::new(); let mut normals=Vec::new(); let mut faces=Vec::new();
     for line in fs::read_to_string(path).unwrap().lines() {
         let fields:Vec<_>=line.split_whitespace().collect();

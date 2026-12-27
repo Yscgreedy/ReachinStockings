@@ -375,7 +375,7 @@ fn decode_optics(png: &[u8]) -> Result<BakedOpticsV1, String> {
     pixels_rgb.truncate(output.buffer_size());
     if pixels_rgb.len() != (output.width * output.height * 3) as usize
         || pixels_rgb
-            .chunks_exact(3)
+            .as_chunks::<3>().0.iter()
             .any(|rgb| rgb[1] > rgb[0] || u16::from(rgb[0]) + u16::from(rgb[2]) > 255)
     {
         return Err("invalid Optics V1 coverage partition".into());

@@ -149,9 +149,9 @@ fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, 
     let override_bytes=overrides.to_json_pretty()?.into_bytes();
     if let (Some(map),Some(faces))=(&chart_map,faces) {
         let map_bytes=map.input_bytes();
-        let samples=map.samples(preview,&compiled.assets.lod0,compiled.lods[0].mesh(),&faces,&files[0].1,
-            &wardrobe_bytes,&override_bytes,&map_bytes,
-            [(compiled.lods[1].filename,compiled.lods[1].mesh().tri_count()),(compiled.lods[2].filename,compiled.lods[2].mesh().tri_count())])?;
+        let samples = map.samples(
+            &compiled, &faces, &files[0].1, &wardrobe_bytes, &override_bytes, &map_bytes,
+        )?;
         manifest["chart_reference"]=json!({"input":"chart_map.json","samples":"chart_samples.json","lod0_only":true});
         // Distinguish this sparse diagnostic from full anatomical chart mapping.
         let unsupported=manifest["unsupported"].as_array_mut().expect("generated unsupported list");

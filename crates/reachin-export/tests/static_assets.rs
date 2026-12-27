@@ -61,7 +61,7 @@ fn independent_specular_roughness_changes_only_orm_green_and_material_scalar() {
         assert!(asset.optical_footprint.unwrap().pixels_rgb
             == baseline.optical_footprint.as_ref().unwrap().pixels_rgb);
         assert_eq!(got.orm.pixels.len(), auto.orm.pixels.len());
-        let green: Vec<_> = got.orm.pixels.chunks_exact(4).zip(auto.orm.pixels.chunks_exact(4))
+        let green: Vec<_> = got.orm.pixels.as_chunks::<4>().0.iter().zip(auto.orm.pixels.as_chunks::<4>().0)
             .map(|(actual, expected)| {
                 assert_eq!([actual[0], actual[2], actual[3]], [expected[0], expected[2], expected[3]]);
                 assert!((31..=235).contains(&actual[1]), "expected the existing sampled clamp");

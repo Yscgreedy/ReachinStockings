@@ -210,12 +210,19 @@ pub(crate) fn compile(
     compile_assets(recipe, fit_recipe, body, external, assets, false)
 }
 
+type SingleLegCompilation = (
+    StaticAssets,
+    reachin_geometry::SingleLegSource,
+    Option<Vec<reachin_geometry::SourceFaceReference>>,
+    Option<reachin_geometry::RetainedLodReference>,
+);
+
 pub(crate) fn compile_single_leg(
     recipe: &Recipe,
     side: reachin_core::leg_override::LegSide,
     chart_map: Option<&crate::chart_reference::ChartMap>,
     retained_lods: bool,
-) -> Result<(StaticAssets, reachin_geometry::SingleLegSource, Option<Vec<reachin_geometry::SourceFaceReference>>, Option<reachin_geometry::RetainedLodReference>), String> {
+) -> Result<SingleLegCompilation, String> {
     validate_recipe(recipe)?;
     if recipe.export.render_triangle_budget.is_some() || recipe.export.display_scene {
         return Err("single-leg export does not yet support render subdivision or display scenes".into());

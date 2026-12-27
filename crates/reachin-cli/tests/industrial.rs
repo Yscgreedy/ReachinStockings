@@ -344,8 +344,10 @@ fn industrial_coupon_matches_effective_profile_and_preserves_measured_controls()
         assert!((samples[2]["resultant_n_per_m"].as_f64().unwrap() - 45. * factor).abs() < 1e-9);
     }
 
-    let mut recipe = Recipe::default();
-    recipe.industrial = original;
+    let mut recipe = Recipe {
+        industrial: original,
+        ..Recipe::default()
+    };
     let recipe_path = root.join("test.rsk.json");
     fs::write(&recipe_path, recipe.to_json_pretty().unwrap()).unwrap();
     let out = cli().args(["validate-industrial", "--recipe"])
