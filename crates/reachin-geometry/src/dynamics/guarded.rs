@@ -16,6 +16,7 @@ use reachin_core::{
 };
 
 mod proxy;
+mod response;
 
 /// One independent stocking on the same bundled mannequin. Piece 0 is the body.
 #[derive(Clone)]
@@ -123,6 +124,24 @@ pub struct Outcome {
     pub report: Report,
 }
 
+/// Bounded endpoint repair for an accepted body-contact response.
+#[derive(Debug)]
+pub struct BodyContactCorrection {
+    /// Number of correction passes before the full scene was certified.
+    pub passes: usize,
+    /// Largest actual node correction relative to the original proposal.
+    pub max_displacement_m: f64,
+}
+
+#[derive(Debug)]
+pub struct BodyContactOutcome {
+    /// The final certified (or rejected) step. `step.attempts` records the
+    /// uncorrected trial at each duration, not the additional rechecks.
+    pub step: Outcome,
+    /// Absent when no repaired endpoint was committed.
+    pub correction: Option<BodyContactCorrection>,
+}
+
 impl GuardedSolver {
     /// Complete open-toe source charts only. No fallback to coordinate welding.
     /// Body repair is opt-in via a displacement budget (zero disables it).
@@ -206,6 +225,30 @@ impl GuardedSolver {
         scenario: DecoupledMotionScenario,
         controls: &[(u32, Control)],
     ) -> Result<Outcome, String> {
+        self.advance_impl(dt_sec, scenario, controls, false)
+            .map(|outcome| outcome.step)
+    }
+
+    /// Try a bounded, frictionless correction of the proposed cloth endpoint
+    /// when only body-cloth contacts block it. The scene still uses the same
+    /// full CCD gate and linear trajectory; this does not handle self contact
+    /// or turn an uncertified trajectory into an accepted one.
+    pub fn advance_with_body_contact(
+        &mut self,
+        dt_sec: f32,
+        scenario: DecoupledMotionScenario,
+        controls: &[(u32, Control)],
+    ) -> Result<BodyContactOutcome, String> {
+        self.advance_impl(dt_sec, scenario, controls, true)
+    }
+
+    fn advance_impl(
+        &mut self,
+        dt_sec: f32,
+        scenario: DecoupledMotionScenario,
+        controls: &[(u32, Control)],
+        respond_to_body: bool,
+    ) -> Result<BodyContactOutcome, String> {
         let base = &self.pieces[0].solver;
         if matches!(
             scenario,
@@ -251,14 +294,31 @@ impl GuardedSolver {
             }
             let report = self.sweep(&self.pieces, &trial)?;
             attempts.push(report.verdict);
+            if respond_to_body
+                && let Some((report, correction)) = response::correct(self, &mut trial, &report)?
+            {
+                let advanced_sec = trial[0].solver.time_sec - base.time_sec;
+                self.pieces = trial;
+                return Ok(BodyContactOutcome {
+                    step: Outcome {
+                        advanced_sec,
+                        attempts,
+                        report,
+                    },
+                    correction: Some(correction),
+                });
+            }
             let scale = match report.verdict {
                 Verdict::CertifiedClear => {
                     let advanced_sec = trial[0].solver.time_sec - base.time_sec;
                     self.pieces = trial;
-                    return Ok(Outcome {
-                        advanced_sec,
-                        attempts,
-                        report,
+                    return Ok(BodyContactOutcome {
+                        step: Outcome {
+                            advanced_sec,
+                            attempts,
+                            report,
+                        },
+                        correction: None,
                     });
                 }
                 Verdict::PotentialContact { toi_lower } => 0.9 * toi_lower,
@@ -266,10 +326,13 @@ impl GuardedSolver {
             };
             let shorter = dt * (scale as f32);
             if attempts.len() >= 8 || shorter < MIN_DT || shorter >= dt {
-                return Ok(Outcome {
-                    advanced_sec: 0.,
-                    attempts,
-                    report,
+                return Ok(BodyContactOutcome {
+                    step: Outcome {
+                        advanced_sec: 0.,
+                        attempts,
+                        report,
+                    },
+                    correction: None,
                 });
             }
             dt = shorter;
