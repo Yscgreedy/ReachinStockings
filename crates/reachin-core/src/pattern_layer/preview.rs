@@ -1,4 +1,4 @@
-//! Bounded builtin-only design swatches. The grid, side and pure evaluator
+//! Bounded design swatches. The grid, side and pure evaluator
 //! are fixed for the lifetime of a cache. No entries cross process boundaries.
 use super::{
     MaskDependency, PatternLayer, PatternLayers, PatternSample, PatternSource, PatternType, Scope,
@@ -8,7 +8,15 @@ use std::collections::BTreeMap;
 pub const SIZE: usize = 64;
 const PIXELS: usize = SIZE * SIZE;
 
+/// Callers verify the complete document's resources before each update.
+/// Sampling must be pure for a given version, asset identity and coordinate.
+pub trait AssetSampler {
+    fn version(&self) -> &'static str;
+    fn sample(&self, asset: &super::MaskAsset, uv: [f64; 2]) -> Result<f32, String>;
+}
+
 struct Raster {
+    version: Option<&'static str>,
     key: MaskDependency,
     values: Vec<f32>,
 }
@@ -49,6 +57,14 @@ impl Preview {
     }
 
     pub fn update(&mut self, doc: &PatternLayers) -> Result<Work, String> {
+        self.update_with_assets(doc, None)
+    }
+
+    pub fn update_with_assets(
+        &mut self,
+        doc: &PatternLayers,
+        assets: Option<&dyn AssetSampler>,
+    ) -> Result<Work, String> {
         let mut work = Work::default();
         let mut pending = BTreeMap::new();
         let mut active = Vec::new();
@@ -56,14 +72,25 @@ impl Preview {
             if !key.requests_enabled || !super::scope_within(key.layer_scope, self.side) {
                 continue;
             }
-            let PatternSource::Builtin { pattern } = key.source else {
-                return Err(format!(
-                    "layer {:?}: external mask unavailable in builtin preview",
-                    key.layer_id
-                ));
+            let version = match key.source {
+                PatternSource::Builtin { .. } => None,
+                PatternSource::Asset { .. } => Some(
+                    assets
+                        .ok_or_else(|| {
+                            format!(
+                                "layer {:?}: external mask unavailable in builtin preview",
+                                key.layer_id
+                            )
+                        })?
+                        .version(),
+                ),
             };
             active.push(key.layer_id.clone());
-            if self.masks.get(&key.layer_id).is_some_and(|r| r.key == key) {
+            if self
+                .masks
+                .get(&key.layer_id)
+                .is_some_and(|r| r.version == version && r.key == key)
+            {
                 work.reused.push(key.layer_id);
                 continue;
             }
@@ -75,17 +102,29 @@ impl Preview {
                 }
                 if let Some(source) = key.transform.source_uv(uv) {
                     work.sampler_calls += 1;
-                    *value = (self.sample)(pattern, source);
+                    *value = match (&key.source, &key.asset, assets) {
+                        (PatternSource::Builtin { pattern }, _, _) => {
+                            (self.sample)(*pattern, source)
+                        }
+                        (PatternSource::Asset { .. }, Some(asset), Some(sampler)) => {
+                            sampler.sample(asset, source)?
+                        }
+                        _ => return Err("unresolved preview asset".into()),
+                    };
                     if !(0.0..=1.0).contains(value) {
-                        return Err(format!(
-                            "layer {:?}: invalid builtin coverage",
-                            key.layer_id
-                        ));
+                        return Err(format!("layer {:?}: invalid mask coverage", key.layer_id));
                     }
                 }
             }
             work.rebuilt.push(key.layer_id.clone());
-            pending.insert(key.layer_id.clone(), Raster { key, values });
+            pending.insert(
+                key.layer_id.clone(),
+                Raster {
+                    version,
+                    key,
+                    values,
+                },
+            );
         }
         // Commit only after all missing masks validated. The active IDs come
         // from dependencies() in sorted order, never the composition order.
