@@ -51,6 +51,7 @@ jobs:
             -- --include-ignored --show-output | tee "$log"
           for test in \
             both_sides_and_endpoint_maxima \
+            compressed_shell_tracks_physical_corners_and_reset \
             frozen_replay_audit::prescribed_frozen_rim_replay \
             initial_matrix \
             layers_and_unsupported_inputs \
@@ -61,6 +62,7 @@ jobs:
             response_audit::body_response_preserves_stationary_trajectory \
             response_audit::certified_body_contact_extends_ankle_motion \
             response_audit::certified_body_contact_extends_other_motion \
+            shell_sweep_rejects_crossing_between_clear_endpoints \
             snapshots_render_budgets_and_reset \
             unloading_cannot_commit_through_another_layer \
             wrong_flex_region_rejects_without_mutation
@@ -91,4 +93,24 @@ jobs:
           for test in current_source_pin_and_free_targets_repeat_reverse kinematic_targets_fail_closed_on_wrong_or_missing_source
           do
             grep -Fx "test $suite::$test ... ok" "$log"
+          done
+      - name: Verify nominal two-surface friction and history rollback in Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/nominal-friction.log"
+          cargo +stable test --locked --release -p reachin-geometry --test nominal_friction \
+            -- --include-ignored --show-output | tee "$log"
+          for test in \
+            compression_loop_is_separate_from_friction \
+            exit_reentry_reset_and_atomic_rejection \
+            frictionless_turn_requires_split_with_active_anchor \
+            known_load_and_incline \
+            moving_contact_splits_at_stop_even_without_kinetic_friction \
+            objectivity_stick_migration_and_identity \
+            reversal_and_replay \
+            self_fold_and_invalid_inputs \
+            threshold_bracket
+          do
+            grep -Fx "test $test ... ok" "$log"
           done

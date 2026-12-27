@@ -5,6 +5,9 @@
 //! knee, crotch, waist), and implements [`BodyProfile`] via cylindrical
 //! ray-triangle / nearest-surface projection.
 
+mod semantic_import;
+pub use semantic_import::SemanticBody;
+
 use std::f32::consts::PI;
 use std::fs;
 use std::path::Path;
@@ -1633,6 +1636,45 @@ mod tests {
         bytes.extend(0x004e_4942u32.to_le_bytes());
         bytes.extend(bin);
         bytes
+    }
+
+    #[test]
+    fn semantic_glb_uses_z_up_cm_accessor_not_scene_or_authored_origin() {
+        use crate::semantic::{BodySemanticV1, Witness};
+        use reachin_core::BodyInputUnits;
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../validation/body-semantic-v1/cc0_witnesses.json"
+        )).unwrap();
+        let doc: BodySemanticV1 = serde_json::from_value(cases[0]["semantic"].clone()).unwrap();
+        let mut input = doc.input().clone();
+        input.frame.units = BodyInputUnits::Cm;
+        input.frame.up = [0., 0., 1.];
+        input.frame.forward = [0., -1., 0.];
+        input.frame.origin = [12., 2., -18.];
+        for marker in &mut input.markers {
+            let Witness::Authored { source_position, .. } = &mut marker.witness else { panic!() };
+            *source_position = input.frame.from_canonical_m(*source_position).unwrap();
+        }
+        let mesh = ImportedBodyMesh::from_obj(include_str!(
+            "../assets/mannequins/cc0_female_lower.obj"
+        )).unwrap();
+        let raw: Vec<_> = mesh.positions.iter().map(|p| {
+            Vec3::new(100. * p.x + 12., -100. * p.z + 2., 100. * p.y - 18.)
+        }).collect();
+        let bytes = static_fixture_glb_with_scene(&raw, &mesh.indices, |json| {
+            json["nodes"][0]["translation"] = serde_json::json!([3., 4., 5.]);
+        });
+        let body = ImportedBodyMesh::from_glb_with_input(&bytes, Some(ExternalBodyInput {
+            orientation: BodyInputOrientation::ZUpNegativeY,
+            units: BodyInputUnits::Cm,
+        })).unwrap();
+        let bound = SemanticBody::bind_file(body, BodySemanticV1::try_from(input).unwrap()).unwrap();
+        for marker in &doc.input().markers {
+            let [x, y, z] = doc.position_m(marker.id).unwrap();
+            // Legacy normalisation centres X, grounds Y and preserves forward translation.
+            let expected = glam::DVec3::new(x, y, z - 0.02);
+            assert!(expected.distance(glam::DVec3::from_array(bound.position_m(marker.id))) <= 1e-5);
+        }
     }
 
     #[test]
