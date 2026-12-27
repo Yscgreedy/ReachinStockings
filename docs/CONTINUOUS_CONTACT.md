@@ -118,6 +118,38 @@ for a runnable example.
   the original snapshot before restoring it. Render bindings consume read-only
   snapshots from `piece`.
 
+### Optional body response
+
+`advance_with_body_contact` keeps the same initialization, active region,
+physical topology, thickness, and linear sweep. When a trial is blocked only
+by known body-to-cloth pairs, it can change the **uncommitted cloth endpoint**.
+It starts with the verified separating direction and weighted closest feature
+in the accepted state. If that feature changes during the step, the same
+direction can propose full endpoint plane clearance; both methods require an
+additional full-scene certificate. Only unpinned cloth nodes move. The body,
+collider padding, thickness, candidate generation, and acceptance rule are
+unchanged.
+
+The response budgets at most 1,024 blocked pairs and four correction passes
+per attempted duration and 1.5 mm actual node displacement from the original
+proposal. Unknown, initially infeasible, self-contact or inter-piece blockers
+cannot be treated as body constraints. Failed corrections fall back to the
+same shortening or rejection as `advance`; only a certified trial advances
+time. A successful correction recomputes velocity, skin measurements and one
+material history update from the certified endpoint. The success receipt
+records correction passes and maximum displacement. The attempts list still
+records the original verdict at each attempted duration.
+
+The release comparison uses the **same** open-toe chart, material, mannequin,
+region and duration requests in both modes. Each corrected endpoint is
+checked against the original body's surface at four time samples (an
+independent static check, not a continuous proof), and the original, unrepaired
+trial at that duration must be rejected. Pinned and body trajectories are
+unchanged. The moved cases still stop safely before the full two-second
+motion completes. This is a bounded normal position response, not calibrated
+pressure, friction, whole-garment dynamics, or a fix for the separate #290
+penetration replay.
+
 ### Reproduction and limits
 
 ```sh
