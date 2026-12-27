@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import copy
 import ctypes
 import hashlib
@@ -10,13 +11,16 @@ import json
 import math
 import os
 import platform
+import struct
 import sys
 from pathlib import Path
 
 REACHIN_ABI_MAJOR = 1
 REACHIN_ABI_MINOR = 0
 REACHIN_STATUS_OK = 0
+REACHIN_STATUS_INVALID_BODY = 4
 REACHIN_BODY_BUNDLED = 0
+REACHIN_BODY_MESH = 1
 
 REACHIN_TEXTURE_BASE_COLOR = 0
 REACHIN_TEXTURE_OPTICS_V1 = 6
@@ -79,6 +83,16 @@ class ReachinLodMeshView(ctypes.Structure):
         ("expected_pieces", ctypes.c_uint32),
         ("piece_count", ctypes.c_uint32),
         ("piece_triangles", ctypes.POINTER(ctypes.c_uint32)),
+    ]
+
+
+class ReachinBodyAlignment(ctypes.Structure):
+    _fields_ = [
+        ("canonical_from_positions", ctypes.c_double * 16),
+        ("positions_from_canonical", ctypes.c_double * 16),
+        ("meters_per_position_unit", ctypes.c_float),
+        ("shift_meters", ctypes.c_float * 3),
+        ("rotated_z_up", ctypes.c_uint32),
     ]
 
 
@@ -155,6 +169,19 @@ def bind_library(lib: ctypes.CDLL) -> None:
         ctypes.POINTER(ReachinLodMeshView),
     ]
     lib.reachin_assets_get_lod_mesh.restype = ctypes.c_int32
+    lib.reachin_assets_get_alignment.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ReachinBodyAlignment),
+    ]
+    lib.reachin_assets_get_alignment.restype = ctypes.c_int32
+    lib.reachin_assets_get_displacement_u16.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.POINTER(ctypes.c_uint16)),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_uint32),
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    lib.reachin_assets_get_displacement_u16.restype = ctypes.c_int32
     lib.reachin_assets_get_texture_u8.argtypes = [
         ctypes.c_void_p,
         ctypes.c_uint32,
@@ -262,9 +289,120 @@ def expect_generate_fail(lib: ctypes.CDLL, payload: dict, label: str) -> None:
     assert not out.value, f"negative control {label} must leave out_bundle NULL"
 
 
+def verify_published_mesh_and_displacement(lib: ctypes.CDLL, borrowed: ctypes.c_void_p, entry: dict) -> None:
+    for desc in entry["meshes"]:
+        view = ReachinLodMeshView()
+        assert lib.reachin_assets_get_lod_mesh(borrowed, desc["lod"], ctypes.byref(view)) == REACHIN_STATUS_OK
+        assert (view.vertex_count, view.triangle_count) == (desc["vertex_count"], desc["triangle_count"])
+        positions = hashlib.sha256()
+        attributes = hashlib.sha256()
+        for i in range(view.vertex_count):
+            v = view.vertices[i]
+            positions.update(struct.pack("<3f", *v.position))
+            attributes.update(struct.pack(
+                "<3f4f2f2f4H4f",
+                *v.normal, *v.tangent, *v.uv, v.stretch, v.s_param, *v.joints, *v.weights,
+            ))
+        indices = hashlib.sha256()
+        for i in range(view.index_count):
+            indices.update(struct.pack("<I", view.indices[i]))
+        assert positions.hexdigest() == desc["positions_sha256"]
+        assert attributes.hexdigest() == desc["vertex_attributes_sha256"]
+        assert indices.hexdigest() == desc["indices_sha256"]
+
+    samples = ctypes.POINTER(ctypes.c_uint16)()
+    width, height, length = ctypes.c_uint32(), ctypes.c_uint32(), ctypes.c_size_t()
+    assert lib.reachin_assets_get_displacement_u16(
+        borrowed, ctypes.byref(samples), ctypes.byref(width), ctypes.byref(height), ctypes.byref(length)
+    ) == REACHIN_STATUS_OK
+    desc = entry["displacement"]
+    assert (width.value, height.value) == (desc["width"], desc["height"])
+    assert length.value == width.value * height.value
+    digest = hashlib.sha256()
+    for i in range(length.value):
+        digest.update(struct.pack("<H", samples[i]))
+    assert digest.hexdigest() == desc["sha256_u16_le"]
+
+
+def verify_explicit_body_edits(lib: ctypes.CDLL, repo_root: Path, recipe: dict) -> None:
+    points: list[float] = []
+    triangles: list[int] = []
+    fixture = repo_root / "crates/reachin-body/assets/mannequins/cc0_female_lower.obj"
+    for line in fixture.read_text(encoding="utf-8").splitlines():
+        fields = line.split()
+        if fields and fields[0] == "v":
+            points.extend(map(float, fields[1:4]))
+        elif fields and fields[0] == "f":
+            face = [int(x.split("/")[0]) - 1 for x in fields[1:]]
+            for a, b in zip(face[1:], face[2:]):
+                triangles.extend((face[0], a, b))
+    assert points and triangles
+    Pos = ctypes.c_float * len(points)
+    Idx = ctypes.c_uint32 * len(triangles)
+    positions, indices = Pos(*points), Idx(*triangles)
+
+    # Read the actual legacy body alignment rather than assuming no origin shift.
+    raw = json.dumps(recipe).encode("utf-8")
+    buf = ctypes.create_string_buffer(raw, len(raw))
+    s_req = ReachinGenerateRequest(
+        REACHIN_ABI_MAJOR, REACHIN_ABI_MINOR, ctypes.sizeof(ReachinGenerateRequest),
+        REACHIN_BODY_MESH, ctypes.cast(buf, ctypes.POINTER(ctypes.c_uint8)), len(raw),
+        positions, len(points), indices, len(triangles),
+    )
+    single = ctypes.c_void_p()
+    assert lib.reachin_generate_static_assets(ctypes.byref(s_req), ctypes.byref(single)) == REACHIN_STATUS_OK
+    alignment = ReachinBodyAlignment()
+    assert lib.reachin_assets_get_alignment(single, ctypes.byref(alignment)) == REACHIN_STATUS_OK
+    lib.reachin_static_assets_free(single)
+
+    transform = identity_transform()
+    transform["canonical_from_source"] = list(alignment.canonical_from_positions)
+    body_args = (REACHIN_BODY_MESH, positions, len(points), indices, len(triangles))
+    request = {
+        "contract_version": 1,
+        "space_transform": transform,
+        "items": [{"item_id": "mesh", "design_id": "d", "side": "both", "visible": True, "recipe": recipe}],
+        "inner_to_outer": ["mesh"],
+    }
+    raw = json.dumps(request).encode("utf-8")
+    bundle = ctypes.c_void_p()
+    assert lib.reachin_generate_multi_item_v1(
+        raw, len(raw), *body_args, ctypes.byref(bundle)
+    ) == REACHIN_STATUS_OK, lib.reachin_last_error_message()
+    try:
+        manifest = get_manifest(lib, bundle)
+        edit = b'{"op":"set_visible","item_id":"mesh","visible":false}'
+        same_positions, same_indices = Pos(*points), Idx(*triangles)
+        next_bundle = ctypes.c_void_p()
+        assert lib.reachin_multi_item_apply_edit_v1(
+            bundle, edit, len(edit),
+            REACHIN_BODY_MESH, same_positions, len(points), same_indices, len(triangles),
+            ctypes.byref(next_bundle),
+        ) == REACHIN_STATUS_OK
+        lib.reachin_multi_item_bundle_free(next_bundle)
+
+        same_positions[0] += 0.001
+        for bad_args in [
+            (REACHIN_BODY_BUNDLED, None, 0, None, 0),
+            (REACHIN_BODY_MESH, same_positions, len(points), same_indices, len(triangles)),
+        ]:
+            failed = ctypes.c_void_p()
+            assert lib.reachin_multi_item_apply_edit_v1(
+                bundle, edit, len(edit), *bad_args, ctypes.byref(failed)
+            ) == REACHIN_STATUS_INVALID_BODY
+            assert failed.value is None
+            assert get_manifest(lib, bundle) == manifest
+    finally:
+        lib.reachin_multi_item_bundle_free(bundle)
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parents[3]
-    lib_path = default_lib_path(repo_root)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lib", type=Path)
+    parser.add_argument("--write-contract", type=Path, help="Write actual request and manifest for schema verification")
+    args = parser.parse_args()
+    lib_path = (args.lib or default_lib_path(repo_root)).resolve()
     if not lib_path.exists():
         print(f"ERROR: library not found at {lib_path}", file=sys.stderr)
         return 1
@@ -341,6 +479,7 @@ def main() -> int:
     assert lib.reachin_multi_item_borrow_item_assets_v1(
         b60, b"asset60", 7, ctypes.byref(borrowed60)
     ) == REACHIN_STATUS_OK
+    verify_published_mesh_and_displacement(lib, borrowed60, m60["items"][0])
     bc_view, bc_sha = texture_sha256(lib, borrowed60, REACHIN_TEXTURE_BASE_COLOR)
     opt_view, opt_sha = texture_sha256(lib, borrowed60, REACHIN_TEXTURE_OPTICS_V1)
     assert bc_sha == ref_bc_sha, "multi-item base_color digest diverged from ABI 1.0"
@@ -500,9 +639,15 @@ def main() -> int:
         "inner_to_outer": ["a"],
     }, "handedness_mismatch")
 
+    verify_explicit_body_edits(lib, repo_root, black_recipe)
+    if args.write_contract:
+        args.write_contract.write_text(
+            json.dumps({"request": json.loads(req60), "manifest": m60}, indent=2),
+            encoding="utf-8",
+        )
     assert lib.reachin_live_multi_item_handle_count() == baseline_multi
     assert lib.reachin_live_handle_count() == baseline_single
-    print(f"multi_item_python_client: OK (caps=0x{caps:x}, crc32={expected['index_crc32']}, 10-corner+texture-sha+negatives verified)")
+    print(f"multi_item_python_client: OK (caps=0x{caps:x}, crc32={expected['index_crc32']}, 10-corner+all-LOD+displacement+explicit-body receipts verified)")
     return 0
 
 
