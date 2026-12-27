@@ -94,3 +94,96 @@ eigenmode coupon can test selected wavelengths without prescribing the
 answer. Production coupling, actual fold profiles and calibration
 remain separate (#254, #255, #19). No mass, thickness or physical
 material parameter is fitted here.
+
+## Periodic source-backed bridge (C1, #254 / #292)
+
+`reference_shell::PeriodicSourceShell::from_replay` constructs a separate
+**worn-incremental** reference from the frozen, certified neutral
+`FrozenRimReplay` and its exact nominal material receipt. No existing
+`ReferenceShell::new` callers, garment dynamics defaults, or energy
+constitutive formulas are changed. It is not a solver, preload equilibrium
+calculation, or time integrator. In particular:
+
+- The source identity, stable physical vertices/faces, dense order,
+  face-local material corners, and A overlay ledger are preserved.
+  Nominal relaxed metric remains I; material-face worn metric C0 is checked
+  against the bind embedding. A stores `[C_uu,C_uv,C_vv]`, explicitly
+  converted to the shell convention `[C_uu,C_vv,2*C_uv]`. Energy uses
+  C*=C0 in consistently evaluated arithmetic and b*=b0 from the frozen
+  material stencils, hence exactly zero incremental energy and gradient at
+  bind. This is **not** a measured zero-strain garment or prestress estimate.
+- Construct directed edge deltas from each local metre-valued chart lift.
+  Shared edges must be oppositely oriented, with the same directed delta
+  after any common integer-circumference shift of either face. All local
+  edges are strictly less than half a turn. Reject inconsistent periodic
+  copies, distinct identities at the same wrapped chart vertex, mixed
+  winding, invalid face fans, degenerate triangles, disconnected topology and
+  malformed/multiply-wrapped boundaries. The tested bridge admits a single
+  connected cylinder with two boundary loops of opposite signed unit
+  holonomy. No physical seam is cut and no duplicate node is added.
+- Within each center's 1–3-ring neighborhood, accumulate directed edge
+  deltas along adjacency paths from the center; every induced neighborhood
+  edge must agree in that *local lift*, not just modulo circumference.
+  A conflict (e.g. a too-coarse tube whose stencil would wrap around the
+  cylinder) rejects construction. These offsets enter the same normalized
+  QR fit as the open chart. Stencil sample order follows immutable stable
+  IDs; no global U cut or absolute modulo distance enters the derivatives.
+- The physical winding is unchanged. Uniform positive or uniform negative
+  signed chart area is allowed; mixed signs reject. Mechanical areas use
+  absolute chart area and the original material-axis r_u × r_v normal
+  convention consistently for both bind and trial curvature, independently
+  of the outward physical face winding. Mechanical bending cells receive
+  the exact summed A supported material area. The original A node masses
+  are retained without re-lumping or zeroing boundary/fixed nodes; mass,
+  including inverse-mass treatment, is not used by this energy evaluator.
+- The construction verifies the periodic chart/adjacency data used by the
+  energy. It does not certify arbitrary chart overlap or trial surface
+  collision, actual thickness clearance, full-shell dynamic stability,
+  kinetic energy, or multi-garment contact.
+
+### C1 receipts and reproduction
+
+```sh
+cargo test --locked --release -p reachin-geometry --lib reference_shell::periodic_source::tests -- --nocapture
+cargo test --locked --release -p reachin-geometry --test reference_shell --test periodic_wrinkle
+```
+
+The real open-toe Athletic LOD0 neutral frozen fixture builds without a
+rank failure: 453 retained physical nodes, 811 faces, chart area
+0.144000006331 m², exact A nominal mass 0.004853094791 kg, positive global
+chart winding. At bind, elastic energy and every gradient component are
+exactly zero; the independently retained C0 and b0 are not replaced by I or
+zero curvature. Every physical rim endpoint retains positive mass.
+For a small test affine perturbation (not a prescribed trajectory), membrane
+and bending energies are 3.062676705210e-5 J and 1.552727092053e-9 J.
+
+| Actual source check | Relative energy error | Max gradient-vector error / max gradient norm |
+|---|---:|---:|
+| Move chart phase and apply per-face integer −1/0/+1 lifts | 4.43e-16 | 1.94e-14 |
+| Reverse dense-node and face order as well | 1.99e-15 | 1.94e-14 |
+| Proper rigid rotation and translation of deformed state | 1.18e-13 | 6.70e-12 |
+
+Normalized net force and torque residuals: 3.74e-17 / 2.65e-17.
+Central differences at a crossing-seam stable node (95) and a far node
+(267, eight adjacency rings away) independently check all six gradient
+components; greatest relative discrepancy 5.864e-9 versus 1e-4 threshold.
+The near-zero absolute guard is scaled by the largest actual trial
+gradient, not a relative division by a near-zero force. At the bind state,
+six finite differences produced a maximum absolute 2.467e-12 N versus
+the declared 3.436e-9 N guard.
+
+An independent analytical cylindrical radius-stretch control uses
+16/32/64 hoop samples and 4/8/16 axial intervals. Its relative membrane
+errors are 2.541%, 0.641%, 0.161%; bending errors 9.351%, 2.404%,
+0.604%. The intermediate/fine errors improve and the fine grid meets
+the predeclared 5% threshold. Uniform global chart-negative winding produces
+the same energy and gradients. These are nominal synthetic checks.
+
+Negative controls cover duplicated stable mass identity, inconsistent node
+mass, altered worn metric, discontinuous material corner transitions,
+a duplicated periodic vertex on a cut seam, ambiguous half-turn,
+mixed orientation, degenerate chart face, nonzero local path holonomy, and
+rank-deficient local stencils. No rejected topology is fed into a solver.
+C1 leaves actual source-bound physical dynamics, mass matrix integration,
+preload/relaxed equilibrium, force/contact coupling, and material calibration
+to subsequent work.
