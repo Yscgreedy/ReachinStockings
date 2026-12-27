@@ -83,7 +83,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
-fn deserialize_object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(crate) fn deserialize_object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
@@ -306,6 +306,10 @@ impl Wardrobe {
     pub fn context(&self) -> &ProductDocument {
         self.template(&self.0.context_product)
             .expect("validated context_product")
+    }
+
+    pub(crate) fn has_only_context_product(&self) -> bool {
+        self.0.products.len() == 1
     }
 
     pub fn template(&self, key: &AssetRef) -> Option<&ProductDocument> {
