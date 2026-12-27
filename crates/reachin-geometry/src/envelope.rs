@@ -448,5 +448,6 @@ impl Reference {
         .build(h, Some(&self.body), plate)
     }
 }
+pub(crate) mod resampled_rim;
 #[cfg(test)]
 mod tests;

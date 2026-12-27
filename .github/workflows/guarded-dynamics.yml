@@ -51,10 +51,12 @@ jobs:
             -- --include-ignored --show-output | tee "$log"
           for test in \
             both_sides_and_endpoint_maxima \
+            frozen_replay_audit::prescribed_frozen_rim_replay \
             initial_matrix \
             layers_and_unsupported_inputs \
             repair_requires_budget_and_unknown_never_advances \
             replay \
+            resample_audit::neutral_rim_resample \
             response_audit::body_response_does_not_fix_cross_piece_unloading \
             response_audit::body_response_preserves_stationary_trajectory \
             response_audit::certified_body_contact_extends_ankle_motion \

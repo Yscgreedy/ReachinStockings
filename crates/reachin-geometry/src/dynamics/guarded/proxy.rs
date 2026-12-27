@@ -121,7 +121,6 @@ impl Proxy {
         self.assemble(&a.body_template, &old, &new, air)
     }
 
-    #[cfg(test)]
     pub fn static_faces(&self, body: &GeneratedMesh, air: f64) -> Result<Vec<Face>, String> {
         let points = self
             .bind
@@ -133,6 +132,41 @@ impl Proxy {
             })
             .collect::<Vec<_>>();
         self.assemble(body, &points, &points, air)
+    }
+
+    /// Same repaired bind, same source weights and prescribed palettes as
+    /// the actual posed source corners. Never re-repair at a new endpoint.
+    pub fn source_sweep(
+        &self,
+        body: &GeneratedMesh,
+        a: &GeneratedMesh,
+        b: &GeneratedMesh,
+        old: Option<&[glam::Mat4; 16]>,
+        new: &[glam::Mat4; 16],
+        air: f64,
+    ) -> Result<Vec<Face>, String> {
+        let points = |posed: &GeneratedMesh, mats: Option<&[glam::Mat4; 16]>| {
+            self.bind
+                .iter()
+                .zip(&body.vertices)
+                .zip(&posed.vertices)
+                .map(|((&p, v), q)| {
+                    let x = mats
+                        .map_or(p, |m| skin_point(p, &v.joints, &v.weights, m))
+                        .as_dvec3();
+                    (x, x.distance(Vec3::from(q.position).as_dvec3()))
+                })
+                .collect::<Vec<_>>()
+        };
+        if a.vertices.len() != self.bind.len()
+            || b.vertices.len() != self.bind.len()
+            || body.vertices.len() != self.bind.len()
+            || a.indices != body.indices
+            || b.indices != body.indices
+        {
+            return Err("changed replay body topology".into());
+        }
+        self.assemble(body, &points(a, old), &points(b, Some(new)), air)
     }
 
     fn assemble(
