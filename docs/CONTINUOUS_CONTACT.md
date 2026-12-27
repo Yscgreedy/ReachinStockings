@@ -15,8 +15,9 @@ TOI without a fresh check.
 - Use metres, coordinates within ±100 m, finite one-sided radii
   `0 ≤ hard_m ≤ activation_m ≤ 100` covering the whole interval. Radii add.
   Activation pads the search, while only hard separation gates motion.
-  Supply these explicitly pending #249. No material law, force, friction,
-  rendering normal or mesher gap enters the calculation.
+  Supply these explicitly; this gate does not read the #249 material model.
+  No material law, force, friction, rendering normal or mesher gap enters
+  the calculation.
 - The path is linear per vertex, including the body. Nonlinear animation
   needs separately bounded subdivision. Passing this gate confers no global
   certificate on #23 or #119 and does not run a garment solver.
@@ -25,11 +26,12 @@ TOI without a fresh check.
   feature distance alone cannot establish clearance. Weights index the
   original corners of each face in the sorted pair. Edge i ends at (i+1)%3.
 - Each body piece must be one connected, consistently oriented closed shell.
-  Reverse directed edges, face connectivity and positive signed volume are
-  checked before interpreting oriented solid angle. One start probe per
-  connected cloth component detects full burial even without BVH candidates.
+  Reverse directed edges, face connectivity, a single cyclic face fan at
+  each physical vertex and positive signed volume are checked before
+  interpreting oriented solid angle. One start probe per connected cloth
+  component detects full burial even without BVH candidates.
   A clear sweep prevents a later change of side. Ambiguous sums, open bodies
-  and inward shells block the step.
+  and inward or vertex-pinched shells block the step.
 
 ## What is proved
 
@@ -68,4 +70,6 @@ conservative blocks. All 40 reversed repeats matched the full reports. The
 80 calls plus assertions took about 0.40 ms. This measures only these synthetic
 controls. The other tests cover EE-only first contact, layer exchange, body
 burial, invalid topology and normals, transient folds and degeneracy, rollback
-and a 33-face BVH check with 63 expected pairs.
+and a 33-face BVH check with 63 expected pairs. An edge-connected body with
+two inward cones sharing only the tip is rejected even when all pair checks
+pass; separating the tips restores the valid shell.
