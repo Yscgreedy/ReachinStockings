@@ -9,7 +9,6 @@ bytemuck.workspace = true
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.11"
 reachin-body = { path = "../reachin-body" }
 reachin-core = { path = "../reachin-core" }
 
