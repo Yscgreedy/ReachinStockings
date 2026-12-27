@@ -122,6 +122,10 @@ impl Tube {
     // Inverse BFGS with a backtracking Armijo search. The perturbation has
     // no wavelength input. Neither the gradient nor the merit uses peak counts.
     fn solve(&self, h: f64, n: usize) -> (Vec<f64>, usize) {
+        self.try_solve(h, n).expect("original initialization")
+    }
+
+    fn try_solve(&self, h: f64, n: usize) -> Result<(Vec<f64>, usize), (&'static str, usize, f64)> {
         let x: Vec<_> = (1..=n)
             .map(|i| 1e-6 * ((i * i + 3 * i) as f64).sin())
             .collect();
@@ -130,7 +134,7 @@ impl Tube {
         for (i, row) in inv.iter_mut().enumerate() {
             row[i] = if n == self.ny - 1 { 0.0005 } else { 0.00001 };
         }
-        self.solve_from(h, x, inv).expect("original initialization")
+        self.solve_from(h, x, inv)
     }
 
     fn solve_from(
@@ -351,4 +355,5 @@ fn reduced_gradient() {
     }
 }
 
+mod regular_chart;
 mod spectrum;
