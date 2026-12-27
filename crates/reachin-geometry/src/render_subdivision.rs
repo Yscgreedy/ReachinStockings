@@ -296,30 +296,6 @@ impl LinearSubdivisionPlan {
         Ok(plan)
     }
 
-    pub fn stats(&self) -> SubdivisionStats {
-        self.stats
-    }
-
-    pub fn denominator(&self) -> u8 {
-        self.denominator
-    }
-
-    pub fn reference_triangles(&self) -> &[ReferenceTriangle] {
-        &self.references
-    }
-
-    pub fn coarse_vertex_count(&self) -> usize {
-        self.coarse_vertices
-    }
-
-    pub fn coarse_indices(&self) -> &[u32] {
-        &self.coarse_indices
-    }
-
-    pub fn refined_indices(&self) -> &[u32] {
-        &self.indices
-    }
-
     /// Returns `(source_vertex_ids, dyadic_numerator)` for a refined vertex.
     /// Divide each numerator by [`Self::denominator`] for barycentric weights.
     pub fn vertex_sample(&self, refined_vertex: usize) -> Option<([u32; 3], [u8; 3])> {
@@ -331,6 +307,18 @@ impl LinearSubdivisionPlan {
                 .get(refined_vertex - self.coarse_vertices)
                 .map(|s| (s.vertices, s.numerator))
         }
+    }
+
+    pub fn stats(&self) -> SubdivisionStats {
+        self.stats
+    }
+
+    pub fn denominator(&self) -> u8 {
+        self.denominator
+    }
+
+    pub fn reference_triangles(&self) -> &[ReferenceTriangle] {
+        &self.references
     }
 
     pub fn apply_pair(
