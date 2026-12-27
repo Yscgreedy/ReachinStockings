@@ -9,6 +9,7 @@ use std::time::Instant;
 mod frozen_replay_audit;
 mod resample_audit;
 mod response_audit;
+mod stack253;
 
 const POLICY: Policy = Policy {
     inner_fraction: 0.5,
