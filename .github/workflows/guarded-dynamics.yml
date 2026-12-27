@@ -41,7 +41,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: guarded-dynamics-release
-      - name: Verify guarded contact, rollback, replay and 48-case matrix
+      - name: Verify guarded contact response, rollback, replay and 48-case matrix
         shell: bash
         run: |
           set -euo pipefail
@@ -55,6 +55,10 @@ jobs:
             layers_and_unsupported_inputs \
             repair_requires_budget_and_unknown_never_advances \
             replay \
+            response_audit::body_response_does_not_fix_cross_piece_unloading \
+            response_audit::body_response_preserves_stationary_trajectory \
+            response_audit::certified_body_contact_extends_ankle_motion \
+            response_audit::certified_body_contact_extends_other_motion \
             snapshots_render_budgets_and_reset \
             unloading_cannot_commit_through_another_layer \
             wrong_flex_region_rejects_without_mutation
