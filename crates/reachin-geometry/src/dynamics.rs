@@ -1260,7 +1260,6 @@ impl LocalDynamicSolver {
                 }
             }
 
-            let hysteresis = self.config.hysteresis;
             if self.config.enabled {
                 let inv_dt2 = 1. / (sub_dt * sub_dt);
                 for _ in 0..self.config.iterations.clamp(1, 32) {
@@ -1275,44 +1274,48 @@ impl LocalDynamicSolver {
                 self.project_face_contacts();
             }
 
-            // Final collision clamp & timestep-invariant exponential velocity damping.
-            let base_damp = (1.0 - self.config.damping).clamp(0.0, 1.0);
-            let damp = if base_damp <= 0.0 {
-                0.0
-            } else {
-                base_damp.powf(sub_dt / REF_SUB_DT_SEC)
-            };
-            for i in 0..self.nodes.len() {
-                if !self.nodes[i].free {
-                    continue;
-                }
-                self.measure_contact(i, self.config.enabled);
-                let mut v = ((self.nodes[i].pos - self.nodes[i].prev_pos) / sub_dt) * damp;
-                let speed = v.length();
-                if speed > MAX_SPEED_M_S {
-                    v *= MAX_SPEED_M_S / speed;
-                }
-                self.nodes[i].vel = if v.is_finite() { v } else { Vec3::ZERO };
-            }
-
-            // Only the accepted substep contributes to material history.
-            if self.config.enabled
-                && hysteresis
-                && let Some(p) = &self.profile
-            {
-                for edge in &mut self.stretch_edges {
-                    let e = edge.strains(self.nodes[edge.a].pos.distance(self.nodes[edge.b].pos));
-                    if let Some(axes) = &mut edge.history {
-                        StretchEdge::advance(axes, p, e);
-                    }
-                }
-            }
+            self.finish_substep(sub_dt, self.config.enabled);
 
             self.last_pose = pose;
             self.time_sec = t_curr;
         }
 
         last_phase
+    }
+
+    fn finish_substep(&mut self, sub_dt: f32, project: bool) {
+        // Final collision clamp & timestep-invariant exponential velocity damping.
+        let base_damp = (1.0 - self.config.damping).clamp(0.0, 1.0);
+        let damp = if base_damp <= 0.0 {
+            0.0
+        } else {
+            base_damp.powf(sub_dt / REF_SUB_DT_SEC)
+        };
+        for i in 0..self.nodes.len() {
+            if !self.nodes[i].free {
+                continue;
+            }
+            self.measure_contact(i, project);
+            let mut v = ((self.nodes[i].pos - self.nodes[i].prev_pos) / sub_dt) * damp;
+            let speed = v.length();
+            if speed > MAX_SPEED_M_S {
+                v *= MAX_SPEED_M_S / speed;
+            }
+            self.nodes[i].vel = if v.is_finite() { v } else { Vec3::ZERO };
+        }
+
+        // Only the accepted substep contributes to material history.
+        if self.config.enabled
+            && self.config.hysteresis
+            && let Some(p) = &self.profile
+        {
+            for edge in &mut self.stretch_edges {
+                let e = edge.strains(self.nodes[edge.a].pos.distance(self.nodes[edge.b].pos));
+                if let Some(axes) = &mut edge.history {
+                    StretchEdge::advance(axes, p, e);
+                }
+            }
+        }
     }
 
     fn recompute_body_normals_and_hash(&mut self) {
