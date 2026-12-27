@@ -33,10 +33,10 @@ fn print_usage() {
         "  reachin-cli decoupled-dynamics (--spec <spec.json> [--preset <id>] | --recipe <path.rsk.json>) --out <dir> [--dt <sec>] [--max-level <0|1|2>]"
     );
     eprintln!(
-        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
+        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--anisotropy <auto|0..1>] [--axis-rotation <auto|0..1>] [--micro-normal <auto|0..1>] [--roughness-variation <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
     );
     eprintln!(
-        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
+        "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--anisotropy <auto|0..1>] [--axis-rotation <auto|0..1>] [--micro-normal <auto|0..1>] [--roughness-variation <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
     );
     eprintln!("  --body-axes: y_up_positive_z | y_up_negative_z | z_up_positive_y | z_up_negative_y (pair with --body-units), or auto alone");
 }
@@ -64,6 +64,10 @@ struct ExportOverrides {
     specular_roughness: Option<Option<f32>>,
     specular_weight: Option<Option<f32>>,
     coat_roughness: Option<Option<f32>>,
+    anisotropy: Option<Option<f32>>,
+    axis_rotation: Option<Option<f32>>,
+    micro_normal: Option<Option<f32>>,
+    roughness_variation: Option<Option<f32>>,
     optics_v1: bool,
     gltf_weighted_sheen: Option<bool>,
     strict_topology: bool,
@@ -137,6 +141,18 @@ impl ExportOverrides {
         }
         if let Some(roughness) = self.coat_roughness {
             recipe.textile.coat_roughness_override = roughness;
+        }
+        if let Some(value) = self.anisotropy {
+            recipe.textile.anisotropy_override = value;
+        }
+        if let Some(value) = self.axis_rotation {
+            recipe.textile.axis_rotation_override = value;
+        }
+        if let Some(value) = self.micro_normal {
+            recipe.textile.micro_normal_override = value;
+        }
+        if let Some(value) = self.roughness_variation {
+            recipe.textile.roughness_variation_override = value;
         }
         if self.optics_v1 {
             recipe.export.optics_v1 = true;
@@ -361,7 +377,14 @@ fn parse_common_flag(
             *i += 1;
             Ok(true)
         }
-        flag @ ("--coat-weight" | "--specular-roughness" | "--specular-weight" | "--coat-roughness") => {
+        flag @ ("--coat-weight"
+        | "--specular-roughness"
+        | "--specular-weight"
+        | "--coat-roughness"
+        | "--anisotropy"
+        | "--axis-rotation"
+        | "--micro-normal"
+        | "--roughness-variation") => {
             let value = args
                 .get(*i + 1)
                 .ok_or_else(|| format!("Missing value for {flag}"))?;
@@ -371,6 +394,10 @@ fn parse_common_flag(
                 "--specular-roughness" => overrides.specular_roughness = parsed,
                 "--specular-weight" => overrides.specular_weight = parsed,
                 "--coat-roughness" => overrides.coat_roughness = parsed,
+                "--anisotropy" => overrides.anisotropy = parsed,
+                "--axis-rotation" => overrides.axis_rotation = parsed,
+                "--micro-normal" => overrides.micro_normal = parsed,
+                "--roughness-variation" => overrides.roughness_variation = parsed,
                 _ => unreachable!("only unit overrides match the arm"),
             }
             *i += 2;
@@ -1156,6 +1183,14 @@ mod tests {
             "assets/metahuman.obj",
             "--runs",
             "0.65",
+            "--anisotropy",
+            "0",
+            "--axis-rotation",
+            "0.5",
+            "--micro-normal",
+            "0.25",
+            "--roughness-variation",
+            "1",
             "--optics-v1",
             "--strict-topology",
         ]
@@ -1181,6 +1216,10 @@ mod tests {
             Some("assets/metahuman.obj")
         );
         assert!((recipe.textile.damage_runs - 0.65).abs() < 1e-5);
+        assert_eq!(recipe.textile.anisotropy_override, Some(0.0));
+        assert_eq!(recipe.textile.axis_rotation_override, Some(0.5));
+        assert_eq!(recipe.textile.micro_normal_override, Some(0.25));
+        assert_eq!(recipe.textile.roughness_variation_override, Some(1.0));
         assert!(recipe.export.require_style_topology);
 
         let bad_runs: Vec<String> = ["--runs", "1.5"].iter().map(|s| s.to_string()).collect();

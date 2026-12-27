@@ -91,6 +91,7 @@ struct Uniforms {
     loads: [[f32;4];65],
     pbr_controls: [f32; 4],
     groups: crate::bundle::Preview,
+    highlight: [f32; 4],
 }
 
 #[repr(C)]
@@ -495,6 +496,7 @@ impl StockingRenderer {
             pbr_ext: [0.52, 0.030, 1.05, 1.0],
             groups: Default::default(),
             pbr_controls: [1.0, 0.0, 0.0, 0.0],
+            highlight: [0.0, 1.0, 1.0, 0.0],
             flags: [0, 0, 0, 0],
             extra_flags: [0, 0, 42, 0],
         };
@@ -1878,6 +1880,7 @@ impl StockingRenderer {
             pbr_ext: [0.5, 1.0, 0.0, 0.0],
             groups: Default::default(),
             pbr_controls: [1.0, 0.0, 0.0, 0.0],
+            highlight: [0.0, 1.0, 1.0, 0.0],
             flags: [0; 4],
             extra_flags: [0; 4],
         };
@@ -2390,6 +2393,12 @@ impl StockingRenderer {
             ],
             groups,
             pbr_controls: [pbr.specular_weight, inner_sd, outer_sd, 0.0],
+            highlight: [
+                recipe.textile.axis_rotation_radians(),
+                recipe.textile.micro_normal_gain(),
+                recipe.textile.roughness_variation(),
+                u8::from(recipe.textile.anisotropy_override.is_some()) as f32,
+            ],
             flags: [
                 recipe.textile.weave_type.as_u32(),
                 recipe.style.profile.as_u32(),
@@ -2540,6 +2549,7 @@ impl StockingRenderer {
                     ],
                     groups: Default::default(),
                     pbr_controls: [acc_pbr.specular_weight, 0.0, 0.0, 0.0],
+                    highlight: [0.0, 1.0, 1.0, 0.0],
                     flags: [
                         0,
                         recipe.style.profile.as_u32(),
@@ -3204,7 +3214,8 @@ mod tests {
     #[test]
     fn uniforms_struct_is_16_byte_aligned() {
         assert_eq!(std::mem::size_of::<Uniforms>() % 16, 0);
-        assert_eq!(std::mem::size_of::<Uniforms>(), 1744);
+        assert_eq!(std::mem::size_of::<Uniforms>(), 1760);
+        assert_eq!(std::mem::offset_of!(Uniforms, highlight), 1744);
         assert_eq!(std::mem::offset_of!(Uniforms, pbr_controls), 1488);
         assert_eq!(std::mem::offset_of!(Uniforms, groups), 1504);
         assert_eq!(std::mem::size_of::<crate::bundle::Preview>(), 240);
@@ -3345,6 +3356,52 @@ mod tests {
             .count();
         assert!(deltas > 100, "real viewport principal reflection was unchanged ({deltas})");
         eprintln!("SPECULAR_WEIGHT_PROBE: {samples} garment pixels, {energetic} main response, {retained} retained coating/fuzz, {deltas} beauty pixels");
+
+        recipe.textile.coat_roughness_override = None;
+        recipe.textile.anisotropy_override = Some(0.9);
+        let probe = |r: &reachin_core::Recipe, renderer: &mut StockingRenderer| {
+            shared.lock().unwrap().set_recipe(r.clone());
+            render_offscreen_with_format(
+                &device,
+                &queue,
+                renderer,
+                768,
+                wgpu::TextureFormat::Rgba16Float,
+            )
+        };
+        // Plain knit detail is intentionally filtered out at full-leg distance.
+        {
+            let mut state = shared.lock().unwrap();
+            state
+                .camera
+                .set_yarn_closeup(recipe.silhouette.s_start, recipe.silhouette.s_end);
+            state.camera.distance = 0.14;
+            state.snap_pose();
+        }
+        let baseline = probe(&recipe, &mut diagnostic);
+        for mode in ["rotation", "isotropic", "uniform", "flat"] {
+            let mut variant = recipe.clone();
+            match mode {
+                "rotation" => variant.textile.axis_rotation_override = Some(0.5),
+                "isotropic" => variant.textile.anisotropy_override = Some(0.0),
+                "uniform" => variant.textile.roughness_variation_override = Some(0.0),
+                _ => variant.textile.micro_normal_override = Some(0.0),
+            }
+            let changed = probe(&variant, &mut diagnostic);
+            let mut count = 0;
+            for (a, b) in baseline.chunks_exact(8).zip(changed.chunks_exact(8)) {
+                let (a, b) = (read(a), read(b));
+                if a[2] < -0.5 && b[2] < -0.5 {
+                    if mode != "flat" {
+                        assert!(near(a[2], b[2]), "{mode} changed transmission");
+                        assert!(near(a[1], b[1]), "{mode} changed coat/fuzz");
+                    }
+                    count += usize::from((a[0] - b[0]).abs() > 0.0001);
+                }
+            }
+            eprintln!("HIGHLIGHT_PROBE {mode}: {count}");
+            assert!(count > 10, "no {mode} response");
+        }
     }
 
     #[test]

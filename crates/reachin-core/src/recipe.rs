@@ -496,6 +496,34 @@ pub struct TextileParams {
         deserialize_with = "deserialize_coat_roughness_override"
     )]
     pub coat_roughness_override: Option<f32>,
+    /// Primary anisotropy before direction filtering.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_anisotropy_override"
+    )]
+    pub anisotropy_override: Option<f32>,
+    /// UV line-axis offset in half turns.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_axis_rotation_override"
+    )]
+    pub axis_rotation_override: Option<f32>,
+    /// Micro normal slope multiplier, independent of the macro normal.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_micro_normal_override"
+    )]
+    pub micro_normal_override: Option<f32>,
+    /// Blend from uniform main roughness to the legacy local variation.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_roughness_variation_override"
+    )]
+    pub roughness_variation_override: Option<f32>,
     /// Exponent controlling how strongly stretch increases transmittance.
     pub stretch_power: f32,
     pub reinforced_toe: bool,
@@ -537,6 +565,30 @@ fn deserialize_coat_roughness_override<'de, D: serde::Deserializer<'de>>(
     deserialize_unit_override(deserializer, "coat_roughness_override")
 }
 
+fn deserialize_anisotropy_override<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f32>, D::Error> {
+    deserialize_unit_override(deserializer, "anisotropy_override")
+}
+
+fn deserialize_axis_rotation_override<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f32>, D::Error> {
+    deserialize_unit_override(deserializer, "axis_rotation_override")
+}
+
+fn deserialize_micro_normal_override<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f32>, D::Error> {
+    deserialize_unit_override(deserializer, "micro_normal_override")
+}
+
+fn deserialize_roughness_variation_override<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f32>, D::Error> {
+    deserialize_unit_override(deserializer, "roughness_variation_override")
+}
+
 fn deserialize_unit_override<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
     field: &str,
@@ -551,6 +603,26 @@ fn deserialize_unit_override<'de, D: serde::Deserializer<'de>>(
 }
 
 impl TextileParams {
+    /// A half turn leaves a line axis unchanged.
+    pub fn axis_rotation_radians(&self) -> f32 {
+        self.axis_rotation_override
+            .filter(|x| (0.0..1.0).contains(x))
+            .unwrap_or(0.0)
+            * std::f32::consts::PI
+    }
+
+    pub fn micro_normal_gain(&self) -> f32 {
+        self.micro_normal_override
+            .filter(|x| (0.0..=1.0).contains(x))
+            .unwrap_or(1.0)
+    }
+
+    pub fn roughness_variation(&self) -> f32 {
+        self.roughness_variation_override
+            .filter(|x| (0.0..=1.0).contains(x))
+            .unwrap_or(1.0)
+    }
+
     /// Use one accent for the entire garment so a gradient cannot split motifs.
     pub fn motif_dye(&self) -> [f32; 3] {
         self.pattern_color.unwrap_or_else(|| {
@@ -582,6 +654,10 @@ impl Default for TextileParams {
             specular_roughness_override: None,
             specular_weight_override: None,
             coat_roughness_override: None,
+            anisotropy_override: None,
+            axis_rotation_override: None,
+            micro_normal_override: None,
+            roughness_variation_override: None,
             stretch_power: 1.35,
             reinforced_toe: true,
             reinforced_heel: true,
@@ -1111,6 +1187,22 @@ impl Recipe {
             .coat_roughness_override
             .filter(|value| value.is_finite())
             .map(|value| value.clamp(0.0, 1.0));
+        tex.anisotropy_override = tex
+            .anisotropy_override
+            .filter(|value| value.is_finite())
+            .map(|value| value.clamp(0.0, 1.0));
+        tex.axis_rotation_override = tex
+            .axis_rotation_override
+            .filter(|value| value.is_finite())
+            .map(|value| value.clamp(0.0, 1.0));
+        tex.micro_normal_override = tex
+            .micro_normal_override
+            .filter(|value| value.is_finite())
+            .map(|value| value.clamp(0.0, 1.0));
+        tex.roughness_variation_override = tex
+            .roughness_variation_override
+            .filter(|value| value.is_finite())
+            .map(|value| value.clamp(0.0, 1.0));
         self.textile.denier = self.textile.denier.clamp(5.0, 180.0);
         self.textile.sheen = self.textile.sheen.clamp(0.0, 1.0);
         self.textile.oiliness = self.textile.oiliness.clamp(0.0, 1.0);
@@ -1456,6 +1548,35 @@ mod tests {
             edited.textile.specular_weight_override = Some(raw);
             edited.sanitize();
             assert_eq!(edited.textile.specular_weight_override, expected);
+        }
+    }
+
+    #[test]
+    fn highlight_overrides_preserve_auto_zero_and_range() {
+        let legacy = Recipe::default().to_json_pretty().unwrap();
+        for key in [
+            "anisotropy_override",
+            "axis_rotation_override",
+            "micro_normal_override",
+            "roughness_variation_override",
+        ] {
+            assert!(!legacy.contains(key));
+            let parse = |v: &str| {
+                Recipe::from_json(&legacy.replace(
+                    r#""textile": {"#,
+                    &format!(r#""textile": {{ "{key}": {v},"#),
+                ))
+            };
+            assert_eq!(parse("null").unwrap().to_json_pretty().unwrap(), legacy);
+            for v in ["0", "0.25", "1"] {
+                let r = parse(v).unwrap();
+                let saved = r.to_json_pretty().unwrap();
+                assert!(saved.contains(key));
+                assert_eq!(Recipe::from_json(&saved).unwrap(), r);
+            }
+            for v in ["-0.01", "1.000000001", "true", "1e999", r#""0""#] {
+                assert!(parse(v).is_err(), "{key} accepted {v}");
+            }
         }
     }
 

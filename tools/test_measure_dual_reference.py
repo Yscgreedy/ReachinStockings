@@ -21,6 +21,17 @@ def packet(*rows):
 
 
 class TestDual(unittest.TestCase):
+    def test_highlight_rows(self):
+        rows = [[1, 2, 5, 2, 1], [1]*5, [5, 2, 1, 1, 1], [1, 5, 1, 5, 1], [1]*5]
+        out = m.highlight_rows(sum(rows, []), [True]*22+[False, True, True], 5, 5)
+        self.assertEqual([r["status"] for r in out["rows"]],
+                         ["single", "flat", "clipped", "multiple", "insufficient"])
+        first = out["rows"][0]
+        self.assertEqual((first["excess"], first["peak_x"]), (4, 2))
+        self.assertAlmostEqual(first["fwhm_px"], 4/3)
+        self.assertAlmostEqual(first["fwhm_over_mask_width"], 4/15)
+        self.assertEqual(out["unresolved_rows"], [1, 2, 3, 4])
+
     def test_pair_and_missing(self):
         report=m.summarize(packet(observed("baseline"),observed("bare",8)))
         lane=next(r for r in report["lanes"] if r["host"]=="blender_cycles" and r["sample"]=="CHARCOAL82D" and r["lane"]=="bare")
