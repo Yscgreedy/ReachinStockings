@@ -128,8 +128,9 @@ jobs:
           $receipt = Join-Path $env:RUNNER_TEMP 'bundle-required-device.log'
           cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib bundle_tests -- --test-threads=1 2>&1 | Tee-Object -FilePath $receipt
           if ($LASTEXITCODE -ne 0) { throw 'Required-device bundle tests failed' }
-          if (@(Select-String -LiteralPath $receipt -Pattern '^test result: ok\. 11 passed; 0 failed; 0 ignored;').Count -ne 1) { throw 'Expected eleven actual bundle tests' }
           $names = @(
+            'renderer::bundle_tests::bundle_selection_skips_ineligible_draws',
+            'renderer::bundle_tests::coverage::bundle_fragment_coverage_once',
             'renderer::bundle_tests::bundle_gpu',
             'renderer::bundle_tests::bundle_frame',
             'renderer::bundle_tests::bundle_integration',
@@ -142,6 +143,8 @@ jobs:
             'renderer::bundle_tests::layers::layer_ablation',
             'renderer::bundle_tests::layers::layer_linear_and_fallback'
           )
+          $summary = '^test result: ok\. ' + $names.Count + ' passed; 0 failed; 0 ignored;'
+          if (@(Select-String -LiteralPath $receipt -Pattern $summary).Count -ne 1) { throw "Expected $($names.Count) actual bundle tests" }
           foreach ($name in $names) {
             $pattern = '^test ' + [regex]::Escape($name) + ' \.\.\. ok$'
             if (@(Select-String -LiteralPath $receipt -Pattern $pattern).Count -ne 1) { throw "Missing successful test $name" }
