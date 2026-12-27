@@ -308,6 +308,31 @@ impl LinearSubdivisionPlan {
         &self.references
     }
 
+    pub fn coarse_vertex_count(&self) -> usize {
+        self.coarse_vertices
+    }
+
+    pub fn coarse_indices(&self) -> &[u32] {
+        &self.coarse_indices
+    }
+
+    pub fn refined_indices(&self) -> &[u32] {
+        &self.indices
+    }
+
+    /// Returns `(source_vertex_ids, dyadic_numerator)` for a refined vertex.
+    /// Divide each numerator by [`Self::denominator`] for barycentric weights.
+    pub fn vertex_sample(&self, refined_vertex: usize) -> Option<([u32; 3], [u8; 3])> {
+        if refined_vertex < self.coarse_vertices {
+            let v = refined_vertex as u32;
+            Some(([v, v, v], [self.denominator, 0, 0]))
+        } else {
+            self.samples
+                .get(refined_vertex - self.coarse_vertices)
+                .map(|s| (s.vertices, s.numerator))
+        }
+    }
+
     pub fn apply_pair(
         &self,
         basis: &GeneratedMesh,

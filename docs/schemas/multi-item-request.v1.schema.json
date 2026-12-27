@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Yscgreedy/ReachinStockings/docs/schemas/multi-item-request.v1.schema.json",
+  "title": "MultiItemRequestV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract_version", "space_transform", "items", "inner_to_outer"],
+  "properties": {
+    "contract_version": { "const": 1 },
+    "layering_mode": { "enum": ["disjoint_or_single", "independent_unresolved"] },
+    "space_transform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_units",
+        "source_up",
+        "source_handedness",
+        "canonical_from_source",
+        "host_units",
+        "host_up",
+        "host_handedness",
+        "host_from_canonical"
+      ],
+      "properties": {
+        "source_units": { "type": "string" },
+        "source_up": { "enum": ["y_up", "z_up"] },
+        "source_handedness": { "enum": ["right_handed", "left_handed"] },
+        "canonical_from_source": { "type": "array", "items": { "type": "number" }, "minItems": 16, "maxItems": 16 },
+        "host_units": { "type": "string" },
+        "host_up": { "enum": ["y_up", "z_up"] },
+        "host_handedness": { "enum": ["right_handed", "left_handed"] },
+        "host_from_canonical": { "type": "array", "items": { "type": "number" }, "minItems": 16, "maxItems": 16 }
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["item_id", "design_id", "side", "visible", "recipe"],
+        "properties": {
+          "item_id": { "type": "string", "minLength": 1 },
+          "design_id": { "type": "string", "minLength": 1 },
+          "side": { "enum": ["left", "right", "both"] },
+          "visible": { "type": "boolean" },
+          "recipe": { "type": "object" },
+          "required_textures": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "base_color",
+                "normal",
+                "orm",
+                "denier_stretch_alpha",
+                "micro_detail_normal",
+                "body_occlusion_mask",
+                "optics_v1",
+                "micro_knit_axis"
+              ]
+            }
+          },
+          "knit_coordinates": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["chart_id", "periodic_u", "seam_phase"],
+            "properties": {
+              "chart_id": { "type": "string", "minLength": 1 },
+              "periodic_u": { "type": "boolean" },
+              "seam_phase": { "type": "number" }
+            }
+          }
+        }
+      }
+    },
+    "inner_to_outer": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    }
+  }
+}

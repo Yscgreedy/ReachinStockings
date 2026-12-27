@@ -47,3 +47,5 @@ cargo tree --locked -p reachin-export -e normal
 ```
 
 测试在编译时嵌入 #60 的配方和期望值，在内存中比较 LOD0 的索引校验、拓扑、十个角点、OpenPBR 参数和光学纹素。另测显式厘米输入、外部路径隔离、严格拓扑及非法输入。实际文件包对照沿用[冻结样本复跑命令](../validation/asset-v1/README.md)。
+
+关联扩展契约：[跨 LOD 宿主骨骼与形变传递（#220）](RIG_TRANSFER.md) · [多件跨宿主清单与事务合同（#221）](MULTI_ITEM_CONTRACT.md)。

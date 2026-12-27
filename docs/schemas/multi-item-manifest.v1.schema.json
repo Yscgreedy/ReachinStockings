@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Yscgreedy/ReachinStockings/docs/schemas/multi-item-manifest.v1.schema.json",
+  "title": "MultiItemManifestV1",
+  "type": "object",
+  "required": ["contract_version", "capabilities", "space_transform", "inner_to_outer", "items"],
+  "properties": {
+    "contract_version": { "const": 1 },
+    "capabilities": {
+      "type": "object",
+      "required": ["supported", "unsupported", "degradations"],
+      "properties": {
+        "supported": { "type": "array", "items": { "type": "string" } },
+        "unsupported": { "type": "array", "items": { "type": "string" } },
+        "degradations": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "space_transform": { "type": "object" },
+    "inner_to_outer": { "type": "array", "items": { "type": "string" } },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "item_id",
+          "design_id",
+          "side",
+          "layer_order",
+          "visible",
+          "ownership_namespace",
+          "material_slot",
+          "meshes",
+          "textures",
+          "knit_coordinates",
+          "item_digest_sha256",
+          "degradations"
+        ],
+        "properties": {
+          "item_id": { "type": "string" },
+          "design_id": { "type": "string" },
+          "side": { "enum": ["left", "right", "both"] },
+          "layer_order": { "type": "integer", "minimum": 0 },
+          "visible": { "type": "boolean" },
+          "ownership_namespace": { "type": "string" },
+          "material_slot": { "type": "object" },
+          "meshes": { "type": "array" },
+          "textures": { "type": "array" },
+          "knit_coordinates": { "type": "object" },
+          "item_digest_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "degradations": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}
