@@ -15,6 +15,9 @@ use reachin_core::{
     thickness::{Control, Receipt, Session},
 };
 
+pub mod frozen_replay;
+pub mod initial_diagnostic;
+pub mod initial_resample;
 mod proxy;
 mod response;
 

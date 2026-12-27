@@ -6,6 +6,8 @@ use reachin_core::{
 };
 use std::time::Instant;
 
+mod frozen_replay_audit;
+mod resample_audit;
 mod response_audit;
 
 const POLICY: Policy = Policy {
@@ -344,6 +346,7 @@ fn initial_matrix() {
     use crate::envelope::Plane;
     use reachin_core::{PoseParams, PosePreset};
     let mut counts = [0; 5];
+    let mut rim_counts = [0; 3];
     for mannequin in BuiltinMannequin::ALL {
         let r = recipe(mannequin);
         for (preset, knee_bend) in [
@@ -438,6 +441,74 @@ fn initial_matrix() {
                         }
                     }
                 }
+                let rim = initial_diagnostic::fixed_rim_clearance(&env).unwrap();
+                let fixed: std::collections::BTreeSet<_> =
+                    env.rim().iter().flatten().copied().collect();
+                assert_eq!(rim.fixed_vertices, fixed.len());
+                let rim_faces: Vec<_> = env
+                    .faces()
+                    .iter()
+                    .filter(|face| face.iter().any(|v| fixed.contains(v)))
+                    .collect();
+                let all_pairs: usize = rim_faces
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| {
+                        rim_faces[i + 1..]
+                            .iter()
+                            .filter(|b| !a.iter().any(|v| b.contains(v)))
+                            .count()
+                    })
+                    .sum();
+                assert_eq!(rim.boundary_faces, rim_faces.len());
+                assert_eq!(rim.nonincident_pairs, all_pairs);
+                let mut witnessed = std::collections::BTreeSet::new();
+                for w in &rim.violations {
+                    assert!(witnessed.insert(w.face_ordinals));
+                    assert!(w.face_ordinals[0] < w.face_ordinals[1]);
+                    assert_eq!(w.face_ordinals.map(|i| env.faces()[i]), w.physical_vertices);
+                    let [a, b] = w.physical_vertices;
+                    assert!(!a.iter().any(|v| b.contains(v)));
+                    for k in 0..2 {
+                        assert!((w.weights[k].iter().sum::<f64>() - 1.).abs() < 1e-12);
+                        assert!(w.weights[k].into_iter().all(|v| (0. ..=1.).contains(&v)));
+                        for (id, weight) in w.physical_vertices[k].into_iter().zip(w.weights[k]) {
+                            assert!(weight == 0. || fixed.contains(&id));
+                        }
+                        let actual: DVec3 = w.physical_vertices[k]
+                            .into_iter()
+                            .zip(w.weights[k])
+                            .map(|(v, w)| env.middle()[v as usize] * w)
+                            .sum();
+                        assert_eq!(actual, w.points_m[k]);
+                    }
+                    assert_eq!(w.hard_m, 2. * hard_m);
+                    assert_eq!(w.points_m[0].distance(w.points_m[1]), w.distance_m);
+                    assert!(w.distance_m + 1e-10 < w.hard_m);
+                }
+                let certified =
+                    rim.verdict() == initial_diagnostic::FixedRimVerdict::ProvenInfeasible;
+                if report.verdict == Verdict::CertifiedClear {
+                    assert!(!certified);
+                    rim_counts[2] += 1;
+                } else {
+                    rim_counts[usize::from(!certified)] += 1;
+                }
+                eprintln!(
+                    "FIXED_RIM {tag} hard_mm={} pairs={} blockers={} nearest={:?}",
+                    2. * hard_m * 1000.,
+                    rim.nonincident_pairs,
+                    rim.violations.len(),
+                    rim.violations
+                        .iter()
+                        .min_by(|a, b| a.distance_m.total_cmp(&b.distance_m))
+                        .map(|w| (
+                            w.face_ordinals,
+                            w.physical_vertices,
+                            w.weights,
+                            w.distance_m * 1000.
+                        ))
+                );
                 let first = report
                     .candidates
                     .iter()
@@ -457,6 +528,8 @@ fn initial_matrix() {
     }
     eprintln!("matrix [gap, side, shell, pair, clear] {counts:?}");
     assert_eq!(counts, [10, 12, 0, 23, 3]);
+    eprintln!("FIXED_RIM_MATRIX [certified, unknown, clear_control] {rim_counts:?}");
+    assert_eq!(rim_counts, [23, 0, 3]);
 }
 
 #[test]

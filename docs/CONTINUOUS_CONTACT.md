@@ -170,6 +170,158 @@ check tests those three against the original body and all nonincident cloth
 pairs. The audit prints the first blocker per case. A short distance on a
 finely clipped surface alone does not prove a physical fold.
 
+The independent `guarded::initial_diagnostic::fixed_rim_clearance`
+classifies these near-distance refusals without modifying the solver or its
+acceptance gate. It uses the evaluated `Envelope::rim()` physical IDs and
+checks every nonincident face pair with rim vertices, including fixed
+vertex–vertex, vertex–edge and edge–edge witnesses. Any point supported only
+by fixed corners is immutable even if other corners of its face move.
+A witness is sufficient only when the distance plus numerical reserve is
+strictly less than the existing sum of conservative half-thickness bounds.
+No witness means `NoCertificate`, not feasible; the complete scene gate
+remains mandatory.
+
+All 23 near-distance refusals in the 48-case posed matrix have such a strict
+fixed-rim witness; all three original clear controls have none. The 10
+body-clearance and 12 orientation refusals occur earlier and have no rim
+classification. Representative relaxed-pose neighbors are:
+
+| Mannequin | Thickness / hard bound (mm) | Face ordinals | Fixed distance (mm) |
+| --- | ---: | --- | ---: |
+| Standard | 0.15 | 40 / 62 | 0.098799 |
+| Generic | 0.6 | 278 / 346 | 0.233453 |
+| Athletic | 0.15 | 39 / 42 | 0.070792 |
+
+The complete report includes the physical vertex IDs and barycentric weights
+for a strict witness in each obstructed pair. This proves that moving only
+free vertices cannot fix those *evaluated static charts* while their rim,
+topology and current hard bound are kept unchanged. It does not prove that
+actual garments or a different chart are physically impossible. Investigate
+the cut-region physical mesh, the meaning of boundary constraints and a
+validated thickness representation before attempting a movable-vertex repair.
+Do not bypass nonincident contacts or silently reduce thickness.
+
+### Separate physical-rim resampling experiment (#292, static only)
+
+`guarded::initial_resample::try_neutral_rim_resample` is a deliberately
+separate, opt-in experiment on a neutral selected open-toe reference. It does
+not activate the method in `GuardedSolver::new`, the legacy solver, or any
+renderer. A blocked original state is never replaced automatically.
+
+Only near-short-rim, nonincident, reliable self-contact blockers with a
+shared original source fan are eligible. Every old blocker must be covered
+by a retired cut-vertex star. The bounded deterministic search selects the
+smallest number of eligible non-original cut-edge intersections, then least
+rim error and stable ID order. All retained physical IDs, anchor and three
+envelope positions remain byte-exact. Explicit protected anchors, ambiguous
+seams, unsupported topology and any uncertified result refuse. At most
+eight vertices can be retired; the original two open cut rings remain at
+their authored coordinates, with their original topology outside each
+small local disk preserved.
+
+The new physical triangles are independent of the existing render triangle
+stream. Local retained-boundary ear clipping must form an oriented manifold
+disk; the old and new material-chart triangle partitions are checked for
+overlap and full two-sided coverage. Every rebuilt face stores a polygon
+overlay over its actual old faces and composed original source barycentric
+weights. No rebuilt cross-source triangle pretends to have one source face.
+The declared reference-chart area and rim material length are conserved
+within 1e-8 relative; this says nothing about measured yarn mass/length.
+Continuous same-material geometry error is bounded from the differences
+of the two affine maps at every overlay corner, separately for anchor,
+middle, inner and outer geometry. The fixed limits are 0.015 mm on the
+rim and 0.050 mm across the patch, 0.3% segment geometry length, 0.01%
+whole-ring length, 0.5% patch geometry area and 0.01% whole-mesh geometry
+area. These are engineering limits, not material calibration.
+
+A candidate is usable in this *static experiment* only after the original
+`Surface::build`, the same body proxy, the same complete CCD and hard
+distance, and independent original-body and nonincident-cloth static SAT
+checks all pass. In the neutral bind test, Athletic 0.15 mm moves from
+five original self-contact blockers to CertifiedClear (455→453 physical
+vertices, 813→811 triangles). The two observed source-edge retirements
+are [1592,1803] and [1792,1803]; they are not hardcoded by the search.
+Two rebuilt triangles span multiple source mothers. Maximum local
+continuous overlay error is 0.012899 mm, and maximum whole geometry area
+relative difference approximately 4e-9. Repeat produces identical
+positions/identities; protecting the two selected cut points rejects the
+trial. The Standard 0.15 mm alternative still refuses (one pre-screen
+passing set changes local geometry area by up to 1.095%, beyond the fixed
+0.5% limit). Generic 0.6 mm also refuses boundary error/length budgets.
+Neither refusal is silently made clear. New-frozen-ID synthetic endpoint
+clear / midtrajectory crossing and inconsistent-identity negative controls
+remain blocked. This is a proof of a static physical mesh on one tested
+fixture, not dynamic integration, closed toes, native host transfer,
+production material or an improvement to the other posed 48-case matrix.
+
+### Frozen physical rim: prescribed source pose replay (#292)
+
+`guarded::frozen_replay::FrozenRimReplay` owns the exact source body,
+neutral proxy, original chart and successful static candidate from the
+previous experiment. It freezes body positions, skin weights, topology,
+physical IDs, every original source support and many-mother material
+overlay. Verification identities hash the source body, chart/ancestry
+and physical topology/material-transfer ledger separately. The retired
+points still record their direct source edge barycentrics and replacement
+edge coordinates. The original chart reference metric/A0 and material arc
+receipts remain fixed; yarn mass and length remain unknown.
+
+Each prescribed endpoint uses `evaluate_motion` with the fixed bind
+ground, never the preview ground, and skins the *original body* only.
+The garment anchors and area-weighted source normals are reconstructed
+from the posed source corners and frozen barycentric bits, not by skinning
+an already offset garment. The retired points are also re-evaluated for
+the four-layer material-chart approximation error. The original raw
+geometry is an error comparator only, not a usable physical mesh.
+The same frozen physical faces rebuild through `Surface::build`;
+each endpoint must meet the unchanged ring/patch length, area and
+continuous same-material error budgets. No retirement search, thickness
+change, new body repair or re-triangulation occurs after initialization.
+
+The original proxy bind and its skinned endpoints retain the existing
+3 mm per-corner approximation bound plus air clearance. Every body and
+frozen cloth face enters the complete original continuous contact gate
+with the same stable identities and maximum endpoint hard half-thickness.
+Each accepted endpoint also passes the independent original-body and
+nonincident-cloth static margin tests. The bind-to-motion transition itself
+is checked, including its numerical difference from the original bind.
+A request advances at most one endpoint-linear step. A non-clear trial
+halves the duration at most eight times; a failed request changes neither
+time, pose, geometry nor material. A backward request is independently
+certified, not unchecked snapshot restoration.
+
+On the actual neutral Athletic left open-toe fixture (0.15 mm thickness,
+0.2 mm stand-off, 1/60 s requests, same 453 physical vertices/811 faces),
+the original 455-vertex chart refuses at the same motion start with
+five blockers. The following are observed bounded prescribed trajectories,
+not a comparison to the Generic VBD motion audit below:
+
+| Motion | Certified time (s) | Moving steps | Flex | Anchor / cloth displacement (mm) | End rim error (mm) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ankle | 0.8666665 | 36 | 1.000 | 75.451961 / 75.571900 | 0.012899 |
+| Knee | 0.3753907 | 10 | 0.112769 | 23.068913 / 23.068607 | 0.014998 |
+
+Ankle reaches full prescribed flex; the audit stops after that interval,
+not after the entire two-second sequence. Knee refuses all eight shortened
+trials at the 0.015 mm rim approximation budget, leaving the last accepted
+state unchanged. Both runs reproduce complete interval reports and state
+exactly on repeated executions; a certified reverse and forward step
+returns to the same state. A wrong bind position, body, skin weight,
+topology, UV, ancestor or physical ID, invalid time, and synthetic swept
+collision with endpoint-clear or inconsistent frozen identities are
+negative controls. There is no pressure-control input on this fixed
+material replay. Actual fixed-ground and preview source positions differ
+by about 2 mm in these flex fixtures.
+
+This is a prescribed kinematic source-following test, not a force
+response, VBD integration, a nonlinear-in-time skeleton sweep, a guarantee
+of full joint motion or calibrated garment mechanics. Dynamic use would
+need validated mass and rest-metric transfer through the material overlay,
+source-driven constraints, and independent dynamic validation. No default
+solver, render path, host ABI, real-material or #290 claim changes.
+
+### Original GuardedSolver motion audit
+
 The motion audit uses Generic, left leg, 0.15 mm, 0.2 mm stand-off, 0.01 mm
 air, 3 mm repair budget (2.678 mm used), and 1/60 s requests. Counts below
 include the final trial of each request. The minimum is the observed starting
