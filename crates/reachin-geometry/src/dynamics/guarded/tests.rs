@@ -1,0 +1,416 @@
+use super::*;
+use crate::render_binding::RenderSurfaceBinding;
+use DecoupledMotionScenario::*;
+use reachin_core::{
+    BuiltinMannequin, CutType, ExportFitBasis, dynamics::DynamicRegion, thickness::ThicknessProfile,
+};
+use std::time::Instant;
+
+const POLICY: Policy = Policy {
+    inner_fraction: 0.5,
+    air_m: 0.00001,
+    buffer_m: 0.0001,
+};
+fn recipe(m: BuiltinMannequin) -> Recipe {
+    let mut r = Recipe::default();
+    r.pose.mannequin = m;
+    r.silhouette.cut_type = CutType::KneeHigh;
+    r.silhouette.open_toe = true;
+    r.silhouette.s_start = 0.065;
+    r.silhouette.s_end = 0.48;
+    r.silhouette.thigh_squish = 0.;
+    r.export.fit_basis = ExportFitBasis::TargetNeutral;
+    r
+}
+fn layer() -> Layer {
+    Layer {
+        piece_id: 1,
+        side: LegSide::Left,
+        session: Session::new(ThicknessProfile::coupons(false)[0].clone(), [1.; 2]).unwrap(),
+        policy: POLICY,
+        stand_off_m: 0.0002,
+    }
+}
+fn scene(region: DynamicRegion, layers: Vec<Layer>) -> Result<GuardedSolver, String> {
+    GuardedSolver::new(
+        &recipe(BuiltinMannequin::Cc0FemaleGeneric),
+        DynamicConfig {
+            enabled: true,
+            region,
+            substeps: 1,
+            ..Default::default()
+        },
+        layers,
+        0.003,
+    )
+}
+
+#[test]
+fn both_sides_and_endpoint_maxima() {
+    for profile in ThicknessProfile::coupons(false) {
+        let mut s = Session::new(profile, [1.; 2]).unwrap();
+        let free = s.accepted().thickness_m;
+        for (pa, ratio) in [(0., 1.), (1000., 0.8), (10000., 0.5)] {
+            s.apply(Control::PressurePa(pa)).unwrap();
+            for fraction in [0.25, 0.5, 0.75] {
+                let h = Offsets::new(
+                    &s,
+                    Policy {
+                        inner_fraction: fraction,
+                        ..POLICY
+                    },
+                )
+                .unwrap();
+                let (hard, soft) = radii(h, h);
+                let expected = ratio * free;
+                assert!((hard - expected * fraction.max(1. - fraction)).abs() < 1e-12);
+                assert!((soft - hard - POLICY.buffer_m).abs() < 1e-12);
+                assert!((h.body_gap_m() - expected * fraction - POLICY.air_m).abs() < 1e-12);
+                assert!(2. * hard >= h.pair_gap_m(&h, 0.).unwrap());
+            }
+        }
+        let thin = Offsets::new(&s, POLICY).unwrap();
+        s.apply(Control::PressurePa(0.)).unwrap();
+        let thick = Offsets::new(&s, POLICY).unwrap();
+        assert_eq!(radii(thick, thin), radii(thin, thick));
+        assert_eq!(radii(thin, thick).0, free / 2.);
+    }
+}
+
+#[test]
+fn layers_and_unsupported_inputs() {
+    let a = layer();
+    let mut b = a.clone();
+    assert!(scene(DynamicRegion::Ankle, vec![a.clone(), b.clone()]).is_err());
+    b.piece_id = 2;
+    let err = scene(DynamicRegion::Ankle, vec![a.clone(), b.clone()])
+        .err()
+        .unwrap();
+    assert!(err.contains("InterPiece"), "{err}");
+    b.stand_off_m = 0.0005;
+    let mut s = scene(DynamicRegion::Ankle, vec![b, a]).unwrap();
+    let q = s.advance(1. / 120., Stationary, &[]).unwrap();
+    assert_eq!(q.report.verdict, Verdict::CertifiedClear);
+    assert!(
+        q.report
+            .candidates
+            .iter()
+            .any(|c| c.class == contact::Class::InterPiece)
+    );
+    assert!(
+        s.advance(
+            1. / 120.,
+            Stationary,
+            &[
+                (1, Control::PressurePa(1000.)),
+                (2, Control::PressurePa(f64::NAN))
+            ]
+        )
+        .is_err()
+    );
+    assert_eq!(s.piece(1).unwrap().1.pressure_pa, 0.);
+    let mut closed = recipe(BuiltinMannequin::Cc0FemaleGeneric);
+    closed.silhouette.open_toe = false;
+    assert!(GuardedSolver::new(&closed, DynamicConfig::default(), vec![layer()], 0.003).is_err());
+}
+
+#[test]
+fn snapshots_render_budgets_and_reset() {
+    let mut s = scene(DynamicRegion::Ankle, vec![layer()]).unwrap();
+    let (rest, receipt, initial) = s.piece(1).unwrap();
+    let bindings =
+        [0, 1, 2].map(|l| RenderSurfaceBinding::bind_subdivision(rest, l, None, None).unwrap());
+    let controls = [(1, Control::PressurePa(1000.))];
+    let mut reference = None;
+    for b in bindings {
+        let q = s.advance(1. / 60., AnkleFlex, &controls).unwrap();
+        assert!(q.advanced_sec > 0.);
+        let (_, r, frame) = s.piece(1).unwrap();
+        assert_eq!(r.pressure_pa, 1000.);
+        assert!(frame.free_mask.contains(&true));
+        b.transfer_frame(&frame, &mut b.rest_template().clone())
+            .unwrap();
+        let sample = (frame.state_digest_sha256, q.report, q.advanced_sec);
+        if let Some(expected) = &reference {
+            assert!(&sample == expected);
+        } else {
+            reference = Some(sample);
+        }
+        s.reset().unwrap();
+        let (_, r, f) = s.piece(1).unwrap();
+        assert_eq!(f.state_digest_sha256, initial.state_digest_sha256);
+        assert_eq!(r, receipt);
+    }
+}
+
+fn assert_equal(a: &Piece, b: &Piece) {
+    let (x, y) = (&a.solver, &b.solver);
+    assert_eq!(a.layer.session.accepted(), b.layer.session.accepted());
+    assert_eq!(x.time_sec, y.time_sec);
+    assert_eq!(x.total_substeps, y.total_substeps);
+    assert_eq!(x.last_palette.matrices, y.last_palette.matrices);
+    for (i, j) in x.nodes.iter().zip(&y.nodes) {
+        assert_eq!(
+            (
+                i.pos,
+                i.vel,
+                i.prev_pos,
+                i.slip,
+                i.initial_tangent,
+                i.ref_tri
+            ),
+            (
+                j.pos,
+                j.vel,
+                j.prev_pos,
+                j.slip,
+                j.initial_tangent,
+                j.ref_tri
+            )
+        );
+    }
+    for (i, j) in x.stretch_edges.iter().zip(&y.stretch_edges) {
+        assert_eq!(format!("{:?}", i.history), format!("{:?}", j.history));
+    }
+}
+
+#[test]
+#[ignore = "release motion audit, full scene CCD"]
+fn replay() {
+    for scenario in [AnkleFlex, Stationary, KneeFlex, CrossedLeg] {
+        let region = if scenario == AnkleFlex {
+            DynamicRegion::Ankle
+        } else {
+            DynamicRegion::Knee
+        };
+        let mut s = scene(region, vec![layer()]).unwrap();
+        let mut shortened = 0;
+        let mut refused = 0;
+        let mut attempts = 0;
+        let mut unknown = 0;
+        let mut min_gap = f64::INFINITY;
+        let mut pairs = 0;
+        let mut proofs = 0;
+        let start = Instant::now();
+        for step in 0..120 {
+            let before = s.pieces.clone();
+            let q = s.advance(1. / 60., scenario, &[]).unwrap();
+            attempts += q.attempts.len();
+            unknown += q
+                .attempts
+                .iter()
+                .filter(|&&v| v == Verdict::Unknown)
+                .count();
+            for c in &q.report.candidates {
+                if c.ids[1].piece_id != 0 && c.start.normal.is_some() {
+                    min_gap = min_gap.min(c.start.distance_m - c.hard_m);
+                }
+            }
+            pairs += q.report.candidates.len();
+            proofs += q.report.certificates;
+            if q.advanced_sec == 0. {
+                refused += 1;
+                assert_equal(&before[0], &s.pieces[0]);
+                eprintln!(
+                    "blocked {scenario:?} {step} {:?} {:?}",
+                    q.attempts,
+                    q.report
+                        .candidates
+                        .iter()
+                        .find(|c| c.verdict != Verdict::CertifiedClear)
+                );
+                break;
+            }
+            assert_eq!(q.report.verdict, Verdict::CertifiedClear);
+            if q.attempts.len() > 1 {
+                shortened += 1;
+                let accepted = std::mem::replace(&mut s.pieces, before);
+                let direct = s.advance(q.advanced_sec as f32, scenario, &[]).unwrap();
+                assert_eq!(direct.attempts, [Verdict::CertifiedClear]);
+                assert_equal(&accepted[0], &s.pieces[0]);
+            }
+        }
+        let (_, _, f) = s.piece(1).unwrap();
+        eprintln!(
+            "{scenario:?} advanced {}s steps {} trials {attempts} unknown {unknown} shortened {shortened} refused {refused} min_start_gap_m {min_gap} final pairs {pairs} proofs {proofs} elapsed {:?}",
+            f.time_sec,
+            f.total_substeps,
+            start.elapsed()
+        );
+        assert!(f.time_sec > 0.25);
+        if scenario == AnkleFlex {
+            assert!(shortened > 0 && refused > 0);
+            assert_ne!(
+                f.positions,
+                s.initial[0]
+                    .solver
+                    .capture_physical_frame(&s.initial[0].rest)
+                    .unwrap()
+                    .positions
+            );
+        }
+    }
+}
+
+#[test]
+fn unloading_cannot_commit_through_another_layer() {
+    let mut a = layer();
+    a.session.apply(Control::PressurePa(10000.)).unwrap();
+    let mut b = a.clone();
+    b.piece_id = 2;
+    b.stand_off_m += 0.0001;
+    let mut s = scene(DynamicRegion::Ankle, vec![a, b]).unwrap();
+    let before = s.pieces.clone();
+    let q = s
+        .advance(1. / 60., AnkleFlex, &[(1, Control::PressurePa(0.))])
+        .unwrap();
+    assert_eq!(q.advanced_sec, 0.);
+    assert_eq!(
+        q.report.verdict,
+        Verdict::PotentialContact { toi_lower: 0. }
+    );
+    for (x, y) in before.iter().zip(&s.pieces) {
+        assert_equal(x, y);
+    }
+}
+
+#[test]
+#[ignore = "release audit of the 48 posed envelope controls"]
+fn initial_matrix() {
+    use crate::envelope::Plane;
+    use reachin_core::{PoseParams, PosePreset};
+    let mut counts = [0; 5];
+    for mannequin in BuiltinMannequin::ALL {
+        let r = recipe(mannequin);
+        for (preset, knee_bend) in [
+            (PosePreset::Relaxed, 0.),
+            (PosePreset::Relaxed, 0.35),
+            (PosePreset::Squat, 0.),
+            (PosePreset::HighHeel, 0.),
+        ] {
+            let pose = PoseParams {
+                mannequin,
+                preset,
+                knee_bend,
+                ..Default::default()
+            };
+            let (reference, body) = Reference::source(&r, LegSide::Left, Some(&pose)).unwrap();
+            let original = |i: u32| Vec3::from(body.vertices[i as usize].position).as_dvec3();
+            let floor = reference
+                .chart()
+                .2
+                .iter()
+                .flat_map(|f| {
+                    f.barycentric.map(|w| {
+                        let [a, b, c] = f.source_vertices.map(original);
+                        (a * w[0] + b * w[1] + c * w[2]).y
+                    })
+                })
+                .fold(f64::INFINITY, f64::min);
+            let plate = Plane {
+                normal: DVec3::Y,
+                offset_m: floor - 0.003,
+            };
+            let shell = proxy::Proxy::build(&body, 0.003);
+            for p in ThicknessProfile::coupons(false) {
+                let session = Session::new(p, [1.; 2]).unwrap();
+                let tag = format!(
+                    "{mannequin:?} {preset:?} {knee_bend} {}mm",
+                    session.accepted().thickness_m * 1000.
+                );
+                let env = match reference.build(&session, POLICY, 0.0002, Some(plate)) {
+                    Ok(env) => env,
+                    Err(reason) => {
+                        counts[match reason {
+                            "hard body clearance" => 0,
+                            "unknown or negative body side" => 1,
+                            _ => panic!("{reason}"),
+                        }] += 1;
+                        eprintln!("{tag} {reason}");
+                        continue;
+                    }
+                };
+                let Ok(proxy) = &shell else {
+                    counts[2] += 1;
+                    eprintln!("{tag} {:?}", shell.as_ref().err());
+                    continue;
+                };
+                let mut faces = proxy.static_faces(&body, POLICY.air_m).unwrap();
+                let (hard_m, activation_m) = radii(env.offsets(), env.offsets());
+                for (i, &ids) in env.faces().iter().enumerate() {
+                    let x = ids.map(|v| env.middle()[v as usize]);
+                    faces.push(Face {
+                        id: Id {
+                            piece_id: 1,
+                            primitive_id: i as u32,
+                        },
+                        physical_vertex_id: ids,
+                        surface: Surface::Cloth,
+                        start: x,
+                        end: x,
+                        hard_m,
+                        activation_m,
+                    });
+                }
+                let report = contact::certify_scene(&faces, true);
+                // Independent static SAT on the unmodified body and all
+                // nonincident cloth pairs. No candidate list from #251.
+                if report.verdict == Verdict::CertifiedClear {
+                    let skin = crate::conformal_clearance::BodySurface::new(&body);
+                    for (i, &ids) in env.faces().iter().enumerate() {
+                        let [a, b, c] = ids.map(|v| env.middle()[v as usize]);
+                        let tri = [a, b, c, c];
+                        assert!(!skin.blocks_step(tri, env.offsets().body_gap_m()));
+                        for other in &env.faces()[..i] {
+                            if ids.iter().any(|id| other.contains(id)) {
+                                continue;
+                            }
+                            let target = other.map(|v| env.middle()[v as usize]);
+                            assert!(!crate::conformal_clearance::within_margin(
+                                &tri,
+                                &target,
+                                2. * hard_m
+                            ));
+                        }
+                    }
+                }
+                let first = report
+                    .candidates
+                    .iter()
+                    .find(|c| c.verdict != Verdict::CertifiedClear);
+                counts[if report.verdict == Verdict::CertifiedClear {
+                    4
+                } else {
+                    3
+                }] += 1;
+                eprintln!(
+                    "{tag} {:?} {:?}",
+                    report.verdict,
+                    first.map(|c| (c.class, c.ids, c.start.distance_m - c.hard_m))
+                );
+            }
+        }
+    }
+    eprintln!("matrix [gap, side, shell, pair, clear] {counts:?}");
+    assert_eq!(counts, [10, 12, 0, 23, 3]);
+}
+
+#[test]
+fn repair_requires_budget_and_unknown_never_advances() {
+    let mut s = scene(DynamicRegion::Ankle, vec![layer()]).unwrap();
+    let body = &s.pieces[0].solver.body_template;
+    assert!(s.repair_distance_m() > 0. && s.repair_distance_m() <= 0.003);
+    assert!(proxy::Proxy::build(body, 0.).is_err());
+    assert!(proxy::Proxy::build(body, 0.001).is_err());
+    // Inject a stale face reference behind the private constructor. The
+    // identity check must fail every retry, even as dt tends to zero.
+    let ids = &mut s.pieces[0].topology[0];
+    ids[0] = ids[1];
+    let before = s.pieces.clone();
+    let result = s
+        .advance(1. / 60., Stationary, &[(1, Control::PressurePa(1000.))])
+        .unwrap();
+    assert_eq!(result.attempts, vec![Verdict::Unknown; 5]);
+    assert_eq!(result.advanced_sec, 0.);
+    assert_equal(&before[0], &s.pieces[0]);
+}

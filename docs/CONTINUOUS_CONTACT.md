@@ -73,3 +73,80 @@ burial, invalid topology and normals, transient folds and degeneracy, rollback
 and a 33-face BVH check with 63 expected pairs. An edge-connected body with
 two inward cones sharing only the tip is rejected even when all pair checks
 pass; separating the tips restores the valid shell.
+
+## Guarded LOD0 dynamics (#292, partial)
+
+`reachin_geometry::dynamics::guarded::GuardedSolver` is an opt-in entry point.
+The ordinary solver and asset generators keep their existing defaults.
+Use the `scene` and `replay` fixtures in
+[`guarded/tests.rs`](../crates/reachin-geometry/src/dynamics/guarded/tests.rs)
+for a runnable example.
+
+- Supply a neutral, open-toe single-leg recipe and one or more `Layer` values.
+  Each needs a unique nonzero ID, a side, an accepted compression session,
+  a policy and an explicit bind stand-off in metres. All pieces use the same
+  recipe and body. Missing provenance or unsupported cuts fail construction.
+  The solver uses the #250 middle surface and source corner identities.
+  Each source triangle appears once, including pinned and out-of-band faces.
+- The solver projects against the inner half thickness plus air. The gate
+  conservatively takes the larger half on either side of each cloth face and
+  the largest requested air gap across pieces once on the body. Thus the
+  excess body margin, before repair, is at most the half-thickness asymmetry
+  plus the difference from the largest air request. Cloth pairs have zero
+  additional air gap. Soft padding only expands candidate search.
+- The three source bodies have unresolved face pairs near the toes. Set
+  `repair_limit_m` to zero to reject them unchanged. A positive budget up to
+  3 mm permits at most two simultaneous 40% one-ring averaging passes on
+  implicated vertices of a separate collision shell. Topology stays fixed.
+  The shell must pass all body checks. The largest corner displacement from
+  the original skinned triangle at either endpoint pads each body-cloth
+  query. Convex interpolation bounds this discrepancy over the full step.
+  Signed containment is interpreted on the checked proxy only. The original
+  body remains the solver's projection target and is never edited.
+- Call `advance` with one duration from 1/960 s to 1/(60 × substeps) s and
+  optional absolute pressure or closure targets keyed by ID. The session uses
+  fixed stretch and a discrete endpoint change. The gate freezes the maximum
+  of both endpoint envelopes for the whole proposal. A continuously varying
+  material law with interior maxima needs a separate bound.
+- Every trial starts from the accepted solver and material state. Potential
+  contact retries at 90% of the conservative time bound. Unknown halves the
+  duration. Stop at eight trials, the duration floor or no progress. Consume
+  only `advanced_sec` and inspect `attempts` and the final `report`.
+  Errors and zero advancement leave the entire scene unchanged. Reset checks
+  the original snapshot before restoring it. Render bindings consume read-only
+  snapshots from `piece`.
+
+### Reproduction and limits
+
+```sh
+cargo test --locked --release -p reachin-geometry --lib dynamics::guarded -- --include-ignored --nocapture
+```
+
+The 48 static controls reproduce #288's 10 hard-clearance and 12 orientation
+refusals. Among the other 26, 23 have nonincident cloth faces within the hard
+distance. The three clear cases use the Generic body and 0.15 mm coupon in
+relaxed, bent-knee and high-heel poses. A separate static separating-axis
+check tests those three against the original body and all nonincident cloth
+pairs. The audit prints the first blocker per case. A short distance on a
+finely clipped surface alone does not prove a physical fold.
+
+The motion audit uses Generic, left leg, 0.15 mm, 0.2 mm stand-off, 0.01 mm
+air, 3 mm repair budget (2.678 mm used), and 1/60 s requests. Counts below
+include the final trial of each request. The minimum is the observed starting
+witness gap above the hard bound for candidates involving cloth with a valid
+normal. It is not a continuous minimum.
+
+| Motion | Advanced (s) | Accepted / shortened / refused | Candidates | Interval proofs | Min start gap (µm) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stationary | 2.000000 | 120 / 0 / 0 | 9,503,660 | 9,503,660 | 82.32 |
+| Ankle | 0.275264 | 17 / 1 / 1 | 1,426,735 | 1,426,893 | 1.67 |
+| Knee | 0.259913 | 16 / 1 / 1 | 1,347,646 | 1,349,799 | 18.01 |
+| Crossed leg | 0.316608 | 20 / 2 / 1 | 1,665,293 | 1,665,389 | 1.79 |
+
+Shortened steps are included in accepted counts and replayed directly from
+the same snapshot. The three moving scenarios stop at a body-cloth blocker.
+The crossed-leg run uses a different chart and stops before the #290 peak,
+so it cannot establish a fix for that run's 2.735 mm penetration. Remaining
+work includes resolving blocked motion, closed-toe provenance, matched
+full-sequence comparisons and an independent dynamic false-block rate.
+No force response between garments or real-time performance is claimed.

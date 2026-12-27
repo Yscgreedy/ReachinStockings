@@ -211,6 +211,12 @@ fn closed_outward(shell: &[&Face]) -> bool {
 /// Invalid, empty or unresolved inputs fail closed. Coordinates and radii
 /// outside the supported ±100 m scene domain are rejected.
 pub fn certify(input: &[Face]) -> Report {
+    certify_scene(input, false)
+}
+
+/// A repaired collider carries a displacement bound for cloth queries only.
+/// The proxy itself still has to pass all shell and self-intersection tests.
+pub(crate) fn certify_scene(input: &[Face], body_padding: bool) -> Report {
     let mut report = Report {
         verdict: Verdict::Unknown,
         candidates: Vec::new(),
@@ -241,6 +247,13 @@ pub fn certify(input: &[Face]) -> Report {
             Class::SelfContact
         } else {
             Class::InterPiece
+        };
+        let unpadded;
+        let (a, b) = if body_padding && a.surface == Surface::Body && b.surface == Surface::Body {
+            unpadded = [a, b].map(|f| Face { hard_m: 0., ..*f });
+            (&unpadded[0], &unpadded[1])
+        } else {
+            (a, b)
         };
         let start = witness::closest(a.start, b.start);
         let verdict = interval::pair(a, b, start, &mut report.certificates);
