@@ -282,17 +282,28 @@ pub struct Reference {
 
 impl Reference {
     pub fn posed(recipe: &Recipe, side: LegSide, pose: &PoseParams) -> Result<Self, String> {
+        Ok(Self::source(recipe, side, Some(pose))?.0)
+    }
+
+    /// Bind coordinates avoid skinning the garment twice in the dynamic solver.
+    pub(crate) fn source(
+        recipe: &Recipe,
+        side: LegSide,
+        pose: Option<&PoseParams>,
+    ) -> Result<(Self, GeneratedMesh), String> {
         use crate::dynamics::{palette_mat4s, skin_point};
         use reachin_body::{BodySource, evaluate_pose};
-        if !(0.0..=1.).contains(&pose.knee_bend)
-            || !(-1.0..=1.).contains(&pose.hip_shift)
-            || !(0.0..=1.).contains(&pose.heel_arch)
-            || pose.animate_walk
-        {
-            return Err("invalid static pose".into());
-        }
-        if pose.mannequin != recipe.pose.mannequin {
-            return Err("body identity mismatch".into());
+        if let Some(pose) = pose {
+            if !(0.0..=1.).contains(&pose.knee_bend)
+                || !(-1.0..=1.).contains(&pose.hip_shift)
+                || !(0.0..=1.).contains(&pose.heel_arch)
+                || pose.animate_walk
+            {
+                return Err("invalid static pose".into());
+            }
+            if pose.mannequin != recipe.pose.mannequin {
+                return Err("body identity mismatch".into());
+            }
         }
         let mut ancestors = Vec::new();
         let (assets, _) = crate::mesher::generate_selected_source(
@@ -304,19 +315,21 @@ impl Reference {
         )?;
         let chart = assets.lod0;
         let mut body = assets.body_preview;
-        let profile = BodySource::Bundled(pose.mannequin).load()?;
-        let palette = palette_mat4s(&evaluate_pose(profile.skeleton(), pose, 0.));
         let mut normals = vec![DVec3::ZERO; body.vertices.len()];
-        for v in &mut body.vertices {
-            v.position = skin_point(
-                Vec3::from_array(v.position),
-                &v.joints,
-                &v.weights,
-                &palette,
-            )
-            .to_array();
-            if !DVec3::from(v.position.map(f64::from)).is_finite() {
-                return Err("invalid posed collider".into());
+        if let Some(pose) = pose {
+            let profile = BodySource::Bundled(pose.mannequin).load()?;
+            let palette = palette_mat4s(&evaluate_pose(profile.skeleton(), pose, 0.));
+            for v in &mut body.vertices {
+                v.position = skin_point(
+                    Vec3::from_array(v.position),
+                    &v.joints,
+                    &v.weights,
+                    &palette,
+                )
+                .to_array();
+                if !DVec3::from(v.position.map(f64::from)).is_finite() {
+                    return Err("invalid posed collider".into());
+                }
             }
         }
         let source = body.indices.as_chunks::<3>().0;
@@ -375,16 +388,19 @@ impl Reference {
         if physical.contains(&u32::MAX) {
             return Err("unmapped chart vertex".into());
         }
-        Ok(Self {
-            side,
-            chart,
-            ancestors,
-            physical,
-            faces,
-            anchors,
-            normals: directions,
-            body: BodySurface::new(&body),
-        })
+        Ok((
+            Self {
+                side,
+                chart,
+                ancestors,
+                physical,
+                faces,
+                anchors,
+                normals: directions,
+                body: BodySurface::new(&body),
+            },
+            body,
+        ))
     }
     pub fn chart(&self) -> (&GeneratedMesh, LegSide, &[SourceFaceReference], &[u32]) {
         (&self.chart, self.side, &self.ancestors, &self.physical)

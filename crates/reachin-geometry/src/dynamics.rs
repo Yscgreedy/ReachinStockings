@@ -10,6 +10,8 @@
 //! All constraint lists are constructed in deterministic index order so repeated
 //! runs and `reset()` replays produce bit-identical results.
 
+pub mod guarded;
+
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -538,7 +540,9 @@ fn face_contact_witness(garment: [Vec3; 3], skin: [Vec3; 3]) -> Option<(f32, Vec
 }
 
 /// Deterministic local vertex block descent solver for a stocking's knee or ankle region.
+#[derive(Clone)]
 pub struct LocalDynamicSolver {
+    skin_offset_m: f32,
     config: DynamicConfig,
     skeleton: Skeleton,
     base_pose: PoseParams,
@@ -570,7 +574,17 @@ impl LocalDynamicSolver {
         recipe: &Recipe,
         config: DynamicConfig,
     ) -> Self {
-        let lod0 = &assets.lod0;
+        Self::build(&assets.lod0, &assets.body_preview, skeleton, recipe, config, None)
+    }
+
+    fn build(
+        lod0: &GeneratedMesh,
+        body: &GeneratedMesh,
+        skeleton: &Skeleton,
+        recipe: &Recipe,
+        config: DynamicConfig,
+        physical: Option<(&[u32], f32)>,
+    ) -> Self {
         let reference = Reference::from_recipe(recipe);
         let profile = recipe
             .industrial
@@ -588,8 +602,13 @@ impl LocalDynamicSolver {
         let mut node_mass = Vec::<f32>::new();
         let [free_lo, free_hi] = config.region.free_s_bounds();
 
-        for v in &lod0.vertices {
-            let key = v.position.map(|x| (x * 1e6).round() as i32);
+        for (i, v) in lod0.vertices.iter().enumerate() {
+            // Source identities are mandatory on the guarded path. Only the
+            // legacy constructor retains the historical coordinate weld.
+            let key = match physical {
+                Some((ids, _)) => [ids[i] as i32, 0, 0],
+                None => v.position.map(|x| (x * 1e6).round() as i32),
+            };
             let idx = *weld_map.entry(key).or_insert_with(|| {
                 let p = Vec3::from_array(v.position);
                 let n = Vec3::from_array(v.normal);
@@ -730,7 +749,7 @@ impl LocalDynamicSolver {
             }
         }
 
-        let movable_faces = if supports_primitive_contacts(recipe, &assets.body_preview) {
+        let movable_faces = if supports_primitive_contacts(recipe, body) {
             lod0.indices
                 .as_chunks::<3>()
                 .0
@@ -787,7 +806,7 @@ impl LocalDynamicSolver {
         // Build active moving skin collider from `body_preview`.
         let [s_lo, s_hi] = config.region.s_bounds();
         let body_pad = 0.12;
-        let body_template = assets.body_preview.clone();
+        let body_template = body.clone();
         let body_verts: Vec<BodyVertex> = body_template
             .vertices
             .iter()
@@ -839,6 +858,7 @@ impl LocalDynamicSolver {
             neighborhoods[edge.d].bend.push((edge.rest_len, edge.c));
         }
         let mut solver = Self {
+            skin_offset_m: physical.map_or(SKIN_OFFSET_M, |(_, offset)| offset),
             config,
             skeleton: skeleton.clone(),
             base_pose,
@@ -943,7 +963,7 @@ impl LocalDynamicSolver {
             if let Some(hit) = hit {
                 n.ref_tri = Some((hit.tri, hit.bary));
                 n.skin_pos = hit.point;
-                let sd = (p - hit.point).dot(hit.normal) - SKIN_OFFSET_M;
+                let sd = (p - hit.point).dot(hit.normal) - self.skin_offset_m;
                 n.gap = sd.max(0.0);
             } else {
                 n.ref_tri = None;
@@ -973,7 +993,7 @@ impl LocalDynamicSolver {
                 self.nodes[i].penetration = 0.;
                 break;
             };
-            let sd = (p - hit.point).dot(hit.normal) - SKIN_OFFSET_M;
+            let sd = (p - hit.point).dot(hit.normal) - self.skin_offset_m;
             if remaining == 0 || sd >= -1e-7 || hit.dist_sq > MAX_COLLIDER_DIST_M.powi(2) {
                 self.nodes[i].gap = sd.max(0.);
                 self.nodes[i].penetration = (-sd).max(0.);
@@ -1036,7 +1056,7 @@ impl LocalDynamicSolver {
         let Some(hit) = self.find_closest_skin(p) else {
             return free;
         };
-        let gap = (p - hit.point).dot(hit.normal) - SKIN_OFFSET_M;
+        let gap = (p - hit.point).dot(hit.normal) - self.skin_offset_m;
         let depth = -gap - free.dot(hit.normal);
         if depth <= 0. {
             return free;
@@ -1308,8 +1328,8 @@ impl LocalDynamicSolver {
             for &vi in &tri.v {
                 self.body_verts[vi].normal += fn_area;
             }
-            let lo = cell_coord(a.min(b).min(c) - Vec3::splat(SKIN_OFFSET_M));
-            let hi = cell_coord(a.max(b).max(c) + Vec3::splat(SKIN_OFFSET_M));
+            let lo = cell_coord(a.min(b).min(c) - Vec3::splat(self.skin_offset_m));
+            let hi = cell_coord(a.max(b).max(c) + Vec3::splat(self.skin_offset_m));
             for z in lo[2]..=hi[2] {
                 for y in lo[1]..=hi[1] {
                     for x in lo[0]..=hi[0] {
