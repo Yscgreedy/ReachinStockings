@@ -51,6 +51,8 @@ const SIDE: usize = 128;
 
 impl Chart {
     /// Pitch is [wale spacing, course spacing]. One optional extra feed per course.
+    /// Loop links spanning multiple courses are supported by `validate`, but
+    /// not by swatch geometry or its derived measurements.
     pub fn swatch(
         &self,
         fabric: &Fabric,
@@ -60,6 +62,18 @@ impl Chart {
     ) -> Result<Swatch, String> {
         let graph = self.validate()?;
         let h = self.needles.len() / self.wales;
+        for &(held, consuming) in &graph.links {
+            let next_course = held / self.wales + 1;
+            let next_course = match self.boundary {
+                Boundary::Finite => next_course,
+                Boundary::Periodic => next_course % h,
+            };
+            if consuming / self.wales != next_course {
+                return Err(format!(
+                    "swatch geometry does not support multi-course loop link {held} -> {consuming}; use Chart::validate for topology only"
+                ));
+            }
+        }
         if extra.len() != h
             || pitch
                 .into_iter()
@@ -169,9 +183,8 @@ fn loop_point(
     let bed = if needle.bed == Bed::Front { 1. } else { -1. };
     let (bend, rise, depth) = match needle.op {
         Operation::Miss => (0., 0., -d),
-        Operation::Tuck => (0.18, 0.78, bed * d),
         Operation::Knit | Operation::Purl => (0.32, 1.25, bed * d * (1. + 1.5 * wave)),
-        _ => unreachable!("validated chart"),
+        _ => unreachable!("validated swatch geometry"),
     };
     let bump = if t >= 0.75 {
         (4. * PI * (t - 0.75)).sin().powi(2)
@@ -321,12 +334,7 @@ fn atlas(routes: &[Route], size: [f64; 2], diameter: f64, boundary: Boundary) ->
 #[test]
 fn needle_seams_have_common_position_and_tangent() {
     use super::Needle;
-    for op in [
-        Operation::Knit,
-        Operation::Purl,
-        Operation::Tuck,
-        Operation::Miss,
-    ] {
+    for op in [Operation::Knit, Operation::Purl, Operation::Miss] {
         let bed = if op == Operation::Purl {
             Bed::Back
         } else {
