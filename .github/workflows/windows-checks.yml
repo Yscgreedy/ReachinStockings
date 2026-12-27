@@ -78,6 +78,9 @@ jobs:
           cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib contact_debug_and_fallback -- --nocapture
       - run: cargo +stable-x86_64-pc-windows-msvc build --locked -p reachin-studio -p reachin-cli -p reachin-ffi
       - run: python crates/reachin-ffi/clients/python_client.py --lib target\debug\reachin_ffi.dll
+      - name: Execute additive multi-item Python client against the Windows DLL
+        timeout-minutes: 3
+        run: python crates/reachin-ffi/clients/multi_item_python_client.py --lib target/debug/reachin_ffi.dll
       - run: .\Launch-Studio.cmd --help
       - name: Export and replay from a Windows path with Unicode and spaces
         shell: pwsh

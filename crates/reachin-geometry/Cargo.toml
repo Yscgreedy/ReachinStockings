@@ -7,6 +7,8 @@ license.workspace = true
 [dependencies]
 bytemuck.workspace = true
 glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 reachin-body = { path = "../reachin-body" }
 reachin-core = { path = "../reachin-core" }
 sha2 = "0.11"

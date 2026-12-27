@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Yscgreedy/ReachinStockings/docs/schemas/multi-item-manifest.v1.schema.json",
+  "title": "MultiItemManifestV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract_version", "capabilities", "space_transform", "inner_to_outer", "items"],
+  "properties": {
+    "contract_version": { "const": 1 },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["supported", "unsupported", "degradations"],
+      "properties": {
+        "supported": { "type": "array", "items": { "type": "string" } },
+        "unsupported": { "type": "array", "items": { "type": "string" } },
+        "degradations": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "space_transform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_units", "source_up", "source_handedness", "canonical_from_source",
+        "host_units", "host_up", "host_handedness", "host_from_canonical"
+      ],
+      "properties": {
+        "source_units": { "enum": ["m", "dm", "cm", "mm"] },
+        "source_up": { "enum": ["y_up", "z_up"] },
+        "source_handedness": { "enum": ["left_handed", "right_handed"] },
+        "canonical_from_source": { "$ref": "#/$defs/matrix" },
+        "host_units": { "enum": ["m", "dm", "cm", "mm"] },
+        "host_up": { "enum": ["y_up", "z_up"] },
+        "host_handedness": { "enum": ["left_handed", "right_handed"] },
+        "host_from_canonical": { "$ref": "#/$defs/matrix" }
+      }
+    },
+    "inner_to_outer": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "item_id",
+          "design_id",
+          "side",
+          "layer_order",
+          "visible",
+          "ownership_namespace",
+          "material_slot",
+          "meshes",
+          "textures",
+          "displacement",
+          "knit_coordinates",
+          "item_digest_sha256",
+          "degradations"
+        ],
+        "properties": {
+          "item_id": { "type": "string" },
+          "design_id": { "type": "string" },
+          "side": { "enum": ["left", "right", "both"] },
+          "layer_order": { "type": "integer", "minimum": 0 },
+          "visible": { "type": "boolean" },
+          "ownership_namespace": { "type": "string" },
+          "material_slot": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["slot_id", "base_color", "denier", "openpbr_sha256"],
+            "properties": {
+              "slot_id": { "type": "string", "minLength": 1 },
+              "base_color": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+              "denier": { "type": "number" },
+              "openpbr_sha256": { "$ref": "#/$defs/sha256" }
+            }
+          },
+          "meshes": { "type": "array", "items": { "$ref": "#/$defs/mesh" } },
+          "textures": { "type": "array", "items": { "$ref": "#/$defs/texture" } },
+          "displacement": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["width", "height", "sha256_u16_le"],
+            "properties": {
+              "width": { "$ref": "#/$defs/count" },
+              "height": { "$ref": "#/$defs/count" },
+              "sha256_u16_le": { "$ref": "#/$defs/sha256" }
+            }
+          },
+          "knit_coordinates": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["status", "chart_id", "periodic_u", "seam_phase", "reason"],
+            "properties": {
+              "status": { "enum": ["declared", "unavailable"] },
+              "chart_id": { "type": ["string", "null"] },
+              "periodic_u": { "type": ["boolean", "null"] },
+              "seam_phase": { "type": ["number", "null"] },
+              "reason": { "type": ["string", "null"] }
+            }
+          },
+          "item_digest_sha256": { "$ref": "#/$defs/sha256" },
+          "degradations": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "count": { "type": "integer", "minimum": 0 },
+    "matrix": { "type": "array", "items": { "type": "number" }, "minItems": 16, "maxItems": 16 },
+    "mesh": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lod", "vertex_count", "triangle_count", "index_crc32", "positions_sha256",
+        "indices_sha256", "vertex_attributes_sha256", "has_tangents", "topology_matches"
+      ],
+      "properties": {
+        "lod": { "$ref": "#/$defs/count" },
+        "vertex_count": { "$ref": "#/$defs/count" },
+        "triangle_count": { "$ref": "#/$defs/count" },
+        "index_crc32": { "type": "string", "pattern": "^[0-9a-f]{8}$" },
+        "positions_sha256": { "$ref": "#/$defs/sha256" },
+        "indices_sha256": { "$ref": "#/$defs/sha256" },
+        "vertex_attributes_sha256": { "$ref": "#/$defs/sha256" },
+        "has_tangents": { "type": "boolean" },
+        "topology_matches": { "type": "boolean" }
+      }
+    },
+    "texture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "width", "height", "channels", "color_space", "sha256"],
+      "properties": {
+        "kind": { "enum": [
+          "base_color", "normal", "orm", "denier_stretch_alpha", "micro_detail_normal",
+          "body_occlusion_mask", "optics_v1", "micro_knit_axis"
+        ] },
+        "width": { "$ref": "#/$defs/count" },
+        "height": { "$ref": "#/$defs/count" },
+        "channels": { "enum": [3, 4] },
+        "color_space": { "enum": ["srgb_rgb_linear_a", "linear"] },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    }
+  }
+}

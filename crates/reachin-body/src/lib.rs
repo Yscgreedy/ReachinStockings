@@ -7,6 +7,7 @@
 //! `foot_l/r`, `ball_l/r`).
 
 mod alignment;
+pub mod host_rig;
 pub mod metahuman;
 pub mod pose;
 pub mod semantic;

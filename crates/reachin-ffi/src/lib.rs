@@ -5,14 +5,20 @@
 //! entrypoints catch Rust panics and store diagnostics in thread-local storage.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char};
 use std::mem::{offset_of, size_of};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use reachin_core::{NormalConvention, OpenPbrSurface, Recipe};
+use reachin_export::multi_item::{
+    ALL_MULTI_ITEM_CAPABILITIES, MultiItemBundle, MultiItemError, MultiItemErrorKind,
+    parse_strict_edit_json, parse_strict_request_json,
+};
 use reachin_export::{StaticAssets, StaticBody, generate_static_assets};
 use reachin_geometry::GarmentVertex;
 use reachin_textile::optics::{Filament, opacity_v1};
@@ -80,6 +86,7 @@ const CORE_VERSION_CS: &CStr = match CStr::from_bytes_with_nul(
 const SCHEMA_VERSION_CS: &CStr = c"0.1.0";
 
 static LIVE_HANDLES: AtomicUsize = AtomicUsize::new(0);
+static LIVE_MULTI_ITEM_HANDLES: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static LAST_ERROR: RefCell<CString> = RefCell::new(CString::default());
@@ -366,11 +373,14 @@ pub struct ReachinStaticAssets {
     topology_warnings: Vec<CString>,
     tangent_warnings: Vec<CString>,
     render_budget_json: Option<CString>,
+    owned_standalone: bool,
 }
 
 impl Drop for ReachinStaticAssets {
     fn drop(&mut self) {
-        LIVE_HANDLES.fetch_sub(1, Ordering::AcqRel);
+        if self.owned_standalone {
+            LIVE_HANDLES.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 }
 
@@ -382,13 +392,97 @@ fn sanitize_c_string(s: String) -> CString {
     }
 }
 
+struct PreparedHandle {
+    info: ReachinAssetsInfo,
+    lods: Vec<PreparedLod>,
+    alignment: Option<ReachinBodyAlignment>,
+    material: ReachinOpenPbrSurface,
+    render_budget_json: Option<CString>,
+}
+
+impl PreparedHandle {
+    fn finish(
+        self,
+        textures: BakedTextureSet,
+        optical_footprint: Option<BakedOpticsV1>,
+        topology_warnings: Vec<CString>,
+        tangent_warnings: Vec<CString>,
+        owned_standalone: bool,
+    ) -> ReachinStaticAssets {
+        let handle = ReachinStaticAssets {
+            info: self.info,
+            lods: self.lods,
+            alignment: self.alignment,
+            material: self.material,
+            textures,
+            optical_footprint,
+            topology_warnings,
+            tangent_warnings,
+            render_budget_json: self.render_budget_json,
+            owned_standalone,
+        };
+        if owned_standalone {
+            LIVE_HANDLES.fetch_add(1, Ordering::AcqRel);
+        }
+        handle
+    }
+}
+
 fn build_handle(recipe: &Recipe, generated: StaticAssets) -> Result<ReachinStaticAssets, String> {
+    let prepared = prepare_handle(recipe, &generated)?;
+    // Keep the ABI 1.0 ownership path: large owned buffers are moved, not copied.
+    Ok(prepared.finish(
+        generated.textures,
+        generated.optical_footprint,
+        generated
+            .topology_warnings
+            .into_iter()
+            .map(sanitize_c_string)
+            .collect(),
+        generated
+            .tangent_warnings
+            .into_iter()
+            .map(sanitize_c_string)
+            .collect(),
+        true,
+    ))
+}
+
+fn build_handle_from_ref(
+    recipe: &Recipe,
+    generated: &StaticAssets,
+) -> Result<ReachinStaticAssets, String> {
+    let prepared = prepare_handle(recipe, generated)?;
+    Ok(prepared.finish(
+        generated.textures.clone(),
+        generated.optical_footprint.clone(),
+        generated
+            .topology_warnings
+            .iter()
+            .cloned()
+            .map(sanitize_c_string)
+            .collect(),
+        generated
+            .tangent_warnings
+            .iter()
+            .cloned()
+            .map(sanitize_c_string)
+            .collect(),
+        false,
+    ))
+}
+
+fn prepare_handle(recipe: &Recipe, generated: &StaticAssets) -> Result<PreparedHandle, String> {
     let render_budget_json = generated
         .render_triangle_budget
         .map(|report| {
             let mut receipt = serde_json::to_value(report)
                 .map_err(|err| format!("serialize render budget receipt: {err}"))?;
-            if let Some(proximity) = generated.lods[0].proximity_diagnostic.as_ref() {
+            if let Some(proximity) = generated
+                .lods
+                .first()
+                .and_then(|lod| lod.proximity_diagnostic.as_ref())
+            {
                 receipt["topology_basis"] = serde_json::json!("inherited_original_dyadic");
                 receipt["proximity_diagnostic"] = serde_json::json!({
                     "matches_style": proximity.matches_style(),
@@ -480,30 +574,13 @@ fn build_handle(recipe: &Recipe, generated: StaticAssets) -> Result<ReachinStati
         displacement_height: generated.textures.displacement_height,
     };
 
-    let topology_warnings = generated
-        .topology_warnings
-        .into_iter()
-        .map(sanitize_c_string)
-        .collect();
-    let tangent_warnings = generated
-        .tangent_warnings
-        .into_iter()
-        .map(sanitize_c_string)
-        .collect();
-
-    let handle = ReachinStaticAssets {
+    Ok(PreparedHandle {
         info,
         lods,
         alignment,
         material: ReachinOpenPbrSurface::from(&generated.pbr),
-        textures: generated.textures,
-        optical_footprint: generated.optical_footprint,
-        topology_warnings,
-        tangent_warnings,
         render_budget_json,
-    };
-    LIVE_HANDLES.fetch_add(1, Ordering::AcqRel);
-    Ok(handle)
+    })
 }
 
 fn classify_generation_error(err: &str) -> i32 {
@@ -1220,6 +1297,437 @@ pub unsafe extern "C" fn reachin_sample_filament(
             }
             Err(msg) => fail(REACHIN_STATUS_INVALID_ARGUMENT, msg),
         }
+    })
+}
+
+// ============================================================================
+// Optional Multi-Item Contract v1 symbols (#221).
+// Strictly additive: all ABI 1.0 structs, constants, and functions are unchanged.
+// ============================================================================
+
+/// Opaque handle owning a versioned multi-item bundle and independent per-item
+/// `ReachinStaticAssets` views.
+pub struct ReachinMultiItemBundle {
+    bundle: MultiItemBundle,
+    manifest_json: CString,
+    ordered_ids: Vec<CString>,
+    /// Keyed by item_id; keyed Arc pointer mirrors `bundle.items[id].assets`.
+    item_views: BTreeMap<String, (usize, Arc<ReachinStaticAssets>)>,
+}
+
+impl Drop for ReachinMultiItemBundle {
+    fn drop(&mut self) {
+        LIVE_MULTI_ITEM_HANDLES.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn classify_multi_item_error(err: &MultiItemError) -> i32 {
+    match err.kind {
+        MultiItemErrorKind::UnsupportedVersion => REACHIN_STATUS_INCOMPATIBLE_VERSION,
+        MultiItemErrorKind::InvalidBodyBinding => REACHIN_STATUS_INVALID_BODY,
+        MultiItemErrorKind::InvalidItemId
+        | MultiItemErrorKind::InvalidLayerOrder
+        | MultiItemErrorKind::InvalidTransform
+        | MultiItemErrorKind::InvalidSide
+        | MultiItemErrorKind::SharedCrotchAmbiguity
+        | MultiItemErrorKind::LayeredCollisionUnsolved
+        | MultiItemErrorKind::MissingRequiredTexture
+        | MultiItemErrorKind::InvalidRequest => REACHIN_STATUS_INVALID_RECIPE,
+        MultiItemErrorKind::GenerationFailed => classify_generation_error(&err.message),
+    }
+}
+
+fn wrap_multi_item_bundle(
+    bundle: MultiItemBundle,
+    previous: Option<&BTreeMap<String, (usize, Arc<ReachinStaticAssets>)>>,
+) -> Result<ReachinMultiItemBundle, String> {
+    let manifest_str = bundle.manifest_json_pretty().map_err(|e| e.to_string())?;
+    let manifest_json = sanitize_c_string(manifest_str);
+    let ordered_ids = bundle
+        .manifest
+        .inner_to_outer
+        .iter()
+        .map(|id| sanitize_c_string(id.clone()))
+        .collect();
+    let mut item_views = BTreeMap::new();
+    for (id, owned) in &bundle.items {
+        let key_ptr = Arc::as_ptr(&owned.assets) as usize;
+        if let Some(prev_map) = previous
+            && let Some((prev_ptr, prev_arc)) = prev_map.get(id)
+            && *prev_ptr == key_ptr
+        {
+            item_views.insert(id.clone(), (*prev_ptr, Arc::clone(prev_arc)));
+            continue;
+        }
+        let view = build_handle_from_ref(&owned.spec.recipe, &owned.assets)?;
+        item_views.insert(id.clone(), (key_ptr, Arc::new(view)));
+    }
+    LIVE_MULTI_ITEM_HANDLES.fetch_add(1, Ordering::AcqRel);
+    Ok(ReachinMultiItemBundle {
+        bundle,
+        manifest_json,
+        ordered_ids,
+        item_views,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn reachin_multi_item_capabilities_v1() -> u32 {
+    ALL_MULTI_ITEM_CAPABILITIES
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn reachin_live_multi_item_handle_count() -> usize {
+    LIVE_MULTI_ITEM_HANDLES.load(Ordering::Acquire)
+}
+
+unsafe fn parse_body_inputs(
+    body_kind: u32,
+    body_positions: *const f32,
+    body_position_floats: usize,
+    body_indices: *const u32,
+    body_index_count: usize,
+) -> Result<(Vec<[f32; 3]>, Vec<u32>, bool), (i32, String)> {
+    match body_kind {
+        REACHIN_BODY_BUNDLED => {
+            if !body_positions.is_null()
+                || body_position_floats != 0
+                || !body_indices.is_null()
+                || body_index_count != 0
+            {
+                return Err((
+                    REACHIN_STATUS_INVALID_ARGUMENT,
+                    "bundled body request must leave explicit mesh buffers null and zero-length"
+                        .into(),
+                ));
+            }
+            Ok((Vec::new(), Vec::new(), false))
+        }
+        REACHIN_BODY_MESH => {
+            if body_positions.is_null() && body_position_floats != 0 {
+                return Err((
+                    REACHIN_STATUS_INVALID_ARGUMENT,
+                    "body_positions is null with non-zero body_position_floats".into(),
+                ));
+            }
+            if body_indices.is_null() && body_index_count != 0 {
+                return Err((
+                    REACHIN_STATUS_INVALID_ARGUMENT,
+                    "body_indices is null with non-zero body_index_count".into(),
+                ));
+            }
+            if body_position_floats == 0 || body_index_count == 0 {
+                return Err((
+                    REACHIN_STATUS_INVALID_BODY,
+                    "explicit body mesh has no vertices or no indices".into(),
+                ));
+            }
+            if !body_position_floats.is_multiple_of(3) || !body_index_count.is_multiple_of(3) {
+                return Err((
+                    REACHIN_STATUS_INVALID_ARGUMENT,
+                    "body_position_floats and body_index_count must be multiples of 3".into(),
+                ));
+            }
+            if body_position_floats > (isize::MAX as usize) / size_of::<f32>()
+                || body_index_count > (isize::MAX as usize) / size_of::<u32>()
+            {
+                return Err((
+                    REACHIN_STATUS_INVALID_ARGUMENT,
+                    "explicit body buffer length exceeds maximum addressable slice size".into(),
+                ));
+            }
+            let pos = unsafe { slice::from_raw_parts(body_positions, body_position_floats) };
+            let idx = unsafe { slice::from_raw_parts(body_indices, body_index_count) };
+            Ok((
+                pos.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
+                idx.to_vec(),
+                true,
+            ))
+        }
+        other => Err((
+            REACHIN_STATUS_INVALID_ARGUMENT,
+            format!("unsupported body_kind {other}"),
+        )),
+    }
+}
+
+/// # Safety
+/// All pointers must be valid for the requested lengths. `out_bundle` must be a
+/// writable non-null slot initialized to null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reachin_generate_multi_item_v1(
+    request_json: *const u8,
+    request_json_len: usize,
+    body_kind: u32,
+    body_positions: *const f32,
+    body_position_floats: usize,
+    body_indices: *const u32,
+    body_index_count: usize,
+    out_bundle: *mut *mut ReachinMultiItemBundle,
+) -> i32 {
+    ffi_guard(|| {
+        if out_bundle.is_null() {
+            return fail(REACHIN_STATUS_INVALID_ARGUMENT, "out_bundle is null");
+        }
+        unsafe { out_bundle.write(ptr::null_mut()) };
+        if request_json.is_null() || request_json_len == 0 {
+            return fail(
+                REACHIN_STATUS_INVALID_ARGUMENT,
+                "request_json is null or empty",
+            );
+        }
+        if request_json_len > isize::MAX as usize {
+            return fail(
+                REACHIN_STATUS_INVALID_ARGUMENT,
+                "request_json_len exceeds maximum addressable slice size",
+            );
+        }
+        let bytes = unsafe { slice::from_raw_parts(request_json, request_json_len) };
+        let text = match std::str::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(e) => return fail(REACHIN_STATUS_INVALID_RECIPE, format!("invalid UTF-8: {e}")),
+        };
+        let req = match parse_strict_request_json(text) {
+            Ok(r) => r,
+            Err(e) => return fail(classify_multi_item_error(&e), e.to_string()),
+        };
+        let (positions, indices, is_mesh) = match unsafe {
+            parse_body_inputs(
+                body_kind,
+                body_positions,
+                body_position_floats,
+                body_indices,
+                body_index_count,
+            )
+        } {
+            Ok(v) => v,
+            Err((code, msg)) => return fail(code, msg),
+        };
+        let body = if is_mesh {
+            StaticBody::Mesh {
+                positions: &positions,
+                indices: &indices,
+            }
+        } else {
+            StaticBody::Bundled
+        };
+        let bundle = match MultiItemBundle::generate(req, body) {
+            Ok(b) => b,
+            Err(e) => return fail(classify_multi_item_error(&e), e.to_string()),
+        };
+        match wrap_multi_item_bundle(bundle, None) {
+            Ok(wrapped) => {
+                unsafe { out_bundle.write(Box::into_raw(Box::new(wrapped))) };
+                REACHIN_STATUS_OK
+            }
+            Err(e) => fail(REACHIN_STATUS_GENERATION_FAILED, e),
+        }
+    })
+}
+
+/// # Safety
+/// `bundle` must be a valid live handle. `out_next_bundle` must be a writable
+/// non-null slot initialized to null. On failure, `bundle` remains untouched.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reachin_multi_item_apply_edit_v1(
+    bundle: *const ReachinMultiItemBundle,
+    edit_json: *const u8,
+    edit_json_len: usize,
+    body_kind: u32,
+    body_positions: *const f32,
+    body_position_floats: usize,
+    body_indices: *const u32,
+    body_index_count: usize,
+    out_next_bundle: *mut *mut ReachinMultiItemBundle,
+) -> i32 {
+    ffi_guard(|| {
+        if out_next_bundle.is_null() {
+            return fail(REACHIN_STATUS_INVALID_ARGUMENT, "out_next_bundle is null");
+        }
+        unsafe { out_next_bundle.write(ptr::null_mut()) };
+        if bundle.is_null() || edit_json.is_null() || edit_json_len == 0 {
+            return fail(
+                REACHIN_STATUS_INVALID_ARGUMENT,
+                "bundle or edit_json is null or empty",
+            );
+        }
+        if edit_json_len > isize::MAX as usize {
+            return fail(
+                REACHIN_STATUS_INVALID_ARGUMENT,
+                "edit_json_len exceeds maximum addressable slice size",
+            );
+        }
+        let bytes = unsafe { slice::from_raw_parts(edit_json, edit_json_len) };
+        let text = match std::str::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(e) => return fail(REACHIN_STATUS_INVALID_RECIPE, format!("invalid UTF-8: {e}")),
+        };
+        let edit = match parse_strict_edit_json(text) {
+            Ok(e) => e,
+            Err(e) => return fail(classify_multi_item_error(&e), e.to_string()),
+        };
+        let (positions, indices, is_mesh) = match unsafe {
+            parse_body_inputs(
+                body_kind,
+                body_positions,
+                body_position_floats,
+                body_indices,
+                body_index_count,
+            )
+        } {
+            Ok(v) => v,
+            Err((code, msg)) => return fail(code, msg),
+        };
+        let body = if is_mesh {
+            StaticBody::Mesh {
+                positions: &positions,
+                indices: &indices,
+            }
+        } else {
+            StaticBody::Bundled
+        };
+        let current = unsafe { &*bundle };
+        let next = match current.bundle.apply_edit(&edit, body) {
+            Ok(b) => b,
+            Err(e) => return fail(classify_multi_item_error(&e), e.to_string()),
+        };
+        match wrap_multi_item_bundle(next, Some(&current.item_views)) {
+            Ok(wrapped) => {
+                unsafe { out_next_bundle.write(Box::into_raw(Box::new(wrapped))) };
+                REACHIN_STATUS_OK
+            }
+            Err(e) => fail(REACHIN_STATUS_GENERATION_FAILED, e),
+        }
+    })
+}
+
+/// # Safety
+/// `bundle` must be null or a live handle returned by
+/// `reachin_generate_multi_item_v1` / `reachin_multi_item_apply_edit_v1`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reachin_multi_item_bundle_free(bundle: *mut ReachinMultiItemBundle) {
+    if !bundle.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            drop(unsafe { Box::from_raw(bundle) });
+        }));
+    }
+}
+
+/// # Safety
+/// All pointers must be valid. Returned UTF-8 stays valid until bundle release.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reachin_multi_item_get_manifest_json_v1(
+    bundle: *const ReachinMultiItemBundle,
+    out_utf8: *mut *const c_char,
+    out_len: *mut usize,
+) -> i32 {
+    ffi_guard(|| {
+        if bundle.is_null() || out_utf8.is_null() || out_len.is_null() {
+            return fail(
+                REACHIN_STATUS_INVALID_ARGUMENT,
+                "bundle, out_utf8 or out_len is null",
+            );
+        }
+        let h = unsafe { &*bundle };
+        unsafe {
+            *out_utf8 = h.manifest_json.as_ptr();
+            *out_len = h.manifest_json.as_bytes().len();
+        }
+        REACHIN_STATUS_OK
+    })
+}
+
+/// # Safety
+/// All pointers must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reachin_multi_item_get_item_count_v1(
+    bundle: *const ReachinMultiItemBundle,
+    out_count: *mut usize,
+) -> i32 {
+    ffi_guard(|| {
+        if bundle.is_null() || out_count.is_null() {
+            return fail(
+                REACHIN_STATUS_INVALID_ARGUMENT,
+                "bundle or out_count is null",
+            );
+        }
+        let h = unsafe { &*bundle };
+        unsafe { *out_count = h.ordered_ids.len() };
+        REACHIN_STATUS_OK
+    })
+}
+
+/// # Safety
+/// All pointers must be valid. Returned UTF-8 stays valid until bundle release.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reachin_multi_item_get_item_id_v1(
+    bundle: *const ReachinMultiItemBundle,
+    index: usize,
+    out_utf8: *mut *const c_char,
+    out_len: *mut usize,
+) -> i32 {
+    ffi_guard(|| {
+        if bundle.is_null() || out_utf8.is_null() || out_len.is_null() {
+            return fail(
+                REACHIN_STATUS_INVALID_ARGUMENT,
+                "bundle, out_utf8 or out_len is null",
+            );
+        }
+        let h = unsafe { &*bundle };
+        let Some(id) = h.ordered_ids.get(index) else {
+            return fail(
+                REACHIN_STATUS_OUT_OF_RANGE,
+                format!("item index {index} out of range"),
+            );
+        };
+        unsafe {
+            *out_utf8 = id.as_ptr();
+            *out_len = id.as_bytes().len();
+        }
+        REACHIN_STATUS_OK
+    })
+}
+
+/// # Safety
+/// All pointers must be valid. Returned `*const ReachinStaticAssets` is
+/// borrowed from `bundle` and must NOT be passed to `reachin_static_assets_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reachin_multi_item_borrow_item_assets_v1(
+    bundle: *const ReachinMultiItemBundle,
+    item_id_utf8: *const u8,
+    item_id_len: usize,
+    out_assets: *mut *const ReachinStaticAssets,
+) -> i32 {
+    ffi_guard(|| {
+        if out_assets.is_null() {
+            return fail(REACHIN_STATUS_INVALID_ARGUMENT, "out_assets is null");
+        }
+        unsafe { *out_assets = ptr::null() };
+        if bundle.is_null() || item_id_utf8.is_null() || item_id_len == 0 {
+            return fail(
+                REACHIN_STATUS_INVALID_ARGUMENT,
+                "bundle or item_id is null or empty",
+            );
+        }
+        if item_id_len > isize::MAX as usize {
+            return fail(
+                REACHIN_STATUS_INVALID_ARGUMENT,
+                "item_id_len exceeds maximum addressable slice size",
+            );
+        }
+        let bytes = unsafe { slice::from_raw_parts(item_id_utf8, item_id_len) };
+        let Ok(id) = std::str::from_utf8(bytes) else {
+            return fail(REACHIN_STATUS_INVALID_ARGUMENT, "item_id is not UTF-8");
+        };
+        let h = unsafe { &*bundle };
+        let Some((_, view)) = h.item_views.get(id) else {
+            return fail(
+                REACHIN_STATUS_NOT_AVAILABLE,
+                format!("unknown item_id {id:?}"),
+            );
+        };
+        unsafe { *out_assets = Arc::as_ptr(view) };
+        REACHIN_STATUS_OK
     })
 }
 

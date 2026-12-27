@@ -343,6 +343,69 @@ REACHIN_FFI_API int32_t reachin_sample_filament(
     ReachinFilamentResponse* out_response
 );
 
+/* Optional Multi-Item Contract v1 symbols (#221).
+ * Strictly additive: existing ABI 1.0 structs, flags and entrypoints remain unchanged.
+ * Hosts MUST verify symbol availability and capabilities before mutating scene state.
+ */
+#define REACHIN_MULTI_ITEM_CAP_BUNDLED (1u << 0)
+#define REACHIN_MULTI_ITEM_CAP_EXPLICIT_BODY (1u << 1)
+#define REACHIN_MULTI_ITEM_CAP_SINGLE_LEG (1u << 2)
+#define REACHIN_MULTI_ITEM_CAP_MANIFEST_V1 (1u << 3)
+#define REACHIN_MULTI_ITEM_CAP_TRANSACTIONAL_EDIT (1u << 4)
+
+typedef struct ReachinMultiItemBundle ReachinMultiItemBundle;
+
+REACHIN_FFI_API uint32_t reachin_multi_item_capabilities_v1(void);
+REACHIN_FFI_API size_t reachin_live_multi_item_handle_count(void);
+REACHIN_FFI_API int32_t reachin_generate_multi_item_v1(
+    const uint8_t* request_json,
+    size_t request_json_len,
+    uint32_t body_kind,
+    const float* body_positions,
+    size_t body_position_floats,
+    const uint32_t* body_indices,
+    size_t body_index_count,
+    ReachinMultiItemBundle** out_bundle
+);
+/* Repeat the original body kind and, for an explicit mesh, the identical ordered
+ * position and index values (a different buffer address is fine). A missing or
+ * different explicit body returns REACHIN_STATUS_INVALID_BODY; generate a new
+ * bundle to change bodies. An error leaves the original handle valid. */
+REACHIN_FFI_API int32_t reachin_multi_item_apply_edit_v1(
+    const ReachinMultiItemBundle* bundle,
+    const uint8_t* edit_json,
+    size_t edit_json_len,
+    uint32_t body_kind,
+    const float* body_positions,
+    size_t body_position_floats,
+    const uint32_t* body_indices,
+    size_t body_index_count,
+    ReachinMultiItemBundle** out_next_bundle
+);
+REACHIN_FFI_API void reachin_multi_item_bundle_free(ReachinMultiItemBundle* bundle);
+REACHIN_FFI_API int32_t reachin_multi_item_get_manifest_json_v1(
+    const ReachinMultiItemBundle* bundle,
+    const char** out_utf8,
+    size_t* out_len
+);
+REACHIN_FFI_API int32_t reachin_multi_item_get_item_count_v1(
+    const ReachinMultiItemBundle* bundle,
+    size_t* out_count
+);
+REACHIN_FFI_API int32_t reachin_multi_item_get_item_id_v1(
+    const ReachinMultiItemBundle* bundle,
+    size_t index,
+    const char** out_utf8,
+    size_t* out_len
+);
+/* Borrowed view valid until bundle free; do NOT pass to reachin_static_assets_free. */
+REACHIN_FFI_API int32_t reachin_multi_item_borrow_item_assets_v1(
+    const ReachinMultiItemBundle* bundle,
+    const uint8_t* item_id_utf8,
+    size_t item_id_len,
+    const ReachinStaticAssets** out_assets
+);
+
 #ifdef __cplusplus
 }
 #endif
