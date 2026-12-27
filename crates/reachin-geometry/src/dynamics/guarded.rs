@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     continuous_contact::{self as contact, Face, Id, Report, Surface, Verdict},
-    envelope::{Offsets, Policy, Reference},
+    envelope::{Envelope, Offsets, Policy, Reference},
     render_binding::PhysicalFrameSnapshot,
 };
 use glam::{DVec3, Vec3};
@@ -38,6 +38,7 @@ struct Piece {
     solver: LocalDynamicSolver,
     rest: GeneratedMesh,
     topology: Vec<[u32; 3]>,
+    source_to_node: Vec<usize>,
 }
 
 impl Piece {
@@ -60,7 +61,15 @@ impl Piece {
         );
         // Keep source IDs in the public witnesses. Solver indices can follow
         // a different traversal of the UV-split vertex array.
+        let mut source_to_node = vec![usize::MAX; env.middle().len()];
+        for (&id, &node) in ids.iter().zip(&solver.vert_to_node) {
+            source_to_node[id as usize] = node;
+        }
+        if source_to_node.contains(&usize::MAX) {
+            return Err("missing physical vertex".into());
+        }
         Ok(Self {
+            source_to_node,
             layer,
             solver,
             rest,
@@ -73,16 +82,21 @@ impl Piece {
         Offsets::new(&self.layer.session, self.layer.policy).expect("validated layer")
     }
 
+    fn envelope(&self) -> Result<Envelope, String> {
+        let middle = self
+            .source_to_node
+            .iter()
+            .map(|&node| self.solver.nodes[node].pos.as_dvec3())
+            .collect();
+        Envelope::deformed(middle, &self.topology, self.offsets())
+            .map_err(|reason| format!("piece {} endpoint envelope: {reason}", self.layer.piece_id))
+    }
+
     fn append(&self, next: &Self, faces: &mut Vec<Face>) {
         let (hard_m, activation_m) = radii(self.offsets(), next.offsets());
-        for (i, (&ids, &tri)) in self
-            .topology
-            .iter()
-            .zip(self.rest.indices.as_chunks::<3>().0)
-            .enumerate()
-        {
-            let positions = |s: &LocalDynamicSolver| {
-                tri.map(|v| s.nodes[s.vert_to_node[v as usize]].pos.as_dvec3())
+        for (i, &ids) in self.topology.iter().enumerate() {
+            let positions = |p: &Self| {
+                ids.map(|id| p.solver.nodes[p.source_to_node[id as usize]].pos.as_dvec3())
             };
             faces.push(Face {
                 id: Id {
@@ -91,8 +105,8 @@ impl Piece {
                 },
                 physical_vertex_id: ids,
                 surface: Surface::Cloth,
-                start: positions(&self.solver),
-                end: positions(&next.solver),
+                start: positions(self),
+                end: positions(next),
                 hard_m,
                 activation_m,
             });
@@ -197,7 +211,23 @@ impl GuardedSolver {
         for (p, q) in old.iter().zip(new) {
             p.append(q, &mut faces);
         }
-        Ok(contact::certify_scene(&faces, true))
+        let mut report = contact::certify_scene(&faces, true);
+        if report.verdict == Verdict::CertifiedClear {
+            for (p, q) in old.iter().zip(new) {
+                // Only the accepted start is trusted. An invalid trial shell
+                // must take the same retry/rollback path as inconclusive CCD.
+                let start = p.envelope()?;
+                let Ok(end) = q.envelope() else {
+                    report.verdict = Verdict::Unknown;
+                    break;
+                };
+                if start.certify_linear_to(&end).is_err() {
+                    report.verdict = Verdict::Unknown;
+                    break;
+                }
+            }
+        }
+        Ok(report)
     }
 
     pub fn reset(&mut self) -> Result<(), String> {
@@ -208,6 +238,16 @@ impl GuardedSolver {
 
     pub fn repair_distance_m(&self) -> f64 {
         self.proxy.max_move_m
+    }
+
+    /// Accepted LOD0 endpoint in source physical order, including both
+    /// surfaces and directed cut edges. Obstacle gaps are not sampled here.
+    pub fn envelope(&self, id: u32) -> Result<Envelope, String> {
+        self.pieces
+            .iter()
+            .find(|p| p.layer.piece_id == id)
+            .ok_or("unknown piece")?
+            .envelope()
     }
 
     pub fn piece(&self, id: u32) -> Option<(&GeneratedMesh, Receipt, PhysicalFrameSnapshot)> {
