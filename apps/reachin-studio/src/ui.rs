@@ -24,7 +24,7 @@ use crate::body_input::{
 };
 use crate::export_budget;
 use crate::industrial::Draft;
-use crate::viewport::{NshStockingAdapter, WakerHandle};
+use crate::viewport::{BundlePreview, NshStockingAdapter, SharedBundlePreview, WakerHandle};
 
 // ── Refined Studio Dark Palette ───────────────────────────────────────────────
 
@@ -325,6 +325,8 @@ fn apply_viewpoint(shared: &SharedViewportState, waker: &WakerHandle, vp: Camera
 #[derive(Clone)]
 pub(super) struct StudioCtx {
     wear: wear::Panel,
+    bundle: SharedBundlePreview,
+    bundle_ui: Signal<BundlePreview>,
     pub(super) shared: SharedViewportState,
     pub(super) waker: WakerHandle,
     pub(super) recipe: Signal<Recipe>,
@@ -362,12 +364,15 @@ impl StudioCtx {
             )
         };
 
+        let bundle = BundlePreview::from_env();
         let draft_initial = BodyInputDraft::from_recipe(&initial);
         let budget_target = export_budget::custom_target_text(initial.export.render_triangle_budget);
         Self {
             shared,
             waker,
             wear: wear::Panel::new(),
+            bundle: Arc::new(Mutex::new(bundle)),
+            bundle_ui: signal(bundle),
             industrial_draft: signal(Draft::new(&initial.industrial)),
             denier_linked: signal(true),
             recipe: signal(initial),
@@ -388,7 +393,24 @@ impl StudioCtx {
         }
     }
 
+    fn toggle_bundle(&self, filter: bool) {
+        let mut next = self.bundle_ui.get();
+        if filter {
+            next.filter = !next.filter;
+        } else {
+            next.enabled = !next.enabled;
+        }
+        next.status = None;
+        *self.bundle.lock().unwrap_or_else(|e| e.into_inner()) = next;
+        self.bundle_ui.set(next);
+        self.waker.wake();
+    }
+
     fn sync_stats(&self) {
+        let preview = *self.bundle.lock().unwrap_or_else(|e| e.into_inner());
+        if self.bundle_ui.get() != preview {
+            self.bundle_ui.set(preview);
+        }
         let (s, body_mesh_error, body_mesh_pending) = {
             let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             (guard.stats, guard.body_mesh_error.clone(), guard.body_mesh_pending)
@@ -1945,6 +1967,9 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
     let ctx_render = ctx.clone();
     let render_body = move || {
         let ctx = ctx_render.clone();
+        let preview = ctx.bundle_ui;
+        let scattering = ctx.clone();
+        let filtering = ctx.clone();
         let mut style_seg = segmented_well().w_full();
         for st in StyleProfile::ALL {
             let c1 = ctx.clone();
@@ -2014,6 +2039,19 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
         view()
             .flex_col()
             .gap(px(9.0))
+            .child(
+                card()
+                    .child(card_title("纤维束散射 · 实验预览"))
+                    .child(switch_row("分层反射与透射", move || preview.get().enabled,
+                        move || scattering.toggle_bundle(false)))
+                    .child(when(move || preview.get().enabled, move || {
+                        let edit = filtering.clone();
+                        switch_row("方向分布过滤", move || preview.get().filter,
+                            move || edit.toggle_bundle(true))
+                    }))
+                    .child(text(move || preview.get().label()).text_size(px(11.0)).text_color(text_muted()))
+                    .child(subtle_label("仅影响当前视口。需有效针织坐标，首次构建可能稍慢。")),
+            )
             .child(
                 card()
                     .child(card_title("渲染风格与调试"))
@@ -3355,6 +3393,7 @@ pub fn StudioApp() -> impl IntoElement {
     let vp_waker_wheel = waker.clone();
     let gpu_shared = shared.clone();
     let gpu_waker = waker.clone();
+    let gpu_bundle = ctx.bundle.clone();
 
     let ctx_hdr_import = ctx.clone();
     let r_hdr_body = ctx.recipe;
@@ -3629,7 +3668,7 @@ pub fn StudioApp() -> impl IntoElement {
                                     }
                                 })
                                 .renderer(move || {
-                                    NshStockingAdapter::new(gpu_shared.clone(), gpu_waker.clone())
+                                    NshStockingAdapter::new(gpu_shared.clone(), gpu_waker.clone(), gpu_bundle.clone())
                                 })
                         }),
                 )

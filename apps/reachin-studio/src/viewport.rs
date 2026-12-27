@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use nsh_gpu::{GpuContext, GpuFrame, GpuRenderer, GpuWaker};
+use reachin_gpu::renderer::BundleStatus;
 use reachin_gpu::{MeshStats, SharedViewportState, StockingRenderer};
 
 /// Shared handle to the active viewport's `GpuWaker` so UI controls can schedule
@@ -20,27 +21,70 @@ impl WakerHandle {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BundlePreview {
+    pub enabled: bool,
+    pub filter: bool,
+    pub status: Option<BundleStatus>,
+}
+
+impl BundlePreview {
+    pub fn from_env() -> Self {
+        Self {
+            enabled: std::env::var("REACHIN_BUNDLE_SCATTERING").as_deref() == Ok("1"),
+            filter: std::env::var("REACHIN_BUNDLE_FILTER").as_deref() == Ok("1"),
+            status: None,
+        }
+    }
+
+    // A toggle may race a cold table build. Never publish stale settings,
+    // and notify the UI even if a quick off/on ends at the previous mode.
+    fn publish(&mut self, request: Self, status: BundleStatus) -> Option<bool> {
+        if (self.enabled, self.filter) != (request.enabled, request.filter) {
+            return None;
+        }
+        let changed = self.status != Some(status);
+        self.status = Some(status);
+        Some(changed)
+    }
+
+    pub fn label(self) -> &'static str {
+        if !self.enabled {
+            return "原有着色路径";
+        }
+        match self.status {
+            None => "等待视口刷新",
+            Some(BundleStatus::RequiresShadedPbr) => "需切换至写实 PBR 和正常着色",
+            Some(BundleStatus::MissingChart) => "缺少有效织物参考域，已回退",
+            Some(BundleStatus::UnsupportedYarn) => "无法构建包覆纱可见性表，已回退",
+            Some(BundleStatus::Ready) => "纤维束表已加载",
+            Some(BundleStatus::Filtered) => "纤维束表与方向过滤已加载",
+            Some(BundleStatus::FilterUnavailable) => "纤维束表已加载，当前织法或方向分布不启用过滤",
+            Some(BundleStatus::Off) => "原有着色路径",
+        }
+    }
+}
+
+pub type SharedBundlePreview = Arc<Mutex<BundlePreview>>;
+
 /// Thin NSH `GpuRenderer` adapter around the UI-independent `reachin_gpu::StockingRenderer`.
 pub struct NshStockingAdapter {
     inner: StockingRenderer,
     state: SharedViewportState,
     waker: WakerHandle,
+    bundle: SharedBundlePreview,
     last_emitted_stats: Option<(u64, MeshStats, Option<String>, bool)>,
 }
 
 impl NshStockingAdapter {
-    pub fn new(state: SharedViewportState, waker: WakerHandle) -> Self {
+    pub fn new(
+        state: SharedViewportState,
+        waker: WakerHandle,
+        bundle: SharedBundlePreview,
+    ) -> Self {
         Self {
-            inner: {
-                let mut renderer = StockingRenderer::new(state.clone());
-                renderer.set_bundle_filter(
-                    std::env::var("REACHIN_BUNDLE_FILTER").as_deref() == Ok("1"),
-                );
-                renderer.set_bundle_scattering(
-                    std::env::var("REACHIN_BUNDLE_SCATTERING").as_deref() == Ok("1"),
-                );
-                renderer
-            },
+            inner: StockingRenderer::new(state.clone()),
+            bundle,
             state,
             waker,
             last_emitted_stats: None,
@@ -66,6 +110,9 @@ impl GpuRenderer for NshStockingAdapter {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.anim_time_sec = frame.time().as_secs_f32();
         }
+        let requested = *self.bundle.lock().unwrap_or_else(|e| e.into_inner());
+        self.inner.set_bundle_scattering(requested.enabled);
+        self.inner.set_bundle_filter(requested.filter);
         let device = frame.device().clone();
         let queue = frame.queue().clone();
         let target = frame.target().clone();
@@ -91,8 +138,16 @@ impl GpuRenderer for NshStockingAdapter {
             // was coalesced with this frame; matching success/failure ends it.
             self.waker.wake();
         }
+        let published = self
+            .bundle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .publish(requested, self.inner.bundle_status());
+        if published.is_none() {
+            self.waker.wake();
+        }
         let observed = (rev, stats, body_mesh_error, body_mesh_pending);
-        if self.last_emitted_stats.as_ref() != Some(&observed) {
+        if published == Some(true) || self.last_emitted_stats.as_ref() != Some(&observed) {
             frame.emit(
                 "stats",
                 serde_json::json!({
@@ -106,5 +161,32 @@ impl GpuRenderer for NshStockingAdapter {
             );
             self.last_emitted_stats = Some(observed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundle_preview_rejects_stale_and_acknowledges_coalesced_toggles() {
+        let mut state = BundlePreview {
+            enabled: true,
+            filter: false,
+            status: None,
+        };
+        let request = state;
+        assert_eq!(state.publish(request, BundleStatus::Ready), Some(true));
+        assert_eq!(state.publish(request, BundleStatus::Ready), Some(false));
+        state.enabled = false;
+        state.status = None;
+        assert_eq!(state.publish(request, BundleStatus::Ready), None);
+        assert!(state.status.is_none());
+        state.enabled = true;
+        assert_eq!(state.publish(request, BundleStatus::Ready), Some(true));
+        state.filter = true;
+        state.status = None;
+        assert_eq!(state.publish(request, BundleStatus::Ready), None);
+        assert_eq!(state.publish(state, BundleStatus::Filtered), Some(true));
     }
 }

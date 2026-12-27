@@ -1,7 +1,7 @@
 # Pixel filtering of layered scattering (#145)
 
-In Studio set both REACHIN_BUNDLE_SCATTERING=1 and REACHIN_BUNDLE_FILTER=1
-before launch. The latter alone has no effect. Both default off. With only
+In Studio enable both switches under 材质 → 渲染 → 纤维束散射 · 实验预览,
+or set REACHIN_BUNDLE_SCATTERING=1 and REACHIN_BUNDLE_FILTER=1 before launch. The latter alone has no effect. Both default off. With only
 the former, the original [#146 experiment](BUNDLE_SCATTERING.md) remains
 available. The filter requires measured chart geometry, photoreal shading,
 weave 0 or 1 and a valid helical bundle. Unsupported inputs keep existing
