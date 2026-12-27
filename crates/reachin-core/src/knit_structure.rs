@@ -1,4 +1,5 @@
 //! Opt-in structural repeats. The legacy knit texture is independent.
+pub mod local;
 mod swatch;
 pub use swatch::*;
 
