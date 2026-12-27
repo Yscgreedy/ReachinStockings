@@ -149,6 +149,8 @@ jobs:
             "$python" -m pip install --disable-pip-version-check --only-binary=:all: --timeout 15 --retries 1 'numpy==2.3.5'
           fi
           "$python" -c 'import numpy; assert numpy.__version__ == "2.3.5"'
+          "$python" -m pip install --disable-pip-version-check --only-binary=:all: --timeout 15 --retries 1 'OpenEXR==3.5.5'
+          "$python" tools/test_run_hosiery_blender.py
           PYTHONPATH=tools:plugins/unreal/qa/shadow_sort "$python" - <<'PY'
           import unittest
           suite = unittest.TestSuite()

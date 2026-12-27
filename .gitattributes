@@ -1,0 +1,9 @@
+# Byte-locked #231 inputs must retain the published hashes on Windows.
+crates/reachin-body/assets/mannequins/cc0_female_lower.obj text eol=lf
+crates/reachin-body/assets/mannequins/cc0_female_athletic_lower.obj text eol=lf
+validation/asset-v1/black.rsk.json text eol=lf
+validation/asset-v1/expected.json text eol=lf
+validation/asset-v1/mist-tangent97.rsk.json text eol=lf
+validation/asset-v1/charcoal-tangent97.rsk.json text eol=lf
+validation/optical-coupon-v1/scene.json text eol=lf
+validation/dual-reference-v1/scene.json text eol=lf
