@@ -580,7 +580,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
                 height += 0.03 * heel_mask;
             }
             if tex.reinforced_gusset {
-                let gusset_mask = smoothstep(0.905, 0.965, v);
+                let gusset_mask = crate::craft_regions::gusset_weight(v);
                 if gusset_mask > 0.001 {
                     static_optics = true;
                     let target_d = (denier * 1.48).clamp(38.0, 180.0);
