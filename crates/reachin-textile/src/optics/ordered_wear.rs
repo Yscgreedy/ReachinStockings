@@ -4,6 +4,8 @@
 
 use super::Response;
 
+pub mod footprint;
+
 /// Channel-wise linear Rec.709 energy or radiance (never encoded display RGB).
 pub type Rgb = [f64; 3];
 pub const MAX_ROUND_TRIPS: u16 = 256;
