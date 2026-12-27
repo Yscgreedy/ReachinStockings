@@ -325,7 +325,8 @@ fn no_labels_or_feet_fabricated_from_legacy_cylinder() {
             triangles.extend([a, b, a + n as u32, b, b + n as u32, a + n as u32]);
         }
     }
-    let body = ImportedBodyMesh::from_positions_and_indices(vertices, triangles).unwrap();
+    let raw: Vec<_> = vertices.iter().map(|p| p.as_dvec3().to_array()).collect();
+    let body = ImportedBodyMesh::from_positions_and_indices(vertices, triangles.clone()).unwrap();
     assert!(LegacyLandmarkEvidence::try_from(body.landmarks()).is_ok());
     assert!(NeutralFrame::from_explicit_alignment(body.source_alignment().unwrap()).is_err());
     let mut input = asymmetric();
@@ -337,6 +338,10 @@ fn no_labels_or_feet_fabricated_from_legacy_cylinder() {
         m.witness = Witness::Unknown { reason: UnknownReason::NotAnnotated };
     });
     let doc = BodySemanticV1::try_from(input).unwrap();
+    let refusal = reachin_body::metahuman::SemanticBody::from_positions(
+        &raw, triangles, &doc.input().source, &doc, &[],
+    ).unwrap_err();
+    assert!(refusal.contains("unsupported neutral annotations"));
     assert_eq!(doc.readiness().unknown_markers.len(), 16);
     assert_eq!(doc.readiness().unsupported_feet, SemanticSide::ALL);
     assert!(!doc.readiness().supplied_witnesses_complete);
@@ -428,3 +433,6 @@ fn strict_json_and_pose_version_identity() {
     assert!(!parsed.readiness().neutral_declared);
     assert!(!parsed.readiness().supplied_witnesses_complete);
 }
+
+#[path = "semantic/import.rs"]
+mod import;
