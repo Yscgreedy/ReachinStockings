@@ -530,3 +530,6 @@ fn local_stencil(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tube;

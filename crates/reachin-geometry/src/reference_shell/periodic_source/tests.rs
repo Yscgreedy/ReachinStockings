@@ -8,7 +8,7 @@ use reachin_core::{
     thickness::{Session, ThicknessProfile},
 };
 
-fn material() -> ShellMaterial {
+pub(super) fn material() -> ShellMaterial {
     ShellMaterial::new(
         [[44., 4., 1.5], [4., 67., -3.], [1.5, -3., 22.]],
         [
@@ -64,15 +64,15 @@ fn real_athletic_build() {
 }
 
 #[derive(Clone)]
-struct TestInput {
+pub(super) struct TestInput {
     period: f64,
     area: f64,
     density: f64,
     mass: f64,
-    masses: Vec<NominalNodeMass>,
+    pub(super) masses: Vec<NominalNodeMass>,
     support: Vec<f64>,
-    faces: Vec<PhysicalMaterialFace>,
-    bind: Vec<DVec3>,
+    pub(super) faces: Vec<PhysicalMaterialFace>,
+    pub(super) bind: Vec<DVec3>,
 }
 
 impl TestInput {
@@ -94,6 +94,12 @@ impl TestInput {
         }
     }
     fn build(&self) -> Result<(ReferenceShell, i8), PeriodicShellError> {
+        self.build_with(material())
+    }
+    pub(super) fn build_with(
+        &self,
+        mat: ShellMaterial,
+    ) -> Result<(ReferenceShell, i8), PeriodicShellError> {
         build_shell(
             PeriodicInput {
                 period_m: self.period,
@@ -105,7 +111,7 @@ impl TestInput {
                 faces: &self.faces,
                 bind_positions_m: &self.bind,
             },
-            material(),
+            mat,
         )
     }
 
@@ -425,8 +431,10 @@ fn ideal_face(
 }
 
 fn ideal_tube(nx: usize, ny: usize) -> TestInput {
-    let period = 0.1;
-    let len = 0.04;
+    tube_fixture(nx, ny, 0.1, 0.04, 0.05)
+}
+
+pub(super) fn tube_fixture(nx: usize, ny: usize, period: f64, len: f64, density: f64) -> TestInput {
     let radius = period / std::f64::consts::TAU;
     let mut bind = Vec::new();
     for j in 0..=ny {
@@ -465,7 +473,6 @@ fn ideal_tube(nx: usize, ny: usize) -> TestInput {
         }
     }
     let area = period * len;
-    let density = 0.05;
     let masses = support
         .iter()
         .enumerate()
