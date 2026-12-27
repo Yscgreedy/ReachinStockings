@@ -367,6 +367,10 @@ REACHIN_FFI_API int32_t reachin_generate_multi_item_v1(
     size_t body_index_count,
     ReachinMultiItemBundle** out_bundle
 );
+/* Repeat the original body kind and, for an explicit mesh, the identical ordered
+ * position and index values (a different buffer address is fine). A missing or
+ * different explicit body returns REACHIN_STATUS_INVALID_BODY; generate a new
+ * bundle to change bodies. An error leaves the original handle valid. */
 REACHIN_FFI_API int32_t reachin_multi_item_apply_edit_v1(
     const ReachinMultiItemBundle* bundle,
     const uint8_t* edit_json,
