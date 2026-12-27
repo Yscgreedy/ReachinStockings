@@ -208,6 +208,50 @@ mod tests {
     }
 
     #[test]
+    fn crossed_light_resolves_two_axes_only_when_separated() {
+        // Sweeping in the illumination plane can collapse two distinct axes
+        // into one peak. Illuminate across the scan instead. For slopes ±a
+        // and L=(0,0.5,sqrt(3)/2), each longitudinal center is at
+        // sin(view_angle) = ∓0.5 tan(a).
+        let material = Filament::from_v1([121, 66, 0], 1.54, 0.35, 0.048, Some(0.)).unwrap();
+        let cross = [0., 0.5, 0.75_f32.sqrt()];
+        for light_sweep in [false, true] {
+            for tilt in [0_f32, 2., 30.] {
+                let angle = tilt.to_radians();
+                let modes = [-angle, angle].map(|a| Mode::from_packed([a, 0.5, 0.5, 0.5]));
+                let curve: Vec<_> = (-178..=178)
+                    .map(|i| {
+                        let (x, z) = (i as f32 * 0.5).to_radians().sin_cos();
+                        let moving = [x, 0., z];
+                        let (v, l) = if light_sweep {
+                            (cross, moving)
+                        } else {
+                            (moving, cross)
+                        };
+                        sample(material, &modes, v, l).unwrap().directional.unwrap()
+                    })
+                    .collect();
+                let max = curve.iter().copied().fold(0_f32, f32::max);
+                let peaks: Vec<_> = curve
+                    .windows(3)
+                    .enumerate()
+                    .filter(|(_, p)| p[1] > 0.5 * max && p[1] > p[0] && p[1] >= p[2])
+                    .map(|(i, _)| (i as f32 - 177.) * 0.5)
+                    .collect();
+                eprintln!("bundle cross light_sweep={light_sweep} tilt={tilt} peaks={peaks:?}");
+                if tilt < 3. {
+                    assert_eq!(peaks, [0.]);
+                } else {
+                    let center = (0.5 * angle.tan()).asin().to_degrees();
+                    assert_eq!(peaks.len(), 2);
+                    assert!((peaks[0] + center).abs() < 2. && (peaks[1] - center).abs() < 2.);
+                    assert!(curve[178] < 0.1 * max);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn independent_support_budgets() {
         let f = Filament::from_v1([121, 66, 0], 1.54, 0.35, 0.048, Some(0.)).unwrap();
         let n = [0., 0., 1.];

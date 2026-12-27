@@ -1,8 +1,9 @@
 use super::{
-    StockingRenderer,
+    BundleStatus, StockingRenderer,
     filament_tests::dispatch_sweep,
     tests::{render_offscreen, request_test_device},
 };
+mod coverage;
 mod footprint;
 mod layers;
 use crate::{
@@ -169,6 +170,32 @@ fn bundle_gpu() {
 }
 
 #[test]
+fn bundle_selection_skips_ineligible_draws() {
+    use reachin_core::{DebugViewMode, StyleProfile, WeaveType};
+    let mut r = find_preset("sheer_20d_black").unwrap();
+    let mut gpu = StockingRenderer::new(Arc::new(Mutex::new(ViewportState::new(r.clone()))));
+    gpu.set_bundle_filter(true);
+    assert_eq!(gpu.select_bundle(&r, true), BundleStatus::Off);
+    gpu.set_bundle_scattering(true);
+    r.style.profile = StyleProfile::AnimeNpr;
+    assert_eq!(gpu.select_bundle(&r, true), BundleStatus::RequiresShadedPbr);
+    r.style.profile = StyleProfile::PhotorealPbr;
+    r.style.debug_view = DebugViewMode::UvGrid;
+    assert_eq!(gpu.select_bundle(&r, true), BundleStatus::RequiresShadedPbr);
+    r.style.debug_view = DebugViewMode::Shaded;
+    assert_eq!(gpu.select_bundle(&r, false), BundleStatus::MissingChart);
+    assert!(!gpu.bundle_attempted);
+    gpu.bundle_attempted = true;
+    gpu.groups = Some(Preview::default());
+    assert_eq!(gpu.select_bundle(&r, true), BundleStatus::FilterUnavailable);
+    gpu.deviations = [0.1, 0.2];
+    r.textile.weave_type = WeaveType::Fishnet;
+    assert_eq!(gpu.select_bundle(&r, true), BundleStatus::FilterUnavailable);
+    r.textile.weave_type = WeaveType::PlainSheerNylon;
+    assert_eq!(gpu.select_bundle(&r, true), BundleStatus::Filtered);
+}
+
+#[test]
 fn bundle_frame() {
     let Some((device, queue)) = request_test_device() else {
         assert!(std::env::var_os("REACHIN_REQUIRE_TEST_GPU").is_none());
@@ -183,11 +210,19 @@ fn bundle_frame() {
     state.camera.distance = 0.35;
     let mut renderer = StockingRenderer::new(Arc::new(Mutex::new(state)));
     renderer.prepare(&device, &queue);
+    assert_eq!(renderer.drawn_bundle_status(), None);
     let mut run = |enabled| {
         renderer.set_bundle_scattering(enabled);
         let t = Instant::now();
         let a = render_offscreen(&device, &queue, &mut renderer, 512);
         let cold = t.elapsed();
+        let material_path = if enabled {
+            BundleStatus::Ready
+        } else {
+            BundleStatus::Off
+        };
+        assert_eq!(renderer.bundle_status(), material_path);
+        assert_eq!(renderer.drawn_bundle_status(), Some((1, material_path)));
         let t = Instant::now();
         for _ in 0..5 {
             let b = render_offscreen(&device, &queue, &mut renderer, 512);
@@ -202,10 +237,16 @@ fn bundle_frame() {
     let a = run(false);
     let b = run(true);
     let c = run(false);
+    let warm = run(true);
+    assert!(b == warm, "re-enabling changed a fixed frame");
     let changed = a.iter().zip(&b).filter(|(x, y)| x != y).count();
     eprintln!("changed bytes {changed}");
     assert!(a == c && changed > 100);
     drop(run);
+    renderer.set_bundle_filter(true);
+    let _ = render_offscreen(&device, &queue, &mut renderer, 512);
+    assert_eq!(renderer.bundle_status(), BundleStatus::Filtered);
+    renderer.set_bundle_filter(false);
     // A valid zero-support table is active, not the unsupported/disabled
     // fallback. Pin the cache key so this test reaches the actual draw.
     renderer.set_bundle_scattering(true);
@@ -213,9 +254,26 @@ fn bundle_frame() {
     renderer.groups = Some(Preview::default());
     let zero = render_offscreen(&device, &queue, &mut renderer, 512);
     assert!(zero.iter().zip(&a).filter(|(x, y)| x != y).count() > 100);
+    assert_eq!(renderer.bundle_status(), BundleStatus::Ready);
     renderer.groups = None;
     let fallback = render_offscreen(&device, &queue, &mut renderer, 512);
     assert_eq!(fallback, a);
+    assert_eq!(renderer.bundle_status(), BundleStatus::UnsupportedYarn);
+
+    // Editing industrial parameters while disabled must evict both positive
+    // and negative cache entries. Camera or UI changes alone do not.
+    renderer.set_bundle_scattering(false);
+    let mut edited = renderer.state.lock().unwrap().recipe.clone();
+    edited.industrial.dcy.as_mut().unwrap().outer_turns_per_m = 1600.;
+    renderer.state.lock().unwrap().set_recipe(edited);
+    assert_eq!(renderer.drawn_bundle_status(), Some((1, BundleStatus::UnsupportedYarn)));
+    let _ = render_offscreen(&device, &queue, &mut renderer, 512);
+    assert!(!renderer.bundle_attempted && renderer.groups.is_none());
+    assert_eq!(renderer.drawn_bundle_status(), Some((2, BundleStatus::Off)));
+    renderer.set_bundle_scattering(true);
+    let _ = render_offscreen(&device, &queue, &mut renderer, 512);
+    assert_eq!(renderer.drawn_bundle_status(), Some((2, BundleStatus::Ready)));
+    assert_eq!(renderer.bundle_status(), BundleStatus::Ready);
     if let Some(path) = std::env::var_os("REACHIN_BUNDLE_PAIR") {
         let mut pixels = Vec::new();
         for (x, y) in a.as_chunks::<2048>().0.iter().zip(b.as_chunks::<2048>().0) {

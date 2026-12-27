@@ -265,6 +265,9 @@ pub struct StockingRenderer {
     cached_body_profile: Option<(BodySource, u64, SharedBodyProfile)>,
     uploaded_mesh_key: Option<MeshKey>,
     bundle_enabled: bool,
+    bundle_attempted: bool,
+    bundle_status: BundleStatus,
+    drawn_recipe_revision: Option<u64>,
     filter_enabled: bool,
     deviations: [f32; 2],
     groups: Option<crate::bundle::Preview>,
@@ -283,17 +286,76 @@ pub struct StockingRenderer {
     dynamic_last_wall_sec: Option<f32>,
 }
 
+/// Last frame's material path. Individual fragments still require valid chart metrics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BundleStatus {
+    #[default]
+    Off,
+    RequiresShadedPbr,
+    MissingChart,
+    UnsupportedYarn,
+    Ready,
+    FilterUnavailable,
+    Filtered,
+}
+
 impl StockingRenderer {
+    pub fn bundle_status(&self) -> BundleStatus {
+        self.bundle_status
+    }
+
+    /// Material status and recipe revision used by the last encoded frame.
+    /// No receipt is published when a draw was not encoded.
+    pub fn drawn_bundle_status(&self) -> Option<(u64, BundleStatus)> {
+        self.drawn_recipe_revision
+            .map(|revision| (revision, self.bundle_status))
+    }
+
     /// Opt into the synthetic #145 footprint model within #146.
     pub fn set_bundle_filter(&mut self, enabled: bool) {
         self.filter_enabled = enabled;
     }
 
-    /// Enable the #146 coupon, invalidating the industrial cache on changes.
+    /// Switching paths keeps the current industrial table warm for A/B comparisons.
     pub fn set_bundle_scattering(&mut self, enabled: bool) {
-        if self.bundle_enabled != enabled {
-            self.bundle_enabled = enabled;
-            self.yarn_spec = None;
+        self.bundle_enabled = enabled;
+    }
+
+    fn select_bundle(&mut self, recipe: &reachin_core::Recipe, has_chart: bool) -> BundleStatus {
+        use reachin_core::{DebugViewMode, StyleProfile, WeaveType};
+        if !self.bundle_enabled {
+            return BundleStatus::Off;
+        }
+        if recipe.style.profile != StyleProfile::PhotorealPbr
+            || recipe.style.debug_view != DebugViewMode::Shaded
+        {
+            return BundleStatus::RequiresShadedPbr;
+        }
+        if !has_chart {
+            return BundleStatus::MissingChart;
+        }
+        // A failed build is cached too. A successful all-zero table is valid.
+        if !self.bundle_attempted {
+            self.groups = crate::bundle::preview(&recipe.industrial);
+            self.deviations = if self.groups.is_some() {
+                crate::bundle::footprint::deviations(&recipe.industrial).unwrap_or_default()
+            } else {
+                [0.; 2]
+            };
+            self.bundle_attempted = true;
+        }
+        if self.groups.is_none() {
+            BundleStatus::UnsupportedYarn
+        } else if !self.filter_enabled {
+            BundleStatus::Ready
+        } else if matches!(
+            recipe.textile.weave_type,
+            WeaveType::PlainSheerNylon | WeaveType::MicroRib
+        ) && self.deviations.iter().any(|&x| x > 0.)
+        {
+            BundleStatus::Filtered
+        } else {
+            BundleStatus::FilterUnavailable
         }
     }
 
@@ -358,6 +420,9 @@ impl StockingRenderer {
             cached_body_profile: None,
             uploaded_mesh_key: None,
             bundle_enabled: false,
+            bundle_attempted: false,
+            bundle_status: BundleStatus::Off,
+            drawn_recipe_revision: None,
             filter_enabled: false,
             deviations: [0.; 2],
             groups: Default::default(),
@@ -1981,6 +2046,7 @@ impl StockingRenderer {
         encoder: &mut wgpu::CommandEncoder,
         time_sec: f32,
     ) {
+        self.drawn_recipe_revision = None;
         if self.shader.is_none() {
             self.prepare(device, queue);
         }
@@ -2302,16 +2368,9 @@ impl StockingRenderer {
             [r.metres[0], r.metres[1], r.frequency[0], r.frequency[1]]
         });
         if self.yarn_spec.as_ref() != Some(&recipe.industrial) {
-            self.groups = if self.bundle_enabled {
-                crate::bundle::preview(&recipe.industrial)
-            } else {
-                None
-            };
-            self.deviations = if self.groups.is_some() {
-                crate::bundle::footprint::deviations(&recipe.industrial).unwrap_or_default()
-            } else {
-                [0.; 2]
-            };
+            self.bundle_attempted = false;
+            self.groups = None;
+            self.deviations = [0.; 2];
             self.winding = reachin_core::covered::Table::from_spec(&recipe.industrial);
             self.loads = recipe
                 .industrial
@@ -2320,9 +2379,17 @@ impl StockingRenderer {
                 .map_or([[0.; 4]; 65], |t| t.0);
             self.yarn_spec = Some(recipe.industrial.clone());
         }
-        let bundle_active = self.groups.is_some();
-        let groups = self.groups.unwrap_or_default();
-        let [inner_sd, outer_sd] = if self.filter_enabled && bundle_active {
+        self.bundle_status = self.select_bundle(&recipe, fabric_reference.is_some());
+        let bundle_active = matches!(
+            self.bundle_status,
+            BundleStatus::Ready | BundleStatus::Filtered | BundleStatus::FilterUnavailable
+        );
+        let groups = if bundle_active {
+            self.groups.unwrap_or_default()
+        } else {
+            Default::default()
+        };
+        let [inner_sd, outer_sd] = if self.bundle_status == BundleStatus::Filtered {
             self.deviations
         } else {
             [0.; 2]
@@ -2952,6 +3019,7 @@ impl StockingRenderer {
                 }
             }
         }
+        self.drawn_recipe_revision = Some(rev);
     }
 }
 
@@ -3083,7 +3151,7 @@ mod tests {
         )
     }
 
-    fn render_offscreen_with_format(
+    pub(super) fn render_offscreen_with_format(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         renderer: &mut StockingRenderer,

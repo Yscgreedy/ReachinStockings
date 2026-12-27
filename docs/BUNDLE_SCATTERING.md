@@ -1,7 +1,18 @@
 # Layered filament experiment (#146)
 
-Start Studio with REACHIN_BUNDLE_SCATTERING=1 to opt in. Unset for the
-original rendering. The renderer also exposes set_bundle_scattering(bool).
+Open Studio → 材质 → 渲染 → 纤维束散射 · 实验预览 and enable 分层反射与透射.
+方向分布过滤 additionally enables the [#145 footprint](BUNDLE_FOOTPRINT.md).
+Both switches default off. REACHIN_BUNDLE_SCATTERING=1 and
+REACHIN_BUNDLE_FILTER=1 set initial switch positions. Toggling does not
+modify recipes or exports. The renderer also exposes `set_bundle_scattering(bool)`,
+`set_bundle_filter(bool)` and `bundle_status()` for the last material selection.
+`drawn_bundle_status()` pairs that status with the recipe revision actually
+encoded. Studio clears the status on an edit and reschedules any superseded
+frame instead of reporting its result for the new recipe.
+A loaded table means the draw is eligible. Individual fragments still require
+valid strain measurements and nonzero filament weight. The panel distinguishes
+a disabled path, a non-shaded or non-photoreal view, missing reference chart,
+unsupported yarn, a ready table and availability of the optional filter.
 Only the measured-geometry photoreal filament path changes. Unsupported
 recipes and failed coupon construction keep the original shader path; a
 successfully built zero-support coupon stays enabled and returns residual.
@@ -90,9 +101,31 @@ mixture, not a frozen incompatible T allocation. The preview does not
 expose per-component mass attribution.
 The explicit active uniform bit distinguishes a valid all-zero table from
 an absent/unsupported table. The remaining Studio paths still apply local
-coverage, tension, roughness, dye and lighting. Rebuild synchronously on
-industrial edits or toggles. This can stall the first frame. No persistent
-recipe or ABI changes.
+coverage, tension, roughness, dye and lighting. The first eligible frame builds synchronously and may stall.
+The renderer caches one industrial specification and its successful or failed
+build. Disabling zeroes the draw inputs without discarding that cache.
+Industrial edits invalidate it even while disabled. Ineligible views skip
+construction. No persistent recipe or ABI changes.
+
+## Garment checks and angular controls
+
+The GPU test instruments the actual plain-knit fragment at 256². Neighboring
+pixels receive coverage 0, 0.25, 0.5 and 1 after chart derivatives. It checks
+the sum of the four energy terms, 1 − coverage plus the covered share of unit
+transmission, the conditional key lobe before compositing, and the final
+pre-tonemap color with a single application of coverage. Alternate rows at
+partial coverage deliberately multiply the last term twice. The test requires
+hundreds of detections of this fault in each filter mode. Binary16 negative
+tags separate the samples from background pixels. Lace, cutouts and dense
+overlays are outside this probe.
+
+The original in-plane DCY scan shows one peak. A second synthetic control
+holds one ray in YZ at 30° and sweeps the other in XZ. For two equally
+weighted, unoccluded axes at ±a the longitudinal centers satisfy
+sin(theta) = ±0.5 tan(a). With the #100 material, ±2° still gives one peak.
+At ±30° the view sweep resolves peaks at ±16.5° and the light sweep at
+±16° on a 0.5° grid. This tests separability under known conditions and
+does not establish that a physical double cover produces two highlights.
 
 ## Reproduce and acceptance
 
@@ -103,6 +136,7 @@ cargo test --locked --release -p reachin-gpu --lib bundle -- --nocapture --test-
 cargo test --locked --release -p reachin-gpu --lib filament_ -- --test-threads=1
 cargo test --locked --release -p reachin-gpu --lib uniforms_struct_is_16_byte_aligned
 cargo test --locked --release -p reachin-textile --lib
+cargo test -p reachin-studio bundle_preview
 ```
 
 The optional pair shows single axis on the left, layered on the right.
