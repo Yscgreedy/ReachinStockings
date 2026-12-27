@@ -171,10 +171,26 @@ fn decoupled_dynamics_cli_emits_verified_report() {
         assert_eq!(scenario.budgets[1].budget_label, "4x");
         for b in &scenario.budgets {
             assert!(!b.fallback_triggered);
+            assert!(b.fallback.is_none());
+            assert_eq!(b.adjacent_topology_switches, 0);
+            assert_eq!(b.adjacent_frame_samples, (scenario.frames - 1) * b.render_vertices);
+            assert_eq!(b.contact_sampled_frames, 4);
             assert!(b.binding_memory_bytes > 0);
             assert!(b.max_seam_gap_mm < 1e-3);
         }
     }
+
+    let invalid_out = out.join("invalid-level");
+    let invalid = Command::new(env!("CARGO_BIN_EXE_reachin-cli"))
+        .args(["decoupled-dynamics", "--spec"])
+        .arg(&spec)
+        .args(["--max-level", "3", "--out"])
+        .arg(&invalid_out)
+        .output()
+        .expect("run decoupled-dynamics with unsupported level");
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("max-level must be 0, 1, or 2"));
+    assert!(!invalid_out.exists());
 
     let _ = fs::remove_dir_all(&out);
 }
