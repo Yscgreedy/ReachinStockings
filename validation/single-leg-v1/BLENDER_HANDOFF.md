@@ -1,4 +1,6 @@
-# Blender 5.3 selected-leg sparse stitch handoff V1 · #165 / #217
+# Blender 单腿针织点交接 V1（#165、#217）
+
+在 Blender 5.3 中检查稀疏针织点，生成前先验证输入与来源。
 
 This is a separate **opt-in** standard-glTF import for the generated
 `single-leg --chart-map` package (#217/#193). It is not the legacy
@@ -9,7 +11,7 @@ caller-supplied sparse LOD0 diagnostic. It is not a native optical shader,
 a PatternLayer application, a body fitting/physics model, a measured
 fiber/strain chart, UE export, animation, or cross-host visual parity claim.
 
-## Invocation
+## 调用方法
 
 Export a new directory using the actual CLI described in
 [chart-reference-v1](../chart-reference-v1/README.md). Use the documented
@@ -38,7 +40,7 @@ replaced. Disable the collection's visibility or delete that collection's
 objects as ordinary Blender assets; this does not require rewriting other
 owners' materials. No automatic deletion of user scene assets is performed.
 
-### Installed add-on entry point (Blender 5.3)
+### 已安装插件的入口（Blender 5.3）
 
 Build and install the usual [ReachinStockings ZIP](../../plugins/blender/README.md)
 and enable it. In Object mode, View3D → Sidebar → Reachin → **Import Verified
@@ -75,7 +77,7 @@ installed synthetic test locally without a core DLL:
 blender --background --factory-startup --threads 1 --python-exit-code 1   --python plugins/blender/test_single_leg_addon.py
 ```
 
-## Trust and preflight
+## 来源与预检
 
 `reachin_single_leg_package.inspect_package` loads the **seven exact
 regular-file snapshots consumed by this LOD0 handoff** (manifest, wardrobe,
@@ -124,7 +126,7 @@ and is not a signature or proof of trusted origin. Optionally provide
 out-of-band known digest, verification only establishes internal consistency.
 Only import packages supplied by a trusted source. No original file is edited.
 
-## Native Blender boundary
+## Blender 原生能力边界
 
 Blender's standard glTF importer can compact unused prepared vertices.
 A private temporary **verified clone**, keeping the original logical BIN
@@ -174,7 +176,7 @@ If an import fails after creating Blender contents, rollback removes only
 newly created datablocks and restores pre-existing active/selected objects.
 No material reconstruction or legacy importer fallback is silently attempted.
 
-## Verification
+## 验证方法
 
 ```sh
 blender --background --factory-startup --threads 1 --python-exit-code 1 \

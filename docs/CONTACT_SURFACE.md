@@ -1,4 +1,6 @@
-# Static contact-constrained render surfaces (#110)
+# 静态接触约束下的渲染面重建（#110）
+
+检查重建目标、约束和回退。文中数值对应记录的提交与样本。
 
 Use `LinearSubdivisionPlan::reconstruct_contact(&garment, &body, &fitted)`
 in reachin-geometry. The result holds a high-density triangle mesh and a
@@ -6,7 +8,7 @@ in reachin-geometry. The result holds a high-density triangle mesh and a
 indices, UVs, weights and source correspondence. Existing render budgets
 continue to select linear subdivision. No recipe, host or ABI default changes.
 
-## Contract
+## 接口契约
 
 Pass a single static snapshot in metres with finite, consistently oriented
 body triangles and an exterior garment. Supply one boolean per coarse face.
@@ -18,7 +20,7 @@ Morphs are rejected. Re-solve per snapshot and rebuild tangent domains before
 export. Additional solver storage (adjacency and collider/garment BVHs) is
 separate from the linear plan's byte budget.
 
-## Objective and safeguards
+## 目标与保护措施
 
 Let x be a linear vertex, n its interpolated unit normal, d the distance to
 the actual body, q a closest point, and h the interpolation of the three
@@ -44,7 +46,7 @@ test cannot prove global inside/outside on arbitrary meshes. The nonincident
 test excludes triangles sharing a vertex and does not certify continuous cloth
 self-collision or motion between poses.
 
-## Reproduction
+## 复现步骤
 
 Run these commands at the repository root. The audit uses the #139 Python
 helpers at commit dd38b7fb95dd4a300bbb97592ee67c7c70fe1d2e.
@@ -80,7 +82,7 @@ the two inexpensive contact-surface tests; they do not rerun all ignored
 geometry tests. This selective gate is static-pose acceptance, not Blender
 visual quality or a continuous animation/self-collision certification.
 
-## Observations on main 1586744 plus this change
+## 基于 1586744 的实验结果
 
 On the rebuilt neutral ABI fixtures, the old quadratic trial fell back on
 10 gap increases, 2 insufficient supports, 4 residuals and 2 displacement

@@ -1,13 +1,10 @@
-# UE native material candidate (Roadmap #69)
+# UE 原生材质与纹理（#69）
 
-The #68 geometry-only bridge is the prerequisite. Material generation is explicitly
-opt-in using the three **+ Native Material** commands in Tools / ReachinStockings.
-The existing three geometry-only commands still preserve the assigned material.
-This editor workflow uses a rendering-enabled editor and does not change
-project settings or auto-save files. Full rendered three-host comparison and
-material response limitations remain part of #69.
+通过 `+ Native Material` 启用。几何生成、材质持久化和实际渲染分别验证。
 
-## Integration seam
+使用启用渲染的编辑器，在 **Tools → ReachinStockings** 中选择三个带 **+ Native Material** 的命令之一。原有几何命令保留已分配的材质。生成不会改变项目设置或自动保存。后续差异见[跨端映射](../../../docs/OPENPBR_MAPPING.md)、[掠射角样片](../../../docs/GRAZING.md)和[透明排序](../qa/shadow_sort/README.md)。
+
+## 集成接口
 
 1. MaterialEditor, RenderCore and RHI are private module dependencies. The
    existing shared DLL remains optionally loaded. GenerateCoreMesh has an
@@ -51,7 +48,7 @@ material response limitations remain part of #69.
    for the active RHI is required; finish only staged texture compilation and
    require initialized render resources before use. Inspect actual shader logs too.
 
-## Mapping contract
+## 映射契约
 
 | ABI data | Native representation |
 |---|---|
@@ -74,7 +71,7 @@ remain engine approximations. Blendable GBuffer may ignore secondary lobe or
 fuzz roughness. Record actual enabled host configuration and read shader output;
 do not infer render quality from graph presence.
 
-## Tests and remaining gate
+## 测试与待验证项
 
 - Compile and run ReachinStockings.Material.PayloadAndOptics on UE5.9; verifies
   descriptor checks, owned copies, BGRA/top-down marker, GL/DX conversion,
@@ -107,10 +104,12 @@ do not infer render quality from graph presence.
   not a per-pixel brightness target.
 - Complete normal/tangent parity, two gloss controls, actual texture format/linear
   sample checks, transparent ordering (front/back and overlap), material modes,
-  and error diagnostics before closing #69. No skeletal mesh, Chaos, skin/
+  and error diagnostics when revalidating the #69 baseline. No skeletal mesh, Chaos, skin/
   contact dynamics, or runtime shipping support in the first editor material bridge.
 
-## Reproducing the focused native test
+<a id="reproducing-the-focused-native-test"></a>
+
+## 复现原生材质专项测试
 
 Stage the packaged UE plugin with the frozen recipe and CC0 resources using
 `stage_plugin.py --with-qa` and the UE BuildPlugin workflow. Run the
@@ -155,7 +154,7 @@ lit appearance or upload of source imagery. The earlier coupon numbers above
 remain the measured phase-one evidence.
 
 
-### Native persistent material lifecycle evidence
+### 原生材质持久化验证
 
 On Win64 UE5.9 (physical RTX 4060 Laptop, DX12 SM6 with Substrate), the
 packaged plugin passed both material data/shader tests, the independent
@@ -181,7 +180,7 @@ and the Optics function, and reused the persisted packages without dirtying
 the material assets. This is asset and controlled material-function acceptance;
 it is not a production lit-look/beauty, transparent-ordering, calibrated
 material, or three-host appearance acceptance.
-## Layered micro normals (opt-in)
+## 可选分层微法线
 
 The new **Generate … + Layered Micro Normals** editor actions opt in to ABI texture kind 4. Existing geometry-only and native-material actions do not request it and retain their legacy material graph, image settings and content digest. The same generated mesh can switch between its owned legacy and layered material bundles without losing unrelated slots. Layered mode's separately content-addressed bundle adds `TF_MicroNormal` and `MF_LayeredNormals`; the digest includes micro image bytes, image dimensions, tile periods and its graph version. A missing optional map, unusable tangent frame, absent/invalid/non-power-of-two micro dimensions or an unknown kind in an older DLL keeps the legacy normal behavior with a receipt limitation. Other ABI failures still fail transactionally.
 
@@ -194,7 +193,7 @@ The new **Generate … + Layered Micro Normals** editor actions opt in to ABI te
 Run `qa/run_micro_qa.ps1 -Engine <UE5.9> -Plugin <packaged plugin> -Out <new private QA directory>` on a rendering-enabled Windows editor with a physical D3D12 SM6 adapter. The test runner uses four isolated editor runs: ABI optional capture/default geometry invariance, actual shader coupon (flat, quantized flat, tilted, mirror-reflected vectors, base guards) plus asymmetric periodic GPU sampling (fractional V phase, negative/mirrored UVs and U/V boundary repeats), native legacy/layered asset reuse, and fresh-editor load/readback. Use `-DisableSubstrate` in a separate output directory to verify Default Lit. These shader coupons use controlled constant UV/tangent-vector inputs; they do not by themselves establish world-space mirrored mesh shading, moving-image stability or filtered minification. The graph test follows the concrete FrontMaterial → Weight → Slab normal link (or the Default Lit normal), the macro sample, and the separate opacity link. Continue running the existing native material acceptance script for the unchanged legacy mode.
 
 
-## Nominal knit direction (opt-in, Substrate)
+## 可选标称针织方向（Substrate）
 
 **Generate … + Knit Direction** requests both layered micro normals (kind 4) and the optional ABI linear RGBA8 knit line field (kind 7) on the same valid power-of-two tile. The existing geometry, native-material and layered-micro-normal actions never request kind 7; their graph and content digest are unchanged. Default Lit retains layered normals and legacy anisotropy with an explicit receipt warning, and does not request or stage kind 7. Missing kind 7 (including an older ABI-compatible DLL or an unsupported weave), a malformed/missing matching micro tile, invalid tangents or NPOT dimensions retain the prior material path. Other ABI failures still fail transactionally. Only a valid captured knit map adds the separately content-addressed `TF_KnitAxis` asset and direction graph version.
 

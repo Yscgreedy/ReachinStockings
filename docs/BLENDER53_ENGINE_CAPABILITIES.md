@@ -1,4 +1,6 @@
-# Blender 5.3 engine capability receipt
+# Blender 5.3 引擎能力记录
+
+查看材质构建时写入的 `engine_capabilities`，手动改节点或切换引擎后需重新核对。
 
 The native managed material records `engine_capabilities` (schema 1) inside its
 existing `reachin_optics_capabilities` JSON property. This is a snapshot of the

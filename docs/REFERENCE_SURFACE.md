@@ -1,4 +1,6 @@
-# Explicit relaxed reference surface benchmark
+# 显式松弛参考面
+
+在指定 LOD0 索引网格上评估用户提供的参考面，避免将纹理 UV 当作材料坐标。
 
 The projected reference chart is useful for visual diagnostics, but is not a measured relaxed garment. A separate, opt-in model can evaluate an explicitly supplied reference surface on the **exact indexed static LOD0 engineering garment** without treating texture UV as material coordinates. This benchmark does not change the chart, geometry, optics, contact or mass used by the product.
 

@@ -1,4 +1,6 @@
-# Pixel filtering of layered scattering (#145)
+# 分层散射的像素过滤（#145）
+
+同时启用 `REACHIN_BUNDLE_SCATTERING=1` 和 `REACHIN_BUNDLE_FILTER=1`，单独设置过滤开关无效。
 
 In Studio set both REACHIN_BUNDLE_SCATTERING=1 and REACHIN_BUNDLE_FILTER=1
 before launch. The latter alone has no effect. Both default off. With only
@@ -8,7 +10,7 @@ weave 0 or 1 and a valid helical bundle. Unsupported inputs keep existing
 shader fallbacks including the 9×4 table. Static exports, V1 and the
 independent artistic glint pass are unchanged.
 
-## Model
+## 过滤模型
 
 This is a known synthetic distribution for testing scale behavior. It uses
 the #143 denier-weighted RMS tilt deviation about each #146 cover mean at
@@ -59,7 +61,7 @@ fraction is exactly represented, seam/tie and asymmetric sheared footprints,
 full-stitch derivatives, and finite extreme coordinates. These new controls
 require fresh execution; the original metrics below are historical.
 
-## Repeat the audit
+## 复验步骤
 
 ```powershell
 $env:REACHIN_REQUIRE_TEST_GPU="1"
@@ -100,7 +102,7 @@ Maximum CPU vs quadrature error was 8.95e-8 (limit 2e-6). Maximum GPU vs
 CPU optical error was 5.97e-8 (limit 5e-6), including peak amplitude.
 The budgets sum to one within 2e-6.
 
-## Historical Studio cost (owner original #153, not the repaired support model)
+## Studio 历史开销（#153 原始模型）
 
 RTX 4060 Laptop, Vulkan, release, 512² with readback. The 33-frame path
 uses distance 0.065 × 2^(i/8) with a sinusoidal 0.0002 rad yaw perturbation.

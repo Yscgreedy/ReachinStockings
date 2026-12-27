@@ -1,4 +1,6 @@
-# Filament microglint coupon (synthetic, #22)
+# 单丝微闪合成样片（#22）
+
+用合成输入单独检查微闪响应，实物标定另见[标定协议](CALIBRATION.md)。
 
 The angular parity probe in [OPTICAL_REFERENCE](OPTICAL_REFERENCE.md) covers
 the fiber reflection budget and directional lobe. This additional test calls
@@ -20,7 +22,7 @@ adapters permitted), or REACHIN_REQUIRE_GLINT_HARDWARE=1 to require a physical
 integrated/discrete GPU. Without either, no adapter reports
 skipped_no_adapter with null bands. Software results never count as hardware.
 
-## Synthetic setup and scope
+## 合成样片与适用范围
 
 - Flat normal +Z, tangent +X, bitangent +Y, fixed incoming angle +30°, view
   sweeps −75° to +75° in one-degree steps. Input rays are computed once in

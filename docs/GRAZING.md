@@ -12,7 +12,7 @@
 
 ## 复跑
 
-在仓库根目录使用 PowerShell 7.4+。请给每次采集和汇总使用全新路径。先按 [UE 原生测试](../plugins/unreal/docs/NATIVE_MATERIAL_V1.md#reproducing-the-focused-native-test) 构建当前分支的包，stage 时带 `--with-qa`，设置 `$UE`、`$package`、`$blender` 为引擎目录、插件打包目录、Blender 可执行文件。
+在仓库根目录使用 PowerShell 7.4+。请给每次采集和汇总使用全新路径。先按 [UE 原生测试](../plugins/unreal/docs/NATIVE_MATERIAL_V1.md#复现原生材质专项测试) 构建当前分支的包，stage 时带 `--with-qa`，设置 `$UE`、`$package`、`$blender` 为引擎目录、插件打包目录、Blender 可执行文件。
 
 ```powershell
 python -m unittest discover -s tools -p test_grazing.py

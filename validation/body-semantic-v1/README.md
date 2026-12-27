@@ -1,4 +1,6 @@
-# Neutral body semantic V1 · part of #210
+# 中立人体语义 V1（#210）
+
+核对人体身份、输入来源和显式校正的适用范围。
 
 The optional Rust/JSON contract lives in `reachin_body::semantic`.
 It records **supplied witnesses**, not anatomy recognition, a skin binding,
@@ -6,7 +8,7 @@ or a garment fit. Product/instance integration and actual body annotation are
 separate roadmap tasks (#168, #174); no existing Recipe, FFI, or host entry
 point is changed. #210 is deliberately not closed by this standalone module.
 
-## Input and identity
+## 输入与身份
 
 Read through `BodySemanticV1::from_json` or the checked serde entry point;
 for Rust inputs use `BodySemanticV1::try_from(BodySemanticInput)`.
@@ -37,7 +39,7 @@ scalar calibration observations without converting them into full bilateral
 points or using them to establish readiness. Those old scalar heuristics
 can exist even for a cylinder. They do not constitute recognition.
 
-## Provenance and unsupported cases
+## 来源与未支持情形
 
 Each point is either an explicit authored point, a caller-reported
 geometry inference with a stable evidence ID, or unknown with a reason.
@@ -77,7 +79,7 @@ its dependent markers explicitly so no stale evidence is relabelled. The host
 owns the command log and can replay the serialized commands against its
 original document; the model does not overwrite the source mesh.
 
-## Tests
+## 测试方法
 
 ```sh
 cargo test --locked -p reachin-body --test semantic

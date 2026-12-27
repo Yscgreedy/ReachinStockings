@@ -1,10 +1,6 @@
 # 工业规格 V1
 
-Studio 在「材质」面板（侧栏加宽至 404 px）将工业参数重组为 **4 个二级子标签（外观 / 纱线 / 力学 / 渲染）**，配合 **简洁 / 工程** 视图切换与顶部常驻 **物理 KPI 条**（`成纱 D` / `DPF` / `克重 GSM` / `紧度 K` / `IOR`）：
-1. **外观**：四种织法切换与 **5 个纱线工艺快捷预设**（10D 水晶单丝 / 20D 经典SCY / 40D 双包DCY / 80D 空气包绒 / 粗纱渔网）、纱线与人台配色、以及带微调按钮（`−`/`+`）、点击直输与悬停说明的光学滑条。
-2. **纱线**：实时 **`Canvas` 纱线截面图**（按真实 `Bundle` 环排列绘制芯丝与多层包覆单丝）、包覆类型（`Plain`/`SCY`/`DCY`/`ACY`）、单一激活组分标签切换（支持 `PU`/`PA66`/`PA6`/`PA`/`PET`/`Silk`/`Cotton`，真实驱动 OpenPBR `IOR`、粗糙度、各向异性与绒光）、双列松弛态尺寸/密度、以及针织机元数据（含 `按针数同步纵密` 按钮）。包覆密度与参考长度等常数仅在 **工程模式** 显示。
-3. **力学**：实时 **`Canvas` 双向张力-拉伸曲线图**（环向/轴向 `1.0×–2.5×`、`1.5×` 参考线及卸载迟滞虚线）、`静态接触求解` 开关、以及 `#24` VBD 局部动态仿真（节点质量与弯曲刚度随织物 GSM 自动耦合）。完整 8 项张力本构参数在 **工程模式** 中以 4×2 双列网格展示。
-4. **渲染**：渲染风格、调试视图、应变热力图、独立基础 PBR 涂层覆写与 OpenPBR 1.39 只读 IR（实时反映聚合物、DPF 与包覆结构耦合）。
+[Studio 材质面板](STUDIO.md#材质面板)提供外观、纱线、力学和渲染四个子标签。本文说明参数来源、单位、计算方法与 CLI 用法。
 
 所有工业参数采用单一物理来源耦合：`OpenPbrSurface::from_recipe()` 统一计入聚合物/DPF/包覆/织物纱线长度密度光学修正（`stocking.wgsl` 与 `baker.rs` 同步读取，不重复叠加）；`effective_tension_profile()` 仅对 `Source::Nominal` 施加弹性刚度耦合，保持 `Source::Measured` 标定曲线逐位不变。
 
@@ -15,6 +11,8 @@ Studio 在「材质」面板（侧栏加宽至 404 px）将工业参数重组为
 
 `Recipe.industrial` 现为必填结构（不再是 `Option`）。Studio 启动、选择内置预设及 CLI 新建时，**全部 9 个预设**（含原先保留旧路径的 `velvet_120d_matte`、`fishnet_thigh_high`、`ripped_fishnet_punk`）均使用统一工业管线，且默认启用双向张力本构与静态接触求解（`tension.contact: true`）。
 
+表中光学等效旦数取自[预设配方](../crates/reachin-core/src/presets.rs)的 `textile.denier`。组分线密度按各自单位列出，不能直接相加得到光学等效旦数。
+
 | 预设（光学等效 D） | 织法 / 包覆 | 标称组分 | 密度（纵×横 /cm）· 线圈 mm | 松弛长度 mm |
 | --- | --- | --- | --- | ---: |
 | 默认及 `sheer_20d_black`（20） | PlainSheerNylon / SCY | PU 18 D/1F + PA 15 D/10F（3× / 1800 tpm） | 20 × 36 · 1.8 | 600 |
@@ -24,8 +22,8 @@ Studio 在「材质」面板（侧栏加宽至 404 px）将工业参数重组为
 | `anime_jk_overknee`（48） | MicroRib / Plain | PA 40 dtex/40F | 20 × 30 · 2.5 | 540 |
 | `jk_striped_overknee`（65） | MicroRib / Plain | PA 60 dtex/60F | 20 × 30 · 2.5 | 560 |
 | `velvet_120d_matte`（120） | OpaqueVelvet / ACY | PU 40 D/1F + PA66 70 D/72F（2.8× / 120 nips/m） | 28 × 48 · 1.6 | 800 |
-| `fishnet_thigh_high`（60） | Fishnet / SCY | PU 40 D/1F + PA66 70 D/24F（3× / 1200 tpm） | 0.65 × 0.40 · 14.0 | 600 |
-| `ripped_fishnet_punk`（60） | Fishnet / DCY | PU 40 D/1F + 2×PA66 40 D/24F（3× / 1200 S+Z） | 0.65 × 0.40 · 14.0 | 600 |
+| `fishnet_thigh_high`（85） | Fishnet / SCY | PU 40 D/1F + PA66 70 D/24F（3× / 1400 tpm） | 0.65 × 0.40 · 14.0 | 600 |
+| `ripped_fishnet_punk`（95） | Fishnet / DCY | PU 40 D/1F + 2×PA66 45 D/12F（3× / 1200 S+Z） | 0.65 × 0.40 · 14.0 | 600 |
 
 - 已彻底移除旧版兼容路径与冗余参数：`PresetGeneration`、`--preset-generation`、`industrial.filament_optics`、`textile.micro_scale`、`textile.stretch_ratio`、`DebugViewMode::StretchHeatmap` 及「移除规格」按钮。
 - 实际参考重复数统一按松弛长度 × 每厘米密度计算，四种织法（平纹、微罗纹、渔网、天鹅绒）均经 `strain::Reference` 驱动；`Table::from_spec` 同时覆盖 `Plain` 多丝束与 `SCY`/`DCY`/`ACY` 包覆纱，渔网与全距高光粗糙度/绒光均已接入远距离物理响应（DPF 越细，远景高光越柔和）。
@@ -98,7 +96,7 @@ cargo test --locked --release -p reachin-gpu --lib filament_tests -- --nocapture
 
 `sweep.csv` 是计算着色器输出的合成平面实验。固定方向 30°，在 −89° 到 89° 之间每 0.5° 采样。纱线轴平行或垂直于扫描平面。覆盖率 0.6 和 0，折射率 1.53，法向光学厚度 0.45，粗糙度 0.32。对照包含相同的 Charlie 绒光。T 表示观察方向的背景透射率，固定相机时保持不变。该实验不包含整套灯光或皮肤着色。
 
-`near.png`、`mid.png` 和 `far.png` 左侧为关闭，右侧为开启。测试还比较固定视点重复帧、关闭回退和每步 0.0005 弧度的八步相机转动。`peaks.csv` 记录两种模型的峰值、峰值位置和半高宽。平行扫描时视角半高宽由 9.5° 变为 12.5°，垂直扫描时由 22.5° 变为 94°。差异描述方向性，不表示更接近实测值。[实测反射对照与局限](CALIBRATION.md#22-实测反射对照)另列。
+`near.png`、`mid.png` 和 `far.png` 左侧为关闭，右侧为开启。测试还比较固定视点重复帧、关闭回退和每步 0.0005 弧度的八步相机转动。`peaks.csv` 记录两种模型的峰值、峰值位置和半高宽。平行扫描时视角半高宽由 9.5° 变为 12.5°，垂直扫描时由 22.5° 变为 94°。差异描述方向性，不表示更接近实测值。[实测反射对照与局限](CALIBRATION.md#22-实测反射对照ubofab19-多样本弹性尼龙)另列。
 
 ### #22 验收记录
 

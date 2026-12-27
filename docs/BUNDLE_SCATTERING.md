@@ -1,4 +1,6 @@
-# Layered filament experiment (#146)
+# 分层单丝散射实验（#146）
+
+启动 Studio 前设置 `REACHIN_BUNDLE_SCATTERING=1` 开启预览，对照 CPU 参考检查近似误差。
 
 Start Studio with REACHIN_BUNDLE_SCATTERING=1 to opt in. Unset for the
 original rendering. The renderer also exposes set_bundle_scattering(bool).
@@ -7,7 +9,7 @@ recipes and failed coupon construction keep the original shader path; a
 successfully built zero-support coupon stays enabled and returns residual.
 GGX, fuzz, softboxes, coat, accessories and host exports remain unchanged.
 
-## CPU reference
+## CPU 参考
 
 For a straight local yarn, query yarn::visibility::Reference at the required
 stretch, phase and outward light and view rays. Use reachin_gpu::bundle::modes
@@ -67,7 +69,7 @@ the 3D azimuth of individual highlights. The common material is synthetic.
   coefficients and IOR 1 to 10. Studio uses conditional specular with
   surface_cover once. The CPU and compute coupons include coverage directly.
 
-## Preview approximation
+## 预览近似
 
 One axial core and one mean signed tilt per cover. A 240-byte uniform caches
 a straight coupon at stretch 1 and phase zero. Its 15 vec4 rows are three
@@ -94,7 +96,7 @@ coverage, tension, roughness, dye and lighting. Rebuild synchronously on
 industrial edits or toggles. This can stall the first frame. No persistent
 recipe or ABI changes.
 
-## Reproduce and acceptance
+## 复现与验收
 
 ```powershell
 $env:REACHIN_REQUIRE_TEST_GPU="1"

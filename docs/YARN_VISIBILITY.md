@@ -1,4 +1,6 @@
-# Offline filament visibility v1 (#144)
+# 单丝离线可见性 V1（#144）
+
+以三角网格为离线参考，检查相位、伸长与遮挡。
 
 `reachin_geometry::yarn::visibility::Reference::new(&bundle, loop_mm, stretch, phase_mm)`
 builds a reusable triangle BVH. None for loop length selects a straight
@@ -8,7 +10,7 @@ stretch, common phase offset in reference mm, normalized directions and n.
 Indices 0/1/2 denote core, inner or single cover, outer cover. An absent
 cover has zero weight and no statistics.
 
-## Measures
+## 度量指标
 
 - Each filament has n equal-area-distributed samples on its lateral surface.
   Halton base 2 selects a triangle by area and bases 3/5 select barycentrics.
@@ -45,7 +47,7 @@ Unsupported ACY/plain, invalid stretches, directions or phase, degenerate
 faces, more than 62500 total ring stations or n outside 1..1048576 return
 None. Keep legacy shading on failure. No runtime rendering changes.
 
-## Audit
+## 审计步骤
 
 ```sh
 cargo test --locked --release -p reachin-geometry --lib yarn::

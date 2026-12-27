@@ -71,6 +71,8 @@ flowchart TD
 
 Studio 保留现有写实预览。新增功能优先支持复现、隔离变量或发现回归。完整人体、鞋履系统、路径追踪与通用摄影后期不列入独立版验收。
 
+<a id="单文件资产交付规划"></a>
+
 ## 单文件资产交付
 
 [GLB 材质 V1](GLB_MATERIAL_V1.md) 已随 [#70](https://github.com/Yscgreedy/ReachinStockings/issues/70) 落地。导出器保留标准 PBR 和 KHR 扩展，并在每个项目材质的 `extras.reachin_stockings` 中写入版本、角色、完整 OpenPBR 参数和纹理索引。袜身另有工业参数摘要和光学模式。启用 Optics V1 时，光学贴图嵌入同一 GLB；关闭时使用 BaseColor 的 alpha。原生插件直接调用共享核心。

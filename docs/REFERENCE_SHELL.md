@@ -1,4 +1,6 @@
-# Fixed-chart shell reference (#254, A1)
+# 固定参考坐标的薄壳样片（#254）
+
+在材料坐标系中检查膜能、弯曲能及其响应，参数为标称值。
 
 `reachin_geometry::reference_shell` evaluates nominal membrane and bending
 energy, their material-frame resultants, and the analytic gradient with
@@ -6,7 +8,7 @@ respect to all mesh positions. It is explicitly constructed by the caller;
 the existing garment dynamics, pressure, render handoff, export, and
 recipes do not use it.
 
-## Inputs and conventions
+## 输入与约定
 
 - Supply an unwrapped, fixed reference chart `(hoop/course, axial/wale)`
   in metres, CCW chart triangles, and the reference embedding in metres.
@@ -61,7 +63,7 @@ results. It has no mutable accepted state, collision certificates,
 global chart injectivity or self-intersection checks. A nonzero finite
 energy is **not** permission to accept a simulation step.
 
-## Reproduce the fixed coupons
+## 复现固定样片
 
 ```sh
 cargo test --locked --release -p reachin-geometry --test reference_shell -- --show-output
@@ -82,7 +84,7 @@ translation, analytic nodal gradients against central differences,
 resultant forces/torques under rigid virtual work, and rejected material,
 chart or trial data.
 
-## Remaining work
+## 待验证项
 
 A1 does not integrate VBD or provide a PSD/line-search update, a
 compressive instability or wavelength prediction, spatial regions,

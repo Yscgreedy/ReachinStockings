@@ -1,4 +1,6 @@
-# Render/physical binding experiment (#114A, partial)
+# 渲染网格与物理网格绑定实验（#114A）
+
+用双三角形条带测试跨 UV 接缝的绑定和约束。
 
 A fixed synthetic two-triangle physical strip with two independent UV charts
 tests one-way render reference transport. It is not a new runtime feature,
@@ -6,7 +8,7 @@ a cloth solver, a body fit, or a change to any physical mesh or clock.
 It deliberately tests a *different* question from #111's source-triangle
 subdivision: how to consume a reference across multiple coarse poses.
 
-## Reproduce
+## 复现步骤
 
 ```sh
 python tools/render_binding_experiment.py
@@ -20,7 +22,7 @@ integer corner weights divided by the common denominator. It is an
 independent authored fixture, not a test invoking the actual Rust subdivision
 helper or a second general-purpose subdivision algorithm.
 
-## Binding and constraints
+## 绑定与约束
 
 - Each render vertex keeps a source face ID, exact dyadic barycentric
   numerators, two dimensionless coefficients along its two source edges,
@@ -67,7 +69,7 @@ helper or a second general-purpose subdivision algorithm.
   dynamics regression of a real solver, nor a sweep/intersection test
   between frames.
 
-## Example result
+## 结果示例
 
 | Refinement | Render vertices | Render triangles | Max affine tracking error (m) | Max matched prior-budget position error (m) | Max detailed geometric-vs-coarse facet angle |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -91,7 +93,7 @@ including retained frames. Instrumentation affects timings; neither the
 timings nor traced Python allocation peak represent a Rust/host memory or
 production animation-performance benchmark.
 
-## What remains
+## 待验证项
 
 Use the actual #111 binding records and provenance-aware shared physical
 edge/vertex identities, reference-length strain/contact domains with explicit

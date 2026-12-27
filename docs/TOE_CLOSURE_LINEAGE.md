@@ -1,4 +1,6 @@
-# Existing toe closure ridge provenance (#120A, partial)
+# 袜尖闭合线来源追踪（#120A）
+
+沿生成网格追溯闭合线，区分已有几何与后续缝合需求。
 
 The conformal toe cap already creates an ordered ridge in
 `toe_box::process_single_foot`: the shared medial corner on the last cap ring,
@@ -14,7 +16,7 @@ existing constructor's actual IDs and preserves its global X side/order
 semantics; generic can build an old ridge even when #117 returns an unsupported
 distal transition. Do not conflate that with reliable local-frame landmarks.
 
-## Optional API
+## 可选接口
 
 The existing `generate_stocking_assets_for_body(recipe, body)` signature
 and default output are unchanged. Opt in with:
@@ -60,7 +62,7 @@ ridge with missing points does not become a complete retained seam.
   identity, not geometry clearance. This report is raw generated mesh
   provenance, not independent posed/enclosure validation.
 
-## Measured actual bundled geometry
+## 内置模型的几何测量
 
 ```sh
 cargo test --locked -p reachin-geometry --lib toe_closure -j1 -- \
@@ -96,7 +98,7 @@ cannot assume the existing lower LOD mesh retains that seam. It must explicitly
 transport or preserve its ordered provenance; this patch deliberately does
 not change decimation or pinning.
 
-## Export/pose continuation and unresolved #120
+## 导出与姿态跟踪及 #120 待验证项
 
 `reachin-export::tangent_domains::split_with_report` uses the same corner
 order and splits per source vertex and base/released tangent domain. For such

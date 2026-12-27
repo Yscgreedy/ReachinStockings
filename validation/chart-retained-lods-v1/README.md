@@ -1,4 +1,6 @@
-# #193 exact retained LOD1/2 source-correspondence receipt
+# LOD1 与 LOD2 材料点对应（#193）
+
+核对保留的源点在实际低细节网格上的对应关系。
 
 ```
 reachin-cli single-leg --wardrobe wardrobe.json --overrides leg_overrides.json --chart-map chart_map.json --chart-retained-lods --out NEW_DIRECTORY
@@ -6,17 +8,17 @@ reachin-cli single-leg --wardrobe wardrobe.json --overrides leg_overrides.json -
 
 The flag requires the existing authored map. It is optional, strictly within #217's selected bundled neutral independent open-toe scope. Existing GLB, wardrobe, leg-override, `chart_map.json` and `chart_samples.json` output bytes do not change. The V1 chart receipt's `lod0_only` manifest field and unavailable higher-LOD statuses are intentionally preserved: the #218 consumer still verifies and reads that exact LOD0 contract. An additional manifest field `chart_retained_lods` links the separate receipt only when requested. It does not assert complete higher-LOD correspondence or modify material sampling.
 
-## Actual replay, not projected references
+## 实际网格回放
 
 The same ordered LOD0 triangle traversal that emits the decimated index stream observes each original triangle's three final source roots after replaying the exact edge-collapse plan. If all three roots are distinct and exactly the original ordered source vertex IDs, it is `retained`, and the current output triangle ordinal is captured **before** writing its remapped corners. A root repetition is `lost_collapsed` (no output triangle); a different but distinct root triple is `lost_replaced` (the geometry emits a triangle, but no original chart reference survives). No-op replay is exact identity for valid triangles. Even an accidental identical post-collapse triple belonging to another original face is not a retained reference. No closest-face, UV, coincidence or collapse-target chart projection is used.
 
 For that exact retained face the same ordered raw corner must preserve UV/longitudinal parameter, stretch and skin weights/joints during mesh LOD replay, and the prepared tangent-split corner retains its actual position, normal and other immutable raw attributes. The exporter also reads back all three **actual packed GLBs**, checks canonical skin/identity, exact POSITION and index streams against the prepared mesh, and binds each GLB's bytes by SHA256. Positions/normals/tangents may differ across LODs naturally (including separate contact displacements). Original V1 chart address, winding, source original face/ordered vertices, barycentric and declared rest dimensions are copied directly from the same original in-memory V1 value used to serialize its unchanged archived bytes; no decimal JSON reparse or new lookup. The V1 bytes/hash and private value stay bound together. Lost records have no output index, sample or guessed target.
 
-## Separate receipt V1
+## 独立回执 V1
 
 `chart_retained_lods.json` root keys: version, meaning, piece/product/body/rest/side identity, body topology hash, chart map SHA256, chart samples V1 SHA256, exact LOD0 GLB SHA256, and `lods` (two records, 1 and 2). Each LOD contains file, exact packed `glb_sha256`, original `authored_lod0_triangles` and `unprovided_lod0_triangles`, total output triangles, `retained_triangles`, `lost_collapsed`, `lost_replaced`, `unmapped_output_triangles` (total output triangles minus retained authored faces), and `faces` in the existing V1 authored LOD0 triangle order. Each original authored face has `lod0_triangle`, original `source_triangle` and ordered `source_vertices`, status; only `retained` includes actual output triangle ordinal and three ordered corners with original V1 prepared LOD0 vertex, actual new prepared vertex, unchanged V1 barycentrics and `MappedSample`. Therefore retained+collapsed+replaced equals authored LOD0 faces even if lower LOD has zero retained coverage. The output unmapped count is deliberately separate from original-face loss counts. No old V1 parser has to consume the added file.
 
-## Validation
+## 验证方法
 
 `cargo test --locked -p reachin-geometry retained_face_replay_distinguishes_identity_collapse_replacement_and_accidental_match` exercises exact no-op, transitive replacement and collapse, and a deliberately accidental identical ordered triple which remains lost despite matching a different retained triangle. Observer and no-observer meshes compare bit-for-bit.
 

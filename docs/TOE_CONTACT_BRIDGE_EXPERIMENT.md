@@ -1,11 +1,13 @@
-# Constrained toe contact and bridge experiment (#119A, partial)
+# 袜尖接触与跨趾桥接实验（#119A）
+
+在合成双峰上分别测量贴合和桥接效果，人体复验另见三维接触。
 
 This experiment separates closeness at two asymmetric distal peaks from keeping
 a bridge across their authored intervening trough. It works only on a fixed,
 synthetic forward-height chart. It does not fit a human foot, change export
 geometry, replace the toe cap, or implement a calibrated stocking solver.
 
-## Existing baseline and handoff
+## 既有基线与交接
 
 The production `toe_box.rs::detect_foot_plan` selects the global X side and 66%
 of the global Z foot span. `SupportHull::build` uses 256 Fibonacci directions
@@ -26,7 +28,7 @@ distinction. #118A historical selected-face centroid statistics and newer
 area-stratified whole-surface nearest distance/parity observations are
 complementary but are not this fixture's registered forward distances.
 
-## Reproduction
+## 复现步骤
 
 ```sh
 python tools/toe_contact_experiment.py
@@ -42,7 +44,7 @@ quadratic vertical roll, sampled onto an exact piecewise-linear (PL) reference.
 The fixed rim stands in for a protected transition and is **not** an actual
 cut loop. Its connectivity is kept intact, but the chart is not a closed sock.
 
-## Objective and constraints
+## 目标与约束
 
 The synthetic initial solution is an enclosing chord-over-two-peaks profile
 plus 4.5 mm additive margin, not a replay of the real `SupportHull`. Use
@@ -86,7 +88,7 @@ Region statistics use one area-weighted centroid sample per complete
 same-region face; mixed faces are omitted; percentiles are not exact surface
 integrals. The JSON includes the exact mid-plane 31-node section for overlay.
 
-## Measured synthetic result (527 vertices, 960 triangles)
+## 合成样片结果（527 个顶点、960 个三角形）
 
 81 projected iterations, residual 9.64e-10 m, objective
 0.00445679 -> 0.00074257 m². Runtime is a small CPU-only fixed-chart diagnostic
@@ -114,7 +116,7 @@ the bridge floor by 21.935 mm. A one-node side kink stays inside all offset
 bounds yet violates the second-difference budget (4.881 vs 3.667 mm).
 These are rejection controls, not claims on actual feet.
 
-## Production prerequisites
+## 生产接入条件
 
 A follow-up must use the *actual* #117 frame and validated transition/peak
 region masks, with explicit opt-in only for reliable closed-toe shapes.

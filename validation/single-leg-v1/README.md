@@ -1,4 +1,6 @@
-# #217 single active leg: neutral bundled production slice
+# 内置人台单腿生成（#217）
+
+仅支持符合约束的中立人台和单个活动侧，生成前先检查版型与输入限制。
 
 `reachin-cli single-leg --wardrobe wardrobe.json --overrides leg_overrides.json --out NEW_DIRECTORY`
 
@@ -8,7 +10,7 @@ The neutral body loader supplies the existing bundled reference rig. Each vertex
 
 Outputs: `stocking_lod{0,1,2}.glb` contain one garment mesh and the usual full reference skin, with embedded PBR material and `meshes[0].extras.reachin_single_leg_v1` carrying piece, product/body keys and revisions, stable side, builtin body and LOD. `single_leg_manifest.json` records the original body vertex/triangle IDs for the **pre-cut** source domain, not one-to-one generated corner identities; raw and tangent-split export counts, topology, actual captured cap/ridge counts, source body preview counts, effective authored cut/rest length/toe/motif fields and optional contact envelope. A contact gap is normal lift above the mesher envelope, not actual body clearance, penetration measurement or pressure. The two saved input documents provide explicit replay; no misleading bilateral `recipe.rsk.json` is written. Existing ordinary Recipe export, FFI/ABI and appearance defaults are unchanged. The output directory must be new and its parent must exist. Existing directories, files and symlinks (including dangling symlinks) are rejected before compilation.
 
-## Acceptance gate
+## 验收条件
 
 `cargo test --locked -p reachin-cli --test single_leg_cli` tests the actual CLI executable and parses binary GLB position, normal, tangent, UV, JOINTS/WEIGHTS and index streams. Four standard/athletic × left/right closed-toe over-knee cases use coverage [0,.62] at all three LODs. Test one upper/zero lower opening, every positive leg influence on the selected side, separate full preview counts, disjoint original source triangle IDs, actual cap receipt, contact enabled/disabled semantics and one exact save/reopen replay. A fifth standard left-leg case explicitly edits the base length to KneeHigh [0,.48], relaxed length to 420 mm, toe to open, and native green PolkaDot motif. All LODs must show actual GLB UV coverage [.065,.48], one lower/upper loop, no cap/ridge, the 420 mm material payload, and the embedded base-color PNG must contain opaque/nonzero-alpha green pattern and non-green background pixels inside coverage. This uses the already locked PNG decoder as a test-only dependency. Two active legs, shared waist, external/accessory/generic/posed body, unsupported high coverage, wrong fit basis, mirrored pattern, cross-product donor, and existing directory/file/symlink fail without writes; existing content and dangling target remain unchanged. Geometry unit tests independently preserve the bilateral neutral full body preview, reject shared bind weights, verify the classifier does not depend on the transformed position/UV, and confirm repeated original bilateral calls remain byte-identical after the new path. Existing CPU/Windows suites already include these tests. The pose/UV classifier control is not a posed or arbitrary-mesh generation acceptance, which is explicitly refused.
 

@@ -32,6 +32,8 @@
 | 多件叠穿 | [#207](https://github.com/Yscgreedy/ReachinStockings/issues/207) 穿戴组合、[#252](https://github.com/Yscgreedy/ReachinStockings/issues/252) [逐侧解析分层](STATIC_LAYERS.md) | [#253](https://github.com/Yscgreedy/ReachinStockings/issues/253) 人台双件接触约束、[#256](https://github.com/Yscgreedy/ReachinStockings/issues/256) 和 [#257](https://github.com/Yscgreedy/ReachinStockings/issues/257) 动态滑移。人台偏移对照只能检验偏移方案的局限 |
 | 宿主光学 | [#98](https://github.com/Yscgreedy/ReachinStockings/issues/98) UE 微法线与方向场，另见下方静态基线 | [#99](https://github.com/Yscgreedy/ReachinStockings/issues/99) 参数映射、[#100](https://github.com/Yscgreedy/ReachinStockings/issues/100) 反射与透射样片、[#101](https://github.com/Yscgreedy/ReachinStockings/issues/101) 透明排序、[#102](https://github.com/Yscgreedy/ReachinStockings/issues/102) 双参考与 [#232](https://github.com/Yscgreedy/ReachinStockings/issues/232) [皮肤直接光对照](SKIN_COUPLING.md) |
 
+<a id="下一步从哪里开始"></a>
+
 ## 复跑静态薄袜基线
 
 [#60 静态资产契约与复跑命令](../validation/asset-v1/README.md)提供冻结配方、报告 Schema、期望值和 CPU 比较器。后续接口及宿主回归使用冻结配方。下方命令用于观察当前预设。
@@ -43,6 +45,8 @@ cargo run --locked --release -p reachin-cli -- export --preset sheer_20d_black -
 ```
 
 该命令生成现有格式的包。绑定姿势检查使用工程 LOD0，展示副本只用于镜头和姿态对齐。请将此对照组与冻结配方的输出分目录保存。
+
+<a id="工作顺序"></a>
 
 ## 三端静态基线（已关闭）
 

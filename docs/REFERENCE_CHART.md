@@ -1,4 +1,6 @@
-# Reference chart diagnostic
+# 参考坐标诊断
+
+用导出的配方检查投影坐标。松弛态几何需要独立的参考面。
 
 Run the opt-in diagnostic on an exported recipe (or another supported local stocking recipe):
 
