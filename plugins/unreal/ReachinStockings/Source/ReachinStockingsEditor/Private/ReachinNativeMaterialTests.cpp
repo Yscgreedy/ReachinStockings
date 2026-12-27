@@ -74,6 +74,30 @@ namespace
         return Matches(Sample.R, Dark.R) && Matches(Sample.G, Dark.G) && Matches(Sample.B, Dark.B);
     }
 
+    bool GrazingOpaqueMatches(const FLinearColor& Sample)
+    {
+        const auto NearZero = [](float Value) {
+            return FMath::IsFinite(Value) && FMath::Abs(Value) <= .002f;
+        };
+        return NearZero(Sample.R) && NearZero(Sample.G) && NearZero(Sample.B);
+    }
+
+    bool GrazingWeakTransmissionMatches(const FLinearColor& Sample, float Expected,
+                                        const TOptional<FLinearColor>& Opaque)
+    {
+        if (!FMath::IsFinite(Expected) || Expected <= 0.f || !Opaque.IsSet() ||
+            !GrazingOpaqueMatches(Opaque.GetValue()))
+            return false;
+        const float Limit = FMath::Min(.015f, .25f * Expected);
+        const float MinContrast = .5f * Expected;
+        const auto Matches = [&](float Value, float Dark) {
+            return FMath::IsFinite(Value) && FMath::Abs(Value - Expected) <= Limit &&
+                Value - Dark >= MinContrast;
+        };
+        const FLinearColor& Dark = Opaque.GetValue();
+        return Matches(Sample.R, Dark.R) && Matches(Sample.G, Dark.G) && Matches(Sample.B, Dark.B);
+    }
+
     FNativeImage Image(uint8 R,uint8 G,uint8 B,uint8 A,bool bSRGB)
     {
         FNativeImage I;
@@ -95,19 +119,42 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FReachinMaterialPayloadTest,
 
 bool FReachinMaterialPayloadTest::RunTest(const FString&)
 {
-    // Portable controls for the exact predicate used by the native GPU probes.
-    const TOptional<FLinearColor> Dark(FLinearColor(0.f, 0.f, 0.f));
-    constexpr float ThinSignal = 3.f / 255.f;
-    const FLinearColor NearOpaque(ThinSignal, ThinSignal, ThinSignal);
-    TestTrue(TEXT("#232 preserves detectable near-black transmission"),
-        SkinTransmissionMatches(NearOpaque, ThinSignal, Dark));
-    TestFalse(TEXT("#232 rejects one channel collapsed to opaque"),
-        SkinTransmissionMatches(FLinearColor(ThinSignal, 0.f, ThinSignal), ThinSignal, Dark));
-    TestFalse(TEXT("#232 rejects near-black 100D used as the opaque control"),
-        SkinTransmissionMatches(NearOpaque, 0.f, {}));
+    {
+        // Portable controls for the exact predicate used by the native GPU probes.
+        const TOptional<FLinearColor> Dark(FLinearColor(0.f, 0.f, 0.f));
+        constexpr float ThinSignal = 3.f / 255.f;
+        const FLinearColor NearOpaque(ThinSignal, ThinSignal, ThinSignal);
+        TestTrue(TEXT("#232 preserves detectable near-black transmission"),
+            SkinTransmissionMatches(NearOpaque, ThinSignal, Dark));
+        TestFalse(TEXT("#232 rejects one channel collapsed to opaque"),
+            SkinTransmissionMatches(FLinearColor(ThinSignal, 0.f, ThinSignal), ThinSignal, Dark));
+        TestFalse(TEXT("#232 rejects near-black 100D used as the opaque control"),
+            SkinTransmissionMatches(NearOpaque, 0.f, {}));
+        const FLinearColor Low(.001f, .001f, .001f);
+        TestFalse(TEXT("#232 rejects a positive reading indistinguishable from measured opaque"),
+            SkinTransmissionMatches(Low, .001f, TOptional<FLinearColor>(Low)));
+    }
+
+    constexpr float WeakSignal = 3.f / 255.f;
+    constexpr float StretchedSignal = 39.f / 255.f;
+    const TOptional<FLinearColor> Dark(FLinearColor::Black);
+    const FLinearColor Signal(WeakSignal, WeakSignal, WeakSignal);
+    TestTrue(TEXT("#100 preserves nonzero 100D grazing transmission"),
+        GrazingWeakTransmissionMatches(Signal, WeakSignal, Dark));
+    TestTrue(TEXT("#100 preserves stretched 100D grazing transmission"),
+        GrazingWeakTransmissionMatches(FLinearColor(StretchedSignal, StretchedSignal, StretchedSignal),
+            StretchedSignal, Dark));
+    TestFalse(TEXT("#100 rejects all-zero grazing transmission"),
+        GrazingWeakTransmissionMatches(FLinearColor::Black, WeakSignal, Dark));
+    TestFalse(TEXT("#100 rejects a single collapsed grazing channel"),
+        GrazingWeakTransmissionMatches(FLinearColor(WeakSignal, 0.f, WeakSignal), WeakSignal, Dark));
+    TestFalse(TEXT("#100 grazing requires a measured opaque control"),
+        GrazingWeakTransmissionMatches(Signal, WeakSignal, {}));
+    TestFalse(TEXT("#100 rejects 100D transmission as an opaque control"),
+        GrazingOpaqueMatches(Signal));
     const FLinearColor Low(.001f, .001f, .001f);
-    TestFalse(TEXT("#232 rejects a positive reading indistinguishable from measured opaque"),
-        SkinTransmissionMatches(Low, .001f, TOptional<FLinearColor>(Low)));
+    TestFalse(TEXT("#100 rejects positive gain indistinguishable from measured opaque"),
+        GrazingWeakTransmissionMatches(Low, .001f, TOptional<FLinearColor>(Low)));
 
     ReachinAssetsInfo Info{};
     Info.texture_resolution=2;
@@ -316,7 +363,8 @@ bool VerifyNativeOpticsCoupon(FAutomationTestBase& Test, UMaterialFunction* Func
     Target->InitCustomFormat(32,32,PF_A32B32G32R32F,true);
     Target->UpdateResourceImmediate(true);
     auto Measure=[&](float NdotV,float Expected,const TCHAR* Label,
-                     TOptional<FLinearColor>* SkinOpaque = nullptr)
+                     TOptional<FLinearColor>* SkinOpaque = nullptr,
+                     TOptional<FLinearColor>* GrazingReadback = nullptr)
     {
         MID->SetScalarParameterValue(TEXT("ProbeCosine"),NdotV);
         UKismetRenderingLibrary::ClearRenderTarget2D(World,Target.Get(),FLinearColor::Black);
@@ -330,6 +378,8 @@ bool VerifyNativeOpticsCoupon(FAutomationTestBase& Test, UMaterialFunction* Func
             Test.AddError(TEXT("Linear GPU coupon readback failed"));return false;
         }
         const FLinearColor Sample=Pixels[16*32+16];
+        if (GrazingReadback)
+            *GrazingReadback = Sample;
         Test.AddInfo(FString::Printf(TEXT("REACHIN_UE69_LINEAR %s n.v=%.6f expected=%.7f actual=(%.7f %.7f %.7f)"),
             Label,NdotV,Expected,Sample.R,Sample.G,Sample.B));
         const bool bOK = SkinOpaque ? SkinTransmissionMatches(Sample, Expected, *SkinOpaque) :
@@ -368,22 +418,30 @@ bool VerifyNativeOpticsCoupon(FAutomationTestBase& Test, UMaterialFunction* Func
     bOK &= Measure(.5f,1-55.0f/255,TEXT("invalid-partition-linear-A-fallback"));
     // #232: frozen RGB8 and f32 reference from reachin-export's skin_coupling
     // example. B-only 100D is independent of Beta. No skin shading in this probe.
+    enum class EGrazingControl { Default, Opaque, WeakTransmission };
     struct FThroughProbe
     {
         const TCHAR* Name;
         uint8 R, G, B;
-        float Normal, Oblique;
+        float Normal = -1.f, Oblique = -1.f;
+        EGrazingControl Grazing = EGrazingControl::Default;
     };
     const FThroughProbe Probes[] = {
         {TEXT("hole"), 0, 0, 0, 1.f, 1.f},
-        {TEXT("opaque"), 255, 0, 0, 0.f, 0.f},
+        {TEXT("opaque"), 255, 0, 0, 0.f, 0.f, EGrazingControl::Opaque},
         {TEXT("20d"), 159, 60, 0, .61176467f, .45936280f},
         {TEXT("20d-stretched"), 116, 66, 0, .80392158f, .68661743f},
-        {TEXT("100d"), 0, 0, 252, .01176471f, .01176471f},
-        {TEXT("100d-stretched"), 0, 0, 216, .15294117f, .15294117f}
+        {TEXT("100d"), 0, 0, 252, .01176471f, .01176471f, EGrazingControl::WeakTransmission},
+        {TEXT("100d-stretched"), 0, 0, 216, .15294117f, .15294117f, EGrazingControl::WeakTransmission},
+        {TEXT("full"), 255, 128, 0},
+        {TEXT("invalid"), 32, 64, 0},
+        {TEXT("coupon"), 121, 66, 0}
     };
-    // Compare the material against the measured opaque control at each angle.
+    // The original two skin controls and the five grazing controls are
+    // separate readbacks; never substitute a different capture for either.
     TOptional<FLinearColor> OpaqueNormal, OpaqueOblique;
+    constexpr int32 GrazingAngles[] = {0, 45, 60, 75, 85};
+    TOptional<FLinearColor> GrazingOpaque[UE_ARRAY_COUNT(GrazingAngles)];
     for (const FThroughProbe& Probe : Probes)
     {
         TStrongObjectPtr<UTexture2D> Layer(NewObject<UTexture2D>(GetTransientPackage(), NAME_None, RF_Transient));
@@ -402,8 +460,34 @@ bool VerifyNativeOpticsCoupon(FAutomationTestBase& Test, UMaterialFunction* Func
             return false;
         }
         MID->SetTextureParameterValue(TEXT("ProbeOptics"), Layer.Get());
-        bOK &= Measure(1.f, Probe.Normal, *FString::Printf(TEXT("skin-%s-0"), Probe.Name), &OpaqueNormal);
-        bOK &= Measure(.5f, Probe.Oblique, *FString::Printf(TEXT("skin-%s-60"), Probe.Name), &OpaqueOblique);
+        if (Probe.Normal >= 0.f)
+        {
+            bOK &= Measure(1.f, Probe.Normal, *FString::Printf(TEXT("skin-%s-0"), Probe.Name), &OpaqueNormal);
+            bOK &= Measure(.5f, Probe.Oblique, *FString::Printf(TEXT("skin-%s-60"), Probe.Name), &OpaqueOblique);
+        }
+        const FVector3f Channels(Probe.R/255.f, Probe.G/255.f, Probe.B/255.f);
+        for (int32 Index = 0; Index < UE_ARRAY_COUNT(GrazingAngles); ++Index)
+        {
+            const int32 Degrees = GrazingAngles[Index];
+            const float Mu = FMath::Cos(FMath::DegreesToRadians(float(Degrees)));
+            const float Gain = 1.f - NativeOpacityReference(Channels, 55.f/255, Mu, Beta->R);
+            const FString Label = FString::Printf(TEXT("grazing-%s-%d"), Probe.Name, Degrees);
+            TOptional<FLinearColor> Readback;
+            bOK &= Measure(Mu, Gain, *Label, nullptr, &Readback);
+            if (Probe.Grazing == EGrazingControl::Opaque)
+            {
+                const bool bValid = Readback.IsSet() && GrazingOpaqueMatches(Readback.GetValue());
+                bOK &= Test.TestTrue(Label + TEXT(" measured opaque within 0.002"), bValid);
+                if (bValid)
+                    GrazingOpaque[Index] = Readback;
+            }
+            else if (Probe.Grazing == EGrazingControl::WeakTransmission)
+            {
+                bOK &= Test.TestTrue(Label + TEXT(" resolves weak transmission over matched opaque"),
+                    Readback.IsSet() &&
+                    GrazingWeakTransmissionMatches(Readback.GetValue(), Gain, GrazingOpaque[Index]));
+            }
+        }
     }
     MID->SetTextureParameterValue(TEXT("ProbeOptics"), Optics);
     // A second controlled core recipe differs only in oiliness; independently

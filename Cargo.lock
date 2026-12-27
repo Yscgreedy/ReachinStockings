@@ -1910,6 +1910,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam",
+ "half",
  "png 0.17.16",
  "pollster",
  "reachin-body",
