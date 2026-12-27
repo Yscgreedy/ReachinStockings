@@ -1185,13 +1185,6 @@ impl LocalDynamicSolver {
         (!body.indices.is_empty()).then(|| BodySurface::new(&body))
     }
 
-    pub(crate) fn node_is_free(&self, vert_idx: usize) -> bool {
-        self.vert_to_node
-            .get(vert_idx)
-            .and_then(|&ni| self.nodes.get(ni))
-            .is_some_and(|n| n.free)
-    }
-
     fn step_loading(&mut self, dt_sec: f32, loading: Loading) -> MotionPhase {
         self.step_penetration = 0.;
         let remaining = f64::from(SEQUENCE_DURATION_SEC) - self.time_sec;
