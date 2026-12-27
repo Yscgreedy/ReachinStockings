@@ -18,6 +18,14 @@ pub struct AssetRef {
     pub revision: u32,
 }
 
+impl AssetRef {
+    pub(crate) fn has_valid_identity(&self) -> bool {
+        !self.id.is_empty()
+            && !self.id.chars().any(|c| c.is_whitespace() || c.is_control())
+            && self.revision != 0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Asset<T> {
@@ -214,10 +222,7 @@ impl ProductDocument {
                 Some(&instance.wear_state),
             ),
         ] {
-            if key.id.is_empty()
-                || key.id.chars().any(|c| c.is_whitespace() || c.is_control())
-                || key.revision == 0
-            {
+            if !key.has_valid_identity() {
                 return Err(format!("invalid {name} identity or revision"));
             }
             if !ids.insert(&key.id) {

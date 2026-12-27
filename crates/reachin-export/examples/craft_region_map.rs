@@ -224,6 +224,34 @@ mod tests {
         let report = describe(mesh, &recipe, size, counts);
         assert_eq!(report["triangle_directions"].as_array().unwrap().len(), mesh.tri_count());
         assert!(report["unsupported_direction_triangles"].as_u64().unwrap() < mesh.tri_count() as u64);
+        // Use each face's own signed derivatives, even for overlapping leg UVs.
+        let mut channels = [0; 2];
+        let mut legacy = recipe.clone();
+        legacy.textile.reinforced_toe = true;
+        legacy.textile.reinforced_heel = true;
+        for (i, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+            let axes: Option<[[f32; 3]; 2]> =
+                serde_json::from_value(report["triangle_directions"][i].clone()).unwrap();
+            let uv = tri.map(|j| Vec2::from_array(mesh.vertices[j as usize].uv));
+            let centre = (uv[0] + uv[1] + uv[2]) / 3.;
+            let x = (centre.x.rem_euclid(1.) * size as f32).floor() as u32 % size;
+            let y = ((1. - centre.y) * size as f32).floor() as u32;
+            if y >= size { continue; }
+            let offset = ((y * size + x) * 8) as usize;
+            let covered = map[offset + 4] != 0;
+            let point = [(x as f32 + 0.5) / size as f32, 1. - (y as f32 + 0.5) / size as f32];
+            let sample = reachin_textile::craft_regions::legacy_zone_sample(&legacy, point, covered, axes);
+            assert_eq!(sample.is_some(), covered && axes.is_some());
+            if let Some(s) = sample {
+                assert_eq!(Some(s.directions), axes);
+                for (k, weight) in s.toe_heel.into_iter().enumerate() {
+                    let at = offset + k * 2;
+                    assert_eq!(((weight * 65535.).round() as u16).to_be_bytes(), map[at..at+2]);
+                    channels[k] += usize::from(weight > 0.);
+                }
+            }
+        }
+        assert!(channels.into_iter().all(|n| n > 0));
         let png = png_bytes(size, &map).unwrap();
         let mut reader = png::Decoder::new(std::io::Cursor::new(&png)).read_info().unwrap();
         let mut decoded = vec![0; reader.output_buffer_size()];
