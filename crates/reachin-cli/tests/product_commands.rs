@@ -321,3 +321,111 @@ fn strict_migration_preserves_metadata_and_rejects_unknown_recipe_fields() {
     assert_eq!(fs::read_to_string(&input).unwrap(), fixture.to_string());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn external_body_binding_matches_legacy_export_and_records_the_consumed_bytes() {
+    use sha2::{Digest, Sha256};
+
+    let root = scratch("external");
+    let mesh = root.join("private-body.obj");
+    fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../reachin-body/assets/mannequins/cc0_female_lower.obj"
+        ),
+        &mesh,
+    )
+    .unwrap();
+    let path = mesh.to_str().unwrap();
+    let mut recipe = Recipe::from_json(BLACK).unwrap();
+    recipe.body_mesh_required = true;
+    recipe.body_input = Some(ExternalBodyInput {
+        orientation: BodyInputOrientation::YUpPositiveZ,
+        units: BodyInputUnits::M,
+    });
+    let input = root.join("input.json");
+    let doc = root.join("product.json");
+    fs::write(&input, recipe.to_json_pretty().unwrap()).unwrap();
+    let legacy = root.join("legacy");
+    require_success(export(
+        "export",
+        &input,
+        &legacy,
+        &["--body", path, "--resolution", "256"],
+    ));
+
+    for authored in [false, true] {
+        if authored {
+            // Same path and geometry, different source bytes.
+            let mut bytes = fs::read(&mesh).unwrap();
+            bytes.extend_from_slice(b"\n# revised source\n");
+            fs::write(&mesh, bytes).unwrap();
+            recipe.body_mesh_path = Some(path.into());
+        }
+        let document = ProductDocument::from_recipe("fixture", recipe.clone()).unwrap();
+        let encoded = document.to_json_pretty().unwrap();
+        fs::write(&doc, &encoded).unwrap();
+        let out = root.join(format!("product-{authored}"));
+        let receipt = report(export(
+            "export-product",
+            &doc,
+            &out,
+            &["--external-body", path, "--resolution", "256"],
+        ));
+        assert_eq!(receipt["route"], "legacy_recipe_external_body");
+        assert_eq!(
+            receipt["compiler_input"]["solver_input"],
+            "requires_external_body"
+        );
+        let digest: String = Sha256::digest(fs::read(&mesh).unwrap())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(receipt["external_body_sha256"], digest);
+        assert!(!receipt.to_string().contains("private-body.obj"));
+        assert_eq!(fs::read_to_string(&doc).unwrap(), encoded);
+        identical_packages(&legacy, &out);
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(out.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["body_mesh_source"], "external");
+        let packaged =
+            Recipe::from_json(&fs::read_to_string(out.join("recipe.rsk.json")).unwrap()).unwrap();
+        assert_eq!(packaged.body_input, recipe.body_input);
+        assert!(packaged.body_mesh_required && packaged.body_mesh_path.is_none());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn external_body_cannot_override_identity_or_bypass_validation() {
+    let root = scratch("external-reject");
+    let doc = root.join("product.json");
+    let out = root.join("out");
+    let mesh = root.join("bad.obj");
+    let path = mesh.to_str().unwrap();
+    let reject = |document: &ProductDocument, flags: &[&str], reason: &str| {
+        fs::write(&doc, document.to_json_pretty().unwrap()).unwrap();
+        let result = export("export-product", &doc, &out, flags);
+        assert!(!result.status.success());
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains(reason), "{stderr}");
+        assert!(!out.exists());
+    };
+    let mut document = ProductDocument::migrate_json("fixture", BLACK).unwrap();
+    let flags = ["--external-body", path];
+    reject(&document, &flags, "cannot replace a bundled body");
+    document.body.data.mesh_path = Some("different.obj".into());
+    reject(&document, &flags, "must match");
+    document.body.data.mesh_path = Some(path.into());
+    reject(&document, &flags, "existing file");
+    reject(
+        &document,
+        &["--external-body", path, "--external-body", path],
+        "Duplicate",
+    );
+    fs::write(&mesh, "no mesh").unwrap();
+    reject(&document, &flags, "no vertices");
+    document.product.data.garment_class = GarmentClass::Sleeve;
+    reject(&document, &flags, "no supported legacy export route");
+    fs::remove_dir_all(root).unwrap();
+}
