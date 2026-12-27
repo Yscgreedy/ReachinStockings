@@ -1,0 +1,63 @@
+name: Guarded dynamics release audit
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/guarded-dynamics.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/reachin-body/**'
+      - 'crates/reachin-core/**'
+      - 'crates/reachin-geometry/**'
+      - 'crates/reachin-textile/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/guarded-dynamics.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/reachin-body/**'
+      - 'crates/reachin-core/**'
+      - 'crates/reachin-geometry/**'
+      - 'crates/reachin-textile/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  guarded-dynamics:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: guarded-dynamics-release
+      - name: Verify guarded contact, rollback, replay and 48-case matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/guarded-dynamics.log"
+          suite=dynamics::guarded::tests
+          cargo +stable test --locked --release -p reachin-geometry --lib "$suite" \
+            -- --include-ignored --show-output | tee "$log"
+          for test in \
+            both_sides_and_endpoint_maxima \
+            initial_matrix \
+            layers_and_unsupported_inputs \
+            repair_requires_budget_and_unknown_never_advances \
+            replay \
+            snapshots_render_budgets_and_reset \
+            unloading_cannot_commit_through_another_layer \
+            wrong_flex_region_rejects_without_mutation
+          do
+            grep -Fx "test $suite::$test ... ok" "$log"
+          done
