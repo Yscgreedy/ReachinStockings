@@ -159,6 +159,74 @@ fn multi_course_links_are_topology_only() {
     audit(&swatch, [20., 2.2, 30.]);
 }
 
+#[test]
+fn exhaustive_small_custom_charts_distinguish_topology_and_geometry() {
+    use Operation::{Knit, Miss, Tuck};
+
+    let f = fabric();
+    for (boundary, expected_counts) in [(Finite, [907, 164, 21]), (Periodic, [126, 960, 6])] {
+        let mut counts = [0; 3]; // invalid, topology only, supported swatch
+        for courses in 1..=6 {
+            for mut code in 0..3usize.pow(courses as u32) {
+                let mut c = Chart::repeat(Rib1, 2, courses, boundary).unwrap();
+                let ops: Vec<_> = (0..courses)
+                    .map(|y| {
+                        let op = [Knit, Tuck, Miss][code % 3];
+                        code /= 3;
+                        c.needles[2 * y].op = op;
+                        op
+                    })
+                    .collect();
+
+                // The other wale is always purl. A finite sequence needs a
+                // cast-on and must resolve its tucks; trailing misses keep a
+                // single live loop. A periodic sequence needs a consuming stitch.
+                let last_knit = ops.iter().rposition(|&op| op == Knit);
+                let valid = last_knit.is_some_and(|last| match boundary {
+                    Finite => ops[0] == Knit && !ops[last + 1..].contains(&Tuck),
+                    Periodic => true,
+                });
+                // Independent of graph link indices: every formed loop must
+                // be consumed on the next course. On a finite chart, misses
+                // after the final knit are allowed because nothing consumes it.
+                let supported = valid
+                    && match boundary {
+                        Finite => ops[..=last_knit.unwrap()].iter().all(|&op| op == Knit),
+                        Periodic => ops.iter().all(|&op| op == Knit),
+                    };
+                let graph = c.validate();
+                assert_eq!(graph.is_ok(), valid, "{boundary:?} {ops:?}");
+                let swatch = c.swatch(&f, [1., 0.8], 0.18, &vec![None; courses]);
+                match (valid, supported) {
+                    (false, _) => {
+                        assert_eq!(
+                            swatch.unwrap_err(),
+                            graph.unwrap_err(),
+                            "{boundary:?} {ops:?}"
+                        );
+                        counts[0] += 1;
+                    }
+                    (true, false) => {
+                        assert!(
+                            swatch.unwrap_err().contains("multi-course loop link"),
+                            "{boundary:?} {ops:?}"
+                        );
+                        counts[1] += 1;
+                    }
+                    (true, true) => {
+                        let swatch =
+                            swatch.unwrap_or_else(|err| panic!("{boundary:?} {ops:?}: {err}"));
+                        assert_eq!(swatch.graph, graph.unwrap());
+                        audit(&swatch, [20., 2.2, 30.]);
+                        counts[2] += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(counts, expected_counts, "{boundary:?}");
+    }
+}
+
 fn audit(s: &Swatch, tex: [f64; 3]) {
     let area = s.size_mm[0] * s.size_mm[1];
     near(s.ledger.area_m2.unwrap(), area * 1e-6);
