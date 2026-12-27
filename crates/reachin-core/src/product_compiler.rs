@@ -2,6 +2,8 @@
 //! This layer resolves no body meshes, generates no assets and runs no host.
 //! The optional CLI ProductDocument route can consume its checked input.
 //! Existing Recipe entry points remain independent.
+pub mod zones;
+
 use crate::{
     BuiltinMannequin, GarmentClass, Recipe,
     product::{Capabilities, Craft, Knit, Material, ProductDocument, RestPattern, WearState},
