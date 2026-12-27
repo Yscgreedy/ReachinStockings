@@ -453,3 +453,6 @@ fn solve(shell: &ReferenceShell, base: &[DVec3], relaxed: f64) -> [f64; 3] {
     }
     panic!("no constrained convergence");
 }
+
+#[path = "knee_section/continuation.rs"]
+mod continuation;
