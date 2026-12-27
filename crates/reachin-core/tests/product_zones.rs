@@ -4,7 +4,7 @@ use reachin_core::{
     leg_override::LegSide,
     product::{Asset, AssetRef, Material},
     product_compiler::zones::*,
-    sizing::{Size, SizeChart},
+    sizing::{Region, Size, SizeChart},
     stitch_chart::{ChartIdentity, CourseEnd, IndexFraction, StitchChart},
 };
 
@@ -63,20 +63,29 @@ fn programs() -> Vec<Asset<Program>> {
 fn sizes() -> SizeChart {
     serde_json::from_str(include_str!("../../../validation/sizing-v1/chart.json")).unwrap()
 }
-fn foot(size: &Asset<Size>, side: LegSide) -> Panel {
-    let rest = size.data.regions[0];
+fn leg_domain(size: &Asset<Size>, side: LegSide, region: Region) -> Domain {
+    let rest = size
+        .data
+        .regions
+        .iter()
+        .copied()
+        .find(|r| r.dimensions.region == region)
+        .unwrap();
     let id = ChartIdentity {
         piece_id: "stocking".into(),
         side,
-        chart_id: "foot".into(),
-        region: rest.dimensions.region,
+        chart_id: format!("{region:?}").to_ascii_lowercase(),
+        region,
         mapping_version: 1,
     };
-    let chart = StitchChart::try_new(id, size.key.clone(), rest, CourseEnd::HalfOpen).unwrap();
-    let n = rest.needles.get();
-    let h = rest.courses.get();
+    Domain::Leg(StitchChart::try_new(id, size.key.clone(), rest, CourseEnd::HalfOpen).unwrap())
+}
+
+fn foot(size: &Asset<Size>, side: LegSide) -> Panel {
+    let domain = leg_domain(size, side, Region::Foot);
+    let (_, [n, h]) = domain.dimensions();
     Panel {
-        domain: Domain::Leg(chart),
+        domain,
         base: binding(Zone::Foot, "sheer"),
         rules: vec![Rule {
             binding: binding(Zone::Sole, "terry"),
@@ -393,4 +402,211 @@ fn invalid_inputs_do_not_consume_material() {
     assert!(invalid(bad));
     p.base.program.revision += 1;
     assert!(invalid(p));
+}
+
+#[test]
+fn anatomical_base_is_bound_to_its_chart_but_explicit_rules_cross_regions() {
+    let chart = sizes();
+    for size in &chart.input().sizes {
+        let mut p = foot(size, LegSide::Left);
+        p.rules.clear();
+        for zone in [Zone::Foot, Zone::Heel, Zone::Sole, Zone::Toe] {
+            p.base.zone = zone;
+            let report = compile_only(std::slice::from_ref(&p));
+            let row = &report.panels[0].rows()[0];
+            assert_eq!(row.binding.zone, zone);
+            assert!(row.kept.feeds[0].mass_g > 0. && row.cut.feeds[0].mass_g > 0.);
+        }
+    }
+
+    let size = &chart.input().sizes[0];
+    for (region, zone) in [
+        (Region::Ankle, Zone::Ankle),
+        (Region::Calf, Zone::Calf),
+        (Region::Knee, Zone::Knee),
+        (Region::Shaft, Zone::Shaft),
+        (Region::Cuff, Zone::Cuff),
+    ] {
+        let domain = leg_domain(size, LegSide::Left, region);
+        let (_, [_, h]) = domain.dimensions();
+        let mut p = Panel {
+            domain,
+            base: binding(Zone::Toe, "sheer"),
+            rules: vec![],
+            keep_courses: 0..h,
+        };
+        let source = std::slice::from_ref(&p);
+        assert_eq!(
+            compile(&key("product"), source, &programs(), |_, _| None).unwrap_err(),
+            format!("base zone Toe does not match chart region {region:?}")
+        );
+        p.base.zone = zone;
+        if region != Region::Knee {
+            assert_eq!(compile_only(&[p]).panels[0].rows()[0].binding.zone, zone);
+            continue;
+        }
+
+        p.rules = vec![
+            Rule {
+                binding: binding(Zone::Toe, "dense"),
+                mode: Mode::Replace,
+                mask: Mask::Band {
+                    start: [0, 0],
+                    count: [2, 2],
+                    feather: [0.; 2],
+                },
+            },
+            Rule {
+                binding: binding(Zone::Heel, "dense"),
+                mode: Mode::Replace,
+                mask: Mask::Reinforcement,
+            },
+        ];
+        let sample = CraftSample {
+            toe_heel: [0., 0.25],
+            gusset: 0.,
+            directions: [[1., 0., 0.], [0., 1., 0.]],
+        };
+        let report = compile(&key("product"), &[p], &programs(), |domain, _| {
+            let Domain::Leg(chart) = domain else {
+                panic!("unexpected shared domain")
+            };
+            assert_eq!(chart.identity().region, Region::Knee);
+            Some(sample)
+        })
+        .unwrap();
+        let panel = &report.panels[0];
+        assert_eq!(panel.rows()[0].binding.zone, Zone::Knee);
+        assert_eq!(
+            panel.at_cell([0, 0], Some(sample)).unwrap().weights,
+            [0., 0.75, 0.25]
+        );
+        assert_eq!(
+            panel.at_cell([2, 0], Some(sample)).unwrap().weights,
+            [0.75, 0., 0.25]
+        );
+        let ([width, height], _) = panel.panel().domain.dimensions();
+        near(
+            panel.rows().iter().map(|r| r.kept.area_mm2).sum(),
+            width * height,
+        );
+    }
+
+    for zone in [Zone::Waistband, Zone::Panty, Zone::Gusset] {
+        let mut p = shared("sheer");
+        p.base.zone = zone;
+        assert_eq!(compile_only(&[p]).panels[0].rows()[0].binding.zone, zone);
+    }
+}
+
+#[test]
+fn versioned_ids_follow_product_and_stitch_chart_contracts() {
+    let invalid_ids = [
+        "",
+        "with space",
+        "with\nnewline",
+        "with\ttab",
+        "with\u{0007}bell",
+        "with\u{00a0}nbsp",
+    ];
+    let invalid_refs = invalid_ids.into_iter().map(key).chain([AssetRef {
+        revision: 0,
+        ..key("zero")
+    }]);
+    for invalid in invalid_refs {
+        let p = shared("sheer");
+        let mut library = programs();
+        assert!(compile(&invalid, &[p.clone()], &library, |_, _| None).is_err());
+        let mut bad = p.clone();
+        bad.base.program = invalid.clone();
+        assert_eq!(
+            compile(&key("product"), &[bad], &library, |_, _| None).unwrap_err(),
+            "invalid binding"
+        );
+        let mut bad = p.clone();
+        bad.base.craft = invalid.clone();
+        assert_eq!(
+            compile(&key("product"), &[bad], &library, |_, _| None).unwrap_err(),
+            "invalid binding"
+        );
+        let mut bad = p.clone();
+        bad.rules.push(Rule {
+            binding: Binding {
+                craft: invalid.clone(),
+                ..binding(Zone::Gusset, "dense")
+            },
+            mode: Mode::Add,
+            mask: Mask::Reinforcement,
+        });
+        assert_eq!(
+            compile(&key("product"), &[bad], &library, |_, _| panic!(
+                "invalid rule must not sample"
+            ))
+            .unwrap_err(),
+            "invalid binding"
+        );
+        let mut bad = p.clone();
+        let Domain::Shared { rest_pattern, .. } = &mut bad.domain else {
+            unreachable!()
+        };
+        *rest_pattern = invalid.clone();
+        assert_eq!(
+            compile(&key("product"), &[bad], &library, |_, _| None).unwrap_err(),
+            "invalid shared panel identity"
+        );
+        library[1].key = invalid;
+        assert_eq!(
+            compile(&key("product"), &[p], &library, |_, _| None).unwrap_err(),
+            "invalid or duplicate program key"
+        );
+    }
+
+    let long_chart_id = "界".repeat(43);
+    assert_eq!(long_chart_id.len(), 129);
+    for id in invalid_ids.into_iter().chain([long_chart_id.as_str()]) {
+        let mut p = shared("sheer");
+        let Domain::Shared { piece_id, .. } = &mut p.domain else {
+            unreachable!()
+        };
+        *piece_id = id.into();
+        assert_eq!(
+            compile(&key("product"), &[p], &programs(), |_, _| None).unwrap_err(),
+            "invalid shared panel identity"
+        );
+        let mut p = shared("sheer");
+        let Domain::Shared { chart_id, .. } = &mut p.domain else {
+            unreachable!()
+        };
+        *chart_id = id.into();
+        assert_eq!(
+            compile(&key("product"), &[p], &programs(), |_, _| None).unwrap_err(),
+            "invalid shared panel identity"
+        );
+    }
+    let mut p = shared("sheer");
+    let Domain::Shared {
+        piece_id,
+        chart_id,
+        rest_pattern,
+        ..
+    } = &mut p.domain
+    else {
+        unreachable!()
+    };
+    let max_chart_id = format!("{}ab", "界".repeat(42));
+    assert_eq!(max_chart_id.len(), 128);
+    *piece_id = max_chart_id.clone();
+    *chart_id = max_chart_id.clone();
+    *rest_pattern = key(&long_chart_id);
+    assert_eq!(
+        compile(&key("product"), &[p.clone()], &programs(), |_, _| None).unwrap_err(),
+        "invalid shared panel identity"
+    );
+    let Domain::Shared { rest_pattern, .. } = &mut p.domain else {
+        unreachable!()
+    };
+    *rest_pattern = key(&max_chart_id);
+    p.base.craft = key(&long_chart_id);
+    // Product-side identities are not subject to the chart's byte limit.
+    assert!(compile(&key(&long_chart_id), &[p], &programs(), |_, _| None).is_ok());
 }
