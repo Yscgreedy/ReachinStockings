@@ -12,6 +12,8 @@ use std::{
     marker::PhantomData,
 };
 
+pub mod preview;
+
 pub const PATTERN_LAYER_VERSION: u32 = 1;
 const MAX_LAYERS: usize = 256;
 const MAX_ASSETS: usize = 256;

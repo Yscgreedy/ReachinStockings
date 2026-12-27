@@ -106,3 +106,37 @@ cargo test --locked -p reachin-core --lib pattern_layer::tests::
 仍须通过新的核心测试和原有 CPU/资产门禁。合成数值精度容差不代表
 实物标定，也不证明 Blender/UE/Studio 消费、真实材质、实际旧导出
 位级结果（生产代码路径未改）。#190 实际配方/穿戴/跨宿主接入仍开放。
+
+## CLI 内置图案样片与连续编辑
+
+从仓库根目录运行。示例直接读 [V1 配置](../../crates/reachin-cli/tests/fixtures/pattern-layers.json)，
+无需旧配方或外部资源。
+
+```sh
+cargo run --locked -p reachin-cli -- pattern-layers \
+  --input crates/reachin-cli/tests/fixtures/pattern-layers.json \
+  --copy accent dup --order '["dup","accent","dots"]' --out swatch
+cargo run --locked -p reachin-cli -- pattern-layers \
+  --input swatch/layers.json --out replay
+cargo test --locked -p reachin-cli --test pattern_layers
+```
+
+- 按参数顺序执行操作。`--copy 原ID 新ID` 在原层后插入副本，
+  `--order` 接受全部 ID 的 JSON 排列，`--edit next.json` 载入相同
+  piece_id、piece_scope 的完整下一版。可连续执行，最后只保存末版。
+  单份输入上限 2 MiB。只接受新输出目录，已有目录保持原样。
+  配置无效、不能精确重开或有效层所需外部遮罩不可用时，在创建目录前报错。
+  写入失败会尝试移除本次创建的文件，进程中断不保证目录完整。
+- 保存 layers.json 和 left/right 各三张 64×64 UNORM8 数据 PNG。
+  从第一行开始，像素中心为 ((x+0.5)/64, (y+0.5)/64)。复用 CPU
+  baker 的内置 coverage，固定 s_end=1、scale=1，变换由图层控制。
+  mask 灰度为遮罩覆盖，dye RGB 为预乘线性染色、A 为染色覆盖，
+  craft RGBA 依次为印花、提花、添纱、镂空意图。按原始字节读，
+  避免查看器透明合成或颜色转换。空层或全关产生零数据。
+- stdout JSON 的 steps 依次报告初次输入与每次编辑左右侧的 rebuilt、
+  reused、sampler_calls 和 recomposed。每个 Preview 固定侧别、网格与采样函数，
+  仅缓存本次运行的有效层原始遮罩。采样依赖变化仅重建相应层，
+  移除或关闭即淘汰。有效层顺序或强度变化只重合成受影响侧。
+  保存重开会冷启动，测试逐字节比较七个文件。
+- 这是独立设计面样片。未接入 Studio、穿着 chart、PNG/SVG 资源导入、
+  实际织物响应或跨宿主材质。工艺通道不会改写旧配方、几何或光学参数。
