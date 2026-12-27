@@ -392,15 +392,87 @@ fn sanitize_c_string(s: String) -> CString {
     }
 }
 
+struct PreparedHandle {
+    info: ReachinAssetsInfo,
+    lods: Vec<PreparedLod>,
+    alignment: Option<ReachinBodyAlignment>,
+    material: ReachinOpenPbrSurface,
+    render_budget_json: Option<CString>,
+}
+
+impl PreparedHandle {
+    fn finish(
+        self,
+        textures: BakedTextureSet,
+        optical_footprint: Option<BakedOpticsV1>,
+        topology_warnings: Vec<CString>,
+        tangent_warnings: Vec<CString>,
+        owned_standalone: bool,
+    ) -> ReachinStaticAssets {
+        let handle = ReachinStaticAssets {
+            info: self.info,
+            lods: self.lods,
+            alignment: self.alignment,
+            material: self.material,
+            textures,
+            optical_footprint,
+            topology_warnings,
+            tangent_warnings,
+            render_budget_json: self.render_budget_json,
+            owned_standalone,
+        };
+        if owned_standalone {
+            LIVE_HANDLES.fetch_add(1, Ordering::AcqRel);
+        }
+        handle
+    }
+}
+
 fn build_handle(recipe: &Recipe, generated: StaticAssets) -> Result<ReachinStaticAssets, String> {
-    build_handle_from_ref(recipe, &generated, true)
+    let prepared = prepare_handle(recipe, &generated)?;
+    // Keep the ABI 1.0 ownership path: large owned buffers are moved, not copied.
+    Ok(prepared.finish(
+        generated.textures,
+        generated.optical_footprint,
+        generated
+            .topology_warnings
+            .into_iter()
+            .map(sanitize_c_string)
+            .collect(),
+        generated
+            .tangent_warnings
+            .into_iter()
+            .map(sanitize_c_string)
+            .collect(),
+        true,
+    ))
 }
 
 fn build_handle_from_ref(
     recipe: &Recipe,
     generated: &StaticAssets,
-    owned_standalone: bool,
 ) -> Result<ReachinStaticAssets, String> {
+    let prepared = prepare_handle(recipe, generated)?;
+    Ok(prepared.finish(
+        generated.textures.clone(),
+        generated.optical_footprint.clone(),
+        generated
+            .topology_warnings
+            .iter()
+            .cloned()
+            .map(sanitize_c_string)
+            .collect(),
+        generated
+            .tangent_warnings
+            .iter()
+            .cloned()
+            .map(sanitize_c_string)
+            .collect(),
+        false,
+    ))
+}
+
+fn prepare_handle(recipe: &Recipe, generated: &StaticAssets) -> Result<PreparedHandle, String> {
     let render_budget_json = generated
         .render_triangle_budget
         .map(|report| {
@@ -502,48 +574,13 @@ fn build_handle_from_ref(
         displacement_height: generated.textures.displacement_height,
     };
 
-    let topology_warnings = generated
-        .topology_warnings
-        .iter()
-        .cloned()
-        .map(sanitize_c_string)
-        .collect();
-    let tangent_warnings = generated
-        .tangent_warnings
-        .iter()
-        .cloned()
-        .map(sanitize_c_string)
-        .collect();
-
-    let textures = BakedTextureSet {
-        base_color: generated.textures.base_color.clone(),
-        normal: generated.textures.normal.clone(),
-        orm: generated.textures.orm.clone(),
-        denier_stretch_alpha: generated.textures.denier_stretch_alpha.clone(),
-        micro_detail_normal: generated.textures.micro_detail_normal.clone(),
-        micro_knit_axis: generated.textures.micro_knit_axis.clone(),
-        body_occlusion_mask: generated.textures.body_occlusion_mask.clone(),
-        displacement_u16: generated.textures.displacement_u16.clone(),
-        displacement_width: generated.textures.displacement_width,
-        displacement_height: generated.textures.displacement_height,
-    };
-
-    let handle = ReachinStaticAssets {
+    Ok(PreparedHandle {
         info,
         lods,
         alignment,
         material: ReachinOpenPbrSurface::from(&generated.pbr),
-        textures,
-        optical_footprint: generated.optical_footprint.clone(),
-        topology_warnings,
-        tangent_warnings,
         render_budget_json,
-        owned_standalone,
-    };
-    if owned_standalone {
-        LIVE_HANDLES.fetch_add(1, Ordering::AcqRel);
-    }
-    Ok(handle)
+    })
 }
 
 fn classify_generation_error(err: &str) -> i32 {
@@ -1287,6 +1324,7 @@ impl Drop for ReachinMultiItemBundle {
 fn classify_multi_item_error(err: &MultiItemError) -> i32 {
     match err.kind {
         MultiItemErrorKind::UnsupportedVersion => REACHIN_STATUS_INCOMPATIBLE_VERSION,
+        MultiItemErrorKind::InvalidBodyBinding => REACHIN_STATUS_INVALID_BODY,
         MultiItemErrorKind::InvalidItemId
         | MultiItemErrorKind::InvalidLayerOrder
         | MultiItemErrorKind::InvalidTransform
@@ -1321,7 +1359,7 @@ fn wrap_multi_item_bundle(
             item_views.insert(id.clone(), (*prev_ptr, Arc::clone(prev_arc)));
             continue;
         }
-        let view = build_handle_from_ref(&owned.spec.recipe, &owned.assets, false)?;
+        let view = build_handle_from_ref(&owned.spec.recipe, &owned.assets)?;
         item_views.insert(id.clone(), (key_ptr, Arc::new(view)));
     }
     LIVE_MULTI_ITEM_HANDLES.fetch_add(1, Ordering::AcqRel);
@@ -1390,6 +1428,14 @@ unsafe fn parse_body_inputs(
                     "body_position_floats and body_index_count must be multiples of 3".into(),
                 ));
             }
+            if body_position_floats > (isize::MAX as usize) / size_of::<f32>()
+                || body_index_count > (isize::MAX as usize) / size_of::<u32>()
+            {
+                return Err((
+                    REACHIN_STATUS_INVALID_ARGUMENT,
+                    "explicit body buffer length exceeds maximum addressable slice size".into(),
+                ));
+            }
             let pos = unsafe { slice::from_raw_parts(body_positions, body_position_floats) };
             let idx = unsafe { slice::from_raw_parts(body_indices, body_index_count) };
             Ok((
@@ -1428,6 +1474,12 @@ pub unsafe extern "C" fn reachin_generate_multi_item_v1(
             return fail(
                 REACHIN_STATUS_INVALID_ARGUMENT,
                 "request_json is null or empty",
+            );
+        }
+        if request_json_len > isize::MAX as usize {
+            return fail(
+                REACHIN_STATUS_INVALID_ARGUMENT,
+                "request_json_len exceeds maximum addressable slice size",
             );
         }
         let bytes = unsafe { slice::from_raw_parts(request_json, request_json_len) };
@@ -1497,6 +1549,12 @@ pub unsafe extern "C" fn reachin_multi_item_apply_edit_v1(
             return fail(
                 REACHIN_STATUS_INVALID_ARGUMENT,
                 "bundle or edit_json is null or empty",
+            );
+        }
+        if edit_json_len > isize::MAX as usize {
+            return fail(
+                REACHIN_STATUS_INVALID_ARGUMENT,
+                "edit_json_len exceeds maximum addressable slice size",
             );
         }
         let bytes = unsafe { slice::from_raw_parts(edit_json, edit_json_len) };
@@ -1649,6 +1707,12 @@ pub unsafe extern "C" fn reachin_multi_item_borrow_item_assets_v1(
             return fail(
                 REACHIN_STATUS_INVALID_ARGUMENT,
                 "bundle or item_id is null or empty",
+            );
+        }
+        if item_id_len > isize::MAX as usize {
+            return fail(
+                REACHIN_STATUS_INVALID_ARGUMENT,
+                "item_id_len exceeds maximum addressable slice size",
             );
         }
         let bytes = unsafe { slice::from_raw_parts(item_id_utf8, item_id_len) };
