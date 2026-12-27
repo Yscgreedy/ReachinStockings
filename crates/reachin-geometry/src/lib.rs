@@ -20,6 +20,7 @@ pub mod render_subdivision;
 pub mod rig_transfer;
 pub mod yarn;
 pub mod strain;
+pub mod stitch_tracking;
 pub mod style_topology;
 
 pub use accessories::{

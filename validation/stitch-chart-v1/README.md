@@ -1,5 +1,8 @@
 # Relaxed stitch chart V1 · #192（独立地址与已供参考求值）
 
+新增的[有界图表与蒙皮回查](../../docs/STITCH_TRACKING.md)单独支持左右足尖和共享裆片，
+并使用实际生成的网格与保留面测试变形。下文的单腿限制适用于原始周期接口。
+
 上级 #160，依赖 #158/#168/#170/#190。此项新增
 `reachin_core::stitch_chart`，是**显式提供参考的单腿分区 chart** 与
 共同地址求值，不生成曲面、纹理、实际缝线或针织组织。旧 Recipe、曲面
@@ -128,7 +131,5 @@ python3 -m unittest discover -s tools -p test_stitch_chart_fixture.py -v
 cargo test --locked -p reachin-core --lib stitch_chart::tests::
 ```
 
-本地无 Rust 工具链，无实际编译或 runtime 证据。需在依赖合并后
-真实 hosted core 测试与原有门禁通过。本项仅 standalone supplied
-reference 工程契约；实际 #192/#160 的生产映射、跨宿主、真实松弛
-尺寸或图案绑定位移尚未完成。
+本地已执行 core 回归和独立 Python 样例。全衣生产映射、跨宿主、
+真实松弛尺寸或图案绑定位移仍需独立验收。
