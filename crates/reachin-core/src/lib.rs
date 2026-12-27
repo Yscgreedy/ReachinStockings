@@ -8,6 +8,7 @@ pub mod dynamics;
 pub mod fabric;
 pub mod industrial;
 pub mod knit;
+pub mod knit_structure;
 pub mod layer_optics;
 pub mod leg_override;
 pub mod mass_ledger;
