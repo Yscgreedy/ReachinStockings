@@ -8,6 +8,7 @@ mod toe_box;
 pub mod toe_closure;
 pub mod toe_contact;
 pub mod contact;
+pub mod continuous_contact;
 pub mod dynamics;
 pub mod foot_frame;
 pub mod mesher;
