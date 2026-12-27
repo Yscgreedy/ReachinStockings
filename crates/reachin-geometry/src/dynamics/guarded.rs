@@ -199,6 +199,7 @@ impl GuardedSolver {
 
     /// Request at most one solver substep. Controls are absolute targets for
     /// the accepted endpoint, keyed by piece ID. Failed trials are discarded.
+    /// KneeFlex and AnkleFlex require the corresponding configured region.
     pub fn advance(
         &mut self,
         dt_sec: f32,
@@ -206,6 +207,18 @@ impl GuardedSolver {
         controls: &[(u32, Control)],
     ) -> Result<Outcome, String> {
         let base = &self.pieces[0].solver;
+        if matches!(
+            scenario,
+            DecoupledMotionScenario::KneeFlex | DecoupledMotionScenario::AnkleFlex
+        ) && scenario.region() != base.config.region
+        {
+            return Err(format!(
+                "scenario {} requires {} region, configured {}",
+                scenario.label(),
+                scenario.region().label(),
+                base.config.region.label()
+            ));
+        }
         let max_dt = 1. / (60. * base.config.substeps as f32);
         const MIN_DT: f32 = 1. / 960.;
         if !(MIN_DT..=max_dt).contains(&dt_sec) {
