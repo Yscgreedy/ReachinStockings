@@ -23,6 +23,7 @@ pub mod sizing;
 pub mod strain;
 pub mod stitch_chart;
 pub mod tension;
+pub mod thickness;
 pub mod yarn_count;
 
 pub mod wardrobe;

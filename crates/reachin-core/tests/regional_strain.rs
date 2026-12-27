@@ -216,6 +216,10 @@ fn gaps_are_reference_complements_not_projection_or_shear() {
     assert_eq!(region.segments[0].shear_limit,LimitStatus::Above);
     let rest=region.rest.dimensions.circumference_mm;
     close(region.segments[0].area_ratio,1.2*400./rest*0.8);
+    use reachin_core::thickness::{Session, ThicknessProfile};
+    let profile = ThicknessProfile::coupons(false)[0].clone();
+    let patch = Session::for_segment(profile, &region.segments[0]).unwrap();
+    close(Some(patch.accepted().area_m2), 0.01 * 1.2 * 400. / rest * 0.8);
 }
 
 #[test]
