@@ -16,18 +16,19 @@ use std::time::Instant;
 use glam::{DVec3, Mat3, Mat4, Vec2, Vec3};
 use reachin_body::{
     BodySource, Skeleton,
-    pose::{SkinPalette, evaluate_motion},
+    pose::{SkinPalette, evaluate_motion, evaluate_motion_blended},
 };
 use reachin_core::{
     PoseParams, PosePreset, Recipe,
     dynamics::{
-        DynamicConfig, DynamicExperimentReport, DynamicRegion, DynamicRunMetrics,
-        HistoryComparison, KeyframeSummary, MarkerSample, MotionPhase, RefinementMetrics,
-        SurfaceContactSummary,
+        DecoupledMotionScenario, DynamicConfig, DynamicExperimentReport, DynamicRegion,
+        DynamicRunMetrics, HistoryComparison, KeyframeSummary, MarkerSample, MotionPhase,
+        RefinementMetrics, SurfaceContactSummary,
     },
     strain::Reference,
     tension::{Profile, Tension},
 };
+use sha2::{Digest, Sha256};
 
 use crate::{GeneratedMesh, StockingAssetSet, conformal_clearance::BodySurface};
 
@@ -77,6 +78,7 @@ enum Loading {
     Direct,
     Reload,
     Stationary,
+    CrossedLeg,
 }
 
 fn motion_pose(
@@ -113,22 +115,75 @@ fn motion_pose(
     } else {
         amount
     };
-    let mut pose = base.clone();
-    pose.preset = PosePreset::APose;
-    pose.animate_walk = false;
-    pose.transition_duration = 0.0;
-    pose.hip_shift = 0.0;
-    match region {
-        DynamicRegion::Knee => {
-            pose.knee_bend = amount;
-            pose.heel_arch = 0.0;
+    let (pose, phase) = match loading {
+        Loading::CrossedLeg => {
+            let mut from = base.clone();
+            from.preset = PosePreset::APose;
+            from.animate_walk = false;
+            from.transition_duration = 0.0;
+            from.hip_shift = 0.0;
+            from.knee_bend = 0.0;
+            from.heel_arch = 0.0;
+            (from, phase)
         }
-        DynamicRegion::Ankle => {
-            pose.knee_bend = 0.0;
-            pose.heel_arch = amount;
+        _ => {
+            let mut pose = base.clone();
+            pose.preset = PosePreset::APose;
+            pose.animate_walk = false;
+            pose.transition_duration = 0.0;
+            pose.hip_shift = 0.0;
+            match region {
+                DynamicRegion::Knee => {
+                    pose.knee_bend = amount;
+                    pose.heel_arch = 0.0;
+                }
+                DynamicRegion::Ankle => {
+                    pose.knee_bend = 0.0;
+                    pose.heel_arch = amount;
+                }
+            }
+            (pose, phase)
+        }
+    };
+    (pose, phase)
+}
+
+fn motion_blend_amount(loading: Loading, time_sec: f32) -> f32 {
+    let t = time_sec.clamp(0.0, SEQUENCE_DURATION_SEC);
+    match loading {
+        Loading::Stationary => 0.0,
+        _ => {
+            if t < 0.25 {
+                0.0
+            } else if t < 0.85 {
+                smoothstep((t - 0.25) / 0.60)
+            } else if t < 1.15 {
+                1.0
+            } else if t < 1.75 {
+                1.0 - smoothstep((t - 1.15) / 0.60)
+            } else {
+                0.0
+            }
         }
     }
-    (pose, phase)
+}
+
+fn evaluate_loading_palette(
+    skeleton: &Skeleton,
+    base_pose: &PoseParams,
+    region: DynamicRegion,
+    time_sec: f32,
+    loading: Loading,
+) -> (PoseParams, MotionPhase, SkinPalette) {
+    let (pose, phase) = motion_pose(base_pose, region, time_sec, loading);
+    let palette = if loading == Loading::CrossedLeg {
+        let mut to = pose.clone();
+        to.preset = PosePreset::SeatedCrossed;
+        evaluate_motion_blended(skeleton, &pose, &to, motion_blend_amount(loading, time_sec))
+    } else {
+        evaluate_motion(skeleton, &pose)
+    };
+    (pose, phase, palette)
 }
 
 #[inline]
@@ -1050,6 +1105,93 @@ impl LocalDynamicSolver {
         self.step_loading(dt_sec, Loading::Direct)
     }
 
+    /// Advance the simulation along a specific decoupled-dynamics validation scenario (#114).
+    pub fn step_scenario(&mut self, dt_sec: f32, scenario: DecoupledMotionScenario) -> MotionPhase {
+        let loading = match scenario {
+            DecoupledMotionScenario::Stationary => Loading::Stationary,
+            DecoupledMotionScenario::KneeFlex | DecoupledMotionScenario::AnkleFlex => Loading::Direct,
+            DecoupledMotionScenario::CrossedLeg => Loading::CrossedLeg,
+        };
+        self.step_loading(dt_sec, loading)
+    }
+
+    pub fn total_substeps(&self) -> u32 {
+        self.total_substeps
+    }
+
+    /// Capture an immutable physical state snapshot for one-way render surface transfer (#114).
+    /// Never mutates solver state, velocities, contact anchors, or hysteresis history.
+    pub fn capture_physical_frame(
+        &self,
+        rest_lod0: &GeneratedMesh,
+    ) -> Result<crate::render_binding::PhysicalFrameSnapshot, String> {
+        if rest_lod0.vertices.len() != self.vert_to_node.len() {
+            return Err("physical frame rest mesh vertex count does not match solver".into());
+        }
+        let n_verts = self.vert_to_node.len();
+        let mut positions = Vec::with_capacity(n_verts);
+        let mut gaps_m = Vec::with_capacity(n_verts);
+        let mut penetrations_m = Vec::with_capacity(n_verts);
+        let mut slips_m = Vec::with_capacity(n_verts);
+        let mut free_mask = Vec::with_capacity(n_verts);
+
+        let mut posed_verts = rest_lod0.vertices.clone();
+        let mut hasher = Sha256::new();
+        hasher.update(b"reachin-physical-frame-v1\0");
+        hasher.update(self.time_sec().to_bits().to_le_bytes());
+        hasher.update(self.total_substeps.to_le_bytes());
+
+        for (i, &ni) in self.vert_to_node.iter().enumerate() {
+            let n = &self.nodes[ni];
+            let p = n.pos.to_array();
+            let gap = if n.free { n.gap } else { -1.0 };
+            let pen = if n.free { n.penetration } else { 0.0 };
+            let slip = if n.free { n.slip } else { 0.0 };
+            positions.push(p);
+            gaps_m.push(gap);
+            penetrations_m.push(pen);
+            slips_m.push(slip);
+            free_mask.push(n.free);
+            posed_verts[i].position = p;
+            for coord in p {
+                hasher.update(coord.to_bits().to_le_bytes());
+            }
+            hasher.update(gap.to_bits().to_le_bytes());
+            hasher.update(pen.to_bits().to_le_bytes());
+        }
+        let strain_metrics = crate::strain::vertex_metrics(&posed_verts, &rest_lod0.indices);
+        let digest = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+
+        Ok(crate::render_binding::PhysicalFrameSnapshot {
+            time_sec: self.time_sec(),
+            total_substeps: self.total_substeps,
+            indices: rest_lod0.indices.clone(),
+            positions,
+            gaps_m,
+            penetrations_m,
+            slips_m,
+            strain_metrics,
+            free_mask,
+            state_digest_sha256: digest,
+        })
+    }
+
+    pub(crate) fn posed_body_surface(&self) -> Option<BodySurface> {
+        let body = self.posed_body_mesh();
+        (!body.indices.is_empty()).then(|| BodySurface::new(&body))
+    }
+
+    pub(crate) fn node_is_free(&self, vert_idx: usize) -> bool {
+        self.vert_to_node
+            .get(vert_idx)
+            .and_then(|&ni| self.nodes.get(ni))
+            .is_some_and(|n| n.free)
+    }
+
     fn step_loading(&mut self, dt_sec: f32, loading: Loading) -> MotionPhase {
         self.step_penetration = 0.;
         let remaining = f64::from(SEQUENCE_DURATION_SEC) - self.time_sec;
@@ -1072,10 +1214,15 @@ impl LocalDynamicSolver {
         for step_idx in 0..substeps {
             let t_curr = (t_start + dt * f64::from(step_idx + 1) / f64::from(substeps))
                 .min(f64::from(SEQUENCE_DURATION_SEC));
-            let (pose, phase) =
-                motion_pose(&self.base_pose, self.config.region, t_curr as f32, loading);
+            let (pose, phase, palette) = evaluate_loading_palette(
+                &self.skeleton,
+                &self.base_pose,
+                self.config.region,
+                t_curr as f32,
+                loading,
+            );
             last_phase = phase;
-            self.last_palette = evaluate_motion(&self.skeleton, &pose);
+            self.last_palette = palette;
             let mats = palette_mat4s(&self.last_palette);
 
             // Update moving body collider positions & spatial hash.

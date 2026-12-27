@@ -30,6 +30,9 @@ fn print_usage() {
         "  reachin-cli dynamic-experiment (--spec <spec.json> [--preset <id>] | --recipe <path.rsk.json>) --out <dir> [--region <knee|ankle>] [--dt <sec>] [--ablation]"
     );
     eprintln!(
+        "  reachin-cli decoupled-dynamics (--spec <spec.json> [--preset <id>] | --recipe <path.rsk.json>) --out <dir> [--dt <sec>] [--max-level <0|1|2>]"
+    );
+    eprintln!(
         "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
     );
     eprintln!(
@@ -564,6 +567,118 @@ fn run_dynamic_experiment(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn run_decoupled_dynamics(args: &[String]) -> Result<(), String> {
+    let mut spec_path: Option<String> = None;
+    let mut recipe_path: Option<String> = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut preset_id: Option<String> = None;
+    let mut dt_sec = 1.0_f32 / 60.0;
+    let mut max_level = 2u8;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--spec" => {
+                spec_path = Some(args.get(i + 1).ok_or("Missing value for --spec")?.clone());
+                i += 2;
+            }
+            "--recipe" => {
+                recipe_path = Some(args.get(i + 1).ok_or("Missing value for --recipe")?.clone());
+                i += 2;
+            }
+            "--out" => {
+                out_dir = Some(PathBuf::from(
+                    args.get(i + 1).ok_or("Missing value for --out")?,
+                ));
+                i += 2;
+            }
+            "--preset" => {
+                preset_id = Some(args.get(i + 1).ok_or("Missing value for --preset")?.clone());
+                i += 2;
+            }
+            "--dt" => {
+                let raw = args.get(i + 1).ok_or("Missing value for --dt")?;
+                dt_sec = raw
+                    .parse::<f32>()
+                    .map_err(|_| format!("Invalid --dt value '{raw}'"))?;
+                i += 2;
+            }
+            "--max-level" => {
+                let raw = args.get(i + 1).ok_or("Missing value for --max-level")?;
+                max_level = raw
+                    .parse::<u8>()
+                    .map_err(|_| format!("Invalid --max-level value '{raw}'"))?;
+                i += 2;
+            }
+            other => return Err(format!("Unknown flag '{other}' for decoupled-dynamics")),
+        }
+    }
+
+    let out_dir = out_dir.ok_or("Missing --out <dir>")?;
+    let (recipe, label) = match (recipe_path, spec_path, preset_id) {
+        (Some(path), None, None) => {
+            let json = fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+            (
+                Recipe::from_json(&json).map_err(|e| e.to_string())?,
+                "recipe".to_owned(),
+            )
+        }
+        (None, Some(path), preset) => {
+            let id = preset.unwrap_or_else(|| "sheer_20d_black".to_owned());
+            let mut recipe = find_preset(&id).ok_or_else(|| format!("Unknown preset '{id}'"))?;
+            recipe.industrial = load_industrial(&path)?;
+            (recipe, id)
+        }
+        (Some(_), _, _) => return Err("--recipe cannot be combined with --spec or --preset".into()),
+        _ => return Err("Specify --spec <spec.json> or --recipe <path.rsk.json>".into()),
+    };
+
+    let report = reachin_export::dynamics::export_decoupled_dynamics_report(
+        &recipe,
+        &label,
+        dt_sec,
+        max_level,
+        &out_dir,
+    )?;
+
+    for s in &report.scenarios {
+        println!(
+            "Scenario {:?} ({} frames, {} substeps, {} phys tris): traj_inv={} dt_inv={} switch_inv={}",
+            s.scenario,
+            s.frames,
+            s.total_substeps,
+            s.physical_triangles,
+            s.trajectory_invariant_across_budgets,
+            s.timestep_invariant_across_budgets,
+            s.mid_sequence_switch_invariant,
+        );
+        for b in &s.budgets {
+            println!(
+                "  {:<3} same={} {:>6} tris | bind={:.2}ms xfer={:.2}ms/f (max {:.2}ms) mem={:.1}KB | seam={:.4}mm pen={:.3}mm adj={:.3}mm contacts={}/{}/{} fallback={}",
+                b.budget_label,
+                b.same_mesh_path,
+                b.render_triangles,
+                b.binding_time_ms,
+                b.mean_transfer_time_ms,
+                b.max_transfer_time_ms,
+                b.binding_memory_bytes as f64 / 1024.0,
+                b.max_seam_gap_mm,
+                b.worst_physical_penetration_mm,
+                b.max_adjacent_frame_displacement_mm,
+                b.peak_render_surface_contacts.active_band.body_surface_contacts,
+                b.peak_render_surface_contacts.transition.body_surface_contacts,
+                b.peak_render_surface_contacts.pinned.body_surface_contacts,
+                b.fallback_triggered,
+            );
+        }
+    }
+    println!(
+        "Wrote decoupled report to {}",
+        out_dir.join("decoupled_report.json").display()
+    );
+    Ok(())
+}
+
 fn validate_industrial(args: &[String]) -> Result<(), String> {
     let (args, coupon_json) = match args.split_last() {
         Some((option, prefix)) if option == "--coupon-json" => (prefix, true),
@@ -701,6 +816,13 @@ fn main() -> ExitCode {
             }
         },
         "dynamic-experiment" => match run_dynamic_experiment(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        },
+        "decoupled-dynamics" => match run_decoupled_dynamics(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");

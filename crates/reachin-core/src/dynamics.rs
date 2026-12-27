@@ -273,6 +273,97 @@ pub struct DynamicExperimentReport {
     pub limits: Vec<String>,
 }
 
+/// Motion regimes audited for decoupled physical-to-render surface transfer (#114).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecoupledMotionScenario {
+    Stationary,
+    KneeFlex,
+    CrossedLeg,
+    AnkleFlex,
+}
+
+impl DecoupledMotionScenario {
+    pub const ALL: [Self; 4] = [
+        Self::Stationary,
+        Self::KneeFlex,
+        Self::CrossedLeg,
+        Self::AnkleFlex,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stationary => "stationary",
+            Self::KneeFlex => "knee_flex",
+            Self::CrossedLeg => "crossed_leg",
+            Self::AnkleFlex => "ankle_flex",
+        }
+    }
+
+    pub fn region(self) -> DynamicRegion {
+        match self {
+            Self::AnkleFlex => DynamicRegion::Ankle,
+            Self::Stationary | Self::KneeFlex | Self::CrossedLeg => DynamicRegion::Knee,
+        }
+    }
+}
+
+/// Performance, memory, and geometric accuracy metrics for one render budget
+/// consuming an immutable physical simulation sequence (#114).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RenderBudgetTransferMetrics {
+    pub budget_label: String,
+    pub subdivision_levels: u8,
+    pub same_mesh_path: bool,
+    pub render_vertices: usize,
+    pub render_triangles: usize,
+    pub binding_time_ms: f64,
+    pub mean_transfer_time_ms: f64,
+    pub max_transfer_time_ms: f64,
+    pub binding_memory_bytes: usize,
+    pub max_offset_from_physical_mm: f32,
+    pub max_matched_budget_diff_mm: f32,
+    pub max_seam_gap_mm: f32,
+    pub worst_physical_penetration_mm: f32,
+    pub peak_render_surface_contacts: SurfaceContactSummary,
+    pub max_adjacent_frame_displacement_mm: f32,
+    pub rms_adjacent_frame_displacement_mm: f32,
+    pub degenerate_physical_faces: usize,
+    pub folded_render_faces: usize,
+    pub toe_bridge_protected_vertices: usize,
+    pub seam_protected_vertices: usize,
+    pub fallback_triggered: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// Decoupled transfer audit for one motion scenario across render budgets (#114).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DecoupledScenarioReport {
+    pub scenario: DecoupledMotionScenario,
+    pub frames: usize,
+    pub dt_sec: f32,
+    pub total_substeps: u32,
+    pub physical_vertices: usize,
+    pub physical_triangles: usize,
+    pub physical_trajectory_sha256: String,
+    pub trajectory_invariant_across_budgets: bool,
+    pub timestep_invariant_across_budgets: bool,
+    pub mid_sequence_switch_invariant: bool,
+    pub budgets: Vec<RenderBudgetTransferMetrics>,
+}
+
+/// Full report emitted by `reachin-cli decoupled-dynamics` (#114).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DecoupledDynamicsReport {
+    pub version: u32,
+    pub os: String,
+    pub arch: String,
+    pub preset: String,
+    pub scenarios: Vec<DecoupledScenarioReport>,
+    pub limits: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +417,57 @@ mod tests {
         bad = cfg;
         bad.iterations = 64;
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn decoupled_dynamics_report_roundtrips_via_json() {
+        let report = DecoupledDynamicsReport {
+            version: 1,
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            preset: "sheer_20d_black".into(),
+            scenarios: vec![DecoupledScenarioReport {
+                scenario: DecoupledMotionScenario::CrossedLeg,
+                frames: 32,
+                dt_sec: 0.0625,
+                total_substeps: 128,
+                physical_vertices: 100,
+                physical_triangles: 180,
+                physical_trajectory_sha256: "00".repeat(32),
+                trajectory_invariant_across_budgets: true,
+                timestep_invariant_across_budgets: true,
+                mid_sequence_switch_invariant: true,
+                budgets: vec![RenderBudgetTransferMetrics {
+                    budget_label: "1x".into(),
+                    subdivision_levels: 0,
+                    same_mesh_path: true,
+                    render_vertices: 100,
+                    render_triangles: 180,
+                    binding_time_ms: 0.1,
+                    mean_transfer_time_ms: 0.2,
+                    max_transfer_time_ms: 0.3,
+                    binding_memory_bytes: 1024,
+                    max_offset_from_physical_mm: 0.0,
+                    max_matched_budget_diff_mm: 0.0,
+                    max_seam_gap_mm: 0.0,
+                    worst_physical_penetration_mm: 0.01,
+                    peak_render_surface_contacts: SurfaceContactSummary::default(),
+                    max_adjacent_frame_displacement_mm: 1.0,
+                    rms_adjacent_frame_displacement_mm: 0.5,
+                    degenerate_physical_faces: 0,
+                    folded_render_faces: 0,
+                    toe_bridge_protected_vertices: 4,
+                    seam_protected_vertices: 8,
+                    fallback_triggered: false,
+                    warnings: vec![],
+                }],
+            }],
+            limits: vec!["test".into()],
+        };
+        let encoded = serde_json::to_string(&report).unwrap();
+        let decoded: DecoupledDynamicsReport = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, report);
+        assert_eq!(DecoupledMotionScenario::AnkleFlex.region(), DynamicRegion::Ankle);
+        assert_eq!(DecoupledMotionScenario::CrossedLeg.region(), DynamicRegion::Knee);
     }
 }

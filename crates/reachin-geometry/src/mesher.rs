@@ -350,6 +350,62 @@ pub fn generate_stocking_assets_with_toe_closure_diagnostic(
     (assets, diagnostic)
 }
 
+/// Destination mapping for one LOD0 vertex under conformal edge-collapse
+/// simplification. `exact` is false when the vertex collapsed into another root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LodVertexDestination {
+    pub vertex: u32,
+    pub exact: bool,
+}
+
+/// Exact provenance emitted by edge-collapse simplification from LOD0 to a
+/// lower LOD. Replaced triangles report `None` rather than guessing an origin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LodSimplificationMap {
+    pub vertex_destinations: Vec<Option<LodVertexDestination>>,
+    pub face_retentions: Vec<FaceRetention>,
+    pub output_face_origin: Vec<Option<u32>>,
+}
+
+/// Opt-in cross-resolution provenance for #111/#114 without modifying the
+/// generated meshes or default export paths.
+#[derive(Debug, Clone)]
+pub struct AssetProvenance {
+    pub lod1: Option<LodSimplificationMap>,
+    pub lod2: Option<LodSimplificationMap>,
+    /// Exact constructor provenance: true iff the LOD0 triangle touches a
+    /// constructed closed-toe bridge/cap vertex (never a spatial heuristic).
+    pub lod0_toe_cap_faces: Vec<bool>,
+    pub toe_closure: ToeClosureDiagnostic,
+}
+
+/// Generate the same assets as [`generate_stocking_assets_for_body`] alongside
+/// explicit simplification maps, closed-toe bridge face provenance, and ridge
+/// diagnostics. Does not alter any generated geometry or solver parameters.
+pub fn generate_stocking_assets_with_provenance(
+    recipe: &Recipe,
+    body: &dyn BodyProfile,
+) -> (StockingAssetSet, AssetProvenance) {
+    let mut diagnostic = ToeClosureDiagnostic::default();
+    let mut prov_out: Option<AssetProvenance> = None;
+    let mut assets = build_unsolved_with_provenance(
+        recipe,
+        body,
+        Some(&mut diagnostic),
+        None,
+        Some(&mut prov_out),
+    );
+    solve_assets_contact(recipe, &mut assets);
+    let mut provenance = prov_out.unwrap_or(AssetProvenance {
+        lod1: None,
+        lod2: None,
+        lod0_toe_cap_faces: vec![false; assets.lod0.tri_count()],
+        toe_closure: diagnostic.clone(),
+    });
+    provenance.toe_closure = diagnostic;
+    (assets, provenance)
+}
+
 /// The compact source domain is selected from the original bundled reference rig
 /// before garment offset, toe construction, clipping or LOD processing. IDs are
 /// zero-based vertices and triangle ordinals in the loaded neutral reference body,
@@ -602,6 +658,45 @@ pub(crate) fn build_unsolved_observed(
     recipe: &Recipe, body: &dyn BodyProfile, diagnostic: Option<&mut ToeClosureDiagnostic>,
     cap: Option<&mut crate::toe_contact::CapMap>,
 ) -> StockingAssetSet {
+    build_unsolved_with_provenance(recipe, body, diagnostic, cap, None)
+}
+
+fn build_simplification_map(
+    raw_destinations: &[Option<LodDestination>],
+    face_retentions: Vec<FaceRetention>,
+    output_tri_count: usize,
+) -> LodSimplificationMap {
+    let mut output_face_origin = vec![None; output_tri_count];
+    for (lod0_tri, fate) in face_retentions.iter().enumerate() {
+        if let FaceRetention::Retained { output_triangle } = *fate
+            && let Some(slot) = output_face_origin.get_mut(output_triangle as usize)
+        {
+            *slot = Some(lod0_tri as u32);
+        }
+    }
+    let vertex_destinations = raw_destinations
+        .iter()
+        .map(|entry| {
+            entry.map(|d| LodVertexDestination {
+                vertex: d.vertex,
+                exact: d.exact,
+            })
+        })
+        .collect();
+    LodSimplificationMap {
+        vertex_destinations,
+        face_retentions,
+        output_face_origin,
+    }
+}
+
+fn build_unsolved_with_provenance(
+    recipe: &Recipe,
+    body: &dyn BodyProfile,
+    diagnostic: Option<&mut ToeClosureDiagnostic>,
+    cap: Option<&mut crate::toe_contact::CapMap>,
+    provenance_out: Option<&mut Option<AssetProvenance>>,
+) -> StockingAssetSet {
     let sil = &recipe.silhouette;
     let [s_start, s_end] = sil.coverage_bounds();
     let cap_closed_toe = !sil.open_toe && s_start <= 1e-4;
@@ -687,13 +782,56 @@ pub(crate) fn build_unsolved_observed(
         let lod1_steps = rest_garment.tri_count().saturating_sub(target1).div_ceil(2);
         let mut lod1_map = diagnostic.as_ref().map(|_| Vec::new());
         let mut lod2_map = diagnostic.as_ref().map(|_| Vec::new());
-        let lod1 = apply_conformal_decimation(
+        let mut lod1_fates = provenance_out.as_ref().map(|_| Vec::new());
+        let mut lod2_fates = provenance_out.as_ref().map(|_| Vec::new());
+        let lod1 = apply_conformal_decimation_observed(
             &lod0,
             "Stocking_LOD1",
             &plan[..lod1_steps.min(plan.len())],
             lod1_map.as_mut(),
+            lod1_fates.as_mut(),
         );
-        let lod2 = apply_conformal_decimation(&lod0, "Stocking_LOD2", &plan, lod2_map.as_mut());
+        let lod2 = apply_conformal_decimation_observed(
+            &lod0,
+            "Stocking_LOD2",
+            &plan,
+            lod2_map.as_mut(),
+            lod2_fates.as_mut(),
+        );
+        if let (Some(provenance_out), Some(trace), Some(d1), Some(d2), Some(f1), Some(f2)) = (
+            provenance_out,
+            trace.as_ref(),
+            lod1_map.as_deref(),
+            lod2_map.as_deref(),
+            lod1_fates,
+            lod2_fates,
+        ) {
+            let mut is_toe_cap_vert = vec![false; lod0.vertices.len()];
+            for (vi, origin) in trace.clip_origins.iter().enumerate() {
+                if let crate::toe_closure::ClipOrigin::Original { source_vertex, .. } = *origin
+                    && trace
+                        .ridges
+                        .iter()
+                        .any(|r| r.cap_vertices.contains(&source_vertex))
+                    && let Some(slot) = is_toe_cap_vert.get_mut(vi)
+                {
+                    *slot = true;
+                }
+            }
+            let lod0_toe_cap_faces: Vec<bool> = lod0
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|tri| tri.iter().any(|&v| is_toe_cap_vert.get(v as usize).copied().unwrap_or(false)))
+                .collect();
+            *provenance_out = Some(AssetProvenance {
+                lod1: Some(build_simplification_map(d1, f1, lod1.tri_count())),
+                lod2: Some(build_simplification_map(d2, f2, lod2.tri_count())),
+                lod0_toe_cap_faces,
+                toe_closure: ToeClosureDiagnostic::default(),
+            });
+        }
         if let (Some(diagnostic), Some(trace), Some(lod1_map), Some(lod2_map)) =
             (diagnostic, trace, lod1_map, lod2_map) {
             if let Some(cap) = cap {
@@ -757,6 +895,27 @@ pub(crate) fn build_unsolved_observed(
     });
 
     let body_preview = build_sculpted_body_preview_with_bands(body, squish_s_end, &squish_bands);
+
+    if let Some(provenance_out) = provenance_out {
+        let lod0_toe_cap_faces: Vec<bool> = lod0
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|tri| {
+                cap_closed_toe
+                    && tri
+                        .iter()
+                        .any(|&v| lod0.vertices.get(v as usize).is_some_and(|vt| vt.s_param <= 1e-6))
+            })
+            .collect();
+        *provenance_out = Some(AssetProvenance {
+            lod1: None,
+            lod2: None,
+            lod0_toe_cap_faces,
+            toe_closure: ToeClosureDiagnostic::default(),
+        });
+    }
 
     StockingAssetSet {
         contact:None,
