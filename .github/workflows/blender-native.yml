@@ -106,6 +106,19 @@ jobs:
           installed=$(python3 ci/blender/consume.py selected-root --route "$ROUTE" --ghcr-root "$GHCR_ROOT" --official-root "$OFFICIAL_ROOT")
           printf 'Verified Blender installation route: %s\n' "$ROUTE"
           echo "$installed" >> "$GITHUB_PATH"
+      - name: Verify Blender 5.3 native source against Rust HostRigV1
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p reachin-geometry --example blender_native_source
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-native-source-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          receipt="$RUNNER_TEMP/blender-native-source.log"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_native_source.py -- \
+            "${CARGO_TARGET_DIR:-target}/release/examples/blender_native_source" 2>&1 | tee "$receipt"
+          python3 ci/blender/check_native_source.py "$receipt"
       - name: Verify native Blender 5.3 OpenPBR socket mapping and optical controls
         shell: bash
         run: |
