@@ -220,6 +220,17 @@ fn gaps_are_reference_complements_not_projection_or_shear() {
     let profile = ThicknessProfile::coupons(false)[0].clone();
     let patch = Session::for_segment(profile, &region.segments[0]).unwrap();
     close(Some(patch.accepted().area_m2), 0.01 * 1.2 * 400. / rest * 0.8);
+    use reachin_core::thickness::Control::PressurePa;
+    let mut moving = Session::new(patch.profile().clone(), [1.; 2]).unwrap();
+    let old = moving.apply(PressurePa(1000.)).unwrap();
+    let updated = moving.restretch_segment(&region.segments[0]).unwrap();
+    close(Some(updated.area_m2), patch.accepted().area_m2);
+    close(Some(updated.thickness_m), patch.accepted().thickness_m * 0.8);
+    close(Some(updated.work_j_m2 * updated.area_m2), old.work_j_m2 * old.area_m2);
+    let mut bad = region.segments[0];
+    bad.area_ratio = Some(1.2 * 400. / rest);
+    assert!(moving.restretch_segment(&bad).is_err());
+    assert_eq!(moving.accepted(), updated);
 }
 
 #[test]
