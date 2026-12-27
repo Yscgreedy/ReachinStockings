@@ -104,10 +104,12 @@ for a runnable example.
   Signed containment is interpreted on the checked proxy only. The original
   body remains the solver's projection target and is never edited.
 - Call `advance` with one duration from 1/960 s to 1/(60 × substeps) s and
-  optional absolute pressure or closure targets keyed by ID. The session uses
-  fixed stretch and a discrete endpoint change. The gate freezes the maximum
-  of both endpoint envelopes for the whole proposal. A continuously varying
-  material law with interior maxima needs a separate bound.
+  optional absolute pressure or closure targets keyed by ID. `KneeFlex` and
+  `AnkleFlex` require the matching configured region; a mismatch is rejected
+  before any solver or material trial. `Stationary` is valid for either region.
+  The session uses fixed stretch and a discrete endpoint change. The gate
+  freezes the maximum of both endpoint envelopes for the whole proposal. A
+  continuously varying material law with interior maxima needs a separate bound.
 - Every trial starts from the accepted solver and material state. Potential
   contact retries at 90% of the conservative time bound. Unknown halves the
   duration. Stop at eight trials, the duration floor or no progress. Consume
@@ -121,6 +123,10 @@ for a runnable example.
 ```sh
 cargo test --locked --release -p reachin-geometry --lib dynamics::guarded -- --include-ignored --nocapture
 ```
+
+The separate Guarded dynamics release audit runs this suite in CI, including
+the opt-in replay and initial matrix. The existing 1×/4×/16× decoupled
+render-binding audit remains separate.
 
 The 48 static controls reproduce #288's 10 hard-clearance and 12 orientation
 refusals. Among the other 26, 23 have nonincident cloth faces within the hard
