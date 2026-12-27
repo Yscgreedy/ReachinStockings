@@ -91,3 +91,28 @@ pub fn export_dynamic_experiment(
 
     Ok(report)
 }
+
+/// Run the #114 decoupled physical-to-render dynamics audit and write `decoupled_report.json`.
+pub fn export_decoupled_dynamics_report(
+    recipe: &Recipe,
+    preset_label: &str,
+    dt_sec: f32,
+    max_level: u8,
+    out_dir: &Path,
+) -> Result<reachin_core::dynamics::DecoupledDynamicsReport, String> {
+    if max_level > 2 {
+        return Err("max-level must be 0, 1, or 2".into());
+    }
+    let report = reachin_geometry::render_binding::run_decoupled_dynamics_audit(
+        recipe,
+        preset_label,
+        dt_sec,
+        max_level,
+    )?;
+    fs::create_dir_all(out_dir).map_err(|e| format!("create decoupled out dir failed: {e}"))?;
+    let json = serde_json::to_string_pretty(&report)
+        .map_err(|e| format!("serialize decoupled report failed: {e}"))?;
+    fs::write(out_dir.join("decoupled_report.json"), json)
+        .map_err(|e| format!("write decoupled_report.json failed: {e}"))?;
+    Ok(report)
+}

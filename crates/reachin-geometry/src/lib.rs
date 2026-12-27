@@ -2,6 +2,7 @@
 //! multi-LOD generator, physical stretch attribute writer, and squish morph builder.
 
 pub mod accessories;
+pub mod attribute_consistency;
 mod conformal_clearance;
 mod conformal_cut;
 mod toe_box;
@@ -12,6 +13,7 @@ pub mod continuous_contact;
 pub mod dynamics;
 pub mod foot_frame;
 pub mod mesher;
+pub mod render_binding;
 pub mod render_subdivision;
 pub mod yarn;
 pub mod strain;
@@ -21,7 +23,11 @@ pub use accessories::{
     AccessoryLod, AccessoryPartMesh, collect_squish_bands, generate_accessories_for_body,
 };
 pub use mesher::{
-    GarmentVertex, GeneratedMesh, StockingAssetSet, SingleLegSource, SourceFaceReference, FaceRetention, RetainedLodReference, generate_single_leg_assets, generate_single_leg_assets_with_reference, generate_single_leg_assets_with_retained_reference, generate_stocking_assets,
-    generate_stocking_assets_for_body, generate_stocking_assets_with_toe_closure_diagnostic,
+    AssetProvenance, FaceRetention, GarmentVertex, GeneratedMesh, LodSimplificationMap,
+    LodVertexDestination, RetainedLodReference, SingleLegSource, SourceFaceReference,
+    StockingAssetSet, generate_single_leg_assets, generate_single_leg_assets_with_reference,
+    generate_single_leg_assets_with_retained_reference, generate_stocking_assets,
+    generate_stocking_assets_for_body, generate_stocking_assets_with_provenance,
+    generate_stocking_assets_with_toe_closure_diagnostic,
 };
 pub mod envelope;

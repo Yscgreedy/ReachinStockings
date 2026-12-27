@@ -1898,6 +1898,7 @@ dependencies = [
  "reachin-body",
  "reachin-core",
  "reachin-textile",
+ "sha2",
 ]
 
 [[package]]

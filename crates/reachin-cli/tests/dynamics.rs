@@ -128,3 +128,69 @@ fn dynamic_experiment_recipe_rejects_uncovered_region_without_outputs() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn decoupled_dynamics_cli_emits_verified_report() {
+    let out = std::env::temp_dir().join(format!("reachin_decoupled_cli_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out);
+    let spec = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/tension-v1.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_reachin-cli"))
+        .args([
+            "decoupled-dynamics",
+            "--spec",
+            spec.to_str().unwrap(),
+            "--dt",
+            "0.0625",
+            "--max-level",
+            "1",
+            "--out",
+            out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run reachin-cli decoupled-dynamics");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let report_path = out.join("decoupled_report.json");
+    assert!(report_path.exists(), "missing decoupled_report.json");
+    let report: reachin_core::dynamics::DecoupledDynamicsReport =
+        serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
+    assert_eq!(report.version, 1);
+    assert_eq!(report.scenarios.len(), 4);
+    for scenario in &report.scenarios {
+        assert!(scenario.trajectory_invariant_across_budgets);
+        assert!(scenario.timestep_invariant_across_budgets);
+        assert!(scenario.mid_sequence_switch_invariant);
+        assert_eq!(scenario.budgets.len(), 2);
+        assert!(scenario.budgets[0].same_mesh_path);
+        assert!(!scenario.budgets[1].same_mesh_path);
+        assert_eq!(scenario.budgets[0].budget_label, "1x");
+        assert_eq!(scenario.budgets[1].budget_label, "4x");
+        for b in &scenario.budgets {
+            assert!(!b.fallback_triggered);
+            assert!(b.fallback.is_none());
+            assert_eq!(b.adjacent_topology_switches, 0);
+            assert_eq!(b.adjacent_frame_samples, (scenario.frames - 1) * b.render_vertices);
+            assert_eq!(b.contact_sampled_frames, 4);
+            assert!(b.binding_memory_bytes > 0);
+            assert!(b.max_seam_gap_mm < 1e-3);
+        }
+    }
+
+    let invalid_out = out.join("invalid-level");
+    let invalid = Command::new(env!("CARGO_BIN_EXE_reachin-cli"))
+        .args(["decoupled-dynamics", "--spec"])
+        .arg(&spec)
+        .args(["--max-level", "3", "--out"])
+        .arg(&invalid_out)
+        .output()
+        .expect("run decoupled-dynamics with unsupported level");
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("max-level must be 0, 1, or 2"));
+    assert!(!invalid_out.exists());
+
+    let _ = fs::remove_dir_all(&out);
+}

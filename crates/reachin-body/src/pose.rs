@@ -140,6 +140,46 @@ pub fn evaluate_motion(skeleton: &Skeleton, pose: &PoseParams) -> SkinPalette {
     solve_fk(skeleton, &rotations, offset, flex, ankle_flex, height)
 }
 
+/// Smoothly blend two motion poses using the same single bind-pose ground plane
+/// as [`evaluate_motion`], avoiding floor-shift velocity impulses at `t = 0`.
+pub fn evaluate_motion_blended(
+    skeleton: &Skeleton,
+    from: &PoseParams,
+    to: &PoseParams,
+    blend_t: f32,
+) -> SkinPalette {
+    let n = skeleton.joint_count().min(MAX_JOINTS);
+    let (rot_a, off_a, flex_a, ankle_a, pure_a) = eval_local_pose(n, from, 0., 0.);
+    let (rot_b, off_b, flex_b, ankle_b, pure_b) = eval_local_pose(n, to, 0., 0.);
+    let from_local = LocalPose {
+        rotations: rot_a,
+        pelvis_offset: off_a,
+        joint_flex: flex_a,
+        ankle_flex: ankle_a,
+        is_pure_apose: pure_a,
+    };
+    let to_local = LocalPose {
+        rotations: rot_b,
+        pelvis_offset: off_b,
+        joint_flex: flex_b,
+        ankle_flex: ankle_b,
+        is_pure_apose: pure_b,
+    };
+    let blended = blend_local_poses(&from_local, &to_local, blend_t);
+    let height = [bones::FOOT_L, bones::BALL_L, bones::FOOT_R, bones::BALL_R]
+        .into_iter()
+        .filter_map(|i| skeleton.joints.get(i).map(|joint| joint.world_position.y))
+        .reduce(f32::min);
+    solve_fk(
+        skeleton,
+        &blended.rotations,
+        blended.pelvis_offset,
+        blended.joint_flex,
+        blended.ankle_flex,
+        height,
+    )
+}
+
 /// Smoothly blend between two [`PoseParams`] using quintic ease-in-out, per-bone
 /// quaternion slerp, blended pelvis offset, blended `joint_flex`, and auto floor-grounding.
 pub fn evaluate_pose_blended(
@@ -524,6 +564,36 @@ mod tests {
                     Mat4::from_cols_array_2d(a).abs_diff_eq(Mat4::from_cols_array_2d(&b), 0.0002)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn evaluate_motion_blended_matches_endpoints_and_stays_grounded() {
+        let skeleton = Skeleton::ue5_lower_body_reference();
+        let from = PoseParams {
+            preset: PosePreset::APose,
+            ..Default::default()
+        };
+        let to = PoseParams {
+            preset: PosePreset::SeatedCrossed,
+            ..Default::default()
+        };
+        let start = evaluate_motion_blended(&skeleton, &from, &to, 0.0);
+        let exact_from = evaluate_motion(&skeleton, &from);
+        let mid = evaluate_motion_blended(&skeleton, &from, &to, 0.5);
+        let end = evaluate_motion_blended(&skeleton, &from, &to, 1.0);
+        let exact_to = evaluate_motion(&skeleton, &to);
+
+        for j in 0..MAX_JOINTS {
+            assert!(Mat4::from_cols_array_2d(&start.matrices[j])
+                .abs_diff_eq(Mat4::from_cols_array_2d(&exact_from.matrices[j]), 1e-5));
+            assert!(Mat4::from_cols_array_2d(&end.matrices[j])
+                .abs_diff_eq(Mat4::from_cols_array_2d(&exact_to.matrices[j]), 1e-5));
+            assert!(mid.matrices[j].iter().flatten().all(|v| v.is_finite()));
+        }
+        for i in 0..4 {
+            let expected = 0.5 * (exact_from.joint_flex[i] + exact_to.joint_flex[i]);
+            assert!((mid.joint_flex[i] - expected).abs() < 1e-5);
         }
     }
 

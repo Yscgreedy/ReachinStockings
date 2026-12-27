@@ -49,6 +49,15 @@ pub struct ReferenceTriangle {
     pub corners: [[u8; 3]; 3],
 }
 
+/// Exact dyadic barycentric reference for one refined render vertex onto its
+/// source triangle in the same UV chart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VertexSourceRef {
+    pub source_triangle: u32,
+    pub barycentric_num: [u8; 3],
+    pub denominator: u8,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubdivisionError {
     UnsupportedLevel { requested: u8, maximum: u8 },
@@ -304,8 +313,48 @@ impl LinearSubdivisionPlan {
         self.denominator
     }
 
+    pub fn coarse_vertex_count(&self) -> usize {
+        self.coarse_vertices
+    }
+
+    pub fn coarse_indices(&self) -> &[u32] {
+        &self.coarse_indices
+    }
+
+    pub fn refined_indices(&self) -> &[u32] {
+        &self.indices
+    }
+
     pub fn reference_triangles(&self) -> &[ReferenceTriangle] {
         &self.references
+    }
+
+    /// Return one deterministic exact dyadic source-triangle reference for each
+    /// vertex in the refined output domain.
+    pub fn vertex_references(&self) -> Vec<VertexSourceRef> {
+        let mut refs: Vec<Option<VertexSourceRef>> = vec![None; self.stats.vertices];
+        for (tri, reference) in self.indices.as_chunks::<3>().0.iter().zip(&self.references) {
+            for (corner, &vertex) in tri.iter().enumerate() {
+                let slot = &mut refs[vertex as usize];
+                if slot.is_none() {
+                    *slot = Some(VertexSourceRef {
+                        source_triangle: reference.source_triangle,
+                        barycentric_num: reference.corners[corner],
+                        denominator: self.denominator,
+                    });
+                }
+            }
+        }
+        refs.into_iter()
+            .enumerate()
+            .map(|(_v, entry)| {
+                entry.unwrap_or(VertexSourceRef {
+                    source_triangle: 0,
+                    barycentric_num: [self.denominator, 0, 0],
+                    denominator: self.denominator,
+                })
+            })
+            .collect()
     }
 
     pub fn apply_pair(
