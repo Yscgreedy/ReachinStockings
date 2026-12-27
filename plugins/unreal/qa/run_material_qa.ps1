@@ -94,6 +94,11 @@ $Markers = @('0deg','60deg','75deg','invalid-partition-linear-A-fallback','low-g
 foreach ($Probe in @('hole','opaque','20d','20d-stretched','100d','100d-stretched')) {
     $Markers += @("skin-$Probe-0", "skin-$Probe-60")
 }
+foreach ($Probe in @('hole','opaque','20d','20d-stretched','100d','100d-stretched','full','invalid','coupon')) {
+    foreach ($Degrees in @(0,45,60,75,85)) {
+        $Markers += "grazing-$Probe-$Degrees"
+    }
+}
 foreach ($Label in $Markers) {
     if (@($Lines | Select-String ('REACHIN_UE69_LINEAR ' + [regex]::Escape($Label) + ' ')).Count -ne 1) {
         throw "Missing or repeated native linear coupon marker: $Label"
