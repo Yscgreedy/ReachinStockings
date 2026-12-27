@@ -49,6 +49,16 @@ const ROLES: [Role; 3] = [Role::Ground, Role::Plating, Role::Pile];
 const STEPS: usize = 64;
 const SIDE: usize = 128;
 
+impl Route {
+    /// Arc length of each sampled needle span, including its final segment.
+    pub fn needle_lengths_mm(&self) -> impl Iterator<Item = f64> + '_ {
+        self.points_mm
+            .windows(STEPS + 1)
+            .step_by(STEPS)
+            .map(|span| span.windows(2).map(distance).sum())
+    }
+}
+
 impl Chart {
     /// Pitch is [wale spacing, course spacing]. One optional extra feed per course.
     /// Loop links spanning multiple courses are supported by `validate`, but
