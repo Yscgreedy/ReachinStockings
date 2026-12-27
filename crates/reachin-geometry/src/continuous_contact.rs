@@ -153,16 +153,20 @@ fn outside(faces: &[&Face]) -> bool {
 
 fn closed_outward(shell: &[&Face]) -> bool {
     let mut edges = BTreeMap::new();
+    let mut fans = BTreeMap::<u32, (usize, u32)>::new();
     let mut volume = 0.;
     let origin = shell[0].start[0];
     for (i, f) in shell.iter().enumerate() {
         let [a, b, c] = f.start.map(|p| p - origin);
         volume += a.dot(b.cross(c));
         let [u, v, w] = f.physical_vertex_id;
-        for e in [(u, v), (v, w), (w, u)] {
-            if edges.insert(e, i).is_some() {
+        for (from, to) in [(u, v), (v, w), (w, u)] {
+            if edges.insert((from, to), i).is_some() {
                 return false;
             }
+            fans.entry(from)
+                .and_modify(|(degree, _)| *degree += 1)
+                .or_insert((1, to));
         }
     }
     let mut seen = BTreeSet::new();
@@ -179,7 +183,27 @@ fn closed_outward(shell: &[&Face]) -> bool {
             stack.push(j);
         }
     }
-    seen.len() == shell.len() && volume > 0.
+    seen.len() == shell.len()
+        && volume > 0.
+        && fans.into_iter().all(|(vertex, (degree, first))| {
+            // Cross each reversed edge incident to this vertex. The walk must
+            // visit its whole fan before closing, not just one of several fans.
+            let mut next = first;
+            for visited in 1..=degree {
+                let Some(&neighbor) = edges.get(&(next, vertex)) else {
+                    return false;
+                };
+                let ids = shell[neighbor].physical_vertex_id;
+                let Some(corner) = ids.iter().position(|&id| id == vertex) else {
+                    return false;
+                };
+                next = ids[(corner + 1) % 3];
+                if next == first {
+                    return visited == degree;
+                }
+            }
+            false
+        })
 }
 
 /// Check all pairs, including body-body, in stable physical identity order.
