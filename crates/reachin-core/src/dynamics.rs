@@ -308,6 +308,16 @@ impl DecoupledMotionScenario {
     }
 }
 
+/// Observed 1x output when a requested render binding fails.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RenderFallbackMetrics {
+    pub frames: usize,
+    pub render_vertices: usize,
+    pub render_triangles: usize,
+    pub contact_sampled_frames: usize,
+    pub peak_render_surface_contacts: SurfaceContactSummary,
+}
+
 /// Performance, memory, and geometric accuracy metrics for one render budget
 /// consuming an immutable physical simulation sequence (#114).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -315,6 +325,7 @@ pub struct RenderBudgetTransferMetrics {
     pub budget_label: String,
     pub subdivision_levels: u8,
     pub same_mesh_path: bool,
+    /// Requested topology. Actual fallback topology is counted separately.
     pub render_vertices: usize,
     pub render_triangles: usize,
     pub binding_time_ms: f64,
@@ -323,16 +334,26 @@ pub struct RenderBudgetTransferMetrics {
     pub binding_memory_bytes: usize,
     pub max_offset_from_physical_mm: f32,
     pub max_matched_budget_diff_mm: f32,
+    #[serde(default)]
+    pub matched_budget_samples: usize,
     pub max_seam_gap_mm: f32,
     pub worst_physical_penetration_mm: f32,
     pub peak_render_surface_contacts: SurfaceContactSummary,
+    #[serde(default)]
+    pub contact_sampled_frames: usize,
     pub max_adjacent_frame_displacement_mm: f32,
     pub rms_adjacent_frame_displacement_mm: f32,
+    #[serde(default)]
+    pub adjacent_frame_samples: usize,
+    #[serde(default)]
+    pub adjacent_topology_switches: usize,
     pub degenerate_physical_faces: usize,
     pub folded_render_faces: usize,
     pub toe_bridge_protected_vertices: usize,
     pub seam_protected_vertices: usize,
     pub fallback_triggered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<RenderFallbackMetrics>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -449,16 +470,21 @@ mod tests {
                     binding_memory_bytes: 1024,
                     max_offset_from_physical_mm: 0.0,
                     max_matched_budget_diff_mm: 0.0,
+                    matched_budget_samples: 0,
                     max_seam_gap_mm: 0.0,
                     worst_physical_penetration_mm: 0.01,
                     peak_render_surface_contacts: SurfaceContactSummary::default(),
+                    contact_sampled_frames: 4,
                     max_adjacent_frame_displacement_mm: 1.0,
                     rms_adjacent_frame_displacement_mm: 0.5,
+                    adjacent_frame_samples: 3_100,
+                    adjacent_topology_switches: 0,
                     degenerate_physical_faces: 0,
                     folded_render_faces: 0,
                     toe_bridge_protected_vertices: 4,
                     seam_protected_vertices: 8,
                     fallback_triggered: false,
+                    fallback: None,
                     warnings: vec![],
                 }],
             }],
