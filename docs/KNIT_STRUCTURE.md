@@ -5,6 +5,8 @@
 [回归样例](../crates/reachin-core/tests/knit_structure.rs) ·
 [材料账本](YARN_MASS_LEDGER.md)
 
+[产品分区编译器](PRODUCT_ZONES.md) 按每针弧长复用样片，将替换区、添层和裁切分别计量。
+
 在仓库根目录执行以下命令可复算样片并检查接缝。
 
 ```sh
