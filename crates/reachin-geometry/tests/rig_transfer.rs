@@ -536,3 +536,246 @@ fn subdivision_retained_lod_corner_split_and_negative_controls() {
     let bundled_rig = HostRigV1::try_from(bundled_in).unwrap();
     assert!(transfer_rig_to_lod0(&bundled_rig, &bindings, &[], &TransferPolicy::default()).is_err());
 }
+
+
+fn direct_left_bindings(rig: &HostRigV1) -> [VertexBindingInput; 3] {
+    std::array::from_fn(|index| VertexBindingInput::SourceTriangle {
+        source_triangle: 0,
+        source_vertices: [0, 1, 2],
+        barycentric: std::array::from_fn(|corner| if corner == index { 1.0 } else { 0.0 }),
+        side: reachin_body::semantic::SemanticSide::Left,
+        bind_position: rig.as_input().bind_mesh.positions[index],
+        seam_ancestor: None,
+    })
+}
+
+#[test]
+fn nested_bridge_is_unavailable_with_and_without_a_verification_pose() {
+    let rig = two_bone_bilateral_rig();
+    let mut bindings = direct_left_bindings(&rig).to_vec();
+    for anchor in [0, 3] {
+        bindings.push(VertexBindingInput::ConstrainedBridge {
+            region: BridgeRegionKind::CrossToeBridge,
+            side: reachin_body::semantic::SemanticSide::Left,
+            bind_position: [0.13, 0.47, 0.0],
+            anchors: vec![BridgeAnchor {
+                garment_vertex: anchor,
+                weight: 1.0,
+            }],
+            seam_ancestor: None,
+        });
+    }
+    let pose = rig.bind_pose();
+    let strict = TransferPolicy {
+        fail_on_unavailable: true,
+        ..TransferPolicy::default()
+    };
+    for poses in [&[][..], std::slice::from_ref(&pose)] {
+        let mesh = transfer_rig_to_lod0(&rig, &bindings, poses, &TransferPolicy::default()).unwrap();
+        assert_eq!(mesh.bound_count, 4);
+        assert_eq!(mesh.vertices[3].status, VertexRigStatus::Bound);
+        assert!(matches!(
+            &mesh.vertices[4].status,
+            VertexRigStatus::Unavailable {
+                reason: UnavailableReason::UnreliableBridgeNeighborhood { detail },
+            } if detail.contains("primary source triangle")
+        ));
+        assert!(mesh.vertices[4].influences.is_empty());
+        let error = transfer_rig_to_lod0(&rig, &bindings, poses, &strict).unwrap_err();
+        assert!(error.contains("bridge vertex 4"), "{error}");
+    }
+}
+
+#[test]
+fn retained_lod_rejects_unavailable_retained_source_in_strict_mode() {
+    let rig = two_bone_bilateral_rig();
+    let mut bindings = direct_left_bindings(&rig);
+    bindings[1] = VertexBindingInput::Unbound {
+        side: reachin_body::semantic::SemanticSide::Left,
+        reason: UnavailableReason::MissingBinding,
+    };
+    let source = transfer_rig_to_lod0(&rig, &bindings, &[], &TransferPolicy::default()).unwrap();
+    let raw = GeneratedMesh {
+        name: "retained".into(),
+        vertices: rig.as_input().bind_mesh.positions[..3]
+            .iter()
+            .map(|p| make_vertex(p.map(|c| c as f32), [0.0, 0.0]))
+            .collect(),
+        indices: vec![0, 1, 2],
+        quads: vec![],
+        squish_morph_deltas: vec![],
+    };
+    for lod in [1, 2] {
+        let known = [FaceRetention::Retained { output_triangle: 0 }];
+        let tolerant = transfer_to_retained_lod(lod, &raw, &source, &raw, &known, false).unwrap();
+        assert_eq!(tolerant.bound_count, 2);
+        assert_eq!(tolerant.vertices[1].status, source.vertices[1].status);
+        assert_eq!(tolerant.source_rig_sha256, source.source_rig_sha256);
+        let err = transfer_to_retained_lod(lod, &raw, &source, &raw, &known, true).unwrap_err();
+        assert!(err.contains("vertex 1 has unavailable retained binding"), "{err}");
+    }
+}
+
+#[test]
+fn subdivision_and_pose_verification_reject_foreign_rig_receipts() {
+    let rig = two_bone_bilateral_rig();
+    let policy = TransferPolicy::default();
+    let coarse = transfer_rig_to_lod0(&rig, &direct_left_bindings(&rig), &[], &policy).unwrap();
+    let positions = &rig.as_input().bind_mesh.positions[..3];
+    let plan = LinearSubdivisionPlan::new(&[0, 1, 2], 3, 1, SubdivisionLimits::default()).unwrap();
+    let refined = transfer_across_subdivision(&rig, &coarse, positions, &plan, &policy, &[]).unwrap();
+    assert_eq!(refined.bound_count, 6);
+    assert_eq!(refined.source_rig_sha256, rig.digest_sha256().unwrap());
+
+    let input = rig.as_input();
+    let mut renamed = input.clone();
+    renamed.rig_id.push_str("_other");
+    let mut revised = input.clone();
+    revised.rig_revision += 1;
+    let mut retopologized = input.clone();
+    retopologized.bind_mesh.indices.swap(1, 2);
+    retopologized.bind_mesh.topology_sha256 = compute_topology_sha256(
+        retopologized.bind_mesh.positions.len(),
+        &retopologized.bind_mesh.indices,
+    );
+    let mut changed_weights = input.clone();
+    changed_weights.vertex_influences[0][0].weight = 0.75;
+    changed_weights.vertex_influences[0][1].weight = 0.25;
+    for (other_input, reason) in [
+        (renamed, "identity or revision"),
+        (revised, "identity or revision"),
+        (retopologized, "topology digest"),
+        (changed_weights, "content digest"),
+    ] {
+        let other_rig = HostRigV1::try_from(other_input).unwrap();
+        let err = transfer_across_subdivision(&other_rig, &coarse, positions, &plan, &policy, &[])
+            .unwrap_err();
+        assert!(err.contains(reason), "{err}");
+        let err = verify_pose_side_and_readback(
+            &other_rig, &coarse, positions, &other_rig.bind_pose(), None, 1e-5,
+        )
+        .unwrap_err();
+        assert!(err.contains(reason), "{err}");
+    }
+}
+
+
+#[test]
+fn nonfinite_bind_inputs_never_produce_a_bound_vertex() {
+    let rig = two_bone_bilateral_rig();
+    let strict = TransferPolicy {
+        fail_on_unavailable: true,
+        ..TransferPolicy::default()
+    };
+    let mut direct = direct_left_bindings(&rig);
+    let VertexBindingInput::SourceTriangle { bind_position, .. } = &mut direct[1] else {
+        panic!("test requires primary source binding");
+    };
+    bind_position[0] = f64::NAN;
+    let tolerant = transfer_rig_to_lod0(&rig, &direct, &[], &TransferPolicy::default()).unwrap();
+    assert_eq!(
+        tolerant.vertices[1].status,
+        VertexRigStatus::Unavailable {
+            reason: UnavailableReason::InvalidBindPosition,
+        }
+    );
+    let err = transfer_rig_to_lod0(&rig, &direct, &[], &strict).unwrap_err();
+    assert!(err.contains("InvalidBindPosition"), "{err}");
+
+    let mut bridge = direct_left_bindings(&rig).to_vec();
+    bridge.push(VertexBindingInput::ConstrainedBridge {
+        region: BridgeRegionKind::CrossToeBridge,
+        side: reachin_body::semantic::SemanticSide::Left,
+        bind_position: [f64::NEG_INFINITY, 0.5, 0.0],
+        anchors: vec![BridgeAnchor {
+            garment_vertex: 0,
+            weight: 1.0,
+        }],
+        seam_ancestor: None,
+    });
+    let err = transfer_rig_to_lod0(&rig, &bridge, &[], &strict).unwrap_err();
+    assert!(err.contains("bridge vertex 3: InvalidBindPosition"), "{err}");
+
+    let coarse = transfer_rig_to_lod0(&rig, &direct_left_bindings(&rig), &[], &strict).unwrap();
+    let mut positions: [[f64; 3]; 3] = rig.as_input().bind_mesh.positions[..3].try_into().unwrap();
+    positions[0][0] = f64::INFINITY;
+    let plan = LinearSubdivisionPlan::new(&[0, 1, 2], 3, 1, SubdivisionLimits::default()).unwrap();
+    let err = transfer_across_subdivision(&rig, &coarse, &positions, &plan, &strict, &[])
+        .unwrap_err();
+    assert!(err.contains("subdivided vertex 0: InvalidBindPosition"), "{err}");
+}
+
+#[test]
+fn pose_readback_rejects_undefined_comparisons() {
+    let rig = two_bone_bilateral_rig();
+    let transferred =
+        transfer_rig_to_lod0(&rig, &direct_left_bindings(&rig), &[], &TransferPolicy::default())
+            .unwrap();
+    let pose = rig.bind_pose();
+    let positions: [[f64; 3]; 3] = rig.as_input().bind_mesh.positions[..3].try_into().unwrap();
+    assert!(verify_pose_side_and_readback(
+        &rig, &transferred, &positions, &pose, Some(&positions), 1e-9,
+    ).is_ok());
+
+    for limit in [f64::NAN, f64::INFINITY, -1e-9] {
+        let err = verify_pose_side_and_readback(
+            &rig, &transferred, &positions, &pose, Some(&positions), limit,
+        ).unwrap_err();
+        assert!(err.contains("tolerance must be finite and nonnegative"), "{err}");
+    }
+    let mut bad = positions;
+    bad[1][1] = f64::NAN;
+    let err = verify_pose_side_and_readback(
+        &rig, &transferred, &positions, &pose, Some(&bad), 1e-9,
+    ).unwrap_err();
+    assert!(err.contains("non-finite expected posed readback position"), "{err}");
+    let err = verify_pose_side_and_readback(
+        &rig, &transferred, &bad, &pose, None, 1e-9,
+    ).unwrap_err();
+    assert!(err.contains("non-finite posed readback bind position"), "{err}");
+
+    // Both operands are finite, but their Euclidean separation overflows.
+    bad[1][1] = f64::MAX;
+    let err = verify_pose_side_and_readback(
+        &rig, &transferred, &positions, &pose, Some(&bad), f64::MAX,
+    ).unwrap_err();
+    assert!(err.contains("non-finite posed readback error"), "{err}");
+}
+
+
+#[test]
+fn transfer_policy_rejects_invalid_numeric_limits() {
+    let rig = two_bone_bilateral_rig();
+    let bindings = direct_left_bindings(&rig);
+    let coarse = transfer_rig_to_lod0(&rig, &bindings, &[], &TransferPolicy::default()).unwrap();
+    let positions = &rig.as_input().bind_mesh.positions[..3];
+    let plan = LinearSubdivisionPlan::new(&[0, 1, 2], 3, 1, SubdivisionLimits::default()).unwrap();
+    let reject = |field: &str, policy: &TransferPolicy| {
+        let err = transfer_rig_to_lod0(&rig, &bindings, &[], policy).unwrap_err();
+        assert!(err.contains(field), "{err}");
+        let err = transfer_across_subdivision(&rig, &coarse, positions, &plan, policy, &[])
+            .unwrap_err();
+        assert!(err.contains(field), "{err}");
+    };
+    for loss in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.01, 1.01] {
+        reject("max_truncation_loss", &TransferPolicy {
+            max_truncation_loss: loss,
+            ..TransferPolicy::default()
+        });
+    }
+    for spread in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.01] {
+        reject("max_pose_prediction_spread_m", &TransferPolicy {
+            max_pose_prediction_spread_m: spread,
+            ..TransferPolicy::default()
+        });
+    }
+    for (loss, spread) in [(0.0, 0.0), (1.0, 1.0)] {
+        let policy = TransferPolicy {
+            max_truncation_loss: loss,
+            max_pose_prediction_spread_m: spread,
+            ..TransferPolicy::default()
+        };
+        assert_eq!(transfer_rig_to_lod0(&rig, &bindings, &[], &policy).unwrap().bound_count, 3);
+        assert_eq!(transfer_across_subdivision(&rig, &coarse, positions, &plan, &policy, &[]).unwrap().bound_count, 6);
+    }
+}
