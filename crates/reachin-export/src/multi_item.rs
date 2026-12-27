@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use glam::DMat4;
+use glam::{DMat4, DVec3};
 use reachin_body::BodySource;
 use reachin_core::leg_override::LegSide;
 use reachin_core::{BodyInputUnits, CutType, Recipe};
@@ -37,10 +37,11 @@ fn valid_id(s: &str) -> bool {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex_bytes(&Sha256::digest(bytes))
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn crc32_u32_le(indices: &[u32]) -> String {
@@ -57,6 +58,7 @@ pub enum MultiItemErrorKind {
     InvalidItemId,
     InvalidLayerOrder,
     InvalidTransform,
+    InvalidBodyBinding,
     InvalidSide,
     SharedCrotchAmbiguity,
     LayeredCollisionUnsolved,
@@ -139,29 +141,52 @@ impl SpaceTransformContract {
     }
 
     pub fn validate(&self) -> Result<(), MultiItemError> {
+        const TOL: f64 = 1e-6;
+        let axis = |up| match up {
+            CoordinateAxisUp::YUp => DVec3::Y,
+            CoordinateAxisUp::ZUp => DVec3::Z,
+        };
         let check_mat = |m: &[f64; 16],
                          label: &str,
-                         a: CoordinateHandedness,
-                         b: CoordinateHandedness|
+                         scale: f64,
+                         from_up: CoordinateAxisUp,
+                         to_up: CoordinateAxisUp,
+                         reflects: bool|
          -> Result<(), MultiItemError> {
+            let invalid = |reason: &str| {
+                MultiItemError::new(
+                    MultiItemErrorKind::InvalidTransform,
+                    format!("{label}: {reason}"),
+                )
+            };
             if m.iter().any(|v| !v.is_finite()) {
-                return Err(MultiItemError::new(
-                    MultiItemErrorKind::InvalidTransform,
-                    format!("{label} contains non-finite entries"),
+                return Err(invalid("non-finite entries"));
+            }
+            if [m[3], m[7], m[11], m[15]] != [0.0, 0.0, 0.0, 1.0] {
+                return Err(invalid("matrix must be affine (last row 0,0,0,1)"));
+            }
+            let transform = DMat4::from_cols_array(m);
+            let x = transform.x_axis.truncate() / scale;
+            let y = transform.y_axis.truncate() / scale;
+            let z = transform.z_axis.truncate() / scale;
+            if [x, y, z].iter().any(|v| !v.is_finite())
+                || [x, y, z]
+                    .iter()
+                    .any(|v| (v.length_squared() - 1.0).abs() > TOL)
+                || [x.dot(y), x.dot(z), y.dot(z)].iter().any(|d| d.abs() > TOL)
+            {
+                return Err(invalid(
+                    "linear part must be orthogonal at the declared unit scale",
                 ));
             }
-            let det = DMat4::from_cols_array(m).determinant();
-            if !det.is_finite() || det.abs() <= 1e-12 {
-                return Err(MultiItemError::new(
-                    MultiItemErrorKind::InvalidTransform,
-                    format!("{label} is singular (det={det})"),
-                ));
+            let det = x.dot(y.cross(z));
+            if (det < 0.0) != reflects {
+                return Err(invalid("orientation conflicts with declared handedness"));
             }
-            let expect_pos = a == b;
-            if (expect_pos && det < 0.0) || (!expect_pos && det > 0.0) {
-                return Err(MultiItemError::new(
-                    MultiItemErrorKind::InvalidTransform,
-                    format!("{label} determinant sign ({det}) conflicts with declared handedness"),
+            let mapped_up = transform.transform_vector3(axis(from_up)) / scale;
+            if (mapped_up - axis(to_up)).length() > TOL {
+                return Err(invalid(
+                    "positive up direction conflicts with declared axes",
                 ));
             }
             Ok(())
@@ -169,16 +194,19 @@ impl SpaceTransformContract {
         check_mat(
             &self.canonical_from_source,
             "canonical_from_source",
-            self.source_handedness,
-            CoordinateHandedness::RightHanded,
+            f64::from(self.source_units.meters_per_unit()),
+            self.source_up,
+            CoordinateAxisUp::YUp,
+            self.source_handedness == CoordinateHandedness::LeftHanded,
         )?;
         check_mat(
             &self.host_from_canonical,
             "host_from_canonical",
-            CoordinateHandedness::RightHanded,
-            self.host_handedness,
-        )?;
-        Ok(())
+            1.0 / f64::from(self.host_units.meters_per_unit()),
+            CoordinateAxisUp::YUp,
+            self.host_up,
+            self.host_handedness == CoordinateHandedness::LeftHanded,
+        )
     }
 }
 
@@ -319,6 +347,21 @@ impl<'de> Deserialize<'de> for StrictJson {
     }
 }
 
+fn validate_item_wire_shape(value: &Value) -> Result<(), MultiItemError> {
+    if !value.is_object()
+        || !value.get("recipe").is_some_and(Value::is_object)
+        || value
+            .get("knit_coordinates")
+            .is_some_and(|coordinates| !coordinates.is_null() && !coordinates.is_object())
+    {
+        return Err(MultiItemError::new(
+            MultiItemErrorKind::InvalidRequest,
+            "item, recipe and non-null knit_coordinates must be JSON objects",
+        ));
+    }
+    Ok(())
+}
+
 pub fn parse_strict_request_json(json: &str) -> Result<MultiItemRequestV1, MultiItemError> {
     let StrictJson(val) = serde_json::from_str::<StrictJson>(json)
         .map_err(|e| MultiItemError::new(MultiItemErrorKind::InvalidRequest, e.to_string()))?;
@@ -327,6 +370,17 @@ pub fn parse_strict_request_json(json: &str) -> Result<MultiItemRequestV1, Multi
             MultiItemErrorKind::InvalidRequest,
             "multi-item request must be a JSON object",
         ));
+    }
+    if !val.get("space_transform").is_some_and(Value::is_object) {
+        return Err(MultiItemError::new(
+            MultiItemErrorKind::InvalidRequest,
+            "space_transform must be a JSON object",
+        ));
+    }
+    if let Some(items) = val.get("items").and_then(Value::as_array) {
+        for item in items {
+            validate_item_wire_shape(item)?;
+        }
     }
     let req: MultiItemRequestV1 = serde_json::from_value(val)
         .map_err(|e| MultiItemError::new(MultiItemErrorKind::InvalidRequest, e.to_string()))?;
@@ -341,6 +395,9 @@ pub fn parse_strict_edit_json(json: &str) -> Result<MultiItemEditV1, MultiItemEr
             MultiItemErrorKind::InvalidRequest,
             "multi-item edit must be a JSON object",
         ));
+    }
+    if let Some(item) = val.get("item") {
+        validate_item_wire_shape(item)?;
     }
     let edit: MultiItemEditV1 = serde_json::from_value(val)
         .map_err(|e| MultiItemError::new(MultiItemErrorKind::InvalidRequest, e.to_string()))?;
@@ -373,6 +430,8 @@ pub struct MeshLodDigestV1 {
     pub triangle_count: usize,
     pub index_crc32: String,
     pub positions_sha256: String,
+    pub indices_sha256: String,
+    pub vertex_attributes_sha256: String,
     pub has_tangents: bool,
     pub topology_matches: bool,
 }
@@ -385,6 +444,14 @@ pub struct TextureDigestV1 {
     pub channels: u32,
     pub color_space: String,
     pub sha256: String,
+}
+
+/// Hashes the little-endian words returned by the ABI displacement accessor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DisplacementDigestV1 {
+    pub width: u32,
+    pub height: u32,
+    pub sha256_u16_le: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -407,9 +474,11 @@ pub struct MultiItemManifestEntryV1 {
     pub material_slot: MaterialSlotDigestV1,
     pub meshes: Vec<MeshLodDigestV1>,
     pub textures: Vec<TextureDigestV1>,
+    pub displacement: DisplacementDigestV1,
     pub knit_coordinates: KnitCoordinateManifestV1,
-    /// Content digest independent of `layer_order` and `visible` so hiding or
-    /// reordering other items leaves an untouched item's digest unchanged.
+    /// Digest of the published canonical mesh, image and material data. It
+    /// excludes item identity, visibility and ordering, and is not a host
+    /// scene or solver cache key.
     pub item_digest_sha256: String,
     pub degradations: Vec<String>,
 }
@@ -433,6 +502,47 @@ pub struct MultiItemBundle {
     pub request: MultiItemRequestV1,
     pub items: BTreeMap<String, OwnedMultiItem>,
     pub manifest: MultiItemManifestV1,
+    body_binding: BodyBinding,
+}
+
+/// StaticBody::Bundled is a selector; each bundled item's recipe still names
+/// its mannequin. For explicit meshes, pin the exact ordered caller data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BodyBinding {
+    Bundled,
+    ExplicitMesh([u8; 32]),
+}
+
+impl BodyBinding {
+    fn from_body(body: &StaticBody<'_>) -> Result<Self, MultiItemError> {
+        match body {
+            StaticBody::Bundled => Ok(Self::Bundled),
+            StaticBody::Mesh { positions, indices } => {
+                if positions.is_empty()
+                    || indices.is_empty()
+                    || !indices.len().is_multiple_of(3)
+                    || positions.iter().flatten().any(|x| !x.is_finite())
+                    || indices.iter().any(|&i| i as usize >= positions.len())
+                {
+                    return Err(MultiItemError::new(
+                        MultiItemErrorKind::InvalidBodyBinding,
+                        "explicit body requires finite positions and a valid non-empty triangle list",
+                    ));
+                }
+                let mut hash = Sha256::new();
+                hash.update(b"reachin:multi_item_body:v1\0");
+                hash.update((positions.len() as u64).to_le_bytes());
+                for &p in positions.iter().flatten() {
+                    hash.update(p.to_le_bytes());
+                }
+                hash.update((indices.len() as u64).to_le_bytes());
+                for &i in *indices {
+                    hash.update(i.to_le_bytes());
+                }
+                Ok(Self::ExplicitMesh(hash.finalize().into()))
+            }
+        }
+    }
 }
 
 impl MultiItemRequestV1 {
@@ -595,6 +705,7 @@ impl MultiItemRequestV1 {
 fn compile_item(
     spec: &MultiItemSpecV1,
     body: &StaticBody<'_>,
+    space: &SpaceTransformContract,
 ) -> Result<Arc<StaticAssets>, MultiItemError> {
     let assets = match spec.side {
         ItemSide::Both => {
@@ -616,6 +727,39 @@ fn compile_item(
             assets
         }
     };
+
+    if matches!(body, StaticBody::Mesh { .. }) {
+        let alignment = assets.alignment.ok_or_else(|| {
+            MultiItemError::new(
+                MultiItemErrorKind::InvalidBodyBinding,
+                "explicit body generation returned no source alignment",
+            )
+        })?;
+        let applied = alignment
+            .normalization
+            .canonical_from_positions()
+            .to_cols_array();
+        // The normalization is evaluated in f32 by the original body importer;
+        // this compares its receipt with the declared, f64 interchange map.
+        let linear_tol = 1e-6 * f64::from(space.source_units.meters_per_unit());
+        if applied
+            .into_iter()
+            .zip(space.canonical_from_source)
+            .enumerate()
+            .any(|(i, (a, b))| {
+                let tol = if i < 12 { linear_tol } else { 1e-6 };
+                !a.is_finite() || (a - b).abs() > tol
+            })
+        {
+            return Err(MultiItemError::new(
+                MultiItemErrorKind::InvalidTransform,
+                format!(
+                    "item {:?}: canonical_from_source differs from imported body alignment",
+                    spec.item_id
+                ),
+            ));
+        }
+    }
 
     // Verify all declared required textures are present and non-empty.
     for req_tex in &spec.required_textures {
@@ -682,17 +826,36 @@ fn build_manifest_entry(
                     pos_hasher.update(f.to_le_bytes());
                 }
             }
-            let pos_sha = pos_hasher
-                .finalize()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
+            let mut index_hasher = Sha256::new();
+            for &idx in &m.indices {
+                index_hasher.update(idx.to_le_bytes());
+            }
+            let mut attributes = Sha256::new();
+            for v in &m.vertices {
+                for f in v
+                    .normal
+                    .into_iter()
+                    .chain(v.tangent)
+                    .chain(v.uv)
+                    .chain([v.stretch, v.s_param])
+                {
+                    attributes.update(f.to_le_bytes());
+                }
+                for joint in v.joints {
+                    attributes.update(joint.to_le_bytes());
+                }
+                for weight in v.weights {
+                    attributes.update(weight.to_le_bytes());
+                }
+            }
             MeshLodDigestV1 {
                 lod: i as u32,
                 vertex_count: m.vertices.len(),
                 triangle_count: m.tri_count(),
                 index_crc32: crc32_u32_le(&m.indices),
-                positions_sha256: pos_sha,
+                positions_sha256: hex_bytes(&pos_hasher.finalize()),
+                indices_sha256: hex_bytes(&index_hasher.finalize()),
+                vertex_attributes_sha256: hex_bytes(&attributes.finalize()),
                 has_tangents: lod.has_tangents(),
                 topology_matches: lod.topology.matches_style(),
             }
@@ -771,6 +934,16 @@ fn build_manifest_entry(
         });
     }
 
+    let mut displacement_hasher = Sha256::new();
+    for &sample in &t.displacement_u16 {
+        displacement_hasher.update(sample.to_le_bytes());
+    }
+    let displacement = DisplacementDigestV1 {
+        width: t.displacement_width,
+        height: t.displacement_height,
+        sha256_u16_le: hex_bytes(&displacement_hasher.finalize()),
+    };
+
     let knit_coordinates = match &spec.knit_coordinates {
         Some(kc) => KnitCoordinateManifestV1 {
             status: "declared".into(),
@@ -808,6 +981,7 @@ fn build_manifest_entry(
         },
         "meshes": meshes,
         "textures": textures,
+        "displacement": displacement,
         "knit_coordinates": knit_coordinates,
     });
     let digest_bytes = serde_json::to_vec(&digest_payload)
@@ -823,6 +997,7 @@ fn build_manifest_entry(
         material_slot,
         meshes,
         textures,
+        displacement,
         knit_coordinates,
         item_digest_sha256: sha256_hex(&digest_bytes),
         degradations,
@@ -875,6 +1050,7 @@ impl MultiItemBundle {
         body: StaticBody<'_>,
     ) -> Result<Self, MultiItemError> {
         let degradations = request.validate(&body)?;
+        let body_binding = BodyBinding::from_body(&body)?;
         let mut items = BTreeMap::new();
         let order_map: BTreeMap<&str, usize> = request
             .inner_to_outer
@@ -883,7 +1059,7 @@ impl MultiItemBundle {
             .map(|(i, id)| (id.as_str(), i))
             .collect();
         for spec in &request.items {
-            let assets = compile_item(spec, &body)?;
+            let assets = compile_item(spec, &body, &request.space_transform)?;
             let entry = build_manifest_entry(spec, &assets, order_map[spec.item_id.as_str()])?;
             items.insert(
                 spec.item_id.clone(),
@@ -899,6 +1075,7 @@ impl MultiItemBundle {
             request,
             items,
             manifest,
+            body_binding,
         })
     }
 
@@ -910,6 +1087,13 @@ impl MultiItemBundle {
         edit: &MultiItemEditV1,
         body: StaticBody<'_>,
     ) -> Result<Self, MultiItemError> {
+        let body_binding = BodyBinding::from_body(&body)?;
+        if body_binding != self.body_binding {
+            return Err(MultiItemError::new(
+                MultiItemErrorKind::InvalidBodyBinding,
+                "edit body differs from the original bundle; generate a new bundle to change bodies",
+            ));
+        }
         let mut next_req = self.request.clone();
         let mut recompile_ids = BTreeSet::new();
         let mut dup_source: Option<(String, String)> = None;
@@ -1007,16 +1191,26 @@ impl MultiItemBundle {
             .collect();
         let mut next_items = BTreeMap::new();
         for spec in &next_req.items {
-            let assets = if recompile_ids.contains(&spec.item_id) {
-                compile_item(spec, &body)?
+            let layer_order = order_map[spec.item_id.as_str()];
+            let (assets, mut entry) = if recompile_ids.contains(&spec.item_id) {
+                let assets = compile_item(spec, &body, &next_req.space_transform)?;
+                let entry = build_manifest_entry(spec, &assets, layer_order)?;
+                (assets, entry)
             } else if let Some((src_id, new_id)) = &dup_source
                 && spec.item_id == *new_id
             {
-                Arc::clone(&self.items[src_id].assets)
+                let source = &self.items[src_id];
+                let mut entry = source.entry.clone();
+                entry.item_id.clone_from(&spec.item_id);
+                entry.ownership_namespace = format!("item::{}", spec.item_id);
+                entry.material_slot.slot_id = format!("mat::{}", spec.item_id);
+                (Arc::clone(&source.assets), entry)
             } else {
-                Arc::clone(&self.items[&spec.item_id].assets)
+                let source = &self.items[&spec.item_id];
+                (Arc::clone(&source.assets), source.entry.clone())
             };
-            let entry = build_manifest_entry(spec, &assets, order_map[spec.item_id.as_str()])?;
+            entry.layer_order = layer_order;
+            entry.visible = spec.visible;
             next_items.insert(
                 spec.item_id.clone(),
                 OwnedMultiItem {
@@ -1031,6 +1225,7 @@ impl MultiItemBundle {
             request: next_req,
             items: next_items,
             manifest,
+            body_binding,
         })
     }
 
