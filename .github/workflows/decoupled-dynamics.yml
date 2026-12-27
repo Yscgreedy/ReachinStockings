@@ -9,6 +9,8 @@ on:
       - 'crates/reachin-core/src/dynamics.rs'
       - 'crates/reachin-geometry/**'
       - 'docs/tension-v1.json'
+      - 'docs/REFERENCE_SHELL.md'
+      - 'docs/PERIODIC_WRINKLE.md'
   push:
     branches: [main]
     paths:
@@ -18,6 +20,8 @@ on:
       - 'crates/reachin-core/src/dynamics.rs'
       - 'crates/reachin-geometry/**'
       - 'docs/tension-v1.json'
+      - 'docs/REFERENCE_SHELL.md'
+      - 'docs/PERIODIC_WRINKLE.md'
 
 permissions:
   contents: read
@@ -47,3 +51,38 @@ jobs:
           cargo +stable test --locked --release -p reachin-geometry --lib "$test_name" -- --exact \
             | tee "$RUNNER_TEMP/decoupled-dynamics.log"
           grep -Fx "test $test_name ... ok" "$RUNNER_TEMP/decoupled-dynamics.log"
+      - name: Verify fixed-chart shell energy, gradient and refinement
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/reference-shell.log"
+          cargo +stable test --locked --release -p reachin-geometry --test reference_shell \
+            -- --show-output | tee "$log"
+          for test in \
+            affine_compression_shear_and_chart_area_are_not_clamped_away \
+            analytic_gradient_matches_nodal_difference_and_rigid_covariance \
+            invalid_material_chart_and_trial_fail_closed \
+            nonzero_rest_curvature_has_no_elastic_energy_under_rigid_motion \
+            strip_energy_and_resultants_converge_for_two_triangulations \
+            vertex_fans_follow_material_identity_not_coincident_coordinates
+          do
+            grep -Fx "test $test ... ok" "$log"
+          done
+
+      - name: Verify periodic strip full spectrum and independent eigenvalue checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/periodic-wrinkle.log"
+          cargo +stable test --locked --release -p reachin-geometry --test periodic_wrinkle \
+            -- --show-output | tee "$log"
+          for test in \
+            whole_spectrum_selects_wavelength_and_refines \
+            generalized_matrix_solve_matches_every_mode_on_odd_and_even_grids \
+            first_instability_is_minimal_and_constant_mode_stays_stable \
+            mode_crossing_and_underresolved_nyquist_are_explicit \
+            invalid_nominal_inputs_and_unrepresentable_spectra_are_rejected \
+            actual_shell_small_slope_energy_changes_sign_around_periodic_critical_load
+          do
+            grep -Fx "test $test ... ok" "$log"
+          done

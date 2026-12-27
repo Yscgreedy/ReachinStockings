@@ -13,6 +13,8 @@ pub mod continuous_contact;
 pub mod dynamics;
 pub mod foot_frame;
 pub mod mesher;
+pub mod periodic_wrinkle;
+pub mod reference_shell;
 pub mod render_binding;
 pub mod render_subdivision;
 pub mod rig_transfer;
