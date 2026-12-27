@@ -127,11 +127,13 @@ python3 tools/check_wear_targets_223.py
 ```sh
 log=$(mktemp)
 REACHIN_KEEP_WEAR_FIXTURE=1 cargo test --locked -p reachin-cli --test single_leg_cli actual_400mm -- --nocapture >"$log" &&
-REACHIN_WEAR_LEFT="$(awk '/wear fixture Left/{print $4}' "$log")" \
-REACHIN_WEAR_RIGHT="$(awk '/wear fixture Right/{print $4}' "$log")" \
-cargo test --locked -p reachin-studio ui::wear -- --include-ignored
+REACHIN_WEAR_LEFT="$(sed -n 's/^wear fixture Left //p' "$log")" \
+REACHIN_WEAR_RIGHT="$(sed -n 's/^wear fixture Right //p' "$log")" \
+cargo test --locked -p reachin-studio --bin reachin-studio \
+  ui::wear::tests::studio_replays_both_cli_fixtures -- --exact --include-ignored
 cat "$log"
 ```
 
 每侧逐步比对基线、下滑、重叠拒绝、踝部预留、恢复五份报告的完整字节。
-Studio 控制器测试还检查单侧调整和恢复，未做屏幕像素对比。
+Windows CI 显式执行这项 Studio 控制器测试，并检查测试确实运行成功。
+它还检查单侧调整和恢复，未做屏幕像素对比。
