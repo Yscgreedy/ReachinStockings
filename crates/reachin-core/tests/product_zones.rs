@@ -610,3 +610,65 @@ fn versioned_ids_follow_product_and_stitch_chart_contracts() {
     // Product-side identities are not subject to the chart's byte limit.
     assert!(compile(&key(&long_chart_id), &[p], &programs(), |_, _| None).is_ok());
 }
+
+#[test]
+fn retained_foot_and_terry_use_distinct_material_domains() {
+    use reachin_core::fabric::{Density, Source};
+    use reachin_core::thickness::{Control, Session, ThicknessProfile};
+    let panel = foot(&sizes().input().sizes[0], LegSide::Left);
+    let mut assets = programs();
+    let profile = ThicknessProfile::coupons(true)[2].clone();
+    let compile_panel = |assets: &[Asset<Program>]| {
+        compile(
+            &key("sock"),
+            std::slice::from_ref(&panel),
+            assets,
+            |_, _| None,
+        )
+        .unwrap()
+    };
+    let missing = compile_panel(&assets);
+    assert!(
+        profile
+            .clone()
+            .with_zone(&missing.panels[0], 1, &assets[2])
+            .is_err()
+    );
+    for asset in &mut assets {
+        let mut feeds = asset.data.fabric.uses().to_vec();
+        for feed in &mut feeds {
+            feed.yarn.strands[0].fibers[0].density = Some(Density {
+                source: Source::Nominal,
+                kg_m3: if feed.role == Role::Pile {
+                    1100.
+                } else {
+                    1500.
+                },
+            });
+        }
+        asset.data.fabric = Fabric::try_from(feeds).unwrap();
+    }
+    let report = compile_panel(&assets);
+    let p = &report.panels[0];
+    assert!(profile.clone().with_zone(p, 1, &assets[0]).is_err());
+    assert!(profile.clone().with_zone(p, 2, &assets[2]).is_err());
+    for (index, asset) in [(0, &assets[0]), (1, &assets[2])] {
+        let row = &p.rows()[index];
+        assert!(row.cut.area_mm2 > 0.);
+        let bound = profile.clone().with_zone(p, index, asset).unwrap();
+        assert_eq!(bound.constituents.len(), index + 1);
+        let mut s = Session::new(bound, [1.2, 1.]).unwrap();
+        let r = s.apply(Control::PressurePa(2500.)).unwrap();
+        let mass: f64 = row.kept.feeds.iter().map(|f| f.mass_g).sum();
+        let volume: f64 = row
+            .kept
+            .feeds
+            .iter()
+            .map(|f| f.mass_g / if f.role == Role::Pile { 1100. } else { 1500. })
+            .sum();
+        near(r.area_m2 * 1e6, row.kept.area_mm2 * 1.2);
+        near(r.mass_kg * 1e3, mass);
+        near(r.solid_volume_m3 * 1e9, volume * 1e6);
+        near(r.filling, volume * 0.001 / (r.area_m2 * r.thickness_m));
+    }
+}

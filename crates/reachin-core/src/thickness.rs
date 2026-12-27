@@ -55,18 +55,61 @@ impl ThicknessProfile {
                 if kg == 0. {
                     continue;
                 }
-                for fiber in &strand.fibers {
-                    let density = fiber
-                        .density
-                        .as_ref()
-                        .filter(|d| d.source != Source::Unknown)
-                        .ok_or("unknown fiber density")?;
-                    self.constituents.push(Constituent {
-                        retained_kg: kg * fiber.mass_fraction,
-                        density_kg_m3: density.kg_m3,
-                    });
-                }
+                self.add_strand(strand, kg)?;
             }
+        }
+        Ok(self)
+    }
+
+    fn add_strand(&mut self, strand: &crate::fabric::Strand, kg: f64) -> Checked<()> {
+        for fiber in &strand.fibers {
+            let density = fiber
+                .density
+                .as_ref()
+                .filter(|d| d.source != Source::Unknown)
+                .ok_or("unknown fiber density")?;
+            self.constituents.push(Constituent {
+                retained_kg: kg * fiber.mass_fraction,
+                density_kg_m3: density.kg_m3,
+            });
+        }
+        Ok(())
+    }
+
+    /// Bind one weighted, retained material domain. Added layers own separate
+    /// profiles. The program must be the same revision used to compile the panel.
+    pub fn with_zone(
+        mut self,
+        panel: &crate::product_compiler::zones::CompiledPanel,
+        index: usize,
+        program: &crate::product::Asset<crate::product_compiler::zones::Program>,
+    ) -> Checked<Self> {
+        let row = panel.rows().get(index).ok_or("missing zone")?;
+        if panel.missing_craft_cells != 0 || panel.rows().iter().any(|r| r.unsupported.is_some()) {
+            return Err("incomplete panel material assignment");
+        }
+        let feeds = program.data.fabric.uses();
+        if program.key != row.binding.program || feeds.len() != row.kept.feeds.len() {
+            return Err("zone program mismatch");
+        }
+        self.reference_area_m2 = row.kept.area_mm2 * 1e-6;
+        if !positive(self.reference_area_m2) {
+            return Err("empty retained zone");
+        }
+        self.constituents.clear();
+        for (feed, usage) in feeds.iter().zip(&row.kept.feeds) {
+            let [strand] = feed.yarn.strands.as_slice() else {
+                return Err("expected single-strand zone feed");
+            };
+            if feed.role != usage.role || strand.count.tex() != usage.tex {
+                return Err("zone feed mismatch");
+            }
+            if usage.mass_g > 0. {
+                self.add_strand(strand, usage.mass_g * 0.001)?;
+            }
+        }
+        if self.constituents.is_empty() {
+            return Err("no active retained yarn");
         }
         Ok(self)
     }
@@ -296,6 +339,39 @@ impl Session {
     pub fn profile(&self) -> &ThicknessProfile {
         &self.profile
     }
+
+    /// Hold accepted pressure and branch across a change of orthogonal stretch.
+    pub fn restretch(&mut self, stretch: [f64; 2]) -> Checked<Receipt> {
+        self.handoff(Self::new(self.profile.clone(), stretch)?)
+    }
+
+    /// As for restretch, using the new surface metric of the same material patch.
+    pub fn restretch_segment(
+        &mut self,
+        segment: &crate::regional_strain::SegmentReport,
+    ) -> Checked<Receipt> {
+        self.handoff(Self::for_segment(self.profile.clone(), segment)?)
+    }
+
+    fn handoff(&mut self, mut next: Self) -> Checked<Receipt> {
+        let old = self.accepted;
+        // Reconstruct the normalized branch, including permanent set. The
+        // virtual replay contributes no work to the fixed-metric step ledger.
+        next.apply(Control::PressurePa(old.peak_pa))?;
+        if old.unloading {
+            next.apply(Control::PressurePa(old.pressure_pa))?;
+        }
+        let r = &mut next.accepted;
+        r.work_j_m2 = old.work_j_m2 * (old.area_m2 / r.area_m2);
+        if !r.work_j_m2.is_finite() {
+            return Err("compression work overflow");
+        }
+        // Only the current closure was actually reached at the new metric.
+        r.maximum_closure_m = old.maximum_closure_m.max(r.closure_m);
+        *self = next;
+        Ok(self.accepted)
+    }
+
     // Anchor unloading at the actual peak. Clip each knot's excess
     // closure in proportion to the remaining travel to that peak.
     fn release(&self, peak_pa: f64, peak_m: f64) -> Vec<(f64, f64)> {

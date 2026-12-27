@@ -115,3 +115,96 @@ fn reference_pressure_mix_and_permanent_set() {
     close(r.closure_m, r.residual_m);
     assert!(s.apply(ClosureM(0.)).is_err());
 }
+
+#[test]
+fn pressure_handoff_keeps_branch_volume_work_and_permanent_set() {
+    let mut p = ThicknessProfile::coupons(true)[1].clone();
+    p.curve[0].unload = 0.05;
+    let mut s = Session::new(p.clone(), [1.; 2]).unwrap();
+    let peak = s.apply(PressurePa(2500.)).unwrap();
+    let old = s.apply(PressurePa(500.)).unwrap();
+    let moved = s.restretch([1.5, 1.]).unwrap();
+    close(moved.area_m2, 0.015);
+    close(moved.work_j_m2 * moved.area_m2, old.work_j_m2 * old.area_m2);
+    close(moved.closure_m, old.closure_m * 0.95);
+    close(moved.peak_closure_m, peak.closure_m * 0.95);
+    close(moved.maximum_closure_m, peak.closure_m);
+    assert!(moved.unloading);
+    assert_eq!(moved.mass_kg, old.mass_kg);
+    assert_eq!(moved.solid_volume_m3, old.solid_volume_m3);
+    assert!(s.restretch([f64::NAN, 1.]).is_err());
+    assert_eq!(s.accepted(), moved);
+    let set = s.apply(PressurePa(0.)).unwrap();
+    assert!(set.residual_m > 0.);
+    let returned = s.restretch([1.; 2]).unwrap();
+    close(returned.closure_m, old.residual_m);
+    assert!(s.apply(ClosureM(0.)).is_err());
+    assert_eq!(s.accepted(), returned);
+    close(
+        s.apply(PressurePa(2500.)).unwrap().closure_m,
+        peak.closure_m,
+    );
+    assert!(!s.accepted().unloading);
+}
+
+#[test]
+fn coupon_resolution_and_repeatability() {
+    for splits in [1, 4, 16] {
+        let mut runs = 0;
+        let mut max_error_m = 0_f64;
+        for hysteresis in [false, true] {
+            for p in ThicknessProfile::coupons(hysteresis) {
+                let mut refined = p.clone();
+                refined.curve.clear();
+                for pair in p.curve.windows(2) {
+                    let (a, b) = (&pair[0], &pair[1]);
+                    for i in 0..splits {
+                        let lerp = |x, y| x + (y - x) * f64::from(i) / f64::from(splits);
+                        refined.curve.push(Knot {
+                            pressure_pa: lerp(a.pressure_pa, b.pressure_pa),
+                            load: lerp(a.load, b.load),
+                            unload: lerp(a.unload, b.unload),
+                        });
+                    }
+                }
+                refined.curve.push(p.curve.last().unwrap().clone());
+                for j in [1_f64, 1.2, 1.5, 2.] {
+                    for stretch in [[j, 1.], [j.sqrt(); 2]] {
+                        let trial = || {
+                            let mut base = Session::new(p.clone(), stretch).unwrap();
+                            let mut load = Session::new(refined.clone(), stretch).unwrap();
+                            let mut motion = load.clone();
+                            let mut error = 0_f64;
+                            for _ in 0..2 {
+                                for pressure in [0., 250., 1000., 2500., 10000., 2500., 1000., 0.] {
+                                    let expected = base.apply(PressurePa(pressure)).unwrap();
+                                    let a = load.apply(PressurePa(pressure)).unwrap();
+                                    let b = motion.apply(ClosureM(expected.closure_m)).unwrap();
+                                    for r in [a, b] {
+                                        error =
+                                            error.max((r.thickness_m - expected.thickness_m).abs());
+                                        close(r.pressure_pa, pressure);
+                                        close(r.filling, expected.filling);
+                                        close(r.solid_volume_m3, expected.solid_volume_m3);
+                                        close(r.residual_m, expected.residual_m);
+                                        close(r.work_j_m2, expected.work_j_m2);
+                                    }
+                                }
+                            }
+                            (error, load.accepted(), motion.accepted())
+                        };
+                        let result = trial();
+                        assert_eq!(result, trial());
+                        max_error_m = max_error_m.max(result.0);
+                        runs += 2;
+                    }
+                }
+            }
+        }
+        assert!(max_error_m <= 1e-6);
+        println!(
+            "THICKNESS_COUPON knots={} runs={runs} failures=0 max_error_m={max_error_m:e}",
+            2 * splits + 1
+        );
+    }
+}
