@@ -125,32 +125,39 @@ fn near(a: f64, b: f64) {
 }
 
 #[test]
-fn multi_course_links_are_topology_only() {
+fn multi_course_links_reach_the_unwrapped_consumer() {
     let f = fabric();
-    let check_rejected = |c: &Chart, (held, consuming)| {
+    let check = |c: &Chart, (held, consuming): (usize, usize), courses: usize| {
         assert!(c.validate().unwrap().links.contains(&(held, consuming)));
         let modes = vec![None; c.needles.len() / c.wales];
-        let err = c.swatch(&f, [1., 0.8], 0.18, &modes).unwrap_err();
-        assert!(
-            err.contains(&format!("multi-course loop link {held} -> {consuming}")),
-            "{err}"
-        );
+        let sample = c.swatch(&f, [1., 0.8], 0.18, &modes).unwrap();
+        let y = held / c.wales;
+        let x = held % c.wales;
+        let head = sample.routes[y].points_mm[x * 64 + 32];
+        near(head[0], x as f64 + 0.5);
+        near(head[1], (y as f64 + courses as f64 + 0.25) * 0.8);
+        let lengths: Vec<_> = sample.routes[y].needle_lengths_mm().collect();
+        assert!(lengths[x] >= 2. * (courses as f64 + 0.25) * 0.8);
+        audit(&sample, [20., 2.2, 30.]);
     };
     for boundary in [Finite, Periodic] {
-        check_rejected(&Chart::repeat(TuckMesh, 4, 4, boundary).unwrap(), (0, 8));
+        let mesh = Chart::repeat(TuckMesh, 4, 4, boundary).unwrap();
+        check(&mesh, (0, 8), 2);
+        check(&mesh, (4, 8), 1);
+        check(&mesh, (1, 9), 2);
     }
 
     let mut finite = Chart::repeat(Jersey, 2, 3, Finite).unwrap();
     finite.needles[2].op = Operation::Miss;
-    check_rejected(&finite, (0, 4));
+    check(&finite, (0, 4), 2);
 
     let mut periodic = Chart::repeat(Jersey, 2, 3, Periodic).unwrap();
     periodic.needles[4].op = Operation::Miss;
-    check_rejected(&periodic, (2, 0));
+    check(&periodic, (2, 0), 2);
 
     let mut full_period = Chart::repeat(Jersey, 2, 2, Periodic).unwrap();
     full_period.needles[2].op = Operation::Miss;
-    check_rejected(&full_period, (0, 0));
+    check(&full_period, (0, 0), 2);
 
     // The same needle index in a one-course repeat is an adjacent-course link.
     let one_course = Chart::repeat(Jersey, 2, 1, Periodic).unwrap();
@@ -160,12 +167,62 @@ fn multi_course_links_are_topology_only() {
 }
 
 #[test]
-fn exhaustive_small_custom_charts_distinguish_topology_and_geometry() {
+fn tuck_stack_survives_periodic_rephasing_and_plating() {
+    let mut chart = chart(Rib1);
+    // Back bed: two tucks and a miss, all held until the next repeat.
+    chart.needles[5].op = Operation::Tuck;
+    chart.needles[9].op = Operation::Miss;
+    chart.needles[13].op = Operation::Tuck;
+    let f = fabric();
+    let run = |c: &Chart| {
+        c.swatch(&f, [1., 0.8], 0.18, &[Plate(Face::Front); 4])
+            .unwrap()
+    };
+    let original = run(&chart);
+    audit(&original, [20., 2.2, 30.]);
+    for (row, rank) in [(0, 0), (1, 1), (3, 2)] {
+        for channel in 0..2 {
+            let head = original.routes[2 * row + channel].points_mm[96];
+            near(head[1], 4.25 * 0.8);
+            assert!((head[2] - (channel as f64 - 1. - 2. * rank as f64) * 0.18).abs() < 1e-12);
+        }
+    }
+    chart.needles.rotate_left(4);
+    let shifted = run(&chart);
+    audit(&shifted, [20., 2.2, 30.]);
+    near(
+        original.ledger.retained_gsm.unwrap(),
+        shifted.ledger.retained_gsm.unwrap(),
+    );
+    for (i, route) in shifted.routes.iter().enumerate() {
+        let prior = &original.routes[(i + 2) % 8];
+        let dy = if route.course == 3 { 2.4 } else { -0.8 };
+        for (a, b) in route.points_mm.iter().zip(&prior.points_mm) {
+            assert_eq!(a[0], b[0]);
+            assert!((a[1] - b[1] - dy).abs() < 1e-12);
+            assert_eq!(a[2], b[2]);
+        }
+    }
+    let base = &original.mips[0];
+    let shift = base.side * base.side / 4;
+    for (i, v) in shifted.mips[0].coverage.iter().enumerate() {
+        assert_eq!(*v, base.coverage[(i + shift) % base.coverage.len()]);
+    }
+    assert!(
+        chart
+            .swatch(&f, [1., 0.8], 0.18, &[pile(1., false); 4])
+            .unwrap_err()
+            .contains("pile on missed needle")
+    );
+}
+
+#[test]
+fn exhaustive_small_custom_charts_check_every_held_span() {
     use Operation::{Knit, Miss, Tuck};
 
     let f = fabric();
-    for (boundary, expected_counts) in [(Finite, [907, 164, 21]), (Periodic, [126, 960, 6])] {
-        let mut counts = [0; 3]; // invalid, topology only, supported swatch
+    for (boundary, expected_counts) in [(Finite, [907, 185]), (Periodic, [126, 966])] {
+        let mut counts = [0; 2]; // invalid, measured
         for courses in 1..=6 {
             for mut code in 0..3usize.pow(courses as u32) {
                 let mut c = Chart::repeat(Rib1, 2, courses, boundary).unwrap();
@@ -186,41 +243,46 @@ fn exhaustive_small_custom_charts_distinguish_topology_and_geometry() {
                     Finite => ops[0] == Knit && !ops[last + 1..].contains(&Tuck),
                     Periodic => true,
                 });
-                // Independent of graph link indices: every formed loop must
-                // be consumed on the next course. On a finite chart, misses
-                // after the final knit are allowed because nothing consumes it.
-                let supported = valid
-                    && match boundary {
-                        Finite => ops[..=last_knit.unwrap()].iter().all(|&op| op == Knit),
-                        Periodic => ops.iter().all(|&op| op == Knit),
-                    };
                 let graph = c.validate();
                 assert_eq!(graph.is_ok(), valid, "{boundary:?} {ops:?}");
                 let swatch = c.swatch(&f, [1., 0.8], 0.18, &vec![None; courses]);
-                match (valid, supported) {
-                    (false, _) => {
-                        assert_eq!(
-                            swatch.unwrap_err(),
-                            graph.unwrap_err(),
-                            "{boundary:?} {ops:?}"
-                        );
-                        counts[0] += 1;
-                    }
-                    (true, false) => {
-                        assert!(
-                            swatch.unwrap_err().contains("multi-course loop link"),
-                            "{boundary:?} {ops:?}"
-                        );
-                        counts[1] += 1;
-                    }
-                    (true, true) => {
-                        let swatch =
-                            swatch.unwrap_or_else(|err| panic!("{boundary:?} {ops:?}: {err}"));
-                        assert_eq!(swatch.graph, graph.unwrap());
-                        audit(&swatch, [20., 2.2, 30.]);
-                        counts[2] += 1;
-                    }
+                if !valid {
+                    assert_eq!(
+                        swatch.unwrap_err(),
+                        graph.unwrap_err(),
+                        "{boundary:?} {ops:?}"
+                    );
+                    counts[0] += 1;
+                    continue;
                 }
+                let sample = swatch.unwrap_or_else(|err| panic!("{boundary:?} {ops:?}: {err}"));
+                assert_eq!(sample.graph, graph.unwrap());
+                // Scan operations directly, independently of Graph.links. Misses
+                // never rise; open ends hold the last loop up to the boundary.
+                for (y, &op) in ops.iter().enumerate() {
+                    let head = sample.routes[y].points_mm[32];
+                    if op == Miss {
+                        near(head[1], y as f64 * 0.8);
+                        near(head[2], -0.18);
+                        continue;
+                    }
+                    let end = match boundary {
+                        Finite => courses,
+                        Periodic => y + courses + 1,
+                    };
+                    let target = (y + 1..end)
+                        .find(|&i| ops[i % courses] == Knit)
+                        .unwrap_or(end);
+                    near(head[1], (target as f64 + 0.25) * 0.8);
+                    let rank = (0..courses)
+                        .map(|k| ops[(y + courses - k) % courses])
+                        .take_while(|&v| v != Knit)
+                        .filter(|&v| v == Tuck)
+                        .count();
+                    near(head[2], (1. + 2. * rank as f64) * 0.18);
+                }
+                audit(&sample, [20., 2.2, 30.]);
+                counts[1] += 1;
             }
         }
         assert_eq!(counts, expected_counts, "{boundary:?}");
@@ -280,12 +342,15 @@ fn same_yarn_controls_and_region_switches() {
     let f = fabric();
     let run = |mode| chart(Rib1).swatch(&f, [1., 0.8], 0.18, &[mode; 4]).unwrap();
     let base = run(None);
-    for pattern in [Jersey, Rib1, Rib2] {
+    for pattern in [Jersey, Rib1, Rib2, TuckMesh] {
         for boundary in [Finite, Periodic] {
             let c = Chart::repeat(pattern, 4, 4, boundary).unwrap();
             let swatch = c.swatch(&f, [1., 0.8], 0.18, &[None; 4]).unwrap();
             audit(&swatch, [20., 2.2, 30.]);
             if boundary == Periodic {
+                if pattern == TuckMesh {
+                    assert!((swatch.ledger.retained_gsm.unwrap() - 70.100236).abs() < 1e-6);
+                }
                 println!(
                     "{pattern:?} ground length={:.6} mm GSM={:.6}",
                     swatch.routes.iter().map(|r| r.length_mm).sum::<f64>(),

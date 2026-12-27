@@ -60,10 +60,50 @@ impl Route {
     }
 }
 
+// One yarn excursion, in unwrapped course coordinates. Stack 0 is the
+// original loop; tucks are ordered oldest first by Chart::validate.
+#[derive(Clone, Copy)]
+struct Span {
+    bed: Bed,
+    op: Operation,
+    courses: usize,
+    stack: usize,
+}
+
 impl Chart {
+    fn spans(&self, graph: &Graph) -> Vec<Span> {
+        let h = self.needles.len() / self.wales;
+        let mut spans: Vec<_> = self
+            .needles
+            .iter()
+            .enumerate()
+            .map(|(i, n)| Span {
+                bed: n.bed,
+                op: n.op,
+                // Finite live loops stay on the needle to the open end, even
+                // through trailing misses. Misses themselves carry no loop.
+                courses: if n.op == Operation::Miss {
+                    0
+                } else {
+                    h - i / self.wales
+                },
+                stack: 0,
+            })
+            .collect();
+        let mut incoming = vec![0; self.needles.len()];
+        for &(held, consuming) in &graph.links {
+            let from = held / self.wales;
+            let to = consuming / self.wales;
+            // A self-link reaches the next repeat, never a zero-length span.
+            spans[held].courses = if to > from { to - from } else { h - from + to };
+            spans[held].stack = incoming[consuming];
+            incoming[consuming] += 1;
+        }
+        spans
+    }
+
     /// Pitch is [wale spacing, course spacing]. One optional extra feed per course.
-    /// Loop links spanning multiple courses are supported by `validate`, but
-    /// not by swatch geometry or its derived measurements.
+    /// Held loops reach their consuming stitch in the unwrapped repeat.
     pub fn swatch(
         &self,
         fabric: &Fabric,
@@ -85,18 +125,7 @@ impl Chart {
     ) -> Result<Swatch, String> {
         let graph = self.validate()?;
         let h = self.needles.len() / self.wales;
-        for &(held, consuming) in &graph.links {
-            let next_course = held / self.wales + 1;
-            let next_course = match self.boundary {
-                Boundary::Finite => next_course,
-                Boundary::Periodic => next_course % h,
-            };
-            if consuming / self.wales != next_course {
-                return Err(format!(
-                    "swatch geometry does not support multi-course loop link {held} -> {consuming}; use Chart::validate for topology only"
-                ));
-            }
-        }
+        let spans = self.spans(&graph);
         if extra.len() != h
             || pitch
                 .into_iter()
@@ -148,7 +177,7 @@ impl Chart {
                 let mut points_mm = Vec::with_capacity(self.wales * STEPS + 1);
                 for x in 0..self.wales {
                     let i = course * self.wales + x;
-                    let needle = self.needles[i];
+                    let needle = spans[i];
                     let switch = graph.next[i].is_some_and(|j| self.needles[j].bed != needle.bed);
                     let raised =
                         !matches!(mode, Extra::Pile { half: true, .. }) || (x + course) % 2 == 0;
@@ -230,7 +259,7 @@ fn sign(face: Face) -> f64 {
 // Analytic needle span. The envelope and its derivative vanish at both
 // ends, leaving a common course tangent for every operation and bed.
 fn loop_point(
-    needle: super::Needle,
+    needle: Span,
     t: f64,
     [dx, dy]: [f64; 2],
     d: f64,
@@ -245,8 +274,15 @@ fn loop_point(
     let (bend, rise, depth) = match needle.op {
         Operation::Miss => (0., 0., -d),
         Operation::Knit | Operation::Purl => (0.32, 1.25, bed * d * (1. + 1.5 * wave)),
+        // A tuck is an open bight, without the neck of a knocked-over loop.
+        // Reserve a second diameter for an optional companion yarn.
+        Operation::Tuck => (0.12, 1.25, bed * d * (1. + 2. * needle.stack as f64)),
         _ => unreachable!("validated swatch geometry"),
     };
+    // Lengthen both legs without stretching the head or moving the
+    // sinker endpoints. Smoothstep has zero slope at both joins.
+    let u = ((t.min(1. - t) - 0.0625) / 0.1875).clamp(0., 1.);
+    let extension = needle.courses.saturating_sub(1) as f64 * u * u * (3. - 2. * u);
     let bump = if t >= 0.75 {
         (4. * PI * (t - 0.75)).sin().powi(2)
     } else {
@@ -257,7 +293,7 @@ fn loop_point(
     let sinker = if switch { bed * d * bump } else { 0. };
     [
         dx * (t + bend * wave * env),
-        dy * rise * env - lift.min(dy * 0.25) * bump,
+        dy * rise * env + dy * extension - lift.min(dy * 0.25) * bump,
         depth * env + sinker + side * (d + lift * bump),
     ]
 }
@@ -412,18 +448,34 @@ fn atlas(
 
 #[test]
 fn needle_seams_have_common_position_and_tangent() {
-    use super::Needle;
-    for op in [Operation::Knit, Operation::Purl, Operation::Miss] {
-        let bed = if op == Operation::Purl {
-            Bed::Back
-        } else {
-            Bed::Front
+    for (op, bed, courses, stack) in [
+        (Operation::Knit, Bed::Front, 1, 0),
+        (Operation::Purl, Bed::Back, 3, 0),
+        (Operation::Miss, Bed::Front, 0, 0),
+        (Operation::Tuck, Bed::Front, 2, 1),
+        (Operation::Tuck, Bed::Back, 4, 2),
+    ] {
+        let span = Span {
+            op,
+            bed,
+            courses,
+            stack,
         };
-        let point = |t| loop_point(Needle { bed, op }, t, [1., 1.], 0.2, -1., 3., true);
+        let point = |t| loop_point(span, t, [1., 1.], 0.2, -1., 3., true);
         for (t, dt) in [(0., 1e-8), (1., -1e-8)] {
             for k in 0..3 {
                 assert!((point(t)[k] - [t, 0., -0.2][k]).abs() < 1e-10);
                 assert!(((point(t + dt)[k] - point(t)[k]) / dt - [1., 0., 0.][k]).abs() < 1e-5);
+            }
+        }
+        // Both internal joins on each leg and the start of the pile bump.
+        for t in [0.0625, 0.25, 0.75, 0.9375] {
+            let dt = 1e-5;
+            for k in 0..3 {
+                let slope = |h: f64| {
+                    (-3. * point(t)[k] + 4. * point(t + h)[k] - point(t + 2. * h)[k]) / (2. * h)
+                };
+                assert!((slope(dt) - slope(-dt)).abs() < 1e-5);
             }
         }
     }
