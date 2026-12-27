@@ -486,3 +486,5 @@ impl FrozenRimReplay {
 }
 
 pub mod kinematic_targets;
+
+pub mod inertial_shell;
