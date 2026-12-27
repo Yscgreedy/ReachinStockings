@@ -85,3 +85,23 @@ cargo test -p reachin-core --test product_zones -- --nocapture
 cargo test -p reachin-textile craft_regions
 cargo test -p reachin-export --example craft_region_map
 ```
+
+## 膝踝保留面与材料账收据（#177，局部验证）
+
+```sh
+cargo test --locked --offline --release -p reachin-export --example zone_samples
+cargo run --locked --offline --release -p reachin-export --example zone_samples -- --retained > retained.json
+```
+
+不传参数沿用原样片输出。`reachin.zone-retained.v1` 使用同一个 CC0 Standard
+连裤袜网格，分别绑定 S/M/L 名义松弛图表。每个尺码只编一次启用账，
+`probes[].panel` 指向 `ledger.panels` 下标。每次命中按 `rows` 顺序记录权重：
+平针底、罗纹带、回到平针的高优先级带。两个带全周、各四横列、错开一横列，
+边缘过渡各两横列。按独立权重对 4×4 周期样片重新积分，检查各行的地纱、
+添纱线长与名义质量以及程序汇总。关闭两条规则后同一地址只剩底层。
+
+左右膝踝各固定一个有序源面，局部针织坐标由样例指定。Relaxed、Squat、
+SeatedCrossed 经实际骨骼蒙皮后，在 LOD0/1/2 的精确保留面上各反查七个
+横列中心，包含过渡区两端外侧。缺面或失去来源即失败。756 次命中只验证
+这些点的地址和工艺归属。未覆盖三套独立放码网格、整圈边界漂移、简化丢失面、
+宿主材质槽或实测用纱。此 JSON 不增加几何，也不改写贴图或 GLB。
