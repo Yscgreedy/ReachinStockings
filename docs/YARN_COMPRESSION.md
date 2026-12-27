@@ -1,4 +1,6 @@
-# Constrained yarn coupons (#148)
+# 纱线压缩样片（#148）
+
+在直线纱段或单个线圈上检查压缩机制，与织物厚度和双件叠穿分开验证。
 
 Use reachin_geometry::yarn::compression::solve for a finite straight
 swatch or a single loop. The original analytic swatch remains the default.
@@ -10,7 +12,7 @@ radii, reference volumes and output metrics are rejected. Call swatch with a
 valid geometry and the last valid stretch for a low-cost fallback. No
 garment solve, production shader or automatic pressure estimate is enabled.
 
-## Coordinates and loading
+## 坐标与加载
 
 - Reference mm run along the drafted spine. Use the industrial core draft
   once in Bundle. The audit uses industrial-v1 with 17 dtex PU at draft 3,
@@ -27,7 +29,7 @@ garment solve, production shader or automatic pressure estimate is enabled.
   envelope around the stretched spine (0–0.4). Plates follow the local
   binormal. Lateral expansion is free. No contact pressure is inferred.
 
-## Three mechanisms
+## 三种机制
 
 1. Section flattening uses common ellipse aspect a = 1 − 0.75c. Scale local
    lateral and normal coordinates by 1/√a and √a. This preserves area.
@@ -58,7 +60,7 @@ neighbouring loops. Cap the solve at 64 covers' individual filaments and
 62500 total stations. Coherent SCY/DCY only. Results below cover SCY.
 Coefficients and drive histories are synthetic pending #19.
 
-## Reproduction and observations
+## 复现与观测
 
 ```sh
 cargo test --locked --release -p reachin-geometry --lib yarn::

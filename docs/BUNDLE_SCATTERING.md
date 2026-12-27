@@ -1,4 +1,6 @@
-# Layered filament experiment (#146)
+# 分层单丝散射实验（#146）
+
+在 Studio 的「材质 → 渲染 → 纤维束散射 · 实验预览」开启「分层反射与透射」，可再启用「方向分布过滤」对照 [#145 像素过滤](BUNDLE_FOOTPRINT.md)。两项默认关闭，`REACHIN_BUNDLE_SCATTERING=1` 和 `REACHIN_BUNDLE_FILTER=1` 仅设置启动时的初始开关值；单独启用过滤无效。开关只影响当前视口，不修改配方或导出。对照 CPU 参考检查近似误差。
 
 Open Studio → 材质 → 渲染 → 纤维束散射 · 实验预览 and enable 分层反射与透射.
 方向分布过滤 additionally enables the [#145 footprint](BUNDLE_FOOTPRINT.md).
@@ -18,7 +20,7 @@ recipes and failed coupon construction keep the original shader path; a
 successfully built zero-support coupon stays enabled and returns residual.
 GGX, fuzz, softboxes, coat, accessories and host exports remain unchanged.
 
-## CPU reference
+## CPU 参考
 
 For a straight local yarn, query yarn::visibility::Reference at the required
 stretch, phase and outward light and view rays. Use reachin_gpu::bundle::modes
@@ -78,7 +80,7 @@ the 3D azimuth of individual highlights. The common material is synthetic.
   coefficients and IOR 1 to 10. Studio uses conditional specular with
   surface_cover once. The CPU and compute coupons include coverage directly.
 
-## Preview approximation
+## 预览近似
 
 One axial core and one mean signed tilt per cover. A 240-byte uniform caches
 a straight coupon at stretch 1 and phase zero. Its 15 vec4 rows are three
@@ -127,7 +129,7 @@ At ±30° the view sweep resolves peaks at ±16.5° and the light sweep at
 ±16° on a 0.5° grid. This tests separability under known conditions and
 does not establish that a physical double cover produces two highlights.
 
-## Reproduce and acceptance
+## 复现与验收
 
 ```powershell
 $env:REACHIN_REQUIRE_TEST_GPU="1"

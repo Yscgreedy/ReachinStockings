@@ -1,4 +1,6 @@
-# Cuff handoff: static diagnostic V1
+# 袜口接触区域交接 V1
+
+离线检查袜口作用区，人体变形仍由宿主负责。
 
 This is an opt-in, offline inspection tool for issue #49. It does not alter
 geometry, exports, the C ABI, or host scenes. It is **not** a measurement of
@@ -14,7 +16,7 @@ positions (XYZ) and triangle_indices (zero-based, three per face).
 The recipe's body_input defines those raw axes and units. The tool never opens
 a body path from the recipe; only the explicitly supplied mesh file is read.
 
-## How to interpret the report
+## 报告解读
 
 - Coordinate space is the static bind mesh, right-handed, +Y up, +Z forward,
   +X character-left, meters. For explicit input, the report includes the

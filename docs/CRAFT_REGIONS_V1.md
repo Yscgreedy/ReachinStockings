@@ -1,4 +1,6 @@
-# Craft regions V1
+# 袜尖与足跟工艺权重 V1
+
+可选静态诊断导出烘焙器使用的区域权重，不改变织物几何。
 
 This opt-in static diagnostic exports the toe and heel weights already used by the textile baker. It does not add a texture to normal exports or change an existing recipe or GLB. It reports authored process weights, not a measured thickness, seam geometry, wrinkle displacement or pressure. Gusset/waist mapping and bent-pose wrinkles are outside V1.
 

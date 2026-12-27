@@ -1,4 +1,6 @@
-# Independent bilateral override descriptors (part of #214)
+# 左右腿独立覆写（#214）
+
+按侧解析覆盖范围与编辑来源，区分未支持和未穿着。
 
 `reachin_core::leg_override` binds to an exact live Wardrobe piece ID,
 product key/revision, and anatomical scope. Shared product and scene data
@@ -9,7 +11,7 @@ module. #217 must make active sides and authored resource keys real in the
 mesher and export paths. Real product binding, material interpretation and
 visual testing are later tasks.
 
-## Resolution and scope
+## 解析规则与范围
 
 An explicit left and right record uses the same anatomical side labels as
 Wardrobe Scope; no world coordinate/projection is used to select a side.
@@ -54,7 +56,7 @@ or reported unsupported, never silently clamped. Motif scale is finite
 positive, opacity and linear RGB are 0..1. No actual industrial yarn
 consumption or physical deformation is calculated here.
 
-## Editing and wire format
+## 编辑与序列化格式
 
 Use `LegOverrides::new(&wardrobe, piece_id)`, `from_json`/checked serde, or
 `TryFrom<LegOverrideInput>` for structural validation; call `resolve(&wardrobe)`
@@ -82,7 +84,7 @@ validated new descriptor, not mutation of the Wardrobe or its templates.
 The caller can save the typed edit sequence and replay it against its
 original checked snapshot.
 
-## Tests
+## 测试方法
 
 ```sh
 cargo test --locked -p reachin-core --test leg_override

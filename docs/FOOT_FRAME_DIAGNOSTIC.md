@@ -1,10 +1,12 @@
-# Foot-local geometry diagnostic (part of #117)
+# 足部局部坐标诊断（#117）
+
+从中立姿态的三角网格检查足部方向与坐标系。
 
 This diagnostic observes a triangulated, neutral lower-body reference surface.
 It does not replace the existing closed-toe or open-toe algorithm, choose a
 garment cut, estimate physical pressure, or identify anatomical toe joints.
 
-## Run
+## 运行方法
 
 ```sh
 cargo test --locked -p reachin-geometry --lib foot_frame::tests
@@ -20,7 +22,7 @@ on the raw, already aligned fixture coordinates and also checks rigid
 transforms, unilateral yaw and scale, sparse/absent sides, cylinders, a single
 merged bulb, deliberately open cuts, and invalid inputs.
 
-## Contract and limits
+## 契约与限制
 
 - Supply the neutral reference's sagittal-plane origin, up vector and direction
   towards its left, in the same metre space as the mesh. This makes world

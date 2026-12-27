@@ -1,4 +1,6 @@
-# Posterior knee wrinkle drive V1
+# 膝后褶皱驱动诊断 V1
+
+检查独立驱动数据和 Blender 验证范围，默认导出和烘焙路径保持不变。
 
 This standalone diagnostic extends #50 without changing Studio, Blender add-on,
 CLI export, or baked textures. It uses the authored relaxed tube of the #60 CC0
@@ -17,7 +19,7 @@ and an optional .blend containing three garment meshes and the two matching
 posed bodies. Toggle the objects in the Outliner to inspect each pose.
 No external body, recipe paths, calibration specimens, or photography are bundled.
 
-## Data contract
+## 数据契约
 
 - One JSON file keeps the LOD0 source-index triangles, unwrapped mesh UVs and
   per-face rows together. Positions are canonical right-handed Y-up metres;
@@ -42,7 +44,7 @@ No external body, recipe paths, calibration specimens, or photography are bundle
   migration can provide a nominal default. Incomplete or invalid recipes
   fail with a diagnostic. The default demonstration uses nominal inputs.
 
-## What the Blender check does and does not prove
+## Blender 检查的验证范围
 
 Blender recomputes the posed triangle directional strain from its native
 positions and loop UVs, checks frozen sample topology and pinned motion, and

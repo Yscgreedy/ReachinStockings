@@ -1,4 +1,6 @@
-# Blender checked carrier bootstrap
+# Blender 验证环境与来源校验
+
+说明 CI 使用的 Blender 构建来源、校验方法和访问条件。
 
 This is a checked **archive carrier**, not a runtime environment. `FROM scratch`
 contains the selected, reviewed official Linux x64 archive, its receipt and bundled-license inventory.
@@ -45,7 +47,7 @@ distributing the binary (GPLv3 §6(d)). If any source or license evidence is mis
 leave publication disabled. The archive retains its upstream license notices. No
 source archive is added to each binary carrier pull.
 
-## Verified source access and continued availability
+## 验证构建来源与持续可用性
 
 The [verification-only run](https://github.com/Yscgreedy/ReachinStockings/actions/runs/51969998919/job/160682478533)
 checked the official 406,944,100-byte binary archive (SHA-256
@@ -83,7 +85,7 @@ accessible to every recipient, including recipients of the short-lived transfer
 artifact. This does not change package visibility or assert that future upstream
 availability has already been verified.
 
-## Consuming the verified private carrier
+## 使用已校验的私有构建包
 
 The Native and knee jobs request only repository content read and package read.
 They validate the lock, pull the exact manifest (never a tag), confine registry

@@ -1,10 +1,12 @@
-# Cross-LOD Host Rig & Shape-Target Transfer (`#220`)
+# 跨 LOD 骨架与形态目标传递（#220）
+
+核对宿主骨架、权重与形态目标的来源。原生角色跟随需在宿主内另验。
 
 - Schema: [host-rig.v1.schema.json](schemas/host-rig.v1.schema.json)
 - Host rig contract: `reachin_body::host_rig::HostRigV1`
 - Transfer & verification: `reachin_geometry::rig_transfer`
 
-## Guarantees
+## 接口保证
 - Leaves `SurfaceSample`, `GarmentVertex`, `MAX_JOINTS`, `Skeleton`, `StaticBody`, and ABI 1.0 structs unchanged.
 - Supports arbitrary joint counts (>16), non-standard bone names, twist bones, >4 influences per vertex, and sparse shape targets.
 - Strict JSON decoding rejects unknown fields, duplicate keys, non-finite numbers, cyclic hierarchies, invalid inverse-bind matrices, weight normalization drift > `1e-6`, and topology SHA-256 mismatches.

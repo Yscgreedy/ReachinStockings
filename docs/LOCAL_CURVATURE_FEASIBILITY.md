@@ -1,4 +1,6 @@
-# Actual local curvature feasibility (#110B, negative result)
+# 局部曲率拟合的失败案例（#110B）
+
+18 个试验均触发回退。复验时请同时查看输入范围和拒绝原因。
 
 This read-only experiment asks whether a bounded, robust quadratic fit of the
 prepared **piecewise-linear** CC0 reference body supplies a useful curvature
@@ -7,7 +9,7 @@ geometry option. The analytic positive result in #110A assumed a known smooth
 sphere or cylinder; that assumption does not hold for a triangulated body.
 This tested method is **NO-GO** on the declared cohort.
 
-## Input and reproduction
+## 输入与复现
 
 Use the retained #119B neutral prepared snapshot procedure and exact artifacts
 (see that diagnostic's provenance). The script accepts only the three
@@ -32,7 +34,7 @@ geometry cohort, not a current-main export, not scans, nor a physical fit
 measurement. No UV, material, skin, exact source correspondence, or per-vertex
 protected-region labels were present in these position-only OBJs.
 
-## Declared limited trial
+## 试验范围
 
 1. Pre-screen stocking faces entirely within mid-calf height 0.25–0.55 m,
    on one lateral side (absolute X ≥ 0.04 m), outward lateral normal component
@@ -89,7 +91,7 @@ This test does not export or insert the candidate into the mesh.
 In particular, it does not add T-junctions to adjacent faces, smooth
 across a seam, carve a closed-toe bridge, or change the solver.
 
-## Actual results: all 18 fallback
+## 试验结果（18 例全部回退）
 
 | Snapshot | Pre-screened faces (both sides) | Trial faces | Accepted | Rejection reason |
 | --- | ---: | ---: | ---: | --- |
@@ -124,7 +126,7 @@ cohort. No candidate passed and none was committed to a garment.
 Do not loosen the gap or fit thresholds to turn this particular
 result into success.
 
-## Next necessary evidence
+## 仍需补充的证据
 
 - A genuine higher-density smooth reference with known correspondence
   and uncertainty envelope, distinct from a fit to the same coarse PL

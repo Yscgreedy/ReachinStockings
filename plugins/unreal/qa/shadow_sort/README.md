@@ -1,4 +1,6 @@
-# #101 staged UE shadow / translucency diagnostic
+# UE 阴影与透明排序诊断（#101）
+
+按场景和渲染设置区分投影噪点与透明排序问题，历史读回数据只适用于对应配置。
 
 This is QA-only and does not change production materials, renderer defaults, ABI,
 or garment recipes. It needs the redistributable, frozen **synthetic** Charcoal
@@ -6,7 +8,7 @@ and Mist QA maps created by the earlier UE lookdev harness. Do not stage private
 reference images or publish captured scenes. Do not use a user or production
 project; run under an isolated copy with separate editor processes.
 
-## Run in an authorized Windows GPU slot
+## 在授权的 Windows GPU 环境运行
 
 1. In a disposable clone of the earlier `ReachinQA.uproject` QA harness, ensure
    `/Game/RSLookdev/final/{charcoal,mist}/Lookdev` and both corresponding
@@ -61,7 +63,7 @@ project; run under an isolated copy with separate editor processes.
    `candidate` suffix need manual registration verification before interpreting
    the associated region as contact or overlap.
 
-## Design and interpretation
+## 实验设计与解读
 
 - Four factorial cells per look/profile: garment visible vs hidden, **only**
   the skirt/hem shadow toggle changed. Same frozen map camera, props, lights,
@@ -105,7 +107,7 @@ Local portable checks: `python -B -m unittest -v test_analyze` (run in this
 directory). True renderer/device tests require separately compiling and running
 the isolated UE worker. No generated assets or EXRs are committed here.
 
-## Historical readback sanity check
+## 历史读回数据核对
 
 Author readback: six existing UE 5.9 full-resolution linear EXRs decoded with
 this parser (no new RHI launch; not an independent native/cloud rerun): the 11×11 skirt-under region with stockings

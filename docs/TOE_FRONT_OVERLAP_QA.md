@@ -1,11 +1,13 @@
-# Actual selected CC0 toe-front chart feasibility (#119B, #120 preparation)
+# 真实人台趾前投影重叠检查（#119B、#120）
+
+检查合成样片的平面投影假设在 CC0 人台上是否成立。
 
 #119A's synthetic fixed XY front chart cannot simply be used on a real foot
 mesh. This read-only diagnostic asks which portions of the *existing* closed
 toe cap admit registered local-forward correspondence with the actual bundled
 reference surface. It does not fit a new cap or infer anatomical labels.
 
-## Reproduce
+## 复现步骤
 
 Use the repository's official Rust toolchain (edition 2024), Python 3.11+ and
 a locally built CPU-only C ABI library from an identified checkout. The tiny
@@ -51,7 +53,7 @@ body/core/geometry/export/FFI paths and Cargo.lock with current
 diagnostic modules/examples and their module registration added. This is
 an identified baseline ABI build, **not** a rebuild of current main.
 
-## Mathematical scope
+## 数学适用范围
 
 For each #117 observation with nonzero confidence, at least two distal witnesses
 and a candidate transition section, project body and stocking triangles onto
@@ -86,7 +88,7 @@ self-intersection or physical pressure certificate. In particular, a low
 forward difference does not mean contact or fabric thickness. #118 topology
 readout is separate; open-top stocking parity cannot establish containment.
 
-## Actual observed neutral LOD0 feasibility
+## 中立姿态 LOD0 的可行性
 
 Three bundled body reference meshes are real repository geometry (CC0 authored
 mannequins, not measured human subjects); the existing ABI generated 6390,
@@ -125,7 +127,7 @@ negative area/sign band (including the exact sign-boundary non-double-count
 regression), section clipping and invalid/fallback frames.
 The diagnostic is not a correction or automatic go/no-go fit gate.
 
-## Next partition and #120 seam prerequisites
+## 后续分区与 #120 缝合前提
 
 1. Use #117 local frames and reference-section/peak witnesses to propose
    small overlapping admissible patches, with explicit contact vs span

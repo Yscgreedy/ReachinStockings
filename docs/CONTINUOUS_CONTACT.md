@@ -1,4 +1,6 @@
-# Linear contact gate (#251)
+# 连续接触与子步检查（#251）
+
+先看线性轨迹的证明范围，再核对 LOD0 动态子步的保护与回滚条件。
 
 `reachin_geometry::continuous_contact::certify` checks a complete physical scene.
 `try_step` copies proposed endpoints into accepted starts only for a scene-wide
@@ -6,7 +8,7 @@
 may shorten the proposal and recheck it. Never advance directly to a reported
 TOI without a fresh check.
 
-## Inputs and limits
+## 输入与限制
 
 - Supply an initially feasible scene and fixed physical topology. Assign a
   unique primitive within each piece. Map seam copies to the same physical
@@ -33,7 +35,7 @@ TOI without a fresh check.
   A clear sweep prevents a later change of side. Ambiguous sums, open bodies
   and inward or vertex-pinched shells block the step.
 
-## What is proved
+## 证明范围
 
 The BVH contains both endpoints expanded per face by its activation radius.
 Candidate order is lexicographic in piece and primitive IDs. For disjoint
@@ -55,7 +57,7 @@ the interval. The same construction separately excludes transient triangle
 collapse. Duplicate faces fail closed. These are sufficient tests with an
 f64 roundoff guard (1e-10 m), so marginal configurations can be rejected.
 
-## Reproduction
+## 复现步骤
 
 ```sh
 cargo test --locked --release -p reachin-geometry --test continuous_contact -- --nocapture
@@ -74,7 +76,7 @@ and a 33-face BVH check with 63 expected pairs. An edge-connected body with
 two inward cones sharing only the tip is rejected even when all pair checks
 pass; separating the tips restores the valid shell.
 
-## Guarded LOD0 dynamics (#292, partial)
+## LOD0 动态子步保护（#292，部分实现）
 
 `reachin_geometry::dynamics::guarded::GuardedSolver` is an opt-in entry point.
 The ordinary solver and asset generators keep their existing defaults.
@@ -118,7 +120,7 @@ for a runnable example.
   the original snapshot before restoring it. Render bindings consume read-only
   snapshots from `piece`.
 
-### Optional body response
+### 可选人体响应
 
 `advance_with_body_contact` keeps the same initialization, active region,
 physical topology, thickness, and linear sweep. When a trial is blocked only
@@ -150,7 +152,7 @@ motion completes. This is a bounded normal position response, not calibrated
 pressure, friction, whole-garment dynamics, or a fix for the separate #290
 penetration replay.
 
-### Reproduction and limits
+### 复现与限制
 
 ```sh
 cargo test --locked --release -p reachin-geometry --lib dynamics::guarded -- --include-ignored --nocapture
