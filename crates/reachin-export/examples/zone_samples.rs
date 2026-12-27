@@ -307,7 +307,13 @@ fn audit() -> Value {
     }
     json!({"schema":"reachin.zone-samples.v1","cases":cases,"added_geometry":false,"host":"not_run","physical":"uncalibrated"})
 }
+#[path = "zone_samples/retained.rs"]
+mod retained;
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--retained") {
+        println!("{}", retained::audit());
+        return;
+    }
     println!("{}", audit());
 }
 #[cfg(test)]
