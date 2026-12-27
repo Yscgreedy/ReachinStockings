@@ -302,33 +302,44 @@ fn three_sizes_separate_soles_open_toes_and_conserve_per_feed() {
 
 #[test]
 fn complete_repeat_matches_swatch_and_cut_tracks_phase() {
-    let mut p = shared("terry");
-    p.keep_courses = 1..4;
-    let report = compile_only(&[p]);
-    let row = &report.panels[0].rows()[0];
-    let library = programs();
-    let program = &library[2].data;
-    let sample = Chart::repeat(program.pattern, 8, 4, Boundary::Periodic)
-        .unwrap()
-        .swatch(
-            &program.fabric,
-            [1., 1.],
-            program.diameter_mm,
-            &[program.extra; 4],
-        )
-        .unwrap();
-    for (i, feed) in sample.ledger.feeds.iter().enumerate() {
-        let cut: f64 = sample
-            .routes
-            .iter()
-            .filter(|r| r.course == 0 && r.role == feed.role)
-            .map(|r| r.length_mm)
-            .sum();
-        near(row.cut.feeds[i].length_mm, cut);
-        near(
-            row.kept.feeds[i].mass_g + row.cut.feeds[i].mass_g,
-            feed.mass.retained_g.unwrap(),
-        );
+    let mut library = programs();
+    library.push(Asset {
+        key: key("mesh"),
+        data: Program {
+            fabric: library[0].data.fabric.clone(),
+            pattern: Pattern::TuckMesh,
+            extra: Extra::None,
+            diameter_mm: 0.15,
+        },
+    });
+    for asset in &library[2..] {
+        let mut p = shared(&asset.key.id);
+        p.keep_courses = 1..4;
+        let report = compile(&key("product"), &[p], &library, |_, _| None).unwrap();
+        let row = &report.panels[0].rows()[0];
+        let program = &asset.data;
+        let sample = Chart::repeat(program.pattern, 8, 4, Boundary::Periodic)
+            .unwrap()
+            .swatch(
+                &program.fabric,
+                [1., 1.],
+                program.diameter_mm,
+                &[program.extra; 4],
+            )
+            .unwrap();
+        for (i, feed) in sample.ledger.feeds.iter().enumerate() {
+            let cut: f64 = sample
+                .routes
+                .iter()
+                .filter(|r| r.course == 0 && r.role == feed.role)
+                .map(|r| r.length_mm)
+                .sum();
+            near(row.cut.feeds[i].length_mm, cut);
+            near(
+                row.kept.feeds[i].mass_g + row.cut.feeds[i].mass_g,
+                feed.mass.retained_g.unwrap(),
+            );
+        }
     }
 }
 
