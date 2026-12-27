@@ -320,6 +320,62 @@ need validated mass and rest-metric transfer through the material overlay,
 source-driven constraints, and independent dynamic validation. No default
 solver, render path, host ABI, real-material or #290 claim changes.
 
+### Source-driven pin/free target handoff (#292)
+
+`FrozenRimReplay::kinematic_target_map()` freezes a dense physical node map
+with its stable ID, ordered original triangle/barycentric support, every
+original chart vertex ordinal (including seam copies), and the immutable
+longitudinal chart coordinate. The original material chart remains the
+source; the neutral physical mid-surface position is not a relaxed textile
+rest metric. The map retains the actual dense and stable face winding and
+directed repaired rim. Every rim endpoint is pinned, including one within
+the region's closed `free_s_bounds`; all non-rim nodes outside that band are
+also pinned. Only the remaining interior nodes are free.
+
+`KinematicTargetMap::targets(&replay)` reconstructs the current accepted
+source body anchors and normals using the same barycentric source evaluator
+as the fixed-ground `evaluate_motion` replay. The prescribed mid-surface
+reference is the reconstructed skin point plus its normal times the original
+stand-off and inner half-thickness (in SI metres). It checks exact agreement
+with the certified replay geometry and returns a complete ordered frame:
+`KinematicPlacement::Pinned` is the prescribed constraint;
+`KinematicPlacement::FreeReference` is reference guidance only. The latter
+must not be imposed as a pin, nearest-body projection, or already skinned
+cloth position. Body/chart/physical fingerprints, piece and side, pose
+sequence, region, support ordering and material offsets must agree. The replay
+owns its immutable private source template, skeleton and recipe; the adapter
+re-evaluates the finite prescribed pose and full fixed-ground palette at the
+reported time, then verifies every source body vertex position (including
+vertices outside garment supports) against that palette. Time itself comes
+from the accepted private replay; repeated stationary poses can legitimately
+have identical geometric outputs. Missing, stale, nonfinite or mismatched
+input is rejected without changing a frame.
+The adapter does not move either pinned or free nodes or compute a mass,
+force, integration step, collision response or host binding.
+
+Release audit on the certified Athletic left open-toe fixture at 0.3333334 s
+(453 physical nodes/811 faces):
+
+| Region | Rim pins | Outside-band pins | Free references | Max rim / outside / free displacement (mm) |
+| --- | ---: | ---: | ---: | --- |
+| Ankle | 95 | 184 | 174 | 4.725 / 4.626 / 4.320 |
+| Knee | 95 | 240 | 118 | 10.682 / 9.125 / 10.829 |
+
+Both regions reconstruct the actual fixed-ground body motion and each target
+independently, check all chart-corner supports and winding, distinguish pins
+from free references, and compare two runs and reverse/forward targets
+exactly. Fixed-ground and preview body positions differ by about 2 mm in
+these fixtures. Wrong region, missing support, altered barycentrics, stale
+body winding or position, nonfinite body, absent or altered anchor, invalid
+time, stale in-range moving time, finite/nonfinite pose and palette alterations,
+and coordinated new time/pose/palette paired with an old source body are
+refusal controls. The known knee rim budget refusal at 0.3753907 s keeps
+the target frame at the last accepted replay state after all eight shortened trials. This is an opt-in
+constraint handoff for future mechanics, not VBD, a guarantee of continuous
+nonlinear motion, a measured material claim or a replacement for the existing
+solver. The eventual solver must independently establish mass/rest metrics,
+mechanical forces, contact and dynamic acceptance.
+
 ### Original GuardedSolver motion audit
 
 The motion audit uses Generic, left leg, 0.15 mm, 0.2 mm stand-off, 0.01 mm
@@ -342,3 +398,48 @@ so it cannot establish a fix for that run's 2.735 mm penetration. Remaining
 work includes resolving blocked motion, closed-toe provenance, matched
 full-sequence comparisons and an independent dynamic false-block rate.
 No force response between garments or real-time performance is claimed.
+
+### Nominal material/mass handoff (separate #292 reference)
+
+`FrozenRimReplay::nominal_material_reference()` derives a read-only
+receipt from the frozen neutral source without sampling current replay
+positions or changing the accepted contact state. The local relaxed
+coordinates use the existing metre-scaled material chart: `q=(u C,s L / span)`,
+with face/patch-local periodic U lifts only. A UV seam still maps to the
+same stable physical node; no global seam duplication or seam cut is used.
+The first chart corner for a source ID is canonical; wrapped f32 copies
+must agree modulo one turn within four f32 epsilons (same-turn
+copies must agree exactly), and the maximum residual is exposed; this
+is only redundant f32 representation error, not a physical tolerance. The existing strict retessellated patch proof stays
+unchanged.
+
+Each original triangle contributes its relaxed area. The engineering
+areal-density estimate is `IndustrialSpec::areal_density_kg_m2()`, from
+validated industrial inputs. It remains an estimate even if those input
+dimensions were measured; the existing estimator's bounds remain in
+effect. Nonfinite fallback and nonpositive masses are rejected. Original
+surviving triangles distribute `A0/3` to each vertex. For each verified
+old/new intersection polygon, fan integration assigns
+`rho * Af * (lambda_i0 + lambda_i1 + lambda_i2) / 3` to each new
+node. The receipt lists the original face, stable destination face,
+stable/dense node, supported area and mass. Every original and new
+triangle must be fully accounted for and the whole mass must equal
+`rho * sum(A0)` within relative `1e-8`. Every retained dense node,
+including fixed-rim nodes, carries positive physical mass; no minimum
+mass floor or inverse-mass assignment is made. The replay's
+`SourceIdentity` identifies source body, chart and physical topology;
+it is not a material-parameter identity. Downstream use must bind the
+actual immutable nominal material receipt (scale, estimated density and
+per-node mass), not assume equal source hashes imply equal material.
+
+The neutral worn middle-surface metric `C0=F0^T F0`, hoop/axial
+stretch, shear and area ratio are separate from the relaxed area and mass.
+This does not define a stress-free embedded tube, calibrated pre-stress,
+yarn mass measurement, pressure or VBD solver. Future mechanics still
+need to distinguish relaxed and worn-preload equilibria; the existing
+default solver and guarded replay remain unchanged.
+
+```bash
+cargo +stable test --locked --release -p reachin-geometry --lib \
+  envelope::resampled_rim::material_handoff::tests -- --include-ignored --show-output --test-threads=1
+```

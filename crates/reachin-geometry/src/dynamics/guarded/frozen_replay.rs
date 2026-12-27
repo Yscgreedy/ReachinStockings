@@ -1,7 +1,13 @@
 //! Independent, prescribed source pose replay of a certified static rim.
 //! No forces, VBD, re-triangulation, material-history integration or host ABI.
 use super::*;
-pub use crate::envelope::resampled_rim::replay::{ReplayGeometry, SourceSupport};
+pub use crate::envelope::resampled_rim::{
+    material_handoff::{
+        MaterialTriangle, NominalMassContribution, NominalMaterialReference, NominalNodeMass,
+        OriginalMaterialFace, PhysicalMaterialFace, WornBindMetric,
+    },
+    replay::{ReplayGeometry, SourceSupport},
+};
 use crate::{
     SourceFaceReference,
     dynamics::{Loading, SEQUENCE_DURATION_SEC, evaluate_loading_palette},
@@ -317,6 +323,18 @@ impl FrozenRimReplay {
         &self.current
     }
 
+    /// Derived from the immutable neutral reference, not the moving replay
+    /// frame. A separate nominal receipt; never changes accepted motion.
+    pub fn nominal_material_reference(&self) -> Result<NominalMaterialReference, &'static str> {
+        crate::envelope::resampled_rim::material_handoff::build(
+            &self.reference,
+            &self.recipe,
+            &self.frozen,
+            self.layer.stand_off_m,
+            &self.identity,
+        )
+    }
+
     /// Verification-only. Outstanding snapshots cannot be applied to a
     /// same-sized but different body, weights, source chart or ancestry.
     pub fn verify_sources(
@@ -466,3 +484,5 @@ impl FrozenRimReplay {
         })
     }
 }
+
+pub mod kinematic_targets;
