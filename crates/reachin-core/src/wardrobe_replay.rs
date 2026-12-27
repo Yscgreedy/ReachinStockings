@@ -3,7 +3,7 @@ use crate::{
     leg_override::{EditCommand, Field, LegOverrides},
     product::ProductDocument,
     product_compiler::{compile_product, fingerprint},
-    wardrobe::{Scope, Wardrobe},
+    wardrobe::{Scope, Wardrobe, deserialize_object},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -88,7 +88,9 @@ impl Session {
         }
     }
     pub fn from_json(json: &str) -> Result<Self, String> {
-        let h: History = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let mut deserializer = serde_json::Deserializer::from_str(json);
+        let h: History = deserialize_object(&mut deserializer).map_err(|e| e.to_string())?;
+        deserializer.end().map_err(|e| e.to_string())?;
         if h.wardrobe_replay_version != 1 {
             return Err("unsupported wardrobe_replay_version".into());
         }
@@ -223,7 +225,7 @@ impl Session {
             composition: fingerprint("wardrobe.v1.order", &order)?,
         })
     }
-    /// Export the active design only. A Recipe cannot store an edit history.
+    /// Export a standalone design only. A Recipe cannot store a product catalog or edit history.
     pub fn single_recipe_json(&self) -> Result<String, String> {
         let mut pieces = self.current.inner_to_outer();
         let p = pieces.next().ok_or("empty wardrobe")?;
@@ -232,6 +234,7 @@ impl Session {
             || !p.visible
             || p.scope != Scope::Both
             || p.product != ctx.product.key
+            || !self.current.has_only_context_product()
             || !self.overrides.is_empty()
         {
             return Err("legacy Recipe cannot represent this wardrobe".into());
