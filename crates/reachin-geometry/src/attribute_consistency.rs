@@ -566,7 +566,7 @@ pub struct PoseAudit {
     pub seam_audit: SeamAudit,
     pub skin_audit: SkinAudit,
     pub invalid_normals: usize,
-    pub flipped_or_collapsed_faces: usize,
+    pub collapsed_or_nonfinite_faces: usize,
 }
 
 impl PoseAudit {
@@ -574,12 +574,13 @@ impl PoseAudit {
         self.seam_audit.is_valid(max_seam_crack_mm)
             && self.skin_audit.is_valid()
             && self.invalid_normals == 0
-            && self.flipped_or_collapsed_faces == 0
+            && self.collapsed_or_nonfinite_faces == 0
     }
 }
 
 /// Skin `rest` using `evaluate_pose`, recompute welded smooth normals, and
 /// audit seam integrity, normal validity, skin weights, and face degeneration.
+/// This area-magnitude check does not certify winding through a rotating pose.
 pub fn audit_posed_mesh(
     rest: &GeneratedMesh,
     skeleton: &Skeleton,
@@ -602,7 +603,7 @@ pub fn audit_posed_mesh(
             !n.is_finite() || (n.length() - 1.0).abs() > 1e-3
         })
         .count();
-    let flipped_or_collapsed_faces = posed
+    let collapsed_or_nonfinite_faces = posed
         .indices
         .as_chunks::<3>()
         .0
@@ -623,7 +624,7 @@ pub fn audit_posed_mesh(
         seam_audit,
         skin_audit,
         invalid_normals,
-        flipped_or_collapsed_faces,
+        collapsed_or_nonfinite_faces,
     })
 }
 
