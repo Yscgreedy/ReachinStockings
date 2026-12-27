@@ -123,6 +123,42 @@ fn fabric() -> Fabric {
 fn near(a: f64, b: f64) {
     assert!((a - b).abs() <= 1e-9 * b.abs().max(1e-12), "{a} vs {b}")
 }
+
+#[test]
+fn multi_course_links_are_topology_only() {
+    let f = fabric();
+    let check_rejected = |c: &Chart, (held, consuming)| {
+        assert!(c.validate().unwrap().links.contains(&(held, consuming)));
+        let modes = vec![None; c.needles.len() / c.wales];
+        let err = c.swatch(&f, [1., 0.8], 0.18, &modes).unwrap_err();
+        assert!(
+            err.contains(&format!("multi-course loop link {held} -> {consuming}")),
+            "{err}"
+        );
+    };
+    for boundary in [Finite, Periodic] {
+        check_rejected(&Chart::repeat(TuckMesh, 4, 4, boundary).unwrap(), (0, 8));
+    }
+
+    let mut finite = Chart::repeat(Jersey, 2, 3, Finite).unwrap();
+    finite.needles[2].op = Operation::Miss;
+    check_rejected(&finite, (0, 4));
+
+    let mut periodic = Chart::repeat(Jersey, 2, 3, Periodic).unwrap();
+    periodic.needles[4].op = Operation::Miss;
+    check_rejected(&periodic, (2, 0));
+
+    let mut full_period = Chart::repeat(Jersey, 2, 2, Periodic).unwrap();
+    full_period.needles[2].op = Operation::Miss;
+    check_rejected(&full_period, (0, 0));
+
+    // The same needle index in a one-course repeat is an adjacent-course link.
+    let one_course = Chart::repeat(Jersey, 2, 1, Periodic).unwrap();
+    assert!(one_course.validate().unwrap().links.contains(&(0, 0)));
+    let swatch = one_course.swatch(&f, [1., 0.8], 0.18, &[None]).unwrap();
+    audit(&swatch, [20., 2.2, 30.]);
+}
+
 fn audit(s: &Swatch, tex: [f64; 3]) {
     let area = s.size_mm[0] * s.size_mm[1];
     near(s.ledger.area_m2.unwrap(), area * 1e-6);
@@ -176,7 +212,7 @@ fn same_yarn_controls_and_region_switches() {
     let f = fabric();
     let run = |mode| chart(Rib1).swatch(&f, [1., 0.8], 0.18, &[mode; 4]).unwrap();
     let base = run(None);
-    for pattern in [Jersey, Rib1, Rib2, TuckMesh] {
+    for pattern in [Jersey, Rib1, Rib2] {
         for boundary in [Finite, Periodic] {
             let c = Chart::repeat(pattern, 4, 4, boundary).unwrap();
             let swatch = c.swatch(&f, [1., 0.8], 0.18, &[None; 4]).unwrap();
