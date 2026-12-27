@@ -90,6 +90,49 @@ fn reject_broken_history_atomically() {
 }
 
 #[test]
+fn history_requires_a_single_object() {
+    use serde_json::{Value, json};
+    let session = start("sheer_20d_black");
+    let object = session.to_json_pretty().unwrap();
+    let history: Value = serde_json::from_str(&object).unwrap();
+    let positional = json!([1, history["initial"], []]);
+    assert!(Session::from_json(&positional.to_string()).is_err());
+    let duplicate = object.replacen(
+        "\"wardrobe_replay_version\": 1,",
+        "\"wardrobe_replay_version\": 1, \"wardrobe_replay_version\": 1,",
+        1,
+    );
+    assert!(
+        Session::from_json(&duplicate)
+            .unwrap_err()
+            .contains("duplicate field")
+    );
+    assert!(Session::from_json(&format!("{object} null")).is_err());
+    assert_eq!(Session::from_json(&object).unwrap(), session);
+}
+
+#[test]
+fn legacy_recipe_rejects_even_unused_catalog_products() {
+    let session = start("sheer_20d_black");
+    assert_eq!(
+        Recipe::from_json(&session.single_recipe_json().unwrap()).unwrap(),
+        find_preset("sheer_20d_black").unwrap()
+    );
+    let mut document = serde_json::to_value(session.wardrobe()).unwrap();
+    let unused = design("sheer_nude_10d");
+    document["products"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::to_value(&unused).unwrap());
+    let wardrobe = Wardrobe::from_json(&document.to_string()).unwrap();
+    assert_eq!(wardrobe.inner_to_outer().count(), 1);
+    assert_eq!(wardrobe.template(&unused.product.key), Some(&unused));
+    let with_catalog = Session::new(wardrobe);
+    check(&with_catalog);
+    assert!(with_catalog.single_recipe_json().is_err());
+}
+
+#[test]
 fn side_edits_follow_copies_and_reset_independently() {
     use reachin_core::leg_override::{EditCommand, FieldEdit, LegSide, SideState};
     let mut s = start("sheer_20d_black");
