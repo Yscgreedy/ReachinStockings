@@ -1,5 +1,7 @@
 # 标准光学样片 v1（#100A）
 
+[掠射角扩展](GRAZING.md) 在独立扫描中对照 Cycles、Studio 离屏着色和 UE 原生遮挡函数，保留本页冻结的 v1 清单。
+
 这是 [#100](https://github.com/Yscgreedy/ReachinStockings/issues/100) 的**合成场景与度量基线**，不更改着色器、配方默认或公开 ABI。用途是比较宿主中的遮挡和高光响应；不是实物标定（[#19](https://github.com/Yscgreedy/ReachinStockings/issues/19)）。关于纹素级 Optics V1 通路、无效输入、纯孔与静态区的既有测试，见 [#67 的分层验收](BLENDER_STUDIO_ACCEPTANCE.md)、[CPU 光学参考](OPTICAL_REFERENCE.md) 与 [Optics V1 约定](OPTICS_V1.md)。本阶段的整场样片不替代这些测试。
 
 ## 统一夹具
