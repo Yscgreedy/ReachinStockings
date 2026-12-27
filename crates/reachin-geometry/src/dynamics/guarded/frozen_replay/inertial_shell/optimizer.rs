@@ -151,11 +151,32 @@ fn direction(g: &[f64], l: &[Vec<f64>], history: &[Secant]) -> Vec<f64> {
 }
 
 pub(super) fn minimize(
+    q: Vec<f64>,
+    elastic_hessian: &[Vec<f64>],
+    inertia: &[f64],
+    max_iterations: usize,
+    evaluate: impl Fn(&[f64]) -> Result<Objective, InertialError>,
+) -> Result<Solution, InertialError> {
+    minimize_guarded(
+        q,
+        elastic_hessian,
+        inertia,
+        max_iterations,
+        evaluate,
+        |_, _| Ok(()),
+    )
+}
+
+/// An Armijo-eligible candidate is accepted only if its full path from the
+/// previous feasible numerical iterate is independently admitted. Rejected
+/// candidates shrink the same line search; they never update the iterate.
+pub(super) fn minimize_guarded(
     mut q: Vec<f64>,
     elastic_hessian: &[Vec<f64>],
     inertia: &[f64],
     max_iterations: usize,
     evaluate: impl Fn(&[f64]) -> Result<Objective, InertialError>,
+    mut accept_trial: impl FnMut(&[f64], &[f64]) -> Result<(), InertialError>,
 ) -> Result<Solution, InertialError> {
     let (l, ridge) = preconditioner(elastic_hessian, inertia)?;
     let mut current = evaluate(&q)?;
@@ -196,7 +217,10 @@ pub(super) fn minimize(
                 line_trials += 1;
                 let t: Vec<_> = q.iter().zip(&d).map(|(x, d)| x + alpha * d).collect();
                 if let Ok(next) = evaluate(&t) {
-                    if next.value_j <= current.value_j + ARMIJO * alpha * slope && t != q {
+                    if next.value_j <= current.value_j + ARMIJO * alpha * slope
+                        && t != q
+                        && accept_trial(&q, &t).is_ok()
+                    {
                         accepted = Some((t, next));
                         break;
                     }
