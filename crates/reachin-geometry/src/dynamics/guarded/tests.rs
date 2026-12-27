@@ -558,3 +558,57 @@ fn repair_requires_budget_and_unknown_never_advances() {
     assert_eq!(response.step.advanced_sec, 0.);
     assert_equal(&before[0], &s.pieces[0]);
 }
+
+#[test]
+fn compressed_shell_tracks_physical_corners_and_reset() {
+    let mut l = layer();
+    l.policy.inner_fraction = 0.25;
+    let mut s = scene(DynamicRegion::Ankle, vec![l]).unwrap();
+    assert!(s.envelope(0).is_err());
+    let initial = s.envelope(1).unwrap();
+    assert!(!initial.rim().is_empty());
+    for pa in [1000., 10000., 0.] {
+        let step = s
+            .advance(1. / 120., AnkleFlex, &[(1, Control::PressurePa(pa))])
+            .unwrap();
+        assert!(step.advanced_sec > 0.);
+        let e = s.envelope(1).unwrap();
+        let (_, receipt, frame) = s.piece(1).unwrap();
+        assert_eq!(receipt.pressure_pa, pa);
+        assert_eq!(e.offsets().material, receipt);
+        assert_eq!(e.rim(), initial.rim());
+        assert_eq!(e.shell_faces(), initial.shell_faces());
+        assert_eq!(e.shell_faces().len(), 2 * (e.faces().len() + e.rim().len()));
+        assert_eq!(e.faces().len() * 3, frame.indices.len());
+        for (&id, &vertex) in e.faces().iter().flatten().zip(&frame.indices) {
+            let i = id as usize;
+            let p = Vec3::from(frame.positions[vertex as usize]).as_dvec3();
+            assert_eq!(e.middle()[i], p);
+            let t = receipt.thickness_m;
+            assert!((p.distance(e.inner()[i]) - 0.25 * t).abs() < 1e-12);
+            assert!((p.distance(e.outer()[i]) - 0.75 * t).abs() < 1e-12);
+            assert!((e.inner()[i].distance(e.outer()[i]) - t).abs() < 1e-12);
+        }
+    }
+    s.reset().unwrap();
+    let reset = s.envelope(1).unwrap();
+    assert_eq!(initial.inner(), reset.inner());
+    assert_eq!(initial.outer(), reset.outer());
+}
+
+#[test]
+fn shell_sweep_rejects_crossing_between_clear_endpoints() {
+    let h = Offsets::new(&layer().session, POLICY).unwrap();
+    // Parallel mids never touch. Only the finite skins overlap as the
+    // second patch slides through the first between the clear endpoints.
+    let pair = |x| {
+        let tri = [DVec3::ZERO, DVec3::X * 0.01, DVec3::Y * 0.01];
+        let moved = tri.map(|p| p + DVec3::new(x, 0.001, h.inner_m));
+        Envelope::deformed([tri, moved].concat(), &[[0, 1, 2], [3, 4, 5]], h).unwrap()
+    };
+    let start = pair(-0.02);
+    start.certify_linear_to(&pair(-0.015)).unwrap();
+    assert!(start.certify_linear_to(&pair(0.02)).is_err());
+    assert!(Envelope::deformed(vec![DVec3::ZERO; 3], &[[0, 1, 2]], h).is_err());
+    assert!(Envelope::deformed(vec![DVec3::ZERO; 3], &[[0, 1, 3]], h).is_err());
+}

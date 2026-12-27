@@ -112,6 +112,11 @@ for a runnable example.
   The session uses fixed stretch and a discrete endpoint change. The gate
   freezes the maximum of both endpoint envelopes for the whole proposal. A
   continuously varying material law with interior maxima needs a separate bound.
+- A clear middle-surface report also requires a valid deformed endpoint
+  and a separate linear self-sweep of each explicit shell, including cut
+  walls. This applies to corrected endpoints too. An inconclusive shell
+  downgrades the step to Unknown. Candidate witnesses and certificate counts
+  still refer to the middle-surface scene only. See [the envelope contract](THICKNESS.md#动态包络250).
 - Every trial starts from the accepted solver and material state. Potential
   contact retries at 90% of the conservative time bound. Unknown halves the
   duration. Stop at eight trials, the duration floor or no progress. Consume

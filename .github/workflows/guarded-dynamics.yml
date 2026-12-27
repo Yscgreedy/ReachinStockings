@@ -51,6 +51,7 @@ jobs:
             -- --include-ignored --show-output | tee "$log"
           for test in \
             both_sides_and_endpoint_maxima \
+            compressed_shell_tracks_physical_corners_and_reset \
             frozen_replay_audit::prescribed_frozen_rim_replay \
             initial_matrix \
             layers_and_unsupported_inputs \
@@ -61,6 +62,7 @@ jobs:
             response_audit::body_response_preserves_stationary_trajectory \
             response_audit::certified_body_contact_extends_ankle_motion \
             response_audit::certified_body_contact_extends_other_motion \
+            shell_sweep_rejects_crossing_between_clear_endpoints \
             snapshots_render_budgets_and_reset \
             unloading_cannot_commit_through_another_layer \
             wrong_flex_region_rejects_without_mutation
