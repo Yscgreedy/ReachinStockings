@@ -122,19 +122,30 @@ impl Tube {
     // Inverse BFGS with a backtracking Armijo search. The perturbation has
     // no wavelength input. Neither the gradient nor the merit uses peak counts.
     fn solve(&self, h: f64, n: usize) -> (Vec<f64>, usize) {
-        let mut x: Vec<_> = (1..=n)
+        let x: Vec<_> = (1..=n)
             .map(|i| 1e-6 * ((i * i + 3 * i) as f64).sin())
             .collect();
-        let (mut e, mut g) = self.eval(h, &x);
+
         let mut inv = vec![vec![0.; n]; n];
         for (i, row) in inv.iter_mut().enumerate() {
             row[i] = if n == self.ny - 1 { 0.0005 } else { 0.00001 };
         }
+        self.solve_from(h, x, inv).expect("original initialization")
+    }
+
+    fn solve_from(
+        &self,
+        h: f64,
+        mut x: Vec<f64>,
+        mut inv: Vec<Vec<f64>>,
+    ) -> Result<(Vec<f64>, usize), (&'static str, usize, f64)> {
+        let n = x.len();
+        let (mut e, mut g) = self.eval(h, &x);
         for k in 0..800 {
             if g.iter()
                 .all(|v| v.abs() < if n == self.ny - 1 { 1e-6 } else { 1e-5 })
             {
-                return (x, k);
+                return Ok((x, k));
             }
             let p: Vec<_> = inv.iter().map(|row| -dot(row, &g)).collect();
             let slope = dot(&p, &g);
@@ -149,7 +160,13 @@ impl Tube {
                     let (f, q) = self.eval(h, &z);
                     (f <= e + 1e-4 * a * slope).then_some((z, f, q))
                 })
-                .expect("no feasible descent");
+                .ok_or_else(|| {
+                    (
+                        "no_descent",
+                        k,
+                        self.radii(&x).iter().map(|v| v.abs()).fold(0., f64::max),
+                    )
+                })?;
             let s: Vec<_> = z.iter().zip(&x).map(|(u, v)| u - v).collect();
             let y: Vec<_> = q.iter().zip(&g).map(|(u, v)| u - v).collect();
             let ys = dot(&y, &s);
@@ -164,7 +181,11 @@ impl Tube {
             }
             (x, e, g) = (z, f, q);
         }
-        panic!("nonconverged {g:?}")
+        Err((
+            "iterations",
+            800,
+            self.radii(&x).iter().map(|v| v.abs()).fold(0., f64::max),
+        ))
     }
 
     fn faces(&self, end: &[DVec3]) -> Vec<Face> {
@@ -329,3 +350,5 @@ fn reduced_gradient() {
         }
     }
 }
+
+mod spectrum;
