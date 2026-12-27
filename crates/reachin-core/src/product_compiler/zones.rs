@@ -427,6 +427,7 @@ fn validate(panel: &Panel) -> Result<(), String> {
 
 // All supported stitch and half-pile patterns close on a 4x4 repeat.
 // Preserve the phase of individual needle spans at cuts and transitions.
+#[derive(Clone)]
 struct FeedRepeat {
     role: Role,
     length_mm: [f64; 16],
@@ -536,14 +537,22 @@ pub fn compile(
             missing_craft_cells: 0,
         };
         let mut repeats = Vec::new();
+        // Short rows can reference the same stitch program many times.
+        // Repeat geometry depends on this panel's pitch, not the rule mask.
+        let mut cache = std::collections::BTreeMap::new();
         let bindings = std::iter::once((&panel.base, Mode::Replace))
             .chain(panel.rules.iter().map(|r| (&r.binding, r.mode)));
         for (binding, mode) in bindings {
-            let result = programs
-                .iter()
-                .find(|p| p.key == binding.program)
-                .ok_or_else(|| format!("unresolved program {:?}", binding.program))
-                .and_then(|p| repeat(&p.data, pitch));
+            let result = cache
+                .entry((&binding.program.id, binding.program.revision))
+                .or_insert_with(|| {
+                    programs
+                        .iter()
+                        .find(|p| p.key == binding.program)
+                        .ok_or_else(|| format!("unresolved program {:?}", binding.program))
+                        .and_then(|p| repeat(&p.data, pitch))
+                })
+                .clone();
             let (feeds, unsupported) = match result {
                 Ok(f) => (f, None),
                 Err(e) if compiled.rows.is_empty() => return Err(format!("invalid base: {e}")),

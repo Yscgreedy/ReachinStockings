@@ -18,6 +18,7 @@ mod chart_retained_lods;
 pub mod obj;
 pub mod templates;
 pub mod yarn;
+pub mod zone_samples;
 
 mod display_scene;
 mod static_assets;
