@@ -1898,10 +1898,9 @@ dependencies = [
  "glam",
  "reachin-body",
  "reachin-core",
- "reachin-textile",
  "serde",
  "serde_json",
- "sha2",
+ "reachin-textile",
 ]
 
 [[package]]
