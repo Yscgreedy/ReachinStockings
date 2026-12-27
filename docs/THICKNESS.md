@@ -43,11 +43,20 @@ Reference::posed 只接收可确定来源的单腿开趾 LOD0。chart() 保留�
 
 检查三角形朝向、内外面、开口侧壁、非邻接及相邻面越界。body_gap_m 和 plate_gap_m 返回内外顶点最小局部有符号间隙（m），缺少障碍时为空。人体另用三角形级保守检查。无法确定朝向、硬间隙不足或相交时返回错误，调用者保留旧薄面或上次可行包络。Reference::compress 仅在重建成功后提交材料历史。certify_translation 对固定障碍三角形的刚性平移冻结较大半厚，沿用 #119 连续检查。可变形双动接触、闭趾跨趾映射、动态 LOD、鞋内压力和自接触求解不在此接口内。
 
+## 动态包络（#250）
+
+`GuardedSolver::envelope(piece_id)` 从已接受的开趾 LOD0 物理节点重建中面。按源物理顶点合并 UV 副本，用当前有向三角形的面积加权法向分配内外半厚。静态 Reference 仍使用人体来源法向，两者在裁边处可能不同。按 `inner()` 后接 `outer()` 排列顶点，用 `shell_faces()` 得到实际检查的有向三角形，包括袜口和开趾侧壁。动态包络不另采样人体或板的有符号距离，两项 gap 查询均为空。
+
+每次初态检查、普通子步和人体修正都先检查冻结半厚的中面场景。通过后检查端点包络的法向、曲率、边缘及相交，再对每件的内外面和侧壁做零附加半径的连续自交检查。每个包络顶点在两个端点间线性移动，偏移向量是两端偏移的凸组合，长度不超过冻结半厚。面内重心插值和侧壁到对应中面边的偏移也满足此界。因此人体与跨件间隙沿用中面证书，厚度和空气隙各计一次。
+
+试算包络无法证明安全时，普通提案按 Unknown 缩步，修正提案丢弃并按原阻挡回退。只有通过两道检查的子步才提交材料历史。此处固定伸长，控制量在端点离散更新。证书只覆盖上述线性顶点轨迹，不能用于中途重新估算法向、非线性压缩峰值或其他渲染 LOD。
+
 ## 复验
 
 ```sh
 cargo test -p reachin-core --test thickness --test mass_ledger --test regional_strain --test product_zones -- --nocapture
 cargo test --locked -p reachin-geometry --lib envelope::tests -- --nocapture
+cargo test --locked --release -p reachin-geometry --lib dynamics::guarded::tests -- --include-ignored --show-output
 cargo test --locked -p reachin-export --test thickness_isolation
 ```
 
