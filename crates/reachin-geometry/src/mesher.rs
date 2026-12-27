@@ -419,7 +419,7 @@ pub struct SingleLegSource {
     pub toe_cap_vertices: usize,
 }
 
-fn bind_leg(v: &GarmentVertex) -> Option<LegSide> {
+pub(crate) fn bind_leg(v: &GarmentVertex) -> Option<LegSide> {
     let mut left = false;
     let mut right = false;
     for (&joint, &weight) in v.joints.iter().zip(&v.weights) {

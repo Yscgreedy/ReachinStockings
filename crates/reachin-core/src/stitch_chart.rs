@@ -1,5 +1,7 @@
 //! Optional relaxed-stitch address and supplied-reference triangle lookup.
 //! No production meshing, UV inference, pattern application or material solve.
+pub mod patch;
+
 use crate::{
     leg_override::LegSide,
     product::AssetRef,
