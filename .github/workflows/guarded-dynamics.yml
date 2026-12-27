@@ -140,3 +140,35 @@ jobs:
             grep -Fx "test $suite::$test ... ok" "$log"
           done
           test "$(grep -Ec '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$log")" -eq 1
+      - name: Verify static endpoint contact barrier, real frozen source and reactions
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/endpoint-contact-barrier.log"
+          suite=continuous_contact::endpoint_barrier::tests
+          cargo +stable test --locked --release -p reachin-geometry --lib "$suite" \
+            -- --include-ignored --show-output --test-threads=1 | tee "$log"
+          for test in radial_derivatives_and_activation_continuity unique_vt_ee_pe_pp_energy_gradient_and_reactions fixed_and_body_reactions_are_separate_from_free_scatter hard_ambiguous_and_bad_scene_never_assemble_partial_energy inventory_keeps_incident_and_body_pairs_without_energy
+          do
+            grep -Fx "test $suite::$test ... ok" "$log"
+          done
+          test "$(grep -Ec '^test result: ok\. 5 passed; 0 failed; 0 ignored;' "$log")" -eq 1
+          suite=dynamics::guarded::frozen_replay::endpoint_contact::tests
+          log="$RUNNER_TEMP/frozen-endpoint-contact.log"
+          cargo +stable test --locked --release -p reachin-geometry --lib "$suite" \
+            -- --include-ignored --show-output --test-threads=1 | tee "$log"
+          grep -Fx "test $suite::frozen_athletic_complete_endpoint_inventory_and_hard_negative ... ok" "$log"
+          test "$(grep -Ec '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log")" -eq 1
+      - name: Verify fixed-source contact-active implicit step and rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/contact-active-inertial-shell.log"
+          suite=dynamics::guarded::frozen_replay::inertial_shell::contact_active::tests
+          cargo +stable test --locked --release -p reachin-geometry --lib "$suite" \
+            -- --include-ignored --show-output --test-threads=1 | tee "$log"
+          for test in disabled_original_c2_bit_identity guarded_optimizer_rejects_then_retries_from_same_iterate contact_step_hard_trial_and_nonconvergence_are_atomic finer_fixed_budget_actual_contact_response
+          do
+            grep -Fx "test $suite::$test ... ok" "$log"
+          done
+          test "$(grep -Ec '^test result: ok\. 4 passed; 0 failed; 0 ignored;' "$log")" -eq 1

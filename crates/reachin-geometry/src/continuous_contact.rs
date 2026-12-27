@@ -5,6 +5,7 @@
 use glam::DVec3;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod endpoint_barrier;
 mod interval;
 mod witness;
 pub use witness::{Feature, Witness};

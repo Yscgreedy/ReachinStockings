@@ -1,11 +1,13 @@
 //! Opt-in diagnostic: bounded fixed-body constrained inertial steps of the
-//! source-backed worn-incremental shell. No VBD/contact-force integration.
+//! source-backed worn-incremental shell. C2 is non-contact; the separate
+//! `contact_active` child is an opt-in frictionless contact experiment.
 use super::*;
 use crate::envelope::Envelope;
 use crate::reference_shell::{PeriodicShellError, PeriodicSourceShell, ShellError, ShellMaterial};
 use kinematic_targets::{KinematicPlacement, KinematicTargetMap};
-mod optimizer;
+pub mod contact_active;
 pub mod moving_body;
+mod optimizer;
 use optimizer::{Objective, dot, elastic_hessian, max_force, minimize};
 
 const MAX_FREE_DOFS: usize = 600;
@@ -24,6 +26,13 @@ pub enum InertialError {
     Endpoint(&'static str),
     EnvelopeSweep(&'static str),
     EnergyOrForceBalance,
+    Contact(&'static str),
+    ContactBarrier(crate::continuous_contact::endpoint_barrier::EndpointError),
+    ContactPair {
+        ids: [Id; 2],
+        status: crate::continuous_contact::endpoint_barrier::PairStatus,
+        ambiguity: Option<crate::continuous_contact::endpoint_barrier::Ambiguity>,
+    },
 }
 impl From<ShellError> for InertialError {
     fn from(value: ShellError) -> Self {
