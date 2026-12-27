@@ -2,6 +2,7 @@
 //! are alternative models. Their transmissions must never be multiplied.
 
 pub mod bundle;
+pub mod local_stitch;
 pub mod layers;
 pub mod ordered_wear;
 

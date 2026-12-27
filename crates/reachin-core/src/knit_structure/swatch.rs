@@ -1,3 +1,4 @@
+use super::local::{Action, Cell, Surface};
 use super::{Bed, Boundary, Chart, Graph, Operation};
 use crate::{
     fabric::{Fabric, Role, Source},
@@ -47,7 +48,7 @@ pub struct Swatch {
 
 const ROLES: [Role; 3] = [Role::Ground, Role::Plating, Role::Pile];
 const STEPS: usize = 64;
-const SIDE: usize = 128;
+pub(super) const SIDE: usize = 128;
 
 impl Route {
     /// Arc length of each sampled needle span, including its final segment.
@@ -69,6 +70,18 @@ impl Chart {
         pitch: [f64; 2],
         diameter_mm: f64,
         extra: &[Extra],
+    ) -> Result<Swatch, String> {
+        self.build(fabric, pitch, diameter_mm, extra, None, None)
+    }
+
+    pub(super) fn build(
+        &self,
+        fabric: &Fabric,
+        pitch: [f64; 2],
+        diameter_mm: f64,
+        extra: &[Extra],
+        cells: Option<&[Cell]>,
+        surface: Option<&mut [Option<Surface>]>,
     ) -> Result<Swatch, String> {
         let graph = self.validate()?;
         let h = self.needles.len() / self.wales;
@@ -126,6 +139,12 @@ impl Chart {
                 }
             }
             for (channel, side, pile) in feeds {
+                // A carrier that forms no loops on this course is not supplied.
+                let row = cells.map(|c| &c[course * self.wales..(course + 1) * self.wales]);
+                if row.is_some_and(|r| r[0].actions[channel] == Action::Absent) {
+                    continue;
+                }
+                let floats = |x: usize| row.is_some_and(|r| r[x].actions[channel] == Action::Float);
                 let mut points_mm = Vec::with_capacity(self.wales * STEPS + 1);
                 for x in 0..self.wales {
                     let i = course * self.wales + x;
@@ -137,9 +156,30 @@ impl Chart {
                         return Err("pile on missed needle".into());
                     }
                     let lift = if raised { pile } else { 0. };
+                    let carried = floats(x);
+                    let wrap = self.boundary == Boundary::Periodic;
+                    let previous =
+                        carried && (x > 0 || wrap) && floats((x + self.wales - 1) % self.wales);
+                    let next =
+                        carried && (x + 1 < self.wales || wrap) && floats((x + 1) % self.wales);
                     for step in 0..STEPS {
                         let t = step as f64 / STEPS as f64;
-                        let local = loop_point(needle, t, pitch, diameter_mm, side, lift, switch);
+                        // A missed carrier travels behind the knitted carrier.
+                        // Both ends retain the same position and tangent as a
+                        // knitted span of this yarn, including across U=0.
+                        let local = if carried {
+                            let env = (std::f64::consts::PI * t).sin().powi(2);
+                            // Stay on the back across consecutive misses,
+                            // including a float spanning the periodic seam.
+                            let z = if (t < 0.5 && previous) || (t >= 0.5 && next) {
+                                -diameter_mm
+                            } else {
+                                diameter_mm * (side - (side + 1.) * env)
+                            };
+                            [pitch[0] * t, 0., z]
+                        } else {
+                            loop_point(needle, t, pitch, diameter_mm, side, lift, switch)
+                        };
                         points_mm.push([
                             x as f64 * pitch[0] + local[0],
                             course as f64 * pitch[1] + local[1],
@@ -149,7 +189,12 @@ impl Chart {
                         zmax = zmax.max(local[2]);
                     }
                 }
-                points_mm.push([width, course as f64 * pitch[1], side * diameter_mm]);
+                let end_z = if self.boundary == Boundary::Periodic {
+                    points_mm[0][2]
+                } else {
+                    side * diameter_mm
+                };
+                points_mm.push([width, course as f64 * pitch[1], end_z]);
                 let length_mm = points_mm.windows(2).map(distance).sum();
                 lengths[channel] += length_mm;
                 routes.push(Route {
@@ -161,7 +206,13 @@ impl Chart {
             }
         }
         let ledger = account(fabric, width * height, lengths)?;
-        let mips = atlas(&routes, [width, height], diameter_mm, self.boundary);
+        let mips = atlas(
+            &routes,
+            [width, height],
+            diameter_mm,
+            self.boundary,
+            surface,
+        );
         Ok(Swatch {
             graph,
             routes,
@@ -272,7 +323,13 @@ fn account(fabric: &Fabric, area: f64, mut lengths: [f64; 3]) -> Result<LedgerRe
     )
 }
 
-fn atlas(routes: &[Route], size: [f64; 2], diameter: f64, boundary: Boundary) -> Vec<Level> {
+fn atlas(
+    routes: &[Route],
+    size: [f64; 2],
+    diameter: f64,
+    boundary: Boundary,
+    mut surface: Option<&mut [Option<Surface>]>,
+) -> Vec<Level> {
     let mut base = Level {
         side: SIDE,
         lengths_mm: vec![[0.; 3]; SIDE * SIDE],
@@ -314,8 +371,20 @@ fn atlas(routes: &[Route], size: [f64; 2], diameter: f64, boundary: Boundary) ->
                     let (sx, sy) = (u - a[0], v - a[1]);
                     let t = ((sx * dx + sy * dy) / (dx * dx + dy * dy).max(f64::MIN_POSITIVE))
                         .clamp(0., 1.);
-                    if (sx - t * dx).powi(2) + (sy - t * dy).powi(2) <= r * r {
-                        base.coverage[index(u, size[0]) + SIDE * index(v, size[1])] = 1.;
+                    let d2 = (sx - t * dx).powi(2) + (sy - t * dy).powi(2);
+                    if d2 <= r * r {
+                        let pixel = index(u, size[0]) + SIDE * index(v, size[1]);
+                        base.coverage[pixel] = 1.;
+                        if let Some(hits) = surface.as_deref_mut() {
+                            let z_mm = a[2] + t * (b[2] - a[2]) + (r * r - d2).sqrt();
+                            if hits[pixel].is_none_or(|s| s.z_mm < z_mm) {
+                                hits[pixel] = Some(Surface {
+                                    role: route.role,
+                                    z_mm,
+                                    axis_rad: dy.atan2(dx),
+                                });
+                            }
+                        }
                     }
                 }
             }
