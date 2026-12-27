@@ -114,6 +114,14 @@ impl BodySurface {
         Self((!triangles.is_empty()).then(|| Node::build(triangles)))
     }
 
+    pub(crate) fn from_indexed(points: &[DVec3], faces: &[[u32; 3]]) -> Self {
+        let triangles: Vec<_> = faces.iter().enumerate().map(|(ordinal, &indices)| {
+            let points = indices.map(|id| points[id as usize]);
+            Triangle { ordinal, indices, points, bounds: Bounds::of(&points) }
+        }).collect();
+        Self((!triangles.is_empty()).then(|| Node::build(triangles)))
+    }
+
     /// Test the triangle itself, including contact at its edges or corners.
     pub(crate) fn intersects_triangle(&self, triangle: [glam::Vec3; 3]) -> bool {
         let [a, b, c] = triangle.map(|point| point.as_dvec3());

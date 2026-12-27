@@ -23,3 +23,4 @@ pub use mesher::{
     GarmentVertex, GeneratedMesh, StockingAssetSet, SingleLegSource, SourceFaceReference, FaceRetention, RetainedLodReference, generate_single_leg_assets, generate_single_leg_assets_with_reference, generate_single_leg_assets_with_retained_reference, generate_stocking_assets,
     generate_stocking_assets_for_body, generate_stocking_assets_with_toe_closure_diagnostic,
 };
+pub mod envelope;

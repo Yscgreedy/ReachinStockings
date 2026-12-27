@@ -446,10 +446,21 @@ fn generate_single_leg_assets_observed(
     reference: Option<&mut Vec<SourceFaceReference>>,
     retained: Option<&mut RetainedLodReference>,
 ) -> Result<(StockingAssetSet, SingleLegSource), String> {
+    generate_selected_source(recipe, side, reference, retained, false)
+}
+
+// The generic model is a diagnostic collider only, never a production export.
+pub(crate) fn generate_selected_source(
+    recipe: &Recipe,
+    side: reachin_core::leg_override::LegSide,
+    reference: Option<&mut Vec<SourceFaceReference>>,
+    retained: Option<&mut RetainedLodReference>,
+    thickness_diagnostic: bool,
+) -> Result<(StockingAssetSet, SingleLegSource), String> {
     use reachin_core::{BuiltinMannequin, CutType, ExportFitBasis, GarmentClass, PosePreset};
     recipe.validate_industrial()?;
     if recipe.garment_class != GarmentClass::Stocking || !recipe.uses_bundled_cc0()
-        || !matches!(recipe.pose.mannequin, BuiltinMannequin::Cc0FemaleStandard | BuiltinMannequin::Cc0FemaleAthletic)
+        || (!thickness_diagnostic && !matches!(recipe.pose.mannequin, BuiltinMannequin::Cc0FemaleStandard | BuiltinMannequin::Cc0FemaleAthletic))
         || recipe.export.fit_basis != ExportFitBasis::TargetNeutral
         || recipe.pose.preset != PosePreset::Relaxed
         || recipe.pose.knee_bend != 0.0 || recipe.pose.hip_shift != 0.0

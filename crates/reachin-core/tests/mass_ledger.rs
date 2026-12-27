@@ -574,3 +574,23 @@ fn ten_thousand_dimensionally_closed_ledgers_across_loss_boundaries() {
     assert!(maximum <= CLOSURE_RELATIVE_TOLERANCE);
     println!("MASS_LEDGER_202 10000 checked ledgers: max relative closure {maximum:e}");
 }
+
+#[test]
+fn thickness_requires_known_retained_mass_and_density_on_relaxed_area() {
+    use reachin_core::{fabric::Density, thickness::{Session, ThicknessProfile}};
+    let profile = ThicknessProfile::coupons(false)[1].clone();
+    let mut yarn = strand("cotton", count(20., System::Tex));
+    let material = |s| fabric(vec![feed(Role::Ground, Covering::Plain, vec![s])]);
+    let mut spec = one_input(Some(area(100., AreaUnit::Cm2)), supplied(
+        LengthBasis::Plain { effective: Some(length(100., LengthUnit::M)) }, Some(0.1),
+    ));
+    assert!(profile.clone().with_ledger(&material(yarn.clone()), &spec).is_err());
+    yarn.fibers[0].density = Some(Density { kg_m3: 1500., source: Source::Nominal });
+    let f = material(yarn);
+    let bound = profile.clone().with_ledger(&f, &spec).unwrap();
+    let r = Session::new(bound, [1.; 2]).unwrap().accepted();
+    close(Some(r.mass_kg), 0.0018);
+    close(Some(r.solid_volume_m3), 1.2e-6);
+    spec.area.as_mut().unwrap().basis = AreaBasis::WornMaterialSurface;
+    assert!(profile.with_ledger(&f, &spec).is_err());
+}
