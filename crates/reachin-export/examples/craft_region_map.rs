@@ -8,28 +8,13 @@ use std::{
 
 use glam::{Vec2, Vec3};
 use reachin_core::{Recipe, strain::{Reference, Strain}};
-use reachin_export::{StaticBody, generate_static_assets};
+use reachin_export::{StaticBody, generate_static_assets, zone_samples::triangle_directions};
 use reachin_geometry::{GeneratedMesh, strain::RestField};
 use reachin_textile::craft_regions::reinforcement_weights;
 use serde_json::{Value, json};
 
 const IMAGE: &str = "craft-regions-rgba16.png";
 const REPORT: &str = "craft-regions-v1.json";
-
-fn triangle_directions(p: [Vec3; 3], uv: [Vec2; 3]) -> Option<[[f32; 3]; 2]> {
-    let a = uv[1] - uv[0];
-    let b = uv[2] - uv[0];
-    let det = a.perp_dot(b);
-    if !det.is_finite() || det.abs() <= 1e-6 * a.length() * b.length() {
-        return None;
-    }
-    let x = p[1] - p[0];
-    let y = p[2] - p[0];
-    let u = ((x * b.y - y * a.y) / det).try_normalize()?;
-    let v = ((y * a.x - x * b.x) / det).try_normalize()?;
-    (u.is_finite() && v.is_finite() && u.cross(v).length() > 1e-5)
-        .then_some([u.to_array(), v.to_array()])
-}
 
 fn craft_pixel(u: f32, v: f32, [start, end]: [f32; 2], covered: bool, enabled: [bool; 2]) -> [u16; 4] {
     if !covered || !(start..=end).contains(&v) {
