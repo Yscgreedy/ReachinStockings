@@ -37,6 +37,13 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror -I crates/reachin-ffi/include crates/reachin-ffi/clients/cpp_client.cpp -L target/debug -lreachin_ffi -Wl,-rpath,"$(pwd)/target/debug" -o target/debug/reachin_cpp_client
           ./target/debug/reachin_cpp_client --write-report "${RUNNER_TEMP}/reachin-cpp-report.json"
           python3 crates/reachin-ffi/clients/python_client.py --lib target/debug/libreachin_ffi.so --write-report "${RUNNER_TEMP}/reachin-python-report.json"
+      - name: Execute additive multi-item C11 and Python shared-library clients
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror -I crates/reachin-ffi/include crates/reachin-ffi/clients/multi_item_c_client.c -L target/debug -lreachin_ffi -Wl,-rpath,"$(pwd)/target/debug" -o target/debug/reachin_multi_item_c_client
+          ./target/debug/reachin_multi_item_c_client
+          python3 crates/reachin-ffi/clients/multi_item_python_client.py --lib target/debug/libreachin_ffi.so --write-contract "${RUNNER_TEMP}/reachin-multi-item-contract.json"
       - name: Check both ABI client reports against the frozen Asset V1 contract
         run: |
           python3 -m venv "${RUNNER_TEMP}/reachin-contract-venv"
@@ -44,6 +51,30 @@ jobs:
           "$python" -m pip install 'jsonschema>=4.20,<5' 'Pillow>=10,<13'
           "$python" tools/asset_contract.py --report "${RUNNER_TEMP}/reachin-cpp-report.json"
           "$python" tools/asset_contract.py --report "${RUNNER_TEMP}/reachin-python-report.json"
+          "$python" - "${RUNNER_TEMP}/reachin-multi-item-contract.json" <<'PY'
+          from copy import deepcopy
+          import json
+          import sys
+          from pathlib import Path
+          from jsonschema import Draft202012Validator
+
+          receipt = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          for key in ("request", "manifest"):
+              schema = json.loads(Path(f"docs/schemas/multi-item-{key}.v1.schema.json").read_text())
+              Draft202012Validator.check_schema(schema)
+              validator = Draft202012Validator(schema)
+              validator.validate(receipt[key])
+              bad = deepcopy(receipt[key])
+              bad["space_transform"]["host_units"] = "furlong"
+              assert not validator.is_valid(bad)
+              bad = deepcopy(receipt[key])
+              if key == "request":
+                  bad["space_transform"]["host_from_canonical"].pop()
+              else:
+                  bad["items"][0]["meshes"][0].pop("vertex_attributes_sha256")
+              assert not validator.is_valid(bad)
+          print("MULTI_ITEM_SCHEMA_ACTUAL_PASS request=1 manifest=1 rejected=4")
+          PY
       - name: Verify single-file GLB material delivery and Khronos validity
         run: |
           set -euo pipefail
