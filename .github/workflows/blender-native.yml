@@ -334,6 +334,18 @@ jobs:
             --mist-off "$RUNNER_TEMP/blender-managed-visual-mist" --mist-on "$temp-mist" \
             --zero "$temp-zero" --rib "$temp-rib" --gl "$temp-gl" 2>&1 | tee "$temp.log"
           test "$(grep -c '^BLENDER53_MANAGED_KNIT_AXIS_PASS ' "$temp.log")" -eq 1
+      - name: Render actual retained PNG dye on selected-leg GLBs in Cycles
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-single-leg-dye-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          receipt="$RUNNER_TEMP/blender-single-leg-dye.log"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_single_leg_dye.py -- --cli target/release/reachin-cli \
+            --work "$RUNNER_TEMP/blender-single-leg-dye" 2>&1 | tee "$receipt"
+          test "$(grep -c '^BLENDER53_SINGLE_LEG_PRODUCTION_DYE_PASS ' "$receipt")" -eq 1
       - name: Replay static foot-local contact and fit-basis probes
         shell: bash
         run: |
