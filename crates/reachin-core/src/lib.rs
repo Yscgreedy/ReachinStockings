@@ -23,6 +23,7 @@ pub mod regional_strain;
 pub mod render_budget;
 pub mod sizing;
 pub mod staple;
+pub mod staple_optics;
 pub mod strain;
 pub mod stitch_chart;
 pub mod tension;
