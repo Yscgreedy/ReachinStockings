@@ -1313,10 +1313,86 @@ pub unsafe extern "C" fn reachin_sample_filament(
 // Strictly additive: all ABI 1.0 structs, constants, and functions are unchanged.
 // ============================================================================
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReachinBilateralBodyVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+}
+
+#[repr(C)]
+pub struct ReachinBilateralBodyView {
+    pub vertices: *const ReachinBilateralBodyVertex,
+    pub vertex_count: usize,
+    pub indices: *const u32,
+    pub index_count: usize,
+}
+
+struct BilateralBody {
+    vertices: Vec<ReachinBilateralBodyVertex>,
+    indices: Vec<u32>,
+}
+
+impl BilateralBody {
+    fn from_bundle(bundle: &MultiItemBundle) -> Option<Self> {
+        use reachin_core::BuiltinMannequin;
+        use reachin_export::multi_item::{ItemSide, MultiItemLayeringMode};
+
+        if bundle.items.len() != 2
+            || bundle.request.layering_mode != MultiItemLayeringMode::DisjointOrSingle
+        {
+            return None;
+        }
+        let backing = |side| {
+            bundle.items.values().find(|item| {
+                item.spec.side == side
+                    && item.spec.visible
+                    && item.spec.recipe.pose.mannequin == BuiltinMannequin::Cc0FemaleStandard
+                    && item.spec.recipe.uses_bundled_cc0()
+            })
+        };
+        let left = &backing(ItemSide::Left)?.assets.assets.body_preview;
+        let right = &backing(ItemSide::Right)?.assets.assets.body_preview;
+        if left.vertices.is_empty()
+            || left.indices.is_empty()
+            || left.indices != right.indices
+            || left.vertices.len() != right.vertices.len()
+            || left
+                .vertices
+                .iter()
+                .zip(&right.vertices)
+                .any(|(a, b)| a.position != b.position || a.normal != b.normal)
+        {
+            return None;
+        }
+        Some(Self {
+            vertices: left
+                .vertices
+                .iter()
+                .map(|v| ReachinBilateralBodyVertex {
+                    position: v.position,
+                    normal: v.normal,
+                })
+                .collect(),
+            indices: left.indices.clone(),
+        })
+    }
+
+    fn view(&self) -> ReachinBilateralBodyView {
+        ReachinBilateralBodyView {
+            vertices: self.vertices.as_ptr(),
+            vertex_count: self.vertices.len(),
+            indices: self.indices.as_ptr(),
+            index_count: self.indices.len(),
+        }
+    }
+}
+
 /// Opaque handle owning a versioned multi-item bundle and independent per-item
 /// `ReachinStaticAssets` views.
 pub struct ReachinMultiItemBundle {
     bundle: MultiItemBundle,
+    bilateral_body: Option<BilateralBody>,
     manifest_json: CString,
     ordered_ids: Vec<CString>,
     /// Keyed by item_id; keyed Arc pointer mirrors `bundle.items[id].assets`.
@@ -1370,9 +1446,11 @@ fn wrap_multi_item_bundle(
         let view = build_handle_from_ref(&owned.spec.recipe, &owned.assets)?;
         item_views.insert(id.clone(), (key_ptr, Arc::new(view)));
     }
+    let bilateral_body = BilateralBody::from_bundle(&bundle);
     LIVE_MULTI_ITEM_HANDLES.fetch_add(1, Ordering::AcqRel);
     Ok(ReachinMultiItemBundle {
         bundle,
+        bilateral_body,
         manifest_json,
         ordered_ids,
         item_views,
@@ -1692,6 +1770,43 @@ pub unsafe extern "C" fn reachin_multi_item_get_item_id_v1(
             *out_utf8 = id.as_ptr();
             *out_len = id.as_bytes().len();
         }
+        REACHIN_STATUS_OK
+    })
+}
+
+/// Borrow the common canonical neutral Standard mannequin from a bundle of
+/// two visible independent items, one per leg. Other compositions have no view.
+///
+/// # Safety
+/// `bundle` must be live and `out_view` writable. The immutable buffers
+/// remain valid until bundle release; never free them separately.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reachin_multi_item_borrow_bilateral_body_v1(
+    bundle: *const ReachinMultiItemBundle,
+    out_view: *mut ReachinBilateralBodyView,
+) -> i32 {
+    ffi_guard(|| {
+        if out_view.is_null() {
+            return fail(REACHIN_STATUS_INVALID_ARGUMENT, "out_view is null");
+        }
+        unsafe {
+            out_view.write(ReachinBilateralBodyView {
+                vertices: ptr::null(),
+                vertex_count: 0,
+                indices: ptr::null(),
+                index_count: 0,
+            });
+        }
+        if bundle.is_null() {
+            return fail(REACHIN_STATUS_INVALID_ARGUMENT, "bundle is null");
+        }
+        let Some(body) = (unsafe { &*bundle }).bilateral_body.as_ref() else {
+            return fail(
+                REACHIN_STATUS_NOT_AVAILABLE,
+                "no common independent bilateral Standard body",
+            );
+        };
+        unsafe { out_view.write(body.view()) };
         REACHIN_STATUS_OK
     })
 }
