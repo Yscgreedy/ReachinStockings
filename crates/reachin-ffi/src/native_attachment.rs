@@ -6,7 +6,7 @@ use std::{
 use reachin_core::{Recipe, leg_override::LegSide};
 use reachin_export::native_attachment::{
     AttachmentError, DyedAttachmentRequest, NativeAttachmentProbe, compile_dyed_native_attachment,
-    compile_native_attachment,
+    compile_native_attachment, NativePoseOpticsSnapshot, compile_native_pose_optics,
 };
 
 use super::{
@@ -156,6 +156,46 @@ pub unsafe extern "C" fn reachin_generate_dyed_native_attachment_v1(
     })
 }
 
+/// Optional same-side native pose optics refresh. Returned geometry remains
+/// the verified neutral LOD0, while material bytes use the explicit posed chart.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reachin_generate_native_pose_optics_v1(
+    recipe_utf8: *const u8, recipe_len: usize,
+    snapshot_utf8: *const u8, snapshot_len: usize, side: u32,
+    out_assets: *mut *mut ReachinStaticAssets,
+) -> i32 {
+    ffi_guard(|| {
+        if out_assets.is_null() {
+            return fail(REACHIN_STATUS_INVALID_ARGUMENT, "null pose optics output");
+        }
+        unsafe { out_assets.write(ptr::null_mut()) };
+        if recipe_utf8.is_null() || !(1..=MAX_RECIPE_BYTES).contains(&recipe_len)
+            || snapshot_utf8.is_null() || !(1..=MAX_PROBE_BYTES).contains(&snapshot_len) {
+            return fail(REACHIN_STATUS_INVALID_ARGUMENT, "invalid pose optics input buffers");
+        }
+        let side = match side {
+            0 => LegSide::Left, 1 => LegSide::Right,
+            _ => return fail(REACHIN_STATUS_INVALID_ARGUMENT, "expected explicit left or right side"),
+        };
+        let recipe = match str::from_utf8(unsafe { slice::from_raw_parts(recipe_utf8, recipe_len) })
+            .map_err(|e| e.to_string()).and_then(|s| Recipe::from_json(s).map_err(|e| e.to_string())) {
+            Ok(v) => v, Err(e) => return fail(REACHIN_STATUS_INVALID_RECIPE, e),
+        };
+        let snapshot: NativePoseOpticsSnapshot = match serde_json::from_slice(unsafe {
+            slice::from_raw_parts(snapshot_utf8, snapshot_len)
+        }) {
+            Ok(v) => v, Err(e) => return fail(REACHIN_STATUS_INVALID_BODY, e.to_string()),
+        };
+        let (assets, receipt) = match compile_native_pose_optics(&recipe, side, &snapshot) {
+            Ok(v) => v,
+            Err(AttachmentError::InvalidBody(e)) => return fail(REACHIN_STATUS_INVALID_BODY, e),
+            Err(AttachmentError::InvalidRecipe(e)) => return fail(REACHIN_STATUS_INVALID_RECIPE, e),
+            Err(AttachmentError::Generation(e)) => return fail(REACHIN_STATUS_GENERATION_FAILED, e),
+        };
+        unsafe { finish(&recipe, assets, serde_json::to_vec(&receipt), out_assets) }
+    })
+}
+
 unsafe fn finish(
     recipe: &Recipe,
     assets: reachin_export::StaticAssets,
@@ -220,6 +260,26 @@ pub unsafe extern "C" fn reachin_assets_get_native_attachment_json_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_pose_optics_calls_leave_output_unset() {
+        let recipe = b"not json";
+        let snapshot = b"{}";
+        let mut out = ptr::null_mut();
+        for (len, side, expected) in [
+            (snapshot.len(), 2, REACHIN_STATUS_INVALID_ARGUMENT),
+            (MAX_PROBE_BYTES + 1, 0, REACHIN_STATUS_INVALID_ARGUMENT),
+            (snapshot.len(), 0, REACHIN_STATUS_INVALID_RECIPE),
+        ] {
+            let status = unsafe {
+                reachin_generate_native_pose_optics_v1(
+                    recipe.as_ptr(), recipe.len(), snapshot.as_ptr(), len, side, &mut out,
+                )
+            };
+            assert_eq!(status, expected);
+            assert!(out.is_null());
+        }
+    }
 
     #[test]
     fn invalid_dyed_attachment_calls_leave_output_unset() {

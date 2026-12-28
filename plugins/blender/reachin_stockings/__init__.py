@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import bpy
 
-from . import operators, properties, ui
+from . import operators, properties, ui, pose_optics
 
 bl_info = {
     "name": "ReachinStockings",
@@ -20,6 +20,7 @@ _ALL_CLASSES = (
     *properties.CLASSES,
     *operators.CLASSES,
     *ui.CLASSES,
+    *pose_optics.CLASSES,
 )
 
 

@@ -750,6 +750,30 @@ def generate_dyed_native_attachment(lib, request, probe, side) -> StaticAssetsHa
     return StaticAssetsHandle(lib, handle)
 
 
+def generate_native_pose_optics(lib, recipe_json, snapshot, side) -> StaticAssetsHandle:
+    """Opt-in same-side snapshot bake, with no fallback to neutral assets."""
+    if side not in ("left", "right"):
+        raise ReachinAbiError("invalid_input", "Expected an explicit left or right leg")
+    _native_attachment_symbols(lib)
+    try:
+        generate = lib.reachin_generate_native_pose_optics_v1
+    except AttributeError as exc:
+        raise ReachinAbiError("unsupported_feature", "Core lacks native pose optics v1") from exc
+    generate.argtypes = [
+        ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+        ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p),
+    ]
+    generate.restype = ctypes.c_int32
+    recipe = recipe_json.encode("utf-8")
+    coordinates = json.dumps(snapshot, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    handle = ctypes.c_void_p()
+    status = generate(recipe, len(recipe), coordinates, len(coordinates), int(side == "right"),
+                      ctypes.byref(handle))
+    if status != REACHIN_STATUS_OK or not handle.value:
+        raise ReachinAbiError(_status_kind(status), _last_error(lib), status)
+    return StaticAssetsHandle(lib, handle)
+
+
 def generate_static_assets(
     lib: ctypes.CDLL,
     recipe_json: str,

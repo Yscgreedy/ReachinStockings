@@ -231,3 +231,216 @@ mod tests {
         }
     }
 }
+
+/// Explicit paired snapshot metrics relative to the neutral fitted surface.
+/// Ratios are relative to that worn neutral surface, not to relaxed textile.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct PoseFieldReceipt {
+    pub triangles: usize,
+    pub covered_texels: usize,
+    pub uncovered_texels: usize,
+    /// Min/max triangle metric ratios (hoop, axial, area/J).
+    pub hoop_ratio: [f32; 2],
+    pub axial_ratio: [f32; 2],
+    pub area_ratio: [f32; 2],
+    pub shear_delta: [f32; 2],
+}
+
+impl RestField {
+    /// Build the *absolute* posed strain field in the recipe's relaxed chart.
+    /// The explicit opt-in permits only one unambiguous chart, no invalid
+    /// triangles or covered samples, and a bounded paired snapshot metric.
+    /// Rigid rotations are allowed; these endpoints cannot certify swept
+    /// inversion, collision, physical pressure, or textile calibration.
+    pub fn checked_pose(
+        neutral: &GeneratedMesh,
+        posed: &GeneratedMesh,
+        reference: Reference,
+        size: u32,
+    ) -> Result<(Self, PoseFieldReceipt), String> {
+        use std::collections::HashMap;
+        if !(256..=1024).contains(&size)
+            || neutral.vertices.len() != posed.vertices.len()
+            || neutral.indices != posed.indices
+            || neutral.indices.is_empty()
+            || neutral.indices.len() % 3 != 0
+            || neutral.vertices.len() > 100_000
+            || neutral.indices.len() > 600_000
+            || !reference.metres.iter().all(|x| x.is_finite() && *x > 0.)
+        {
+            return Err("pose optics requires matching bounded neutral/posed chart topology".into());
+        }
+        let mut seam = HashMap::new();
+        for (a, b) in neutral.vertices.iter().zip(&posed.vertices) {
+            if a.uv != b.uv
+                || !a.uv.iter().chain(&a.position).chain(&b.position).all(|v| v.is_finite())
+                || a.uv[0] < -1. || a.uv[0] > 2.
+                || !(0. ..=1.).contains(&a.uv[1])
+            {
+                return Err("pose optics requires finite unchanged material UVs and positions".into());
+            }
+            // Match exactly the periodic grouping used by vertex_metrics.
+            let key = (
+                a.position.map(f32::to_bits),
+                (a.uv[0].rem_euclid(1.) * 1e6).round() as u32,
+                a.uv[1].to_bits(),
+            );
+            if seam.insert(key, b.position).is_some_and(|previous| previous != b.position) {
+                return Err("pose optics periodic seam copies diverge".into());
+            }
+        }
+        let mut extrema = [[f32::INFINITY, f32::NEG_INFINITY]; 4];
+        for (face, inds) in neutral.indices.as_chunks::<3>().0.iter().enumerate() {
+            let ix = inds.map(|i| i as usize);
+            if ix.iter().any(|&i| i >= neutral.vertices.len()) {
+                return Err("pose optics index out of bounds".into());
+            }
+            let uvs = ix.map(|i| Vec2::from_array(neutral.vertices[i].uv));
+            let Some(n) = triangle(ix.map(|i| Vec3::from_array(neutral.vertices[i].position)), uvs, reference) else {
+                return Err(format!("pose optics neutral chart triangle {face} is degenerate"));
+            };
+            let Some(p) = triangle(ix.map(|i| Vec3::from_array(posed.vertices[i].position)), uvs, reference) else {
+                return Err(format!("pose optics posed chart triangle {face} is degenerate"));
+            };
+            // vertex_metrics uses the unit-UV gradient. Certify both this
+            // path and the relaxed-reference path so no contributor is skipped.
+            let units = Reference { metres: [1.; 2], frequency: [1.; 2] };
+            if triangle(ix.map(|i| Vec3::from_array(neutral.vertices[i].position)), uvs, units).is_none()
+                || triangle(ix.map(|i| Vec3::from_array(posed.vertices[i].position)), uvs, units).is_none()
+            {
+                return Err(format!("pose optics triangle {face} has a degenerate unit UV gradient"));
+            }
+            let ratios = [p.hoop / n.hoop, p.axial / n.axial, p.area / n.area, p.shear - n.shear];
+            if ratios[..3].iter().any(|v| !(0.5..=2.0).contains(v))
+                || !ratios[3].is_finite()
+                || ratios[3].abs() > 0.5
+            {
+                return Err(format!("pose optics triangle {face} outside supported relative metric bounds"));
+            }
+            for (s, value) in extrema.iter_mut().zip(ratios) {
+                s[0] = s[0].min(value);
+                s[1] = s[1].max(value);
+            }
+        }
+        let field = Self::new(posed, reference, size);
+        let mut coverage = vec![false; size as usize];
+        let mut row = vec![Strain::default(); size as usize];
+        let mut covered_texels = 0usize;
+        for (y, spans) in field.rows.iter().enumerate() {
+            coverage.fill(false);
+            for span in spans {
+                // Periodic wrap is allowed; ambiguous contributors are not.
+                if span.end - span.start > size as i32 {
+                    return Err("pose optics chart span exceeds a periodic interval".into());
+                }
+                for x in span.start..span.end {
+                    let i = x.rem_euclid(size as i32) as usize;
+                    if std::mem::replace(&mut coverage[i], true) {
+                        return Err(format!("pose optics ambiguous UV contributors at texel ({i},{y})"));
+                    }
+                }
+            }
+            field.row(y, &mut row);
+            for (present, metric) in coverage.iter().zip(&row) {
+                if *present {
+                    if !(metric.hoop > 0. && metric.axial > 0. && metric.area > 0.
+                        && metric.hoop.is_finite() && metric.axial.is_finite()
+                        && metric.area.is_finite() && metric.shear.is_finite()
+                        && metric.shear.abs() < 1.)
+                    {
+                        return Err(format!("pose optics invalid covered metric at row {y}"));
+                    }
+                    covered_texels += 1;
+                } else if *metric != Strain::default() {
+                    return Err("pose optics uncovered texel unexpectedly has a strain metric".into());
+                }
+            }
+        }
+        if covered_texels == 0 {
+            return Err("pose optics chart covers no texels".into());
+        }
+        Ok((field, PoseFieldReceipt {
+            triangles: neutral.tri_count(),
+            covered_texels,
+            uncovered_texels: (size as usize).pow(2) - covered_texels,
+            hoop_ratio: extrema[0],
+            axial_ratio: extrema[1],
+            area_ratio: extrema[2],
+            shear_delta: extrema[3],
+        }))
+    }
+}
+
+#[cfg(test)]
+mod paired_pose_tests {
+    use super::*;
+    use bytemuck::Zeroable;
+
+    fn patch() -> GeneratedMesh {
+        GeneratedMesh {
+            name: "paired patch".into(),
+            vertices: [[0., 0.], [0.5, 0.], [0.5, 0.5], [0., 0.5]]
+                .into_iter().map(|uv| GarmentVertex {
+                    uv, position: [uv[0], uv[1], 0.], ..GarmentVertex::zeroed()
+                }).collect(),
+            indices: vec![0,1,2,0,2,3], quads: vec![], squish_morph_deltas: vec![],
+        }
+    }
+    const REF: Reference = Reference { metres: [1., 1.], frequency: [10., 20.] };
+
+    #[test]
+    fn paired_pose_uses_absolute_chart_metric_and_rigid_invariance() {
+        let neutral = patch();
+        let mut posed = neutral.clone();
+        for v in &mut posed.vertices {
+            v.position = [v.position[0] * 1.25, v.position[1] * 0.8, 0.];
+        }
+        let (field, stats) = RestField::checked_pose(&neutral, &posed, REF, 256).unwrap();
+        assert_eq!(stats.covered_texels, 128 * 128);
+        assert_eq!(stats.uncovered_texels, 256 * 256 - 128 * 128);
+        assert!((stats.hoop_ratio[0] - 1.25).abs() < 1e-6);
+        assert!((stats.axial_ratio[1] - 0.8).abs() < 1e-6);
+        assert!((stats.area_ratio[0] - 1.).abs() < 1e-6);
+        let mut row = vec![Strain::default(); 256];
+        field.row(200, &mut row);
+        assert!((row[16].hoop - 1.25).abs() < 1e-6 && (row[16].axial - 0.8).abs() < 1e-6);
+        assert_eq!(row[200], Strain::default());
+        let mut rotated = neutral.clone();
+        for v in &mut rotated.vertices {
+            v.position = [1.0-v.position[0], 2.0-v.position[1], -1.0];
+        }
+        let (rigid, _) = RestField::checked_pose(&neutral, &rotated, REF, 256).unwrap();
+        let (base, _) = RestField::checked_pose(&neutral, &neutral, REF, 256).unwrap();
+        for y in 0..256 {
+            let mut a = vec![Strain::default(); 256];
+            let mut b = a.clone();
+            rigid.row(y, &mut a);
+            base.row(y, &mut b);
+            assert_eq!(a,b);
+        }
+    }
+
+    #[test]
+    fn paired_pose_refuses_overlap_topology_and_degeneracy() {
+        let n = patch();
+        let mut p = n.clone();
+        p.vertices[1].position = p.vertices[0].position;
+        assert!(matches!(RestField::checked_pose(&n, &p, REF, 256), Err(e) if e.contains("degenerate")));
+        p = n.clone();
+        p.indices.swap(0, 1);
+        assert!(RestField::checked_pose(&n, &p, REF, 256).is_err());
+        let mut overlap = n.clone();
+        overlap.indices.extend_from_slice(&n.indices);
+        assert!(matches!(RestField::checked_pose(&overlap, &overlap, REF, 256), Err(e) if e.contains("ambiguous UV")));
+        p = n.clone();
+        p.vertices[1].position[0] *= 3.;
+        assert!(matches!(RestField::checked_pose(&n, &p, REF, 256), Err(e) if e.contains("bounds")));
+        let mut seam = n.clone();
+        let mut copy = n.vertices[0];
+        copy.uv[0] = 1.;
+        seam.vertices.push(copy);
+        let mut divergent = seam.clone();
+        divergent.vertices[4].position[2] += 0.001;
+        assert!(matches!(RestField::checked_pose(&seam, &divergent, REF, 256), Err(e) if e.contains("seam copies")));
+    }
+}

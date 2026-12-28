@@ -323,3 +323,187 @@ pub fn compile_dyed_native_attachment(
     });
     Ok((recipe, assets, DyedAttachmentReceipt { attachment, dyed }))
 }
+
+/// Explicit paired coordinates in the *existing* canonical render-split LOD0
+/// order. The core independently regenerates and verifies every neutral corner
+/// before applying any posed metric; this is never a nearest-surface rebind.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativePoseOpticsSnapshot {
+    pub version: u32,
+    pub neutral_positions: Vec<[f32; 3]>,
+    pub posed_positions: Vec<[f32; 3]>,
+    pub indices: Vec<u32>,
+    pub uvs: Vec<[f32; 2]>,
+}
+
+fn snapshot_hash(snapshot: &NativePoseOpticsSnapshot) -> String {
+    let mut bytes = b"reachin-native-pose-chart-v1\0".to_vec();
+    bytes.extend_from_slice(&(snapshot.neutral_positions.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&(snapshot.indices.len() as u64).to_le_bytes());
+    for v in &snapshot.neutral_positions {
+        for x in v { bytes.extend_from_slice(&x.to_le_bytes()); }
+    }
+    for v in &snapshot.indices { bytes.extend_from_slice(&v.to_le_bytes()); }
+    for v in &snapshot.uvs {
+        for x in v { bytes.extend_from_slice(&x.to_le_bytes()); }
+    }
+    sha(&bytes)
+}
+
+fn pose_hash(snapshot: &NativePoseOpticsSnapshot) -> String {
+    let mut bytes = Vec::with_capacity(snapshot.posed_positions.len() * 12);
+    for v in &snapshot.posed_positions {
+        for x in v { bytes.extend_from_slice(&x.to_le_bytes()); }
+    }
+    sha(&bytes)
+}
+
+fn rgba_digest(image: &reachin_textile::baker::BakedImage) -> Value {
+    json!({"size": [image.width, image.height], "sha256": sha(&image.pixels)})
+}
+
+/// Static nominal pose-local texture refresh for the exact plain native
+/// Standard open-toe side. Keeps the neutral render geometry in the handle:
+/// the host retains its original mesh and evaluated pose. No physical contact
+/// or dynamic-solver certification, and no shared bilateral/stacked atlas.
+pub fn compile_native_pose_optics(
+    recipe: &Recipe,
+    side: LegSide,
+    snapshot: &NativePoseOpticsSnapshot,
+) -> Result<(StaticAssets, Value), AttachmentError> {
+    use AttachmentError::*;
+    use reachin_core::strain::Strain;
+    use reachin_geometry::strain::RestField;
+
+    validate_recipe(recipe).map_err(InvalidRecipe)?;
+    if recipe.pose.mannequin != BuiltinMannequin::Cc0FemaleStandard
+        || recipe.export.fit_basis != ExportFitBasis::TargetNeutral
+        || !recipe.silhouette.open_toe
+        || recipe.silhouette.thigh_squish != 0.
+        || recipe.export.render_triangle_budget.is_some()
+        || recipe.export.display_scene
+        || !recipe.export.optics_v1
+        || !matches!(recipe.textile.weave_type, reachin_core::WeaveType::PlainSheerNylon | reachin_core::WeaveType::MicroRib)
+    {
+        return Err(InvalidRecipe("pose optics requires plain Standard neutral open-toe LOD0 with Optics V1; no subdivision or display scene".into()));
+    }
+    if snapshot.version != 1 || snapshot.neutral_positions.is_empty()
+        || snapshot.neutral_positions.len() > 100_000
+        || snapshot.neutral_positions.len() != snapshot.posed_positions.len()
+        || snapshot.neutral_positions.len() != snapshot.uvs.len()
+        || snapshot.indices.len() > 600_000
+        || snapshot.posed_positions.iter().flatten().any(|v| !v.is_finite())
+    {
+        return Err(InvalidBody("invalid bounded pose optics coordinates".into()));
+    }
+    let (raw, _, _) = generate_single_leg_assets_with_reference(recipe, side).map_err(InvalidRecipe)?;
+    let mut r = recipe.clone();
+    r.export.export_lods = false;
+    r.export.export_body_squish_morph = false;
+    let body = BodySource::Bundled(recipe.pose.mannequin).load().map_err(Generation)?;
+    let mut assets = compile_assets_with_dye(&r,&r,body.as_ref(),false,raw,true,None)
+        .map_err(Generation)?;
+    let split = assets.lods[0].mesh();
+    let neutral = &assets.assets.lod0;
+    if !assets.lods[0].has_tangents()
+        || snapshot.indices != split.indices
+        || snapshot.neutral_positions.len() != split.vertices.len()
+        || !split.vertices.iter().zip(&snapshot.neutral_positions).zip(&snapshot.uvs)
+            .all(|((v,p),uv)| v.position == *p && v.uv == *uv)
+        || neutral.indices.len() != split.indices.len()
+    {
+        return Err(InvalidBody("pose optics snapshot does not match exact regenerated side, neutral vertices, topology and UV order".into()));
+    }
+    // Raw->render corner correspondence is the same explicit lockstep
+    // mapping used for rig transfer; never infer identities from distance.
+    let mut positions = vec![None; neutral.vertices.len()];
+    let mut split_parent = vec![None; split.vertices.len()];
+    for (&ri, &si) in neutral.indices.iter().zip(&split.indices) {
+        let (ri, si) = (ri as usize, si as usize);
+        if neutral.vertices[ri].position != split.vertices[si].position
+            || neutral.vertices[ri].uv != split.vertices[si].uv
+            || split_parent[si].replace(ri).is_some_and(|prev| prev != ri)
+            || positions[ri].replace(snapshot.posed_positions[si]).is_some_and(|prev| prev != snapshot.posed_positions[si])
+        {
+            return Err(InvalidBody("pose optics corner-split identity or pose divergence".into()));
+        }
+    }
+    if positions.iter().any(Option::is_none) || split_parent.iter().any(Option::is_none) {
+        return Err(InvalidBody("pose optics snapshot has unreferenced raw/render vertices".into()));
+    }
+    let mut posed = neutral.clone();
+    for (v, position) in posed.vertices.iter_mut().zip(positions) { v.position = position.unwrap(); }
+    let reference = assets.reference.ok_or_else(|| InvalidRecipe("pose optics requires industrial relaxed chart reference".into()))?;
+    let size = assets.textures.base_color.width;
+    let (field, metrics) = RestField::checked_pose(neutral, &posed, reference, size).map_err(InvalidBody)?;
+    let stretch_at = crate::garment_stretch(&neutral.vertices);
+    let (new, new_optics) = reachin_textile::baker::bake_with_field(
+        &r, stretch_at, |y, row| field.row(y, row), true
+    ).map_err(Generation)?;
+    let new_optics = new_optics.ok_or_else(|| Generation("pose optics bake has no optical footprint".into()))?;
+    let old_optics = assets.optical_footprint.as_ref().ok_or_else(|| Generation("neutral bake has no optical footprint".into()))?;
+    let old = &assets.textures;
+    let mut changes = [0usize; 5];
+    let mut row = vec![Strain::default(); size as usize];
+    for y in 0..size as usize {
+        field.row(y, &mut row);
+        for (x, s) in row.iter().enumerate() {
+            let i = y * size as usize + x;
+            let j = i * 4;
+            let k = i * 3;
+            let changed = [
+                old.base_color.pixels[j+3] != new.base_color.pixels[j+3],
+                old_optics.pixels_rgb[k..k+3] != new_optics.pixels_rgb[k..k+3],
+                old.orm.pixels[j..j+4] != new.orm.pixels[j..j+4],
+                old.normal.pixels[j..j+4] != new.normal.pixels[j..j+4],
+                old.base_color.pixels[j..j+3] != new.base_color.pixels[j..j+3],
+            ];
+            if s.area == 0. && (changed.iter().any(|&v| v)
+                || old.denier_stretch_alpha.pixels[j..j+4] != new.denier_stretch_alpha.pixels[j..j+4]
+                || old.body_occlusion_mask.pixels[j..j+4] != new.body_occlusion_mask.pixels[j..j+4]
+                || old.displacement_u16[i] != new.displacement_u16[i]) {
+                return Err(Generation("pose optics changed an uncovered texel".into()));
+            }
+            for (count, differs) in changes.iter_mut().zip(changed) { *count += usize::from(differs); }
+        }
+    }
+    let identity = snapshot.neutral_positions == snapshot.posed_positions;
+    if identity && (changes.iter().any(|&v| v != 0)
+        || old.displacement_u16 != new.displacement_u16
+        || old.denier_stretch_alpha.pixels != new.denier_stretch_alpha.pixels
+        || old.body_occlusion_mask.pixels != new.body_occlusion_mask.pixels
+        || old.micro_detail_normal.pixels != new.micro_detail_normal.pixels
+        || old.micro_knit_axis.as_ref().map(|v| &v.pixels) != new.micro_knit_axis.as_ref().map(|v| &v.pixels)) {
+        return Err(Generation("identity pose optics differs from neutral bake".into()));
+    }
+    let receipt = json!({
+        "schema": "reachin-native-pose-optics.v1",
+        "side": side, "lod": 0, "scope": "plain_single_side_snapshot_not_live_or_contact_certified",
+        "source_chart_sha256": snapshot_hash(snapshot), "pose_positions_sha256": pose_hash(snapshot),
+        "vertices": split.vertices.len(), "triangles": split.tri_count(),
+        "macro_resolution": size, "identity_pose": identity,
+        "metrics": metrics,
+        "relative_metric_bounds": {"hoop_axial_area": [0.5, 2.0], "absolute_shear_delta_max": 0.5},
+        "source_field": "absolute_posed_metric_against_original_relaxed_chart",
+        "outside_chart": "unchanged_neutral_fallback",
+        "chart_validation": "unambiguous_contributors_at_macro_texel_centers_not_continuous_overlap_certificate",
+        "changed_texels": {
+            "base_alpha": changes[0], "optics_v1": changes[1], "orm": changes[2],
+            "normal": changes[3], "base_rgb": changes[4]
+        },
+        "textures": {
+            "base_color": rgba_digest(&new.base_color), "orm": rgba_digest(&new.orm),
+            "normal": rgba_digest(&new.normal), "micro_detail_normal": rgba_digest(&new.micro_detail_normal),
+            "optics_v1_rgb8": {"size": [new_optics.width, new_optics.height], "sha256": sha(&new_optics.pixels_rgb)},
+            "micro_knit_axis": new.micro_knit_axis.as_ref().map(rgba_digest),
+            "displacement_u16_le": {
+                "size": [new.displacement_width, new.displacement_height],
+                "sha256": sha(&new.displacement_u16.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>())
+            }
+        }
+    });
+    assets.textures = new;
+    assets.optical_footprint = Some(new_optics);
+    Ok((assets, receipt))
+}
