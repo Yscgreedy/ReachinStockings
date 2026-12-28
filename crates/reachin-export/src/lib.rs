@@ -5,6 +5,7 @@
 //! and UE5/Unity/Godot 4 shader templates.
 
 pub mod attribute_audit;
+pub mod charted_pair;
 mod blender_knit_axis;
 pub mod dynamics;
 pub mod glb;
