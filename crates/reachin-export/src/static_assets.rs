@@ -284,7 +284,7 @@ pub(crate) fn compile_assets(
     compile_assets_with_dye(recipe, fit_recipe, body, external, assets, single_leg, None)
 }
 
-fn compile_assets_with_dye(
+pub(crate) fn compile_assets_with_dye(
     recipe: &Recipe,
     fit_recipe: &Recipe,
     body: &dyn BodyProfile,
