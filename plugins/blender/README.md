@@ -2,6 +2,43 @@
 
 对应路线图 [#65](https://github.com/Yscgreedy/ReachinStockings/issues/65)。本插件直接通过 Python `ctypes` 调用共享 Rust C ABI（`libreachin_ffi`，[docs/C_ABI.md](../../docs/C_ABI.md)），在 Blender 进程内生成可撤销的静态丝袜网格（LOD0），全程无需启动 Studio 或中转 GLB。
 
+
+## 独立区域静态光学导入（Charted Pair V1）
+
+Blender 5.3 的 Cycles 中，使用 **Reachin → Verified Charted Pair → Import
+Verified Charted Pair (Static Optics)**，选择显式中立导出目录中的
+`chart_delivery.json`。目录应保留同一输出的三个原始文件：
+
+```sh
+reachin-cli export-charted-pair --recipe neutral-pantyhose.rsk.json --out neutral-charted
+# 可选对照，只改变左侧独占区域的主粗糙度：
+reachin-cli export-charted-pair --recipe neutral-pantyhose.rsk.json \
+  --left-specular-roughness 0.82 --out left-roughness
+```
+
+此入口调用新可选 ABI，在内存中用保留的已解析 neutral 配方及两个独立粗糙度参数
+**重新生成并逐字节核对三份文件**。编辑后的文件、仅重新计算哈希的 GLB、旧
+/ 不同平台或不同构建的非同源结果均拒绝导入；不会自动重新绑定或降级到标准
+glTF 材质。需要时在匹配当前插件核心的导出器重新生成整个目录。验证有
+1 MiB 配方、12 MiB 回执、96 MiB GLB 等输入上限，沿用 charted-pair
+的三区域与贴图范围限制。
+
+成功时新建一个本地静态中立网格（不更新既有资产或材质），保持原始 GLB
+render vertex 顺序、原始面序、三个材质域的索引归属、文件 UV、原始法线/切线
+属性和四路骨骼影响；Blender UVMap 作 `(u, 1-file_v)` 转换，正权重进入
+命名 vertex groups。源 inverse-bind matrices 原样保留在资产回执中。
+**没有生成 Armature 或 live pose 绑定**，不承诺可编辑焊接、动画、碰撞、动态
+物理仿真，亦不把导入对象认作人体。
+
+三个各自独立的原生材质与十五张打包纹理直接使用验证通过的 material-local
+OpenPBR 数据及 OpticsV1：BaseColor RGB/sRGB、Alpha/linear、其他纹理/Non-Color。
+OpticsV1 的角度不透明度替代 baked Alpha（静态 Alpha 是回退输入），不额外乘
+透射或重复应用拉伸。宏法线已经是 GLB 的 +Y；微法线按自己的声明转换。沿用
+现有 native Cycles 切线、颜色管理、宏/微法线层叠，并不假称新的纤维 BSDF。
+原始 pattern UV 及域内重叠没有改写；源码地址图的唯一性证明不是这个材质路径的一部分。
+保留 .blend 后不依赖源目录，且不会覆盖用户已有节点或资产；再次导入创建新对象与
+独立材质。普通 glTF 导入、原生生成、已有 ABI 默认行为不变。
+
 ## 可选线圈方向（#95）
 
 勾选 **Rebuild Material → Follow Knit Direction** 并重新生成。平纹尼龙与微罗纹将微法线的平铺坐标用于方向图，以过滤后的双角向量长度缩放 Principled 各向异性，将半角恢复为 UV 中的无向轴，并经 Blender 自身的 Mikk 切线空间转换连接 Principled Tangent。经 Cycles 的本征切线基恢复镜像 UV 的副切线符号，再在世界空间重建正交基；非均匀对象缩放不会改变同一世界网格上的方向角。不以法线轴上的同向旋转代替。当前方向响应仅验证 Cycles，不承诺 Eevee 的各向异性高光支持。材质摘要显示 `micro_knit_axis`。此选项默认关闭，仅影响 Blender 材质；共享烘焙对所支持的织法仍生成该纹理（4 × 微纹理分辨率² 字节），关闭时 Blender 不读取或打包该纹理。旧库或不支持的织法沿用 UV 切线，缺少切线时沿用各向同性。
