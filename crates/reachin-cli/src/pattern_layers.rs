@@ -1,5 +1,3 @@
-mod png_masks;
-use png_masks::Masks;
 use reachin_core::{
     pattern_layer::{
         PatternLayers,
@@ -7,8 +5,10 @@ use reachin_core::{
     },
     wardrobe::Scope,
 };
+use reachin_export::pattern_png::PngMasks;
 use reachin_textile::baker::builtin_design_mask;
 use std::{
+    collections::BTreeMap,
     fs,
     io::{Read, Write},
     path::Path,
@@ -24,6 +24,25 @@ fn load(path: &str) -> Result<PatternLayers, String> {
         return Err("layer input exceeds 2 MiB".into());
     }
     serde_json::from_slice(&bytes).map_err(|e| format!("{path}: {e}"))
+}
+
+fn load_masks<'a>(
+    masks: &mut PngMasks,
+    doc: &PatternLayers,
+    path: &str,
+    args: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>,
+) -> Result<(), String> {
+    let mut paths = BTreeMap::new();
+    while args.next_if_eq(&"--png").is_some() {
+        let hash = args.next().ok_or("missing PNG SHA-256")?;
+        let file = args.next().ok_or("missing PNG path")?;
+        if !doc.assets().iter().any(|a| a.content_sha256 == hash)
+            || paths.insert(hash, Path::new(file)).is_some()
+        {
+            return Err("unknown or duplicate PNG mapping".into());
+        }
+    }
+    masks.load(doc, Path::new(path), &paths)
 }
 
 fn png(color: png::ColorType, data: &[u8]) -> Result<Vec<u8>, png::EncodingError> {
@@ -62,7 +81,7 @@ fn save(
     doc: &PatternLayers,
     left: &Preview,
     right: &Preview,
-    masks: &Masks,
+    masks: &PngMasks,
 ) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(doc).map_err(|e| e.to_string())?;
     // Guard against precision loss at a region edge on reopen.
@@ -109,8 +128,8 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     }
     let path = args.next().ok_or("missing layer input")?;
     let mut doc = load(path)?;
-    let mut masks = Masks::default();
-    masks.load(&doc, path, &mut args)?;
+    let mut masks = PngMasks::default();
+    load_masks(&mut masks, &doc, path, &mut args)?;
     let mut left = Preview::new(Scope::Left, builtin_design_mask)?;
     let mut right = Preview::new(Scope::Right, builtin_design_mask)?;
     let mut steps = Vec::new();
@@ -134,7 +153,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
                 if edit.piece_id() != doc.piece_id() || edit.piece_scope() != doc.piece_scope() {
                     return Err("edit must keep piece identity and scope".into());
                 }
-                masks.load(&edit, path, &mut args)?;
+                load_masks(&mut masks, &edit, path, &mut args)?;
                 doc = edit;
             }
             "--copy" => doc.copy_layer(
