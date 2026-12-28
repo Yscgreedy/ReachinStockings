@@ -75,3 +75,27 @@ uv run tools/asset_contract.py --report target/ffi-py-report.json
 - **已本地实测**：macOS arm64（`libreachin_ffi.dylib`），包含 Rust 单元测试、集成测试、C11 头文件检查、C++17 客户端、Python 3 `ctypes` 客户端与 `#60` JSON Schema 校验。
 - **CI 覆盖**：Linux x64（`libreachin_ffi.so`）运行 C11 头文件检查、C++17 和 Python ctypes 客户端，并逐份核对两者的 #60 契约报告。Windows x64（`reachin_ffi.dll`）运行 Rust 测试与 Python ctypes 客户端，不包含 Windows C++ 客户端。
 - **后续宿主验收**：Blender 插件（[#65](https://github.com/Yscgreedy/ReachinStockings/issues/65)）与 Unreal 编辑器插件（[#68](https://github.com/Yscgreedy/ReachinStockings/issues/68)）的进程内加载、撤销与渲染将在各自任务中单独验收。
+
+### Optional exact neutral charted-pair material verifier (V1)
+
+`reachin_verify_charted_pair_v1` accepts the explicit byte buffers of the
+three-file neutral `export-charted-pair` result (resolved Recipe JSON,
+chart delivery receipt JSON and complete GLB). It validates their lengths
+(1 MiB, 12 MiB, 96 MiB respectively), recipe scope, then regenerates
+the canonical package and compares **all retained bytes**. A stale, edited,
+different exporter/platform, or merely rehashed modified package is rejected.
+No filesystem reads or host scene edits are performed. A successful opaque
+`ReachinVerifiedChartedPair*` owns decoded file-order pixels; free it with
+`reachin_charted_pair_free_v1` once.
+
+`reachin_charted_pair_get_texture_v1` takes domain 0 left, 1 right, or 2
+shared transition and only the BaseColor, Normal, ORM, MicroDetailNormal or
+OpticsV1 texture kind. It returns a borrowed `ReachinImageView` until the
+handle is freed. RGBA8 BaseColor has encoded sRGB RGB and linear Alpha;
+macro Normal is already GLB +Y; MicroDetailNormal retains its material
+descriptor's independent convention; RGB8 OpticsV1 is linear. Unsupported
+domains/kinds fail. The verified GLB/receipt still carry drawing indices,
+material metadata, and all neutral mesh/skin source streams. This new symbol
+is opt-in; absence on old binaries is unsupported, not a fallback. No live
+skeleton/deformation, unique intra-domain inverse, optics calibration or
+arbitrary GLB verification is implied.
