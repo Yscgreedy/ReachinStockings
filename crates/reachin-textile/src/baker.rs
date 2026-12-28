@@ -770,7 +770,16 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
 
             let in_garment = v >= s_start && v <= s_end;
             if let Some(field) = damage.filter(|_| in_garment) {
-                let d = field.swatch(f64::from(u), f64::from((v - s_start) / (s_end - s_start)));
+                let v_local = f64::from((v - s_start) / (s_end - s_start));
+                let v_local = if v_local == 1.0
+                    && field.course_end() == reachin_core::stitch_chart::CourseEnd::HalfOpen
+                {
+                    // The covered texel is on the cut; sample the chart's interior limit.
+                    1.0_f64.next_down()
+                } else {
+                    v_local
+                };
+                let d = field.swatch(f64::from(u), v_local);
                 // A cut removes yarn and opens the same area only once.
                 let loss = d.opening.max(d.material_loss);
                 let relief = d.raised + 0.55 * d.gather + 0.25 * d.rung;
@@ -785,7 +794,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
                     let du = 0.5 / f64::from(size);
                     let dv = du / f64::from(s_end - s_start);
                     let slope = |x: f64, y: f64| {
-                        let p = field.swatch(f64::from(u) + x, f64::from((v-s_start)/(s_end-s_start)) + y);
+                        let p = field.swatch(f64::from(u) + x, v_local + y);
                         p.raised + 0.55 * p.gather + 0.25 * p.rung - 0.86 * p.opening.max(p.material_loss)
                     };
                     nx += slope(-du, 0.) - slope(du, 0.);
