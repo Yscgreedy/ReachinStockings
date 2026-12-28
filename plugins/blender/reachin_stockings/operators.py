@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from pathlib import Path
 
 import bpy
-from bpy.props import BoolProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, StringProperty
 
 from . import abi, geometry, materials, render_budget
 from .properties import set_syncing
@@ -251,6 +251,45 @@ class REACHIN_OT_import_single_leg_package(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class REACHIN_OT_attach_native_stocking(bpy.types.Operator):
+    bl_idname = "reachin.attach_native_stocking"
+    bl_label = "Attach Stocking to Selected Rig"
+    bl_description = "Attach a new LOD0 stocking to a declared neutral Standard reference rig"
+    bl_options = {"REGISTER", "UNDO"}
+
+    filepath: StringProperty(name="Binding Manifest", subtype="FILE_PATH", default="",
+                             options={"PATH_SUPPORTS_BLEND_RELATIVE"})
+    filter_glob: StringProperty(default="*.json", options={"HIDDEN"})
+    side: EnumProperty(name="Leg", items=(
+        ("UNSET", "Select leg", ""), ("LEFT", "Left", ""), ("RIGHT", "Right", ""),
+    ), default="UNSET")
+
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        return bool(context.mode == "OBJECT" and context.scene is not None
+                    and context.view_layer is not None and bpy.app.version[:2] == (5, 3)
+                    and sorted(obj.type for obj in context.selected_objects) == ["ARMATURE", "MESH"])
+
+    def invoke(self, context: bpy.types.Context, _event: bpy.types.Event) -> set[str]:
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        try:
+            from .native_attachment import attach
+            settings = context.scene.reachin_stockings
+            if not settings.use_exact_recipe_json or not settings.recipe_json:
+                raise ValueError("Load an exact neutral open-toe recipe before attaching")
+            lib, _path, _info = abi.load_library(_configured_lib_path(context))
+            obj = attach(context, lib, settings.recipe_json, self.filepath, self.side.lower(),
+                         knit_axis=settings.micro_knit_axis)
+        except Exception as exc:
+            self.report({"ERROR"}, f"Native stocking attachment failed: {exc}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Attached {obj.name} to the original rig")
+        return {"FINISHED"}
+
+
 class REACHIN_OT_generate_stocking(bpy.types.Operator):
     bl_idname = "reachin.generate_stocking"
     bl_label = "Generate / Rebuild Stocking"
@@ -462,4 +501,5 @@ CLASSES = (
     REACHIN_OT_load_recipe_json,
     REACHIN_OT_generate_stocking,
     REACHIN_OT_import_single_leg_package,
+    REACHIN_OT_attach_native_stocking,
 )
