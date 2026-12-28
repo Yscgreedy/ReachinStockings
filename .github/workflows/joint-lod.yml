@@ -1,0 +1,49 @@
+name: Joint footprint CPU LOD
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/joint-lod.yml'
+      - 'tools/check_joint_lod.py'
+      - 'docs/JOINT_LOD.md'
+      - 'crates/reachin-textile/examples/joint_lod.rs'
+      - 'crates/reachin-textile/src/lib.rs'
+      - 'crates/reachin-textile/src/optics.rs'
+      - 'crates/reachin-textile/src/optics/ordered_wear.rs'
+      - 'crates/reachin-textile/src/optics/ordered_wear/**'
+      - 'crates/reachin-textile/Cargo.toml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/joint-lod.yml'
+      - 'tools/check_joint_lod.py'
+      - 'docs/JOINT_LOD.md'
+      - 'crates/reachin-textile/examples/joint_lod.rs'
+      - 'crates/reachin-textile/src/lib.rs'
+      - 'crates/reachin-textile/src/optics.rs'
+      - 'crates/reachin-textile/src/optics/ordered_wear.rs'
+      - 'crates/reachin-textile/src/optics/ordered_wear/**'
+      - 'crates/reachin-textile/Cargo.toml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+
+permissions:
+  contents: read
+
+jobs:
+  joint-lod-release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run and verify all eight CPU sweeps
+        shell: bash
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/joint-lod.log"
+          cargo run --locked --release -p reachin-textile --example joint_lod | tee "$receipt"
+          python3 tools/check_joint_lod.py "$receipt"
