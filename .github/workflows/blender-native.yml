@@ -154,6 +154,21 @@ jobs:
           test "$(grep -c '^ATTACH_READBACK ' "$root/host.log")" -eq 14
           test "$(grep -c '^ATTACH_REJECT ' "$root/host.log")" -eq 9
           test "$(grep -c '^BLENDER53_INSTALLED_NATIVE_ATTACHMENT_PASS ' "$root/host.log")" -eq 1
+      - name: Install the ZIP and render independent bilateral multi-item LOD0 assets
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-independent-bilateral.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          lib=$(realpath -e "${CARGO_TARGET_DIR:-target}/release/libreachin_ffi.so")
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_independent_bilateral_addon.py -- "$root/review" "$lib" \
+            2>&1 | tee "$root/host.log"
+          test "$(grep -c '^BILATERAL_REJECT ' "$root/host.log")" -eq 10
+          test "$(grep -c '^BLENDER53_INDEPENDENT_BILATERAL_PASS ' "$root/host.log")" -eq 1
       - name: Verify native Blender 5.3 OpenPBR socket mapping and optical controls
         shell: bash
         run: |
