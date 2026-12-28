@@ -8,6 +8,7 @@ use reachin_core::{
 use reachin_core::industrial::IndustrialSpec;
 use reachin_export::{DisplayCamera, export_package_with_blender_knit_axis, export_package_with_camera};
 
+mod material_look;
 mod mechanics;
 mod pattern_layers;
 mod product_commands;
@@ -23,6 +24,8 @@ fn print_usage() {
     eprintln!("  reachin-cli regional-fit --package <single-leg-dir> --input <request.json> --out <new-regional_fit.json>");
     eprintln!("  reachin-cli wear-targets --package <single-leg-dir> --fit-input <regional-request.json> --input <wear-targets.json> --out <new-report.json>");
     eprintln!("  reachin-cli list-presets");
+    eprintln!("  reachin-cli material-look list");
+    eprintln!("  reachin-cli material-look apply --recipe <path.rsk.json> --out <new.rsk.json> [--profile <id>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>]");
     eprintln!("  reachin-cli list-accessory-kits");
     eprintln!("  reachin-cli migrate-product --recipe <path.rsk.json> --namespace <id>");
     eprintln!("  reachin-cli export-product --document <product.json> --out <new-dir> [--external-body <path.obj|path.glb>] [export options, except --body/--body-axes/--body-units; no --preset/--recipe/--industrial]");
@@ -838,6 +841,10 @@ fn main() -> ExitCode {
                 }
             }
         }
+        "material-look" => match material_look::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => { eprintln!("Material look: {e}"); ExitCode::FAILURE }
+        },
         "pattern-layers" => match pattern_layers::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => { eprintln!("Pattern layers: {e}"); ExitCode::FAILURE }

@@ -15,6 +15,30 @@ Studio 材质页的「主高光与微结构」提供四个独立开关。配方�
 cargo run -p reachin-cli -- export --preset sheer_20d_black --out target/highlight-demo --optics-v1 --specular-roughness 0.32 --specular-weight 1 --anisotropy 0.85 --axis-rotation 0.5 --micro-normal 0.6 --roughness-variation 0.3
 ```
 
+## 保留已有配方的高光编辑
+
+不必重新导出网格才能试材质。新命令生成一个普通的 .rsk.json 文件，只编辑 textile 中的 specular_roughness_override 和 specular_weight_override，未触及成员的 JSON 原始值（包括高精度数字、自定义元数据及不透明的嵌套内容）不经数值重编码；根对象和 textile 对象的键会重新排版、排序，不保证原始文件字节一致。这两层不接受重复成员名，避免对歧义字段执行编辑；其他嵌套内容仍由原配方解析器验证。输入须是当前配方 schema 的有效配方，输出必须是不存在的新文件。不会覆盖输入、既有配方/文件、目录或链接，也不会创建材质节点。
+
+| 名义外观起点 | 主粗糙度 | 主镜面权重 |
+|---|---:|---:|
+| soft-highlight-v1 | 0.50 | 0.65 |
+| muted-highlight-v1 | 0.53 | 0.36 |
+
+这两种只是可编辑的工程外观起点，并非真实纺织物的测量标定、生产工艺或普适的丝质定律。配方不会修改底色、透肤、Denier、针织结构、人体、姿态、涂层、Sheen、各向异性或纹理分辨率。
+
+```sh
+cargo run --locked --release -p reachin-cli -- material-look list
+cargo run --locked --release -p reachin-cli -- material-look apply --recipe original.rsk.json --profile soft-highlight-v1 --out soft.rsk.json
+cargo run --locked --release -p reachin-cli -- material-look apply --recipe soft.rsk.json --specular-weight 0.45 --out custom.rsk.json
+cargo run --locked --release -p reachin-cli -- material-look apply --recipe custom.rsk.json --specular-roughness auto --specular-weight auto --out auto.rsk.json
+```
+
+也可选定 profile 并在同一命令内提供某个显式控制，显式值优先。不选 profile 时，未指定的控制保持原配方（包括缺省、null 或显式零）。auto 删除对应可选覆盖字段，恢复自动模型；0 是明确的零值，不是 auto。要恢复原先自定义的控制，请保留并重新载入原配方，不要将 auto 误认为恢复旧的手工数值。
+
+Blender 5.3 中选定原来的人台，在 Reachin 侧栏使用 **Load Recipe JSON** 载入新文件，启用 **Rebuild Material** 并重新生成即可。**Follow Knit Direction** 仍是独立的 Cycles 方向图选项，不会被 profile 隐式打开。其他消费普通配方及这些独立参数的宿主可继续使用其原有导入路径；这里不新增引擎或 ABI 能力。
+
+生产回归使用原有公开 CC0 中立样本，实际 CLI → 安装版原生生成 → 固定灯光的 Cycles 线性 EXR。比较原配方、仅粗糙度、两档 profile、Auto 回退，核对真实 ORM.G、Principled 主镜面权重、其他五张贴图、网格/UV 与用户人台不变；删除测试配方并禁用插件后重开打包 .blend 再渲染。工程上验证可以独立调节高光并保留非目标数据，并不代表真实照片匹配、任意灯光、任意人台或其他宿主的视觉效果已经验收。
+
 ## 宿主边界
 
 - Blender 原生插件加载配方，启用微法线和针织方向后重新生成。平针薄丝和微罗纹可使用方向图。无轴图回退 UV 切线，无切线禁用各向异性，低集中度降低强度。旋转已编码到纹理，Principled Rotation 保持 0。
