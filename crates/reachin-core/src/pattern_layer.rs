@@ -75,10 +75,16 @@ named_enum!(AssetKind {
 pub enum MaskEncoding {
     LinearGray,
     LinearAlpha,
+    /// Unassociated RGB with sRGB primaries and the sRGB transfer function.
+    SrgbLuminanceV1,
+    /// Unassociated RGB with sRGB primaries and linear samples.
+    LinearRgbLuminanceV1,
     LinearCoverage,
 }
 named_enum!(MaskEncoding {
     "linear_gray" => LinearGray, "linear_alpha" => LinearAlpha,
+    "srgb_luminance_v1" => SrgbLuminanceV1,
+    "linear_rgb_luminance_v1" => LinearRgbLuminanceV1,
     "linear_coverage" => LinearCoverage,
 });
 
@@ -565,6 +571,7 @@ impl PatternLayers {
             let encoding_ok = match asset.kind {
                 AssetKind::PngMask => matches!(
                     asset.encoding, MaskEncoding::LinearGray | MaskEncoding::LinearAlpha
+                        | MaskEncoding::SrgbLuminanceV1 | MaskEncoding::LinearRgbLuminanceV1
                 ),
                 AssetKind::SvgMask | AssetKind::RepeatUnit | AssetKind::SyntheticMask =>
                     asset.encoding == MaskEncoding::LinearCoverage,
@@ -1240,7 +1247,8 @@ mod tests {
         for kind in [AssetKind::PngMask,AssetKind::SvgMask,AssetKind::RepeatUnit,AssetKind::SyntheticMask] {
             assert_eq!(serde_json::from_value::<AssetKind>(serde_json::to_value(kind).unwrap()).unwrap(),kind);
         }
-        for mode in [MaskEncoding::LinearGray,MaskEncoding::LinearAlpha,MaskEncoding::LinearCoverage] {
+        for mode in [MaskEncoding::LinearGray,MaskEncoding::LinearAlpha,
+            MaskEncoding::SrgbLuminanceV1,MaskEncoding::LinearRgbLuminanceV1,MaskEncoding::LinearCoverage] {
             assert_eq!(serde_json::from_value::<MaskEncoding>(serde_json::to_value(mode).unwrap()).unwrap(),mode);
         }
         for mode in [AddressMode::OutsideZero,AddressMode::Repeat] {
