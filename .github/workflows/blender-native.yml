@@ -454,6 +454,19 @@ jobs:
             --python tools/check_blender53_charted_pair.py -- --cli target/release/reachin-cli \
             --work "$RUNNER_TEMP/blender-charted-pair" 2>&1 | tee "$receipt"
           test "$(grep -c '^BLENDER53_CHARTED_PAIR_PASS ' "$receipt")" -eq 1
+      - name: Import exact charted pair with three managed OpticsV1 materials
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-managed-charted-pair-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          receipt="$RUNNER_TEMP/blender-managed-charted-pair.log"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_managed_charted_pair.py -- --cli target/release/reachin-cli \
+            --lib target/release/libreachin_ffi.so --work "$RUNNER_TEMP/blender-managed-charted-pair" 2>&1 | tee "$receipt"
+          test "$(grep -c '^BLENDER53_MANAGED_CHARTED_PAIR_PASS ' "$receipt")" -eq 1
+          test "$(grep -c '^MANAGED_CHART_REJECT ' "$receipt")" -eq 7
       - name: Replay static foot-local contact and fit-basis probes
         shell: bash
         run: |
