@@ -102,6 +102,11 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
         row.operator("reachin.attach_native_stocking", text="Attach Left").side = "LEFT"
         row.operator("reachin.attach_native_stocking", text="Attach Right").side = "RIGHT"
 
+        bilateral = layout.box()
+        bilateral.label(text="Independent Bilateral · LOD0")
+        bilateral.label(text="Two recipe items, one neutral Standard mannequin")
+        bilateral.operator("reachin.generate_independent_bilateral", icon="FILE_FOLDER")
+
         handoff = layout.box()
         handoff.label(text="Verified Single-Leg Package · LOD0")
         handoff.operator("reachin.import_single_leg_package", icon="FILE_FOLDER")
