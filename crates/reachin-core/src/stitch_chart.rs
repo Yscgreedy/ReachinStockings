@@ -30,7 +30,7 @@ pub struct ChartIdentity {
     pub mapping_version: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CourseEnd {
     /// Region start included, region end excluded.
