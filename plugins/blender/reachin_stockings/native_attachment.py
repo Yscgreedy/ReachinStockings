@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -14,6 +15,8 @@ from .native_source import require, sample
 from .recipe import compute_micro_normal_scale, parse_recipe_json
 
 MANIFEST_SCHEMA = "reachin-blender-bind.v1"
+DYED_MANIFEST_SCHEMA = "reachin-blender-dyed-bind.v1"
+DYED_RECEIPT_SCHEMA = "reachin-native-dyed-attachment.v1"
 ATTACHMENT_SCHEMA = "reachin-native-attachment.v1"
 MAX_MANIFEST_BYTES = 1024 * 1024
 ATTACHMENT_PROP = "reachin_native_attachment"
@@ -34,7 +37,7 @@ def _bad_constant(value):
     raise ValueError(f"non-finite manifest value: {value}")
 
 
-def load_manifest(filepath):
+def _load_manifest(filepath, *, dyed):
     require(filepath and "\0" not in filepath, "select a local binding manifest JSON")
     if filepath.startswith("//"):
         require(bpy.data.filepath and Path(bpy.data.filepath).is_absolute(),
@@ -48,15 +51,49 @@ def load_manifest(filepath):
     require(0 < len(raw) <= MAX_MANIFEST_BYTES, "binding manifest exceeds byte limit")
     document = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields,
                           parse_constant=_bad_constant)
+    expected = {"schema", "semantic", "rig"}
+    if dyed:
+        expected |= {"wardrobe", "leg_overrides", "dye"}
     require(isinstance(document, dict)
-            and set(document) == {"schema", "semantic", "rig"}
-            and document["schema"] == MANIFEST_SCHEMA, "invalid binding manifest schema")
+            and set(document) == expected
+            and document["schema"] == (DYED_MANIFEST_SCHEMA if dyed else MANIFEST_SCHEMA),
+            "invalid binding manifest schema")
     semantic, manifest = document["semantic"], document["rig"]
     require(isinstance(semantic, dict) and isinstance(manifest, dict)
             and set(manifest) == {"rig_id", "rig_revision", "topology_sha256",
                                   "joint_sides", "vertex_sides"},
             "invalid declared semantic or rig fields")
+    return path, document, semantic, manifest
+
+
+def load_manifest(filepath):
+    _, _, semantic, manifest = _load_manifest(filepath, dyed=False)
     return semantic, manifest
+
+
+def load_dyed_manifest(filepath, knit_axis):
+    path, document, semantic, manifest = _load_manifest(filepath, dyed=True)
+    dye = document["dye"]
+    require(isinstance(dye, dict) and set(dye) == {"document", "document_sha256", "filter"}
+            and dye["filter"] in ("center", "area"), "invalid retained dye declaration")
+    name, digest = dye["document"], dye["document_sha256"]
+    require(isinstance(name, str) and name.endswith(".json") and name not in (".json", "..json")
+            and not any(c in name for c in "/\\:\0") and name != path.name,
+            "expected a sibling retained layer JSON filename")
+    require(isinstance(digest, str) and len(digest) == 64
+            and all(c in "0123456789abcdef" for c in digest), "invalid retained dye SHA-256")
+    require(isinstance(document["wardrobe"], dict) and isinstance(document["leg_overrides"], dict),
+            "expected explicit wardrobe and leg overrides")
+    request = {
+        "version": 1,
+        "wardrobe": document["wardrobe"],
+        "leg_overrides": document["leg_overrides"],
+        "dye_layers_path": str(path.with_name(name)),
+        "dye_layers_sha256": digest,
+        "dye_filter": dye["filter"],
+        "knit_axis": bool(knit_axis),
+    }
+    return semantic, manifest, request
 
 
 def selected_pair(context):
@@ -88,6 +125,82 @@ def _material_inputs(handle, knit_axis):
         require(axis is not None, "knit axis unavailable for this recipe")
         textures["micro_knit_axis"] = axis
     return textures
+
+
+def _sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _validate_dyed_input(receipt, request, side, info, textures):
+    dyed = receipt.get("dyed")
+    require(isinstance(dyed, dict) and dyed.get("schema") == DYED_RECEIPT_SCHEMA
+            and dyed.get("piece_id") == request["leg_overrides"].get("piece_id")
+            and dyed.get("product") == request["leg_overrides"].get("product"),
+            "inconsistent dyed native attachment identity")
+    dye = dyed["dye_layers"]
+    base = textures["base_color"]
+    require(dye.get("document") == Path(request["dye_layers_path"]).name
+            and dye.get("source_document_embedded") is False
+            and dye.get("source_resources_embedded") is False,
+            "invalid retained dye source provenance receipt")
+    require(dye["selected_side"] == side
+            and dye["document_sha256"] == request["dye_layers_sha256"]
+            and dye["material_channel"] == "base_color_rgb_only"
+            and (dye.get("dye_filter", {}).get("mode", "center") == request["dye_filter"])
+            and base is not None and base["color_space"] == 1 and base["channels"] == 4
+            and [base["width"], base["height"]] == dye["macro_grid"]
+            and len(base["bytes"]) == base["width"] * base["height"] * 4
+            and _sha(base["bytes"]) == dye["base_color_rgba8_sha256"],
+            "invalid retained dye BaseColor resource receipt")
+    recipe = parse_recipe_json(json.dumps(dyed["recipe"], allow_nan=False))
+    axis_digest = dyed["micro_knit_axis_rgba8_sha256"]
+    if request["knit_axis"]:
+        axis = textures.get("micro_knit_axis")
+        micro = textures.get("micro_detail_normal")
+        require(micro is not None and micro["color_space"] == 0 and micro["channels"] == 4
+                and len(micro["bytes"]) == micro["width"] * micro["height"] * 4
+                and materials._valid_knit_axis(axis, micro)
+                and axis_digest == _sha(axis["bytes"])
+                and recipe["textile"]["weave_type"] in ("plain_sheer_nylon", "micro_rib"),
+                "invalid dyed native knit-axis data")
+    else:
+        require(axis_digest is None, "unexpected opted-in knit axis")
+    if recipe["export"].get("optics_v1"):
+        require(info["result_flags"] & abi.REACHIN_RESULT_HAS_OPTICS_V1
+                and textures["optics_v1"] is not None, "required native Optics V1 unavailable")
+    return recipe
+
+
+def _validate_dyed_graph(obj, request, recipe):
+    mat, = obj.data.materials
+    cap = json.loads(mat["reachin_optics_capabilities"])
+    bsdf, = [n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"]
+    def attached(socket, node_type, label):
+        links = bsdf.inputs[socket].links
+        return len(links) == 1 and links[0].from_node.type == node_type and links[0].from_node.label == label
+    require(attached("Base Color", "TEX_IMAGE", "BaseColor (sRGB, linear A)"),
+            "dyed BaseColor not linked to live material")
+    base = bsdf.inputs["Base Color"].links[0].from_node
+    require(base.image.packed_file is not None and len(base.inputs["Vector"].links) == 1
+            and base.inputs["Vector"].links[0].from_node.type == "UVMAP"
+            and base.inputs["Vector"].links[0].from_node.uv_map == "UVMap",
+            "dyed BaseColor not packed on production UVMap")
+    if request["knit_axis"]:
+        axis, = [n for n in mat.node_tree.nodes if n.label == "Knit axis (Non-Color)"]
+        micro, = [n for n in mat.node_tree.nodes if n.label == "MicroDetail_Normal (Non-Color)"]
+        require(cap["tangent_mode"] == "micro_knit_axis" and axis.image.packed_file is not None
+                and axis.image.colorspace_settings.is_data
+                and len(axis.inputs["Vector"].links) == len(micro.inputs["Vector"].links) == 1
+                and axis.inputs["Vector"].links[0].from_socket == micro.inputs["Vector"].links[0].from_socket
+                and any(link.to_node.label == "Decode double angle" for link in axis.outputs["Color"].links)
+                and attached("Tangent", "VECT_MATH", "Knit axis in world")
+                and attached("Anisotropic", "MATH", "Knit anisotropy"),
+                "requested native knit axis not realized")
+    else:
+        require(cap["tangent_mode"] == "uv_tangent_anisotropic", "unexpected native tangent mode")
+    if recipe["export"].get("optics_v1"):
+        require(cap["optics_mode"] == "optics_v1" and cap["optics_v1_input"] == "verified_abi_v1",
+                "native Optics V1 could not be realized")
 
 
 def _install_rig(obj, body, arm, lod0, rows, side):
@@ -134,7 +247,7 @@ def _install_rig(obj, body, arm, lod0, rows, side):
     modifier.use_deform_preserve_volume = False
 
 
-def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False):
+def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False, dyed=False):
     """Create a separate posed output or leave the existing scene unchanged."""
     require(bpy.app.version[:2] == (5, 3), "native attachment requires Blender 5.3")
     require(side in ("left", "right"), "select Left or Right explicitly")
@@ -142,12 +255,23 @@ def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False):
     require(not any(obj.get(SOURCE_PROP) == body and obj.get("reachin_attachment_side") == side
                     for obj in context.scene.objects),
             "a native attachment already exists for this source and side")
-    semantic, manifest = load_manifest(filepath)
+    request = None
+    if dyed:
+        require(recipe_json is None, "dyed native attachment uses its declared product recipe")
+        if knit_axis:
+            require(context.scene.render.engine == "CYCLES", "dyed native knit axis requires Cycles")
+        semantic, manifest, request = load_dyed_manifest(filepath, knit_axis)
+    else:
+        semantic, manifest = load_manifest(filepath)
     context.view_layer.update()
     probe, _observed = sample(context, body, arm, semantic, manifest)
     probe["version"] = 1
-    recipe = parse_recipe_json(recipe_json)
-    with abi.generate_native_attachment(lib, recipe_json, probe, side) as handle:
+    if dyed:
+        generated = abi.generate_dyed_native_attachment(lib, request, probe, side)
+    else:
+        recipe = parse_recipe_json(recipe_json)
+        generated = abi.generate_native_attachment(lib, recipe_json, probe, side)
+    with generated as handle:
         info, lod0, receipt = handle.info(), handle.lod0_mesh(), handle.native_attachment_receipt()
         binding = receipt["binding"]
         require(info["lod_count"] == 1 and lod0["has_tangents"] and lod0["topology_matches"]
@@ -160,6 +284,8 @@ def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False):
                 and binding["bound_count"] == len(lod0["positions"]) == len(binding["vertices"])
                 and binding["unavailable_count"] == 0, "inconsistent native attachment receipt")
         textures = _material_inputs(handle, knit_axis)
+        if dyed:
+            recipe = _validate_dyed_input(receipt, request, side, info, textures)
         material_data = handle.material()
     micro_scale = compute_micro_normal_scale(
         recipe, info["texture_resolution"],
@@ -177,6 +303,9 @@ def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False):
             obj, material_data, info, textures, True,
             bool(info["result_flags"] & abi.REACHIN_RESULT_NORMAL_DX), micro_scale,
         )
+        if dyed:
+            _validate_dyed_graph(obj, request, recipe)
+            obj["reachin_native_dyed_attachment"] = json.dumps(receipt["dyed"], allow_nan=False)
         obj[SOURCE_PROP] = body
         obj["reachin_attachment_side"] = side
         obj[ATTACHMENT_PROP] = json.dumps({
