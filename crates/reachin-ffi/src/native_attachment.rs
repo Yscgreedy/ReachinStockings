@@ -5,7 +5,8 @@ use std::{
 
 use reachin_core::{Recipe, leg_override::LegSide};
 use reachin_export::native_attachment::{
-    AttachmentError, NativeAttachmentProbe, compile_native_attachment,
+    AttachmentError, DyedAttachmentRequest, NativeAttachmentProbe, compile_dyed_native_attachment,
+    compile_native_attachment,
 };
 
 use super::{
@@ -15,6 +16,7 @@ use super::{
 };
 
 const MAX_RECIPE_BYTES: usize = 64 * 1024;
+const MAX_DYED_REQUEST_BYTES: usize = 1024 * 1024;
 const MAX_PROBE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RECEIPT_BYTES: usize = 24 * 1024 * 1024;
 
@@ -81,27 +83,105 @@ pub unsafe extern "C" fn reachin_generate_native_attachment_v1(
                 return fail(REACHIN_STATUS_GENERATION_FAILED, e);
             }
         };
-        let json = serde_json::to_vec(&receipt)
-            .map_err(|e| e.to_string())
-            .and_then(|bytes| {
-                if bytes.len() > MAX_RECEIPT_BYTES {
-                    return Err("native attachment receipt exceeds byte limit".into());
-                }
-                CString::new(bytes).map_err(|e| e.to_string())
-            });
-        let json = match json {
-            Ok(v) => v,
-            Err(e) => return fail(REACHIN_STATUS_GENERATION_FAILED, e),
-        };
-        match build_handle(&recipe, assets) {
-            Ok(mut assets) => {
-                assets.native_attachment_json = Some(json);
-                unsafe { out_assets.write(Box::into_raw(Box::new(assets))) };
-                REACHIN_STATUS_OK
-            }
-            Err(e) => fail(REACHIN_STATUS_GENERATION_FAILED, e),
-        }
+        unsafe { finish(&recipe, assets, serde_json::to_vec(&receipt), out_assets) }
     })
+}
+
+/// Additive opt-in native attachment with an independently resolved product,
+/// retained PNG dye, and optional validated micro knit axis.
+///
+/// # Safety
+/// Same input and ownership rules as reachin_generate_native_attachment_v1.
+/// The request is UTF-8 JSON, <= 1 MiB, with an explicit local retained document.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reachin_generate_dyed_native_attachment_v1(
+    request_utf8: *const u8,
+    request_len: usize,
+    probe_utf8: *const u8,
+    probe_len: usize,
+    side: u32,
+    out_assets: *mut *mut ReachinStaticAssets,
+) -> i32 {
+    ffi_guard(|| {
+        if out_assets.is_null() {
+            return fail(
+                REACHIN_STATUS_INVALID_ARGUMENT,
+                "null dyed attachment output",
+            );
+        }
+        unsafe { out_assets.write(ptr::null_mut()) };
+        if request_utf8.is_null()
+            || !(1..=MAX_DYED_REQUEST_BYTES).contains(&request_len)
+            || probe_utf8.is_null()
+            || !(1..=MAX_PROBE_BYTES).contains(&probe_len)
+        {
+            return fail(
+                REACHIN_STATUS_INVALID_ARGUMENT,
+                "invalid dyed attachment input buffers",
+            );
+        }
+        let side = match side {
+            0 => LegSide::Left,
+            1 => LegSide::Right,
+            _ => {
+                return fail(
+                    REACHIN_STATUS_INVALID_ARGUMENT,
+                    "expected explicit left or right side",
+                );
+            }
+        };
+        let request: DyedAttachmentRequest = match serde_json::from_slice(unsafe {
+            slice::from_raw_parts(request_utf8, request_len)
+        }) {
+            Ok(v) => v,
+            Err(e) => return fail(REACHIN_STATUS_INVALID_RECIPE, e.to_string()),
+        };
+        let probe: NativeAttachmentProbe =
+            match serde_json::from_slice(unsafe { slice::from_raw_parts(probe_utf8, probe_len) }) {
+                Ok(v) => v,
+                Err(e) => return fail(REACHIN_STATUS_INVALID_BODY, e.to_string()),
+            };
+        let (recipe, assets, receipt) = match compile_dyed_native_attachment(&request, side, &probe)
+        {
+            Ok(v) => v,
+            Err(AttachmentError::InvalidBody(e)) => return fail(REACHIN_STATUS_INVALID_BODY, e),
+            Err(AttachmentError::InvalidRecipe(e)) => {
+                return fail(REACHIN_STATUS_INVALID_RECIPE, e);
+            }
+            Err(AttachmentError::Generation(e)) => {
+                return fail(REACHIN_STATUS_GENERATION_FAILED, e);
+            }
+        };
+        unsafe { finish(&recipe, assets, serde_json::to_vec(&receipt), out_assets) }
+    })
+}
+
+unsafe fn finish(
+    recipe: &Recipe,
+    assets: reachin_export::StaticAssets,
+    receipt: Result<Vec<u8>, serde_json::Error>,
+    out_assets: *mut *mut ReachinStaticAssets,
+) -> i32 {
+    let json = receipt.map_err(|e| e.to_string()).and_then(|bytes| {
+        if bytes.len() > MAX_RECEIPT_BYTES {
+            return Err("native attachment receipt exceeds byte limit".into());
+        }
+        CString::new(bytes).map_err(|e| e.to_string())
+    });
+    let json = match json {
+        Ok(v) => v,
+        Err(e) => return fail(REACHIN_STATUS_GENERATION_FAILED, e),
+    };
+    match build_handle(recipe, assets) {
+        Ok(mut assets) => {
+            assets.native_attachment_json = Some(json);
+            // Both private callers validated the writable output slot before
+            // producing the handle; failure leaves that slot null.
+            unsafe { out_assets.write(Box::into_raw(Box::new(assets))) };
+            REACHIN_STATUS_OK
+        }
+        Err(e) => fail(REACHIN_STATUS_GENERATION_FAILED, e),
+    }
 }
 
 /// Borrow the render-split LOD0 rig receipt, or return NOT_AVAILABLE.
@@ -140,6 +220,34 @@ pub unsafe extern "C" fn reachin_assets_get_native_attachment_json_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_dyed_attachment_calls_leave_output_unset() {
+        let empty = b"{}";
+        let mut out = ptr::null_mut();
+        for (len, side, expected) in [
+            (empty.len(), 2, REACHIN_STATUS_INVALID_ARGUMENT),
+            (
+                MAX_DYED_REQUEST_BYTES + 1,
+                0,
+                REACHIN_STATUS_INVALID_ARGUMENT,
+            ),
+            (empty.len(), 1, REACHIN_STATUS_INVALID_RECIPE),
+        ] {
+            let status = unsafe {
+                reachin_generate_dyed_native_attachment_v1(
+                    empty.as_ptr(),
+                    len,
+                    empty.as_ptr(),
+                    empty.len(),
+                    side,
+                    &mut out,
+                )
+            };
+            assert_eq!(status, expected);
+            assert!(out.is_null());
+        }
+    }
 
     #[test]
     fn invalid_attachment_calls_leave_output_unset() {
