@@ -15,8 +15,8 @@ Wardrobe、现有 GPU/WGSL、baker、ABI 或资产导出增加字段/自动行�
   必须绑定本件和具体解剖 Left/Right，无所属侧时返回空图案结果，
   不意味着几何生成或换侧操作。ID 不依赖摄像机方向。
 - 来源是已有 builtin 程序图案 ID，或精确引用声明的 mask asset：
-  id+非零 revision+内容 SHA-256，Raster PNG 灰度/alpha（线性灰度或线性
-  alpha），SVG/重复单元/合成遮罩（标准化线性 coverage）。这些都是来源
+  id+非零 revision+内容 SHA-256，Raster PNG（线性灰度、线性 alpha、
+  指定传递函数的 RGB 亮度），SVG/重复单元/合成遮罩（标准化线性 coverage）。这些都是来源
   元数据，不是本模块已经实现 PNG/SVG 解码、矢量光栅化或资产存储管理。
   丢失、错误版本、重复 ID、未支持来源编码拒绝，内容 SHA 为调用方
   声明的不可变身份，下文 CLI 的 PNG 加载器负责验真内容。
@@ -141,7 +141,7 @@ cargo test --locked -p reachin-cli --test pattern_layers
 - 这是独立设计面样片。未接入 Studio、穿着 chart、SVG 资源导入、
   实际织物响应或跨宿主材质。工艺通道不会改写旧配方、几何或光学参数。
 
-## CLI 的 PNG 数据蒙版（#191 第一阶段，仍开放）
+## CLI 的 PNG 数据与亮度蒙版（#191，仍开放）
 
 在上述 V1 文档的 `assets` 中声明例如
 `{"key":{"id":"ink","revision":1},"kind":"png_mask","encoding":"linear_gray","content_sha256":"<原始文件的64位小写十六进制SHA-256>"}`，
@@ -169,7 +169,16 @@ diff -r swatch replay
   含附加块（包括色彩配置、文本、tRNS）、调色板、动画均拒绝。
   `linear_gray` 读 Gray 或 GrayAlpha 的灰度；`linear_alpha` 读
   GrayAlpha 或 RGBA 的显式 alpha。每个值直接除以 255，两者不相乘。
-  无色彩转换、RGB 亮度或 SVG 支持。每文件 ≤4 MiB、≤4096 块，
+- RGB 或 RGBA 须显式声明亮度编码才会读取 RGB。两种编码都用 sRGB
+  原色和 D65 白点，忽略 alpha（即使为零），不预乘、不反预乘。
+  令 x 为每个颜色分量除以 255。`linear_rgb_luminance_v1` 直接使用 x；
+  `srgb_luminance_v1` 逐分量转为线性光，x ≤ 0.04045 时取 x/12.92，
+  否则取 ((x+0.055)/1.055)^2.4。查表值四舍五入到十亿分之一。
+  线性分量按 0.2126 R + 0.7152 G + 0.0722 B 求亮度，再转成 f32 覆盖。
+  同一 RGBA 文件可按不同资产 ID 同时读取亮度和 alpha。不会从文件猜测
+  编码或在缺少通道时回退。即使声明了 sRGB 也拒绝内嵌 sRGB、gAMA、
+  cHRM、iCCP 等块。版本由编码名固定，原始文件命名和灰度、alpha 语义不变。
+- 每文件 ≤4 MiB、≤4096 块，
   每轴 ≤2048、总像素 ≤1048576，png 解码器限制 8 MiB。
   连续 IDAT 的载荷按顺序拼接。首个 zlib 流必须完整结束并通过 Adler-32，
   解压长度须严格等于 `高度 × (1 + 宽度 × 通道数)`（每行含一个过滤字节）。
