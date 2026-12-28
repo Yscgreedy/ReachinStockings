@@ -421,7 +421,7 @@ pub fn bake_textile_maps_with_stretch(
     recipe: &Recipe,
     stretch_at: impl Fn(f32) -> f32,
 ) -> BakedTextureSet {
-    bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], |_, _| {}, reinforcement_weights, None, None)
+    bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], |_, _| {}, reinforcement_weights, None, None, None)
 }
 
 /// CPU coupon: the entire covered rectangle represents one relaxed chart.
@@ -437,7 +437,7 @@ pub fn bake_damage_swatch(
     }
     let mut pixels_rgb = vec![0; (size * size * 3) as usize];
     let maps = bake_textile_maps_inner::<true>(
-        recipe, stretch_at, &mut pixels_rgb, |_, _| {}, reinforcement_weights, None, Some(field),
+        recipe, stretch_at, &mut pixels_rgb, |_, _| {}, reinforcement_weights, None, Some(field), None,
     );
     Ok((maps, BakedOpticsV1 { width: size, height: size, pixels_rgb }))
 }
@@ -496,7 +496,7 @@ pub fn bake_with_field_and_dye(
     }
     if !optics {
         return Ok((
-            bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], row, reinforcement_weights, dye, None),
+            bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], row, reinforcement_weights, dye, None, None),
             None,
         ));
     }
@@ -507,7 +507,7 @@ pub fn bake_with_field_and_dye(
     }
     let size = recipe.export.macro_resolution.max(256);
     let mut pixels_rgb = vec![0; (size * size * 3) as usize];
-    let maps = bake_textile_maps_inner::<true>(recipe, stretch_at, &mut pixels_rgb, row, reinforcement_weights, dye, None);
+    let maps = bake_textile_maps_inner::<true>(recipe, stretch_at, &mut pixels_rgb, row, reinforcement_weights, dye, None, None);
     Ok((
         maps,
         Some(BakedOpticsV1 {
@@ -516,6 +516,76 @@ pub fn bake_with_field_and_dye(
             pixels_rgb,
         }),
     ))
+}
+
+/// Chart-resolved edit of one production macro texel. Values are the
+/// existing nominal CPU damage proxies; normal delta is evaluated on the
+/// same authored chart in production texel directions.
+#[derive(Clone, Copy, Debug)]
+pub struct DamagePixel {
+    pub sample: reachin_core::damage::Sample,
+    pub normal_delta: [f32; 2],
+}
+
+pub fn damage_height_signal(d: reachin_core::damage::Sample) -> f32 {
+    d.raised + 0.55 * d.gather + 0.25 * d.rung - 0.86 * d.opening.max(d.material_loss)
+}
+
+/// Sparse bounded texel delivery. Source binding and UV uniqueness are the
+/// exporter's responsibility; the baker checks the grid and proxy ranges.
+pub struct DamageRaster {
+    size: u32,
+    pixels: Vec<(usize, DamagePixel)>,
+}
+
+impl DamageRaster {
+    pub fn new(size: u32, pixels: Vec<(usize, DamagePixel)>) -> Result<Self, String> {
+        if !(256..=MAX_OPTICS_V1_RESOLUTION).contains(&size)
+            || pixels.len() > (size * size) as usize
+            || pixels.windows(2).any(|w| w[0].0 >= w[1].0)
+            || pixels.iter().any(|(i, pixel)| {
+                let d = pixel.sample;
+                *i >= (size * size) as usize
+                    || [d.opening, d.material_loss, d.gather, d.raised, d.rung]
+                        .into_iter().any(|v| !(0.0..=1.0).contains(&v))
+                    || pixel.normal_delta.iter().any(|v| !(-4.0..=4.0).contains(v))
+            })
+        {
+            return Err("invalid sparse production damage raster".into());
+        }
+        Ok(Self { size, pixels })
+    }
+
+    pub fn indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.pixels.iter().map(|(i, _)| *i)
+    }
+
+    fn at(&self, i: usize) -> Option<DamagePixel> {
+        self.pixels.binary_search_by_key(&i, |(index, _)| *index)
+            .ok().map(|index| self.pixels[index].1)
+    }
+}
+
+/// Actual selected-leg strain bake with opt-in, independently chart-resolved
+/// sparse damage samples. Never infer this raster from arbitrary mesh UVs.
+pub fn bake_with_field_and_damage(
+    recipe: &Recipe,
+    stretch_at: impl Fn(f32) -> f32,
+    row: impl Fn(usize, &mut [Strain]),
+    damage: &DamageRaster,
+) -> Result<(BakedTextureSet, BakedOpticsV1), String> {
+    if !recipe.export.optics_v1 || damage.size != recipe.export.macro_resolution
+        || recipe.export.macro_resolution < 256
+        || recipe.export.macro_resolution > MAX_OPTICS_V1_RESOLUTION
+    {
+        return Err("damage raster requires the exact supported production optics grid".into());
+    }
+    let size = damage.size;
+    let mut pixels_rgb = vec![0; (size * size * 3) as usize];
+    let maps = bake_textile_maps_inner::<true>(
+        recipe, stretch_at, &mut pixels_rgb, row, reinforcement_weights, None, None, Some(damage),
+    );
+    Ok((maps, BakedOpticsV1 { width: size, height: size, pixels_rgb }))
 }
 
 fn optics_v1_pixel(coverage: f32, alpha: f32, static_only: bool) -> [u8; 3] {
@@ -536,6 +606,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
     reinforcement: impl Fn(f32, f32, [bool; 2]) -> [f32; 2],
     dye: Option<&DyeRaster>,
     damage: Option<&reachin_core::damage::Field<'_>>,
+    damage_raster: Option<&DamageRaster>,
 ) -> BakedTextureSet {
     let size = recipe.export.macro_resolution.clamp(256, 4096);
     let micro_size = recipe.export.micro_resolution.clamp(64, 1024);
@@ -769,7 +840,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
             }
 
             let in_garment = v >= s_start && v <= s_end;
-            if let Some(field) = damage.filter(|_| in_garment) {
+            let edited = if let Some(field) = damage.filter(|_| in_garment) {
                 let v_local = f64::from((v - s_start) / (s_end - s_start));
                 let v_local = if v_local == 1.0
                     && field.course_end() == reachin_core::stitch_chart::CourseEnd::HalfOpen
@@ -779,7 +850,19 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
                 } else {
                     v_local
                 };
-                let d = field.swatch(f64::from(u), v_local);
+                let sample = field.swatch(f64::from(u), v_local);
+                let relief = sample.raised + 0.55 * sample.gather + 0.25 * sample.rung;
+                if sample.opening.max(sample.material_loss) > 0.0 || relief > 0.0 {
+                    let du = 0.5 / f64::from(size);
+                    let dv = du / f64::from(s_end - s_start);
+                    let slope = |x: f64, y: f64| damage_height_signal(field.swatch(f64::from(u) + x, v_local + y));
+                    Some(DamagePixel { sample, normal_delta: [slope(-du, 0.) - slope(du, 0.), slope(0., -dv) - slope(0., dv)] })
+                } else { None }
+            } else if in_garment {
+                damage_raster.and_then(|raster| raster.at(px_idx))
+            } else { None };
+            if let Some(pixel) = edited {
+                let d = pixel.sample;
                 // A cut removes yarn and opens the same area only once.
                 let loss = d.opening.max(d.material_loss);
                 let relief = d.raised + 0.55 * d.gather + 0.25 * d.rung;
@@ -791,14 +874,8 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
                     height += 0.22 * relief - 0.19 * loss;
                     ao = (ao - 0.13 * relief).clamp(0.1, 1.0);
                     roughness_mod += 0.12 * relief + 0.06 * d.material_loss;
-                    let du = 0.5 / f64::from(size);
-                    let dv = du / f64::from(s_end - s_start);
-                    let slope = |x: f64, y: f64| {
-                        let p = field.swatch(f64::from(u) + x, v_local + y);
-                        p.raised + 0.55 * p.gather + 0.25 * p.rung - 0.86 * p.opening.max(p.material_loss)
-                    };
-                    nx += slope(-du, 0.) - slope(du, 0.);
-                    ny += slope(0., -dv) - slope(0., dv);
+                    nx += pixel.normal_delta[0];
+                    ny += pixel.normal_delta[1];
                 }
             }
             if !in_garment {
@@ -1031,7 +1108,7 @@ mod tests {
             let mut new_optics = old_optics.clone();
             let old = bake_textile_maps_inner::<true>(
                 &recipe, |_| 1.35, &mut old_optics, |_, _| {}, previous_reinforcement,
-                None, None,
+                None, None, None,
             );
             let check_weights = |u, v, enabled| {
                 let actual = reinforcement_weights(u, v, enabled);
@@ -1040,7 +1117,7 @@ mod tests {
             };
             let new = bake_textile_maps_inner::<true>(
                 &recipe, |_| 1.35, &mut new_optics, |_, _| {}, check_weights,
-                None, None,
+                None, None, None,
             );
             for (a, b) in [
                 (&old.base_color, &new.base_color),

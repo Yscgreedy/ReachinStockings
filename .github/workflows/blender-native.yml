@@ -467,6 +467,21 @@ jobs:
             --lib target/release/libreachin_ffi.so --work "$RUNNER_TEMP/blender-managed-charted-pair" 2>&1 | tee "$receipt"
           test "$(grep -c '^BLENDER53_MANAGED_CHARTED_PAIR_PASS ' "$receipt")" -eq 1
           test "$(grep -c '^MANAGED_CHART_REJECT ' "$receipt")" -eq 7
+      - name: Render an explicit local authored LOD0 damage patch on a stock GLB
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-single-leg-damage-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          receipt="$RUNNER_TEMP/blender-single-leg-damage.log"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_single_leg_damage.py -- --cli target/release/reachin-cli \
+            --work "$RUNNER_TEMP/blender-single-leg-damage" 2>&1 | tee "$receipt"
+          test "$(grep -c '^LOCAL_DAMAGE_PACKAGE ' "$receipt")" -eq 3
+          test "$(grep -c '^LOCAL_DAMAGE_ZERO_CONTROL ' "$receipt")" -eq 2
+          test "$(grep -c '^LOCAL_DAMAGE_REJECT ' "$receipt")" -eq 14
+          test "$(grep -c '^BLENDER53_LOCAL_DAMAGE_PASS ' "$receipt")" -eq 1
       - name: Replay static foot-local contact and fit-basis probes
         shell: bash
         run: |

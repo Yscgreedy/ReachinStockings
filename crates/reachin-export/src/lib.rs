@@ -14,6 +14,7 @@ pub mod materialx;
 pub mod multi_item;
 pub mod native_attachment;
 pub mod single_leg;
+pub mod damage_leg;
 pub mod regional_fit;
 pub mod wear_targets;
 mod chart_reference;
