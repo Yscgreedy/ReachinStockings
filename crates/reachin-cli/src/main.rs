@@ -19,7 +19,7 @@ fn print_usage() {
     eprintln!("ReachinStockings CLI 0.1.0");
     eprintln!("Usage:");
     eprintln!("  reachin-cli pattern-layers --input <layers.json> [--png <sha256> <path>]... [--edit <layers.json> [--png <sha256> <path>]... | --copy <id> <new-id> | --order <json-array>]... --out <new-dir>");
-    eprintln!("  reachin-cli single-leg --wardrobe <wardrobe.json> --overrides <leg_overrides.json> --out <new-dir> [--chart-map <chart_map.json> [--chart-retained-lods] | --dye-layers <retained-layers.json>]");
+    eprintln!("  reachin-cli single-leg --wardrobe <wardrobe.json> --overrides <leg_overrides.json> --out <new-dir> [--chart-map <chart_map.json> [--chart-retained-lods] | --dye-layers <retained-layers.json> [--dye-filter area]]");
     eprintln!("  reachin-cli regional-fit --package <single-leg-dir> --input <request.json> --out <new-regional_fit.json>");
     eprintln!("  reachin-cli wear-targets --package <single-leg-dir> --fit-input <regional-request.json> --input <wear-targets.json> --out <new-report.json>");
     eprintln!("  reachin-cli list-presets");
