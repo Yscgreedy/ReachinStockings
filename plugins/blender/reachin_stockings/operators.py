@@ -259,6 +259,7 @@ class REACHIN_OT_attach_native_stocking(bpy.types.Operator):
 
     filepath: StringProperty(name="Binding Manifest", subtype="FILE_PATH", default="",
                              options={"PATH_SUPPORTS_BLEND_RELATIVE"})
+    dyed: BoolProperty(name="Retained dyed product", default=False)
     filter_glob: StringProperty(default="*.json", options={"HIDDEN"})
     side: EnumProperty(name="Leg", items=(
         ("UNSET", "Select leg", ""), ("LEFT", "Left", ""), ("RIGHT", "Right", ""),
@@ -278,11 +279,12 @@ class REACHIN_OT_attach_native_stocking(bpy.types.Operator):
         try:
             from .native_attachment import attach
             settings = context.scene.reachin_stockings
-            if not settings.use_exact_recipe_json or not settings.recipe_json:
+            if not self.dyed and (not settings.use_exact_recipe_json or not settings.recipe_json):
                 raise ValueError("Load an exact neutral open-toe recipe before attaching")
             lib, _path, _info = abi.load_library(_configured_lib_path(context))
-            obj = attach(context, lib, settings.recipe_json, self.filepath, self.side.lower(),
-                         knit_axis=settings.micro_knit_axis)
+            obj = attach(context, lib, None if self.dyed else settings.recipe_json,
+                         self.filepath, self.side.lower(), knit_axis=settings.micro_knit_axis,
+                         dyed=self.dyed)
         except Exception as exc:
             self.report({"ERROR"}, f"Native stocking attachment failed: {exc}")
             return {"CANCELLED"}
