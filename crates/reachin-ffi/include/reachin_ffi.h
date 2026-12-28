@@ -264,6 +264,22 @@ REACHIN_FFI_API int32_t reachin_generate_static_assets(
 );
 REACHIN_FFI_API void reachin_static_assets_free(ReachinStaticAssets* assets);
 
+/* Optional, versioned native attachment extension. side: 0 = left, 1 = right.
+ * Request pointers hold UTF-8 recipe and neutral HostRigV1 probe JSON. Input
+ * buffers must be readable, unchanged, <=64 KiB recipe / <=16 MiB probe.
+ * out_assets starts NULL, remains NULL on failure; normal asset free applies.
+ * The borrowed receipt describes the render-split LOD0 vertex order.
+ * get_native_attachment returns NOT_AVAILABLE for ordinary static handles.
+ */
+REACHIN_FFI_API int32_t reachin_generate_native_attachment_v1(
+    const uint8_t* recipe_utf8, size_t recipe_len,
+    const uint8_t* probe_utf8, size_t probe_len, uint32_t side,
+    ReachinStaticAssets** out_assets
+);
+REACHIN_FFI_API int32_t reachin_assets_get_native_attachment_json_v1(
+    const ReachinStaticAssets* assets, const char** out_utf8, size_t* out_len
+);
+
 /* Read-only result accessors (pointers valid until reachin_static_assets_free) */
 REACHIN_FFI_API int32_t reachin_assets_get_info(
     const ReachinStaticAssets* assets,
