@@ -8,6 +8,7 @@ license.workspace = true
 bevy_mikktspace = "=1.0.0"
 bytemuck.workspace = true
 crc32fast = "1"
+fdeflate = "0.3.7"
 glam.workspace = true
 png.workspace = true
 reachin-body = { path = "../reachin-body" }
