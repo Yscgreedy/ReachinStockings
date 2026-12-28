@@ -353,7 +353,12 @@ def _build_material_nodes(
     has_tangents: bool,
     normal_is_dx: bool,
     micro_normal_scale: tuple[float, float, float],
+    *,
+    micro_normal_is_dx: bool | None = None,
 ) -> tuple[str, dict[str, Any]]:
+    # Static ABI callers historically use the same normal convention for
+    # both maps. A verified GLB has +Y macro but may retain a -Y micro map.
+    micro_dx = normal_is_dx if micro_normal_is_dx is None else micro_normal_is_dx
     mat_name = mat.name
     build_working_space = working_space_id()
 
@@ -571,7 +576,7 @@ def _build_material_nodes(
         micro_node.location = (-600, -600)
         links.new(mapping.outputs["Vector"], micro_node.inputs["Vector"])
         m_col_sock = micro_node.outputs["Color"]
-        if normal_is_dx:
+        if micro_dx:
             m_col_sock = _dx_to_opengl_node(tree, m_col_sock, (-380, -600))
         micro_nmap = nodes.new("ShaderNodeNormalMap")
         micro_nmap.label = "Micro Normal"
@@ -654,6 +659,10 @@ def _build_material_nodes(
             active_engine=bpy.context.scene.render.engine,
         ),
     }
+    if micro_normal_is_dx is not None:
+        capabilities["micro_normal_convention"] = (
+            "direct_x_flipped_to_opengl" if micro_dx else "open_g_l"
+        )
     capabilities["color_management"] = {
         "canonical_rgb": CORE_RGB_SPACE, "build_working_space": build_working_space,
     }
