@@ -276,6 +276,19 @@ REACHIN_FFI_API int32_t reachin_generate_native_attachment_v1(
     const uint8_t* probe_utf8, size_t probe_len, uint32_t side,
     ReachinStaticAssets** out_assets
 );
+/* Optional dyed request, <=1 MiB UTF-8 JSON; same probe, side, ownership,
+ * and output slot rules. The receipt adds a "dyed" subrecord (material hashes,
+ * product identity and resolved recipe); the old generator is unchanged.
+ * The request names an explicit absolute retained layer file; PNG resources
+ * are read via the existing checked retained-document contract. Native receipt
+ * document names the verified source basename (not an archive path);
+ * source_document_embedded/source_resources_embedded are false.
+ */
+REACHIN_FFI_API int32_t reachin_generate_dyed_native_attachment_v1(
+    const uint8_t* request_utf8, size_t request_len,
+    const uint8_t* probe_utf8, size_t probe_len, uint32_t side,
+    ReachinStaticAssets** out_assets
+);
 REACHIN_FFI_API int32_t reachin_assets_get_native_attachment_json_v1(
     const ReachinStaticAssets* assets, const char** out_utf8, size_t* out_len
 );
