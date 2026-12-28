@@ -6,7 +6,7 @@ use reachin_core::{
     StyleProfile, create_design, find_accessory_kit, find_preset,
 };
 use reachin_core::industrial::IndustrialSpec;
-use reachin_export::{DisplayCamera, export_package_with_camera};
+use reachin_export::{DisplayCamera, export_package_with_blender_knit_axis, export_package_with_camera};
 
 mod mechanics;
 mod pattern_layers;
@@ -35,11 +35,12 @@ fn print_usage() {
         "  reachin-cli decoupled-dynamics (--spec <spec.json> [--preset <id>] | --recipe <path.rsk.json>) --out <dir> [--dt <sec>] [--max-level <0|1|2>]"
     );
     eprintln!(
-        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--anisotropy <auto|0..1>] [--axis-rotation <auto|0..1>] [--micro-normal <auto|0..1>] [--roughness-variation <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
+        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--blender-knit-axis] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--anisotropy <auto|0..1>] [--axis-rotation <auto|0..1>] [--micro-normal <auto|0..1>] [--roughness-variation <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
     );
     eprintln!(
         "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--anisotropy <auto|0..1>] [--axis-rotation <auto|0..1>] [--micro-normal <auto|0..1>] [--roughness-variation <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
     );
+    eprintln!("  --blender-knit-axis: use the baked UV line field in Blender 5.3+; requires a new output directory");
     eprintln!("  --body-axes: y_up_positive_z | y_up_negative_z | z_up_positive_y | z_up_negative_y (pair with --body-units), or auto alone");
 }
 
@@ -896,6 +897,7 @@ fn main() -> ExitCode {
             let mut recipe_path: Option<PathBuf> = None;
             let mut out_dir: Option<PathBuf> = None;
             let mut overrides = ExportOverrides::default();
+            let mut blender_knit_axis = false;
 
             let mut i = 1;
             while i < args.len() {
@@ -909,6 +911,10 @@ fn main() -> ExitCode {
                     }
                 }
                 match args[i].as_str() {
+                    "--blender-knit-axis" if !blender_knit_axis => {
+                        blender_knit_axis = true;
+                        i += 1;
+                    }
                     "--industrial" if i + 1 < args.len() && industrial_path.is_none() => {
                         industrial_path = Some(&args[i + 1]);
                         i += 2;
@@ -975,7 +981,13 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
 
-            match export_package_with_camera(&recipe, &out_dir, overrides.display_camera.unwrap_or_default()) {
+            let camera = overrides.display_camera.unwrap_or_default();
+            let result = if blender_knit_axis {
+                export_package_with_blender_knit_axis(&recipe, &out_dir, camera)
+            } else {
+                export_package_with_camera(&recipe, &out_dir, camera)
+            };
+            match result {
                 Ok(report) => {
                     println!(
                         "Exported {} files to {}",
