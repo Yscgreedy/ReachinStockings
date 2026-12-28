@@ -84,6 +84,15 @@ fn multi_item_ffi_lifecycle_parity_and_transactional_edit() {
     assert_eq!(reachin_live_handle_count(), base_single);
     assert_eq!(reachin_live_multi_item_handle_count(), base_multi + 1);
 
+    let mut body = std::mem::MaybeUninit::<ReachinBilateralBodyView>::uninit();
+    assert_eq!(
+        unsafe { reachin_multi_item_borrow_bilateral_body_v1(bundle60, body.as_mut_ptr()) },
+        REACHIN_STATUS_NOT_AVAILABLE
+    );
+    let missing = unsafe { body.assume_init_ref() };
+    assert!(missing.vertices.is_null() && missing.indices.is_null());
+    assert_eq!((missing.vertex_count, missing.index_count), (0, 0));
+
     let mut borrowed: *const ReachinStaticAssets = ptr::null();
     assert_eq!(
         unsafe {
@@ -135,6 +144,27 @@ fn multi_item_ffi_lifecycle_parity_and_transactional_edit() {
         REACHIN_STATUS_OK,
         "{}",
         last_error()
+    );
+
+    assert_eq!(
+        unsafe { reachin_multi_item_borrow_bilateral_body_v1(b_lr, body.as_mut_ptr()) },
+        REACHIN_STATUS_OK
+    );
+    let shared = unsafe { body.assume_init_ref() };
+    assert_eq!((shared.vertex_count, shared.index_count), (3900, 7796 * 3));
+    let vertices = unsafe { std::slice::from_raw_parts(shared.vertices, shared.vertex_count) };
+    let indices = unsafe { std::slice::from_raw_parts(shared.indices, shared.index_count) };
+    assert_eq!(vertices[0].position, [-0.121_14, 1.081_6, 0.055_85]);
+    assert!(vertices.iter().flat_map(|v| v.normal).all(f32::is_finite));
+    assert!(indices.iter().all(|&i| (i as usize) < vertices.len()));
+    assert_eq!(
+        unsafe { reachin_multi_item_borrow_bilateral_body_v1(ptr::null(), body.as_mut_ptr()) },
+        REACHIN_STATUS_INVALID_ARGUMENT
+    );
+    assert!(unsafe { body.assume_init_ref() }.vertices.is_null());
+    assert_eq!(
+        unsafe { reachin_multi_item_borrow_bilateral_body_v1(b_lr, ptr::null_mut()) },
+        REACHIN_STATUS_INVALID_ARGUMENT
     );
 
     let mut left_ptr_before: *const ReachinStaticAssets = ptr::null();
