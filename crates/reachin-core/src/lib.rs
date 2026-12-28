@@ -17,6 +17,7 @@ pub mod pattern_layer;
 pub mod presets;
 pub mod product;
 pub mod product_compiler;
+pub mod product_library;
 pub mod recipe;
 pub mod regional_strain;
 pub mod render_budget;
