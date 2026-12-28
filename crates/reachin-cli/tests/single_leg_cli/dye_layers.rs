@@ -81,30 +81,7 @@ fn sc(l: f64) -> f64 {
     if l <= 0.0031308 { l*12.92 } else { 1.055*l.powf(1.0/2.4)-0.055 }
 }
 fn compare_glb(old: &Path, dyed: &Path, side: LegSide, cut: [f64;2]) -> usize {
-    let (mut a, ab) = glb_read(old);
-    let (mut b, bb) = glb_read(dyed);
-    let tex = uint(&a["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"]);
-    let img = uint(&a["textures"][tex]["source"]);
-    let target = uint(&a["images"][img]["bufferView"]);
-    let mut pngs = None;
-    for (i, ((x, n),(y, m))) in view_ranges(&a).into_iter().zip(view_ranges(&b)).enumerate() {
-        if i == target {
-            pngs = Some((png_rgba(&ab[x..x+n]), png_rgba(&bb[y..y+m])));
-        } else {
-            assert!(ab[x..x+n] == bb[y..y+m], "non-BaseColor view {i} changed");
-        }
-    }
-    // Offsets after a differently compressed BaseColor container can change;
-    // every other accessor, link, material and image payload must be invariant.
-    for doc in [&mut a, &mut b] {
-        for v in doc["bufferViews"].as_array_mut().unwrap() {
-            v.as_object_mut().unwrap().remove("byteOffset");
-        }
-        doc["bufferViews"][target]["byteLength"] = json!(0);
-        doc["buffers"][0]["byteLength"] = json!(0);
-    }
-    assert_eq!(a, b);
-    let (old, new) = pngs.unwrap();
+    let (old, new) = base_view_compare(old, dyed);
     let mut dyed_texels = 0;
     let mut saturated = 0;
     for (i,(old, new)) in old.chunks_exact(4).zip(new.chunks_exact(4)).enumerate() {
@@ -240,5 +217,195 @@ fn unsupported_dye_requests_never_publish_a_partial_package() {
     assert!(!r.status.success());
     assert_eq!(fs::read(output.join("keep")).unwrap(),b"original");
     assert_eq!(fs::read_dir(&output).unwrap().count(),1);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn gray_mask(dir: &Path, size: [u32; 2], mask: impl Fn(u32, u32) -> u8) -> String {
+    let [w, h] = size;
+    let pixels: Vec<_> = (0..h).flat_map(|y| (0..w).map({
+        let mask = &mask;
+        move |x| mask(x, y)
+    })).collect();
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, w, h);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&pixels).unwrap();
+        writer.finish().unwrap();
+    }
+    let digest = file_digest(&png);
+    fs::write(dir.join(format!("png-mask-v1-{digest}.png")), png).unwrap();
+    digest
+}
+
+fn aligned_stack(dir: &Path) -> Value {
+    // Under covers the even columns of a 512x256 PNG. The upper mask is
+    // represented at half the second-axis resolution but its 512-wide
+    // even-column pattern has the same x boundaries. Mirroring makes the
+    // layers complementary in the open cells. At the center (exactly on
+    // each boundary), nearest sampling picks the zero odd column in each
+    // source, not an area sample.
+    let under = gray_mask(dir, [512, 256], |x, _| if x % 2 == 0 { 255 } else { 0 });
+    let over = gray_mask(dir, [512, 128], |x, _| if x % 2 == 0 { 255 } else { 0 });
+    let layer = |id: &str, rgb: [f64; 3], mirror| json!({
+        "id":id,"scope":"both","enabled":true,
+        "source":{"kind":"asset","key":{"id":id,"revision":1}},
+        "region":{"kind":"full"},
+        "transform":{"offset":[0,0],"scale":[1,1],"rotation_deg":0,
+         "mirror_u":mirror,"mirror_v":false,"address":["repeat","outside_zero"]},
+        "mask_gain":1.0,"dye":{"color_linear_rgb":rgb,"weight":1.0},
+        "craft":"print","craft_intensity":0.0,"overlap":"over"
+    });
+    json!({"version":1,"piece_id":"single-leg/piece","piece_scope":"both",
+        "assets":[
+            {"key":{"id":"under","revision":1},"kind":"png_mask","encoding":"linear_gray","content_sha256":under},
+            {"key":{"id":"over","revision":1},"kind":"png_mask","encoding":"linear_gray","content_sha256":over}],
+        "layers":[layer("under",[0.125,0.625,0.25],false),layer("over",[0.75,0.125,0.625],true)]})
+}
+
+fn base_view_compare(old: &Path, new: &Path) -> (Vec<u8>, Vec<u8>) {
+    let (mut a, ab) = glb_read(old);
+    let (mut b, bb) = glb_read(new);
+    let tex = uint(&a["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"]);
+    let img = uint(&a["textures"][tex]["source"]);
+    let target = uint(&a["images"][img]["bufferView"]);
+    let views_a = view_ranges(&a);
+    let views_b = view_ranges(&b);
+    assert_eq!(views_a.len(), views_b.len());
+    let mut pngs = None;
+    for (i, ((x,n),(y,m))) in views_a.into_iter().zip(views_b).enumerate() {
+        if i == target {
+            pngs = Some((png_rgba(&ab[x..x+n]), png_rgba(&bb[y..y+m])));
+        } else {
+            assert_eq!(&ab[x..x+n], &bb[y..y+m], "non-BaseColor BIN view {i} changed");
+        }
+    }
+    for doc in [&mut a, &mut b] {
+        for v in doc["bufferViews"].as_array_mut().unwrap() {
+            v.as_object_mut().unwrap().remove("byteOffset");
+        }
+        doc["bufferViews"][target]["byteLength"] = json!(0);
+        doc["buffers"][0]["byteLength"] = json!(0);
+    }
+    assert_eq!(a, b);
+    pngs.unwrap()
+}
+
+#[test]
+fn area_dye_composes_before_filtering_exact_phase_and_order() {
+    let dir = root();
+    let r = recipe(BuiltinMannequin::Cc0FemaleStandard);
+    let cut = r.silhouette.coverage_bounds();
+    inputs(&dir, r, Some(LegSide::Right));
+    let doc = aligned_stack(&dir);
+    let layer_path = dir.join("layers.json");
+    let baseline = dir.join("base");
+    ok(run(&dir, &baseline));
+    let area_flag = ["--dye-filter", "area"];
+    let export = |doc: &Value, name: &str, flag: &[&str]| {
+        fs::write(&layer_path, doc.to_string()).unwrap();
+        let output = dir.join(name);
+        ok(run_dye(&dir, &layer_path, &output, flag));
+        output
+    };
+    let antip = export(&doc,"antiphase",&area_flag);
+    let center = export(&doc,"center",&[]);
+    let mut align = doc.clone();
+    align["layers"][1]["transform"]["mirror_u"] = json!(false);
+    let aligned = export(&align,"aligned",&area_flag);
+    align["layers"].as_array_mut().unwrap().reverse();
+    let reversed = export(&align,"aligned-reversed",&area_flag);
+    let receipt: Value = serde_json::from_slice(&fs::read(antip.join("single_leg_manifest.json")).unwrap()).unwrap();
+    assert_eq!(receipt["dye_layers"]["dye_filter"]["common_cell_grid"], json!([512,256]));
+    assert_eq!(receipt["dye_layers"]["dye_filter"]["cells_per_texel"], json!([2,1]));
+    let legacy: Value = serde_json::from_slice(&fs::read(center.join("single_leg_manifest.json")).unwrap()).unwrap();
+    assert!(legacy["dye_layers"].get("dye_filter").is_none());
+    for lod in 0..3 {
+        let name = format!("stocking_lod{lod}.glb");
+        for (path, tint, coverage) in [
+            // Independent 2-cell exact oracle: unlike averaging the masks
+            // independently (would give 0.75), the antiphase pair is opaque dye.
+            (&antip, [0.4375,0.375,0.4375], 1.0),
+            (&aligned, [0.75,0.125,0.625], 0.5),
+            (&reversed, [0.125,0.625,0.25], 0.5),
+            (&center, [0.0;3], 0.0),
+        ] {
+            let (a,b) = base_view_compare(&baseline.join(&name), &path.join(&name));
+            let mut count = 0;
+            for (i,(old,new)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
+                assert_eq!(old[3],new[3]);
+                let garment_v = 1.0 - ((i/256) as f32+0.5)/256.0;
+                if !(cut[0]..=cut[1]).contains(&garment_v) {
+                    assert_eq!(old,new);
+                    continue;
+                }
+                count += 1;
+                if coverage == 0.0 {
+                    assert_eq!(old,new,"center-only mask aliases to zero");
+                    continue;
+                }
+                for c in 0..3 {
+                    let expected = |code: f64| {
+                        let yarn = lc((code / 255.0).clamp(0.0,1.0));
+                        (255.0 * sc(yarn * (1.0-coverage) + tint[c] * coverage)).round()
+                    };
+                    let [lo,hi] = [-0.5,0.5].map(|d| expected(f64::from(old[c])+d));
+                    assert!((lo..=hi).contains(&f64::from(new[c])), "{path:?} texel {i} channel {c}: {} not {lo}..={hi}", new[c]);
+                }
+            }
+            assert!(count > 10_000);
+        }
+    }
+    fs::remove_file(layer_path).unwrap();
+    for entry in fs::read_dir(&dir).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name().to_string_lossy().starts_with("png-mask-v1-") {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    let repeat = dir.join("repeat");
+    ok(run_dye(&antip,&antip.join("dye_layers.json"),&repeat,&area_flag));
+    same_files(&antip,&repeat);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn area_dye_rejects_unproved_domains_and_work_before_output() {
+    let dir = root();
+    inputs(&dir,recipe(BuiltinMannequin::Cc0FemaleStandard),Some(LegSide::Right));
+    let doc = aligned_stack(&dir);
+    let layer_path = dir.join("layers.json");
+    let output = dir.join("none");
+    let refuses = |doc: &Value, options: &[&str], expected: &str| {
+        fs::write(&layer_path, doc.to_string()).unwrap();
+        let r = run_dye(&dir,&layer_path,&output,options);
+        let stderr = String::from_utf8_lossy(&r.stderr);
+        assert!(!r.status.success() && stderr.contains(expected), "{stderr}");
+        assert!(!output.exists());
+    };
+    let flag = ["--dye-filter","area"];
+    for (key,value) in [
+        ("/layers/0/region",json!({"kind":"rect","min":[0.0,0.0],"max":[1.0,1.0]})),
+        ("/layers/0/transform/offset",json!([0.0001,0])),
+        ("/layers/0/transform/scale",json!([0.5,1])),
+        ("/layers/0/transform/rotation_deg",json!(90)),
+    ] {
+        let mut bad = doc.clone();
+        *bad.pointer_mut(key).unwrap() = value;
+        refuses(&bad,&flag,"dye_layers_area_placement");
+    }
+    let mut coprime = doc.clone();
+    coprime["assets"][0]["content_sha256"] = json!(gray_mask(&dir,[257,32],|_,_| 255));
+    refuses(&coprime,&flag,"dye_layers_area_budget");
+    let mut excess = doc.clone();
+    excess["assets"][0]["content_sha256"] = json!(gray_mask(&dir,[2048,32],|_,_| 255));
+    excess["assets"][1]["content_sha256"] = json!(gray_mask(&dir,[32,2048],|_,_| 255));
+    refuses(&excess,&flag,"dye_layers_area_budget");
+    refuses(&doc,&["--dye-filter","other"],"supports only area");
+    refuses(&doc,&["--dye-filter","area","--dye-filter","area"],"duplicate single-leg option");
+    let r = Command::new(env!("CARGO_BIN_EXE_reachin-cli")).args(["single-leg","--dye-filter","area"]).output().unwrap();
+    assert!(!r.status.success() && String::from_utf8_lossy(&r.stderr).contains("--dye-filter requires --dye-layers"));
     fs::remove_dir_all(dir).unwrap();
 }

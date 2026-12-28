@@ -7,12 +7,26 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let mut out = None;
     let mut chart_map = None;
     let mut dye_layers = None;
+    let mut area_filter = false;
     let mut retained_lods=false;
     let mut i = 0;
     while i < args.len() {
         if args[i]=="--chart-retained-lods" {
             if retained_lods {return Err("duplicate single-leg option --chart-retained-lods".into());}
             retained_lods=true;i+=1;continue;
+        }
+        if args[i] == "--dye-filter" {
+            if area_filter {
+                return Err("duplicate single-leg option --dye-filter".into());
+            }
+            let value = args.get(i + 1).filter(|s| !s.starts_with("--"))
+                .ok_or("missing single-leg option value")?;
+            if value != "area" {
+                return Err("--dye-filter supports only area; omit for legacy center sampling".into());
+            }
+            area_filter = true;
+            i += 2;
+            continue;
         }
         let slot = match args[i].as_str() {
             "--wardrobe" => &mut wardrobe,
@@ -31,6 +45,9 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if dye_layers.is_some() && chart_map.is_some() {
         return Err("--dye-layers and --chart-map are separate opt-in deliveries".into());
     }
+    if area_filter && dye_layers.is_none() {
+        return Err("--dye-filter requires --dye-layers".into());
+    }
     let read = |path: Option<PathBuf>, flag: &str| {
         fs::read_to_string(path.ok_or_else(|| format!("missing {flag}"))?).map_err(|e|format!("read {flag}: {e}"))
     };
@@ -38,7 +55,11 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let edits = LegOverrides::from_json(&read(overrides,"--overrides")?)?;
     let out=out.ok_or("missing --out")?;
     if let Some(path) = dye_layers {
-        reachin_export::single_leg::export_single_leg_package_with_dye_layers(&wardrobe, &edits, &out, &path)
+        if area_filter {
+            reachin_export::single_leg::export_single_leg_package_with_area_filtered_dye(&wardrobe, &edits, &out, &path)
+        } else {
+            reachin_export::single_leg::export_single_leg_package_with_dye_layers(&wardrobe, &edits, &out, &path)
+        }
     } else if let Some(path)=chart_map {
         let bytes=read_chart_map(path)?;
         if retained_lods {

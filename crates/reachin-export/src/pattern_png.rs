@@ -224,6 +224,11 @@ impl PngMasks {
         Ok(())
     }
 
+    pub(crate) fn dimensions(&self, asset: &MaskAsset) -> Result<[u32; 2], String> {
+        let image = self.0.get(&asset.content_sha256).ok_or("missing verified PNG")?;
+        Ok([image.width as u32, image.height as u32])
+    }
+
     pub fn files(&self) -> impl Iterator<Item = (String, &[u8])> {
         self.0
             .iter()
