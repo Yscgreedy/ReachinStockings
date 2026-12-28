@@ -24,6 +24,7 @@ ReachinStockings 以现有薄丝袜的 Rust 版型、织物和材料响应为基
 | [reachin-geometry](../crates/reachin-geometry/src) | 贴合、裁切、拓扑、参考应变、接触与动态实验。静态入口为 `generate_stocking_assets_for_body`。 |
 | [reachin-textile](../crates/reachin-textile/src/baker.rs) | CPU 织物贴图烘焙，含 `bake_with_field` 和可选 Optics V1。 |
 | [reachin-export](../crates/reachin-export/src/lib.rs) | `generate_static_assets` 与文件导出共享 CPU 编译流程。`export_package_with_camera` 另负责人体文件加载、展示场景和文件交付。依赖上述四库，无 wgpu 依赖。 |
+| [reachin-ffi](../crates/reachin-ffi/src) | 版本化 C ABI 共享库（含单件与多件接口），供 Blender 和 UE 在宿主进程内调用核心，不引入宿主 SDK 或渲染设备类型。 |
 | [reachin-gpu](../crates/reachin-gpu/src) | wgpu 实时渲染和光学诊断。依赖 core、body、geometry，WGSL 内仍混有材料计算和影棚补偿。 |
 | [Studio](../apps/reachin-studio) 与 [CLI](../crates/reachin-cli) | Studio 用 NSH、GPU 和导出库，CLI 直接使用 core 与 export。两者继续支持现有工程流。 |
 

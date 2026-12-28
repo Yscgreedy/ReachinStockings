@@ -28,14 +28,14 @@
 
 - [Blender 插件安装与生成](../plugins/blender/README.md) · [Blender 5.3 引擎能力记录](BLENDER53_ENGINE_CAPABILITIES.md) · [Blender 5.3 材质交换审计](BLENDER53_EXCHANGE_AUDIT.md)
 - [Blender 与 Studio 分层验收](BLENDER_STUDIO_ACCEPTANCE.md) · [Blender 验证环境与来源校验](../ci/blender/README.md) · [UE 5.9 编辑器插件](../plugins/unreal/README.md)
-- [UE 原生材质与纹理](../plugins/unreal/docs/NATIVE_MATERIAL_V1.md) · [UE 阴影与透明排序诊断](../plugins/unreal/qa/shadow_sort/README.md)
+- [Blender 微观织向着色](BLENDER_KNIT_AXIS.md) · [UE 原生材质与纹理](../plugins/unreal/docs/NATIVE_MATERIAL_V1.md) · [UE 阴影与透明排序诊断](../plugins/unreal/qa/shadow_sort/README.md)
 
 ### 产品与穿着
 
 - [单件产品与配方迁移](../validation/product-v1/README.md) · [编译诊断与 CLI 导出](../validation/product-compiler-v1/README.md) · [穿戴组合](../validation/wardrobe-v1/README.md)
 - [左右腿独立覆写](../validation/leg-override-v1/README.md) · [内置人台单腿生成](../validation/single-leg-v1/README.md) · [多件跨宿主契约](MULTI_ITEM_CONTRACT.md)
 - [分区尺码表](../validation/sizing-v1/README.md) · [分区应变与材料余量](REGIONAL_STRAIN_LEDGER.md) · [生成网格的分区路径回放](REGIONAL_FIT_REPLAY.md)
-- [穿着目标与回放](STATIC_WEAR_TARGETS.md)
+- [穿着目标与回放](STATIC_WEAR_TARGETS.md) · [本地 Product V1 资产库](PRODUCT_LIBRARY.md)
 
 ### 针织与工艺
 
@@ -43,6 +43,7 @@
 - [分用纱质量账本](YARN_MASS_LEDGER.md) · [花型图层与遮罩](../validation/pattern-layer-v1/README.md) · [局部织花与装饰纱](LOCAL_STITCH_PROGRAM.md)
 - [袜尖与足跟工艺权重](CRAFT_REGIONS_V1.md) · [松弛态针织坐标](../validation/stitch-chart-v1/README.md) · [材料点变形回查](STITCH_TRACKING.md)
 - [指定腿的针织坐标参考](../validation/chart-reference-v1/README.md) · [LOD1 与 LOD2 材料点对应](../validation/chart-retained-lods-v1/README.md) · [Blender 单腿针织点交接](../validation/single-leg-v1/BLENDER_HANDOFF.md)
+- [稀疏保留面材料点逆查](../validation/material-points-v1/README.md) · [有限短纤直纱样片](../validation/staple-v1/README.md) · [静态破损与受控脱圈](DAMAGE.md)
 
 ### 人体与几何
 
@@ -60,6 +61,7 @@
 - [厚度压缩与包络](THICKNESS.md) · [连续接触与子步检查](CONTINUOUS_CONTACT.md) · [静态叠穿与偏移对照](STATIC_LAYERS.md)
 - [袜口接触区域交接](CUFF_HANDOFF.md) · [局部动力学与摩擦回复](DYNAMICS.md) · [膝后褶皱驱动诊断](WRINKLE_DRIVE_V1.md)
 - [固定参考坐标的薄壳样片](REFERENCE_SHELL.md) · [周期条带起皱稳定性](PERIODIC_WRINKLE.md) · [局部单折压缩求解样片](COMPRESSION_COUPON.md) · [纱线压缩样片](YARN_COMPRESSION.md)
+- [膝后单折截面与踝前张力](KNEE_SECTION.md)
 
 ### 光学与渲染
 
@@ -68,9 +70,11 @@
 - [皮肤与袜体的直接光对照](SKIN_COUPLING.md) · [双件有序叠穿光学](ORDERED_WEAR_OPTICS.md) · [单丝微闪合成样片](FILAMENT_GLINT.md)
 - [包覆纱单丝方向](YARN_DIRECTIONS.md) · [单丝离线可见性](YARN_VISIBILITY.md) · [纱线组分光学](LAYER_OPTICS.md)
 - [分层单丝散射实验](BUNDLE_SCATTERING.md) · [分层散射的像素过滤](BUNDLE_FOOTPRINT.md) · [主高光与微结构](HIGHLIGHTS.md)
+- [局部织花光学覆盖预算](OPTICAL_CRAFT_RESPONSE.md) · [联合足迹 CPU LOD 诊断](JOINT_LOD.md)
 
 ### 接口与验证
 
 - [架构与职责](ARCHITECTURE.md) · [路线图与验收边界](ROADMAP.md) · [Rust 静态资产接口](STATIC_ASSETS.md)
 - [C ABI 与跨语言调用](C_ABI.md) · [黑薄丝静态资产基线](../validation/asset-v1/README.md) · [四类袜样输入](../validation/hosiery-v1/README.md)
 - [四类袜样分层回归](../validation/hosiery-runner-v1/README.md) · [图像观测与留出清单](../validation/image-observation-v1/README.md) · [实物标定与公开数据](CALIBRATION.md)
+- [合成逆向标定样片](inverse-coupon.md)

@@ -1,0 +1,75 @@
+# AGENTS.md
+
+Operational invariants for coding agents working on `Yscgreedy/ReachinStockings`.
+
+## Repository & PR Policy
+
+- Default trunk branch is `main`. Never push directly to `main`; open a feature branch and squash-merge via PR.
+- Open PRs as Draft when full GPU, Windows MSVC, or Blender 5.3 acceptance cannot run locally.
+- Preserve existing language conventions: keep user-facing docs in Chinese (or match the target file's language) and keep code identifiers, CLI flags, and C ABI symbols in English.
+- Whenever adding a document under `docs/` or `validation/*/README.md`, add its link to `docs/README.md` in the same PR.
+
+## Workspace & Boundary Invariants
+
+Nine-member Rust 2024 workspace (`Cargo.toml`):
+
+- `crates/reachin-core`: recipes, presets, industrial specs, knit/yarn models, product library, tension/strain, OpenPBR parameters, damage layers.
+- `crates/reachin-body`: mannequins, coordinate alignment, reference rig, body semantics.
+- `crates/reachin-geometry`: fitting, trimming, topology, stitch tracking, contact, dynamics.
+- `crates/reachin-textile`: CPU texture baking (`bake_with_field`), Optics V1, bundle/layer optics.
+- `crates/reachin-export`: CPU static asset compilation and GLB/OBJ/MaterialX/PBR export. Must remain free of `wgpu` dependencies.
+- `crates/reachin-ffi`: versioned C ABI shared library (`include/reachin_ffi.h`) for Blender and Unreal Engine. Keep host SDK and GPU device types out of the ABI.
+- `crates/reachin-cli`: headless CLI (`list-presets`, `export`, `export-all`, `export-product`, `migrate-product`).
+- `crates/reachin-gpu`: `wgpu` real-time renderer, WGSL shaders, optical parity diagnostics.
+- `apps/reachin-studio`: desktop preview studio (macOS and Windows x64).
+
+Core geometry uses right-handed Y-up coordinates in meters. Host adapters (`plugins/blender`, `plugins/unreal`) convert units, axes, winding, and tangent sign once at the boundary.
+
+## Verification Commands
+
+Run the highest feasible tier before opening a PR:
+
+```sh
+python3 tools/check_hosiery_samples.py
+cargo test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo build --locked -p reachin-ffi
+```
+
+- **Windows Studio build check**: `.\Launch-Studio.cmd --build-only`
+- **C ABI header syntax check (Linux/macOS)**: `cc -std=c11 -Wall -Wextra -Werror -x c -fsyntax-only -I crates/reachin-ffi/include crates/reachin-ffi/include/reachin_ffi.h`
+- **CPU-only environments**: run the 7-crate CPU test slice above plus `tools/check_openpbr_mapping_catalog.py` and relevant `python3 -m unittest` suites under `tools/`; treat GPU, Windows, and Blender 5.3 checks as CI-verified (L3).
+
+## Generated & Frozen Red Lines
+
+- Do not hand-edit `Cargo.lock`; update it only via Cargo commands.
+- Do not weaken or overwrite frozen validation baselines under `validation/` or JSON schemas under `docs/schemas/` and `docs/reachin-stockings-material-v1.schema.json` without updating the matching contract tests and documentation.
+- Do not load `Cargo.lock` or binary assets via full-patch diffs.
+
+## File-Size Budget & Split-on-Touch Ratchet
+
+- Target `400` to `800` lines for new non-generated source files.
+- Enforce a hard ceiling of `1,500` lines (`60 KB`) for non-generated source files and `1,800` lines for test files.
+- Apply **split-on-touch**: before adding features to any legacy monolith below, extract a cohesive sibling module in a behavior-preserving commit first.
+
+| Legacy Monolith | Lines | Size |
+| :--- | ---: | ---: |
+| `crates/reachin-gpu/src/renderer.rs` | 5,732 | 233.1 KB |
+| `apps/reachin-studio/src/ui.rs` | 3,868 | 153.5 KB |
+| `crates/reachin-export/src/lib.rs` | 2,696 | 118.2 KB |
+| `crates/reachin-geometry/src/mesher.rs` | 2,596 | 103.1 KB |
+| `crates/reachin-gpu/src/shaders/stocking.wgsl` | 2,563 | 120.4 KB |
+| `crates/reachin-geometry/src/dynamics.rs` | 2,472 | 90.3 KB |
+| `crates/reachin-body/src/metahuman.rs` | 2,062 | 78.1 KB |
+| `crates/reachin-ffi/src/lib.rs` | 1,936 | 65.1 KB |
+| `crates/reachin-textile/src/baker.rs` | 1,786 | 72.4 KB |
+| `crates/reachin-geometry/src/render_binding.rs` | 1,729 | 70.8 KB |
+| `crates/reachin-core/src/recipe.rs` | 1,716 | 59.3 KB |
+| `tools/compare_blender_studio.py` | 1,495 | 65.0 KB |
+
+## Active CI Gates
+
+- **Unconditional on every PR**: `.github/workflows/cpu-asset-checks.yml`, `.github/workflows/windows-checks.yml`, `.github/workflows/blender-native.yml`.
+- **Path-filtered on PR**: `calibration-design.yml`, `craft-regions.yml`, `decoupled-dynamics.yml`, `dynamic-offline-audit.yml`, `guarded-dynamics.yml`, `joint-lod.yml`, `publish-blender-carrier.yml`, `wrinkle-handoff.yml`.
+- **Manual dispatch**: `check-blender-source-availability.yml`.
