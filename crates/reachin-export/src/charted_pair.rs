@@ -6,7 +6,11 @@
 //! no inverse-address, pose snapshot or collision certification is implied.
 pub mod address;
 
-use std::{fs, io::Write, path::Path};
+use std::{
+    fs,
+    io::{Cursor, Write},
+    path::Path,
+};
 
 use glam::{Vec2, Vec3};
 use reachin_body::{BodySource, Skeleton, skeleton::bones};
@@ -343,21 +347,20 @@ fn bake_chart(
     })
 }
 
-/// Emit one complete neutral closed-pantyhose GLB, using three explicit
-/// material domains with disjoint triangle contributors and common vertex/corner
-/// coordinates (adjacent domains can share boundary vertices). No files are reserved or overwritten until scope, geometry,
-/// all bakes and the embedded-material readback have succeeded.
-pub fn export_charted_pair(
+struct PreparedPair {
+    glb: Vec<u8>,
+    recipe_bytes: Vec<u8>,
+    receipt: Value,
+    receipt_bytes: Vec<u8>,
+}
+
+fn prepare_charted_pair(
     recipe: &Recipe,
     control: ChartRoughness,
-    out: &Path,
-) -> Result<Value, String> {
-    let reference = validate_scope(recipe, control)?;
+    reference: Reference,
+) -> Result<PreparedPair, String> {
     if !cfg!(target_endian = "little") {
         return Err("charted pair v1 requires little-endian GLB vertex encoding".into());
-    }
-    if out.exists() {
-        return Err("charted pair requires a new output directory".into());
     }
     let body = BodySource::Bundled(recipe.pose.mannequin).load()?;
     let reference_skeleton = Skeleton::ue5_lower_body_reference();
@@ -472,6 +475,31 @@ pub fn export_charted_pair(
     let mut receipt = identity;
     receipt["glb_sha256"] = json!(sha(&glb));
     let receipt_bytes = serde_json::to_vec_pretty(&receipt).map_err(|e| e.to_string())?;
+    Ok(PreparedPair {
+        glb,
+        recipe_bytes,
+        receipt,
+        receipt_bytes,
+    })
+}
+
+/// Emit one complete neutral closed-pantyhose GLB using three disjoint
+/// material domains. Validation and bakes precede destination reservation.
+pub fn export_charted_pair(
+    recipe: &Recipe,
+    control: ChartRoughness,
+    out: &Path,
+) -> Result<Value, String> {
+    let reference = validate_scope(recipe, control)?;
+    if out.exists() {
+        return Err("charted pair requires a new output directory".into());
+    }
+    let PreparedPair {
+        glb,
+        recipe_bytes,
+        receipt,
+        receipt_bytes,
+    } = prepare_charted_pair(recipe, control, reference)?;
     fs::create_dir(out)
         .map_err(|e| format!("charted pair requires a new output directory: {e}"))?;
     for (name, bytes) in [
@@ -487,6 +515,148 @@ pub fn export_charted_pair(
             .map_err(|e| format!("write charted pair {name}: {e}"))?;
     }
     Ok(receipt)
+}
+
+/// Bounds for an exact retained three-file charted-pair package. The
+/// verifier is memory-only; no paths, external resources or untrusted shader
+/// graphs are interpreted. A different generated source/platform is stale.
+pub const MAX_VERIFIED_PAIR_RECIPE_BYTES: usize = 1024 * 1024;
+pub const MAX_VERIFIED_PAIR_RECEIPT_BYTES: usize = 12 * 1024 * 1024;
+pub const MAX_VERIFIED_PAIR_GLB_BYTES: usize = 96 * 1024 * 1024;
+
+#[derive(Debug)]
+pub struct ChartImage {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// Per-domain decoded file-order pixels from the exact validated GLB. The
+/// macro normal is already +Y; the micro normal retains its declared source
+/// convention. BaseColor RGB is sRGB, Alpha is linear; others are linear.
+#[derive(Debug)]
+pub struct VerifiedChartTextures {
+    pub base_color: ChartImage,
+    pub normal: ChartImage,
+    pub orm: ChartImage,
+    pub micro_normal: ChartImage,
+    pub optics: ChartImage,
+}
+
+#[derive(Debug)]
+pub struct VerifiedChartedPair {
+    pub domains: [VerifiedChartTextures; 3],
+}
+
+fn decoded_rgba(bytes: &[u8]) -> Result<ChartImage, String> {
+    let mut reader = png::Decoder::new(Cursor::new(bytes))
+        .read_info()
+        .map_err(|e| e.to_string())?;
+    let size = reader.output_buffer_size();
+    if size == 0 || size > 1024 * 1024 * 4 {
+        return Err("charted pair decoded image exceeds byte bounds".into());
+    }
+    let mut pixels = vec![0; size];
+    let info = reader.next_frame(&mut pixels).map_err(|e| e.to_string())?;
+    if info.color_type != png::ColorType::Rgba
+        || info.bit_depth != png::BitDepth::Eight
+        || info.width != info.height
+        || !(64..=1024).contains(&info.width)
+        || info.buffer_size() != size
+        || size != info.width as usize * info.height as usize * 4
+    {
+        return Err("charted pair decoded RGBA does not match bounded image contract".into());
+    }
+    reader.finish().map_err(|e| e.to_string())?;
+    Ok(ChartImage {
+        width: info.width,
+        height: info.height,
+        channels: 4,
+        pixels,
+    })
+}
+
+/// Verify the EXACT canonical package bytes by regenerating the retained
+/// resolved neutral recipe and the receipt's two authored roughness controls.
+/// Hashes alone are not authority: editing a GLB/recipe/receipt and updating
+/// their hashes cannot make a foreign package valid. Old/different platform
+/// packages must be regenerated with the matching exporter, not rebound.
+pub fn verify_charted_pair(
+    recipe_bytes: &[u8],
+    receipt_bytes: &[u8],
+    glb: &[u8],
+) -> Result<VerifiedChartedPair, String> {
+    if !(1..=MAX_VERIFIED_PAIR_RECIPE_BYTES).contains(&recipe_bytes.len())
+        || !(1..=MAX_VERIFIED_PAIR_RECEIPT_BYTES).contains(&receipt_bytes.len())
+        || !(1..=MAX_VERIFIED_PAIR_GLB_BYTES).contains(&glb.len())
+    {
+        return Err("charted pair retained package exceeds byte bounds".into());
+    }
+    let receipt: Value = serde_json::from_slice(receipt_bytes)
+        .map_err(|e| format!("charted pair retained receipt: {e}"))?;
+    if receipt["schema"] != "reachin-charted-pair.v1"
+        || receipt["resolved_recipe_sha256"] != sha(recipe_bytes)
+        || receipt["glb_sha256"] != sha(glb)
+    {
+        return Err("charted pair retained receipt / package digest mismatch".into());
+    }
+    let controls = receipt["authored_chart_roughness"]
+        .as_object()
+        .filter(|m| m.len() == 2 && m.contains_key("left") && m.contains_key("right"))
+        .ok_or("charted pair requires exact authored roughness control fields")?;
+    let read_control = |key: &str| -> Result<Option<f32>, String> {
+        let v = &controls[key];
+        if v.is_null() {
+            return Ok(None);
+        }
+        let v = v
+            .as_f64()
+            .filter(|x| (0. ..=1.).contains(x))
+            .ok_or("invalid charted pair roughness control")?;
+        Ok(Some(v as f32))
+    };
+    let control = ChartRoughness {
+        left: read_control("left")?,
+        right: read_control("right")?,
+    };
+    let recipe = Recipe::from_json(std::str::from_utf8(recipe_bytes).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let reference = validate_scope(&recipe, control)?;
+    let prepared = prepare_charted_pair(&recipe, control, reference)?;
+    if prepared.recipe_bytes != recipe_bytes
+        || prepared.receipt_bytes != receipt_bytes
+        || prepared.glb != glb
+    {
+        return Err("charted pair not the exact canonical regenerated package (edited, stale or different exporter/platform)".into());
+    }
+    // Only now decode source pixels for the host. The retained package was
+    // verified byte-for-byte, and read_material checks descriptor, transfer,
+    // material-local sampler/image indices and inline PNG CRC/shape.
+    let mut domains = Vec::new();
+    for item in read_glb_materials(glb)? {
+        let MaterialDelivery::Embedded(m) = item else {
+            return Err("charted pair validated material unavailable".into());
+        };
+        let optics = m.optics.ok_or("charted pair requires Optics V1")?;
+        domains.push(VerifiedChartTextures {
+            base_color: decoded_rgba(m.base_color_png.ok_or("missing base color")?)?,
+            normal: decoded_rgba(m.normal_png.ok_or("missing normal")?)?,
+            orm: decoded_rgba(m.orm_png.ok_or("missing orm")?)?,
+            micro_normal: decoded_rgba(m.micro_normal_png.ok_or("missing micro normal")?)?,
+            optics: ChartImage {
+                width: optics.width,
+                height: optics.height,
+                channels: 3,
+                pixels: optics.pixels_rgb,
+            },
+        });
+    }
+    Ok(VerifiedChartedPair {
+        domains: domains
+            .try_into()
+            .map_err(|_| "charted pair requires three exact texture domains")?,
+    })
 }
 
 #[cfg(test)]
@@ -529,6 +699,57 @@ mod tests {
                 .flat_map(|i| [i, i + 1, i + 2, i, i + 2, i + 3])
                 .collect(),
         }
+    }
+
+    #[test]
+    fn exact_retained_pair_verifier_yields_domain_pixels_and_refuses_rehashed_edits() {
+        let mut recipe = Recipe::from_json(include_str!(
+            "../../../validation/asset-v1/mist-tangent97.rsk.json"
+        ))
+        .unwrap();
+        recipe.pose.mannequin = reachin_core::BuiltinMannequin::Cc0FemaleGeneric;
+        recipe.export.fit_basis = ExportFitBasis::TargetNeutral;
+        recipe.export.export_lods = false;
+        recipe.export.export_body_squish_morph = false;
+        recipe.export.macro_resolution = 256;
+        recipe.export.micro_resolution = 64;
+        let control = ChartRoughness {
+            left: Some(0.82),
+            right: None,
+        };
+        let reference = validate_scope(&recipe, control).unwrap();
+        let prepared = prepare_charted_pair(&recipe, control, reference).unwrap();
+        let verified = verify_charted_pair(
+            &prepared.recipe_bytes,
+            &prepared.receipt_bytes,
+            &prepared.glb,
+        )
+        .unwrap();
+        for (i, chart) in verified.domains.iter().enumerate() {
+            assert_eq!(chart.base_color.pixels.len(), 256 * 256 * 4);
+            assert_eq!(chart.normal.pixels.len(), 256 * 256 * 4);
+            assert_eq!(chart.orm.pixels.len(), 256 * 256 * 4);
+            assert_eq!(chart.micro_normal.pixels.len(), 64 * 64 * 4);
+            assert_eq!(chart.optics.pixels.len(), 256 * 256 * 3);
+            assert_eq!(
+                sha(&chart.optics.pixels),
+                prepared.receipt["domains"][i]["optics_rgb8_sha256"]
+            );
+        }
+        // Modify GLB and also recompute receipt digest: verifying only the
+        // supplied hashes would accept. Exact trusted regeneration must not.
+        let mut glb = prepared.glb.clone();
+        let last = glb.len() - 13;
+        glb[last] ^= 1;
+        let mut receipt = prepared.receipt.clone();
+        receipt["glb_sha256"] = json!(sha(&glb));
+        assert!(matches!(verify_charted_pair(
+            &prepared.recipe_bytes, &serde_json::to_vec_pretty(&receipt).unwrap(), &glb
+        ), Err(e) if e.contains("not the exact canonical regenerated package")));
+        assert!(
+            verify_charted_pair(&prepared.recipe_bytes, &prepared.receipt_bytes, &glb).is_err()
+        );
+        assert!(verify_charted_pair(&[], &prepared.receipt_bytes, &prepared.glb).is_err());
     }
 
     #[test]

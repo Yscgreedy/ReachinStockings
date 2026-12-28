@@ -111,6 +111,7 @@ extern "C" {
 
 /* Opaque handle owning generated static assets. */
 typedef struct ReachinStaticAssets ReachinStaticAssets;
+typedef struct ReachinVerifiedChartedPair ReachinVerifiedChartedPair;
 
 typedef struct ReachinAbiVersion {
     uint32_t abi_major;
@@ -304,6 +305,23 @@ REACHIN_FFI_API int32_t reachin_generate_native_pose_optics_v1(
 REACHIN_FFI_API int32_t reachin_assets_get_native_attachment_json_v1(
     const ReachinStaticAssets* assets, const char** out_utf8, size_t* out_len
 );
+
+/* Optional exact three-file charted-pair V1 verification. Bounded input,
+ * regenerated canonical byte equality, no file access or pose binding.
+ * Domains 0 left, 1 right, 2 shared transition. Texture pointers valid only
+ * while the owned result lives. Free exactly once. Missing symbol = unsupported.
+ */
+REACHIN_FFI_API int32_t reachin_verify_charted_pair_v1(
+    const uint8_t* recipe_utf8, size_t recipe_len,
+    const uint8_t* receipt_utf8, size_t receipt_len,
+    const uint8_t* glb, size_t glb_len,
+    ReachinVerifiedChartedPair** out_pair
+);
+REACHIN_FFI_API int32_t reachin_charted_pair_get_texture_v1(
+    const ReachinVerifiedChartedPair* pair, uint32_t domain, uint32_t kind,
+    ReachinImageView* out_view
+);
+REACHIN_FFI_API void reachin_charted_pair_free_v1(ReachinVerifiedChartedPair* pair);
 
 /* Read-only result accessors (pointers valid until reachin_static_assets_free) */
 REACHIN_FFI_API int32_t reachin_assets_get_info(
