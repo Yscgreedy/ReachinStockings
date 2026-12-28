@@ -2,6 +2,37 @@
 
 对应路线图 [#65](https://github.com/Yscgreedy/ReachinStockings/issues/65)。本插件直接通过 Python `ctypes` 调用共享 Rust C ABI（`libreachin_ffi`，[docs/C_ABI.md](../../docs/C_ABI.md)），在 Blender 进程内生成可撤销的静态丝袜网格（LOD0），全程无需启动 Studio 或中转 GLB。
 
+## 可选实验 · Blender 5.4 OpenPBR（#59、#99）
+
+常规 **Generate / Rebuild Stocking** 默认使用 Principled，5.3 保持原入口。5.4 下先选择 Cycles，再到 Reachin 面板勾选 **Rebuild Material**，将 **Surface** 改为 **OpenPBR (Experimental)** 并生成。切回 Principled 后重新生成即可恢复默认材质。请用副本试验，避免用预览版覆盖生产文件。关闭材质重建时保留已有节点。
+
+实验只覆盖静态原生生成。5.4 以外的版本、非 Cycles 引擎、缺失节点或必需端口会拒绝实验重建，保留上次成功结果。此检查发生在重建时，事后切换引擎不会自动转换节点。绑定、多件、托管 GLB 和导入流程保持原有范围。
+
+- 直接传入 Specular Weight、Fuzz、Coat 及 Base Weight。ORM 绿色和蓝色通道仍覆盖粗糙度和金属度，颜色按当前工作色域转换。
+- Optics V1 驱动 Geometry Opacity，原生 Transmission 与 Subsurface 权重固定为零。缺少光学图时沿用静态 Alpha 或标量回退。涂层共享法线和切线，未单独拟合织向。
+- 生成材质的 `reachin_optics_capabilities` 包含构建信息和端口回读。渲染验证独立记录，未进行实物标定。
+
+用独立的 Blender 用户目录复跑安装版测试。分别将 `$Blender` 指向 5.3 或 5.4 可执行文件，使用不同的空输出目录。测试会安装插件并写入 EXR 和报告。
+
+```powershell
+cargo build --locked --release -p reachin-ffi
+$env:BLENDER_USER_RESOURCES = Join-Path $Out 'profile'
+& $Blender -b --factory-startup --python-exit-code 1 -P plugins/blender/test_openpbr_addon.py -- --lib target/release/reachin_ffi.dll --out $Out
+```
+
+### 首轮结果（Windows x64，2026-12-28）
+
+在 5.3.0 `02f0899d78e3` 验证默认生成及实验请求失败后保留原材质。5.4 Alpha `322b32c6356a` 安装同一 ZIP 源码，使用 #60 黑薄丝和织向贴图，把生成材质放在 64×64 正视平面样片上，用 Cycles CPU、固定种子 59、透明背景和单面光源输出线性 Rec.709 EXR。下表为同一 5.4 构建的 256 spp 结果，Y 为预乘 RGB 的全图平均线性亮度。
+
+| 表面 | 平均 Alpha | 平均 Y |
+| --- | ---: | ---: |
+| Principled | 0.222283 | 0.055901 |
+| OpenPBR | 0.222261 | 0.043052 |
+
+16 spp 下，即使把两个节点的不透明度都固定为 0.25，单像素 Alpha 仍在约 0.223–0.276 间波动。两条 Optics V1 路径的最大像素差从 16 spp 的 0.0520 降到 256 spp 的 0.00621。测试对平均 Alpha 差采用 0.001 的工程容差，单列像素最大差。同种子保存重开 RGBA 最大差为零。分别扰动 Specular、Fuzz、Coat 权重均有 RGB 响应。已验证切回 Principled，以及 EEVEE、模拟缺节点或缺端口时的回滚。
+
+这一灯位下 OpenPBR 的平均 Y 低约 23%。两种节点的参数语义和着色实现均可能影响结果，仍需做斜视、扫光、曲面和真实场景对照。不可据此判断哪种更接近实物。
+
 ## 可选线圈方向（#95）
 
 勾选 **Rebuild Material → Follow Knit Direction** 并重新生成。平纹尼龙与微罗纹将微法线的平铺坐标用于方向图，以过滤后的双角向量长度缩放 Principled 各向异性，将半角恢复为 UV 中的无向轴，并经 Blender 自身的 Mikk 切线空间转换连接 Principled Tangent。经 Cycles 的本征切线基恢复镜像 UV 的副切线符号，再在世界空间重建正交基；非均匀对象缩放不会改变同一世界网格上的方向角。不以法线轴上的同向旋转代替。当前方向响应仅验证 Cycles，不承诺 Eevee 的各向异性高光支持。材质摘要显示 `micro_knit_axis`。此选项默认关闭，仅影响 Blender 材质；共享烘焙对所支持的织法仍生成该纹理（4 × 微纹理分辨率² 字节），关闭时 Blender 不读取或打包该纹理。旧库或不支持的织法沿用 UV 切线，缺少切线时沿用各向同性。

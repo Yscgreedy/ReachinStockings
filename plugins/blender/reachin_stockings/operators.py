@@ -406,6 +406,7 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
             )
             material_summary, _ = materials.on_stocking_generated(
                 stocking_obj=staged,
+                surface_backend=settings.surface_backend,
                 material_data=material_data,
                 asset_info=asset_info,
                 textures=raw_textures,

@@ -85,6 +85,10 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
         layout.separator()
         layout.prop(settings, "rebuild_material")
         if settings.rebuild_material:
+            if bpy.app.version[:2] == (5, 4) or settings.surface_backend != "PRINCIPLED":
+                layout.prop(settings, "surface_backend")
+                if settings.surface_backend == "OPENPBR":
+                    layout.label(text="Experimental · 5.4 Cycles only", icon="INFO")
             layout.prop(settings, "micro_knit_axis")
         layout.operator("reachin.generate_stocking", icon="MOD_CLOTH")
         if settings.last_generation_summary:

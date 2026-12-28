@@ -301,6 +301,14 @@ class ReachinSceneSettings(bpy.types.PropertyGroup):
         name="Last Warnings",
         default="",
     )
+    surface_backend: EnumProperty(
+        name="Surface",
+        items=[
+            ("PRINCIPLED", "Principled", "Default Blender 5.3 material"),
+            ("OPENPBR", "OpenPBR (Experimental)", "Requires Blender 5.4 and Cycles"),
+        ],
+        default="PRINCIPLED",
+    )
     micro_knit_axis: BoolProperty(
         name="Follow Knit Direction",
         description="Modulate anisotropy with the tiled loop direction for plain nylon and micro rib",

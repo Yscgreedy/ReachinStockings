@@ -3,8 +3,11 @@
 import bpy
 
 
-def link_knit_axis(tree, axis_image, vector, uv_tangent, bsdf, uv_map):
+def link_knit_axis(tree, axis_image, vector, uv_tangent, bsdf, uv_map, *, inputs=None):
     """Filter double-angle moments and transform the UV axis in Blender's Mikk frame."""
+    if inputs is None:
+        inputs = bsdf.inputs
+
     def node(kind, label, x, y):
         n = tree.nodes.new(kind)
         n.label = label
@@ -87,8 +90,9 @@ def link_knit_axis(tree, axis_image, vector, uv_tangent, bsdf, uv_map):
     along_u = vector_node("SCALE", "Knit direction along U", -760, -2070, t, scale=u)
     along_v = vector_node("SCALE", "Knit direction along V", -760, -2270, b, scale=v)
     world_axis = vector_node("ADD", "Knit axis in world", -560, -2130, along_u, along_v)
-    link(world_axis, bsdf.inputs["Tangent"])
-    bsdf.inputs["Anisotropic Rotation"].default_value = 0.0
+    link(world_axis, inputs["Tangent"])
+    if "Anisotropic Rotation" in inputs:
+        inputs["Anisotropic Rotation"].default_value = 0.0
 
     # Porosity, conflicting directions, missing tangents and numerical zero
     # must not create spurious anisotropy.
@@ -109,6 +113,6 @@ def link_knit_axis(tree, axis_image, vector, uv_tangent, bsdf, uv_map):
     valid = math_node("MULTIPLY", "Knit world frame available", -630, -1700, valid, parity_valid)
     amount = math_node("MULTIPLY", "Valid knit coherence", -430, -1700, amount, valid)
     strength = math_node("MULTIPLY", "Knit anisotropy", -230, -1700,
-                         amount, bsdf.inputs["Anisotropic"].default_value)
+                         amount, inputs["Anisotropic"].default_value)
     strength.node.use_clamp = True
-    link(strength, bsdf.inputs["Anisotropic"])
+    link(strength, inputs["Anisotropic"])

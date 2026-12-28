@@ -1,6 +1,6 @@
 """Native Blender 5.3+ optical material builder for ReachinStockings (#66).
 
-Rebuilds OpenPBR 1.0 Principled BSDF, editable Optics V1 angular occlusion,
+Builds Principled BSDF or experimental OpenPBR, editable Optics V1 angular occlusion,
 and shortest-arc Layered Normals directly from in-memory C ABI textures and
 parameters—without Studio, intermediate GLB, or external texture files.
 """
@@ -344,34 +344,7 @@ def _valid_knit_axis(tex, micro_normal):
     )
 
 
-def _build_material_nodes(
-    mat: bpy.types.Material,
-    resources: list,
-    material_data: dict[str, Any],
-    asset_info: dict[str, int],
-    textures: dict[str, Any],
-    has_tangents: bool,
-    normal_is_dx: bool,
-    micro_normal_scale: tuple[float, float, float],
-) -> tuple[str, dict[str, Any]]:
-    mat_name = mat.name
-    build_working_space = working_space_id()
-
-    # Blender 5.3 initializes the node tree; do not use the legacy enable flag.
-    tree = mat.node_tree
-    if tree is None:
-        raise RuntimeError("Blender 5.3 material has no shader node tree")
-    nodes = tree.nodes
-    links = tree.links
-    nodes.clear()
-    links.clear()
-
-    out_node = nodes.new("ShaderNodeOutputMaterial")
-    out_node.location = (600, 0)
-    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.location = (260, 0)
-    links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
-
+def _configure_principled(bsdf, material_data):
     require_principled_contract(bsdf)
 
     def set_input(name: str, value: Any) -> None:
@@ -412,6 +385,48 @@ def _build_material_nodes(
         set_input("Sheen Tint", core_rgba_to_scene_linear(fc))
     set_input("Roughness", float(material_data.get("specular_roughness", 0.35)))
     set_input("Metallic", float(material_data.get("base_metalness", 0.0)))
+    return specular_mode, coat_roughness_mode
+
+
+def _build_material_nodes(
+    mat: bpy.types.Material,
+    resources: list,
+    material_data: dict[str, Any],
+    asset_info: dict[str, int],
+    textures: dict[str, Any],
+    has_tangents: bool,
+    normal_is_dx: bool,
+    micro_normal_scale: tuple[float, float, float],
+    surface_backend: str = "PRINCIPLED",
+) -> tuple[str, dict[str, Any]]:
+    mat_name = mat.name
+    build_working_space = working_space_id()
+
+    # Blender 5.3 initializes the node tree; do not use the legacy enable flag.
+    tree = mat.node_tree
+    if tree is None:
+        raise RuntimeError("Blender material has no shader node tree")
+    nodes = tree.nodes
+    links = tree.links
+    nodes.clear()
+    links.clear()
+
+    out_node = nodes.new("ShaderNodeOutputMaterial")
+    out_node.location = (600, 0)
+    experimental = surface_backend == "OPENPBR"
+    if experimental:
+        from . import openpbr
+        bsdf, inputs = openpbr.create_surface(nodes, material_data, has_tangents)
+        specular_mode = "openpbr_specular_weight"
+        coat_roughness_mode = "openpbr_coat_roughness"
+    elif surface_backend == "PRINCIPLED":
+        bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+        inputs = bsdf.inputs
+        specular_mode, coat_roughness_mode = _configure_principled(bsdf, material_data)
+    else:
+        raise ValueError(f"Unknown surface backend: {surface_backend}")
+    bsdf.location = (260, 0)
+    links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
 
     uv_node = nodes.new("ShaderNodeUVMap")
     uv_node.uv_map = "UVMap"
@@ -423,11 +438,11 @@ def _build_material_nodes(
         tangent_node.direction_type = "UV_MAP"
         tangent_node.uv_map = "UVMap"
         tangent_node.location = (-200, -450)
-        set_input("Anisotropic", float(material_data.get("specular_roughness_anisotropy", 0.0)))
-        links.new(tangent_node.outputs["Tangent"], bsdf.inputs["Tangent"])
+        inputs["Anisotropic"].default_value = float(material_data.get("specular_roughness_anisotropy", 0.0))
+        links.new(tangent_node.outputs["Tangent"], inputs["Tangent"])
         tangent_mode = "uv_tangent_anisotropic"
     else:
-        set_input("Anisotropic", 0.0)
+        inputs["Anisotropic"].default_value = 0.0
         tangent_mode = "isotropic_fallback_no_tangents"
 
     # BaseColor (sRGB RGB, linear A)
@@ -447,7 +462,7 @@ def _build_material_nodes(
         base_img_node.image = base_img
         base_img_node.location = (-480, 320)
         links.new(uv_node.outputs["UV"], base_img_node.inputs["Vector"])
-        links.new(base_img_node.outputs["Color"], bsdf.inputs["Base Color"])
+        links.new(base_img_node.outputs["Color"], inputs["Base Color"])
 
     # ORM (linear Non-Color: R=AO, G=Roughness, B=Metallic)
     orm_tex_data = textures.get("orm")
@@ -469,8 +484,8 @@ def _build_material_nodes(
         sep.mode = "RGB"
         sep.location = (-160, 40)
         links.new(orm_node.outputs["Color"], sep.inputs[0])
-        links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
-        links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+        links.new(sep.outputs["Green"], inputs["Roughness"])
+        links.new(sep.outputs["Blue"], inputs["Metallic"])
 
     # Optics V1 angular occlusion (replaces baked alpha; never multiplies with it)
     ext = material_data.get("stocking_ext") or {}
@@ -502,13 +517,13 @@ def _build_material_nodes(
                 material_data.get("geometry_opacity", 1.0)
             )
         links.new(uv_node.outputs["UV"], og_node.inputs["UV"])
-        links.new(og_node.outputs["Opacity"], bsdf.inputs["Alpha"])
+        links.new(og_node.outputs["Opacity"], inputs["Alpha"])
         optics_mode = "optics_v1"
     elif base_img_node is not None:
-        links.new(base_img_node.outputs["Alpha"], bsdf.inputs["Alpha"])
+        links.new(base_img_node.outputs["Alpha"], inputs["Alpha"])
         optics_mode = "static_alpha_fallback"
     else:
-        set_input("Alpha", float(material_data.get("geometry_opacity", 1.0)))
+        inputs["Alpha"].default_value = float(material_data.get("geometry_opacity", 1.0))
         optics_mode = "scalar_opacity_fallback"
 
     # Macro normal & micro detail normal layering
@@ -562,7 +577,7 @@ def _build_material_nodes(
             )
             link_knit_axis(
                 tree, axis_image, mapping.outputs["Vector"],
-                tangent_node.outputs["Tangent"], bsdf, "UVMap",
+                tangent_node.outputs["Tangent"], bsdf, "UVMap", inputs=inputs,
             )
             tangent_mode = "micro_knit_axis"
         micro_node = nodes.new("ShaderNodeTexImage")
@@ -592,13 +607,13 @@ def _build_material_nodes(
         links.new(geo_n.outputs["Normal"], ln_node.inputs["Surface"])
         links.new(macro_normal_socket, ln_node.inputs["Baked"])
         links.new(micro_normal_socket, ln_node.inputs["Micro"])
-        links.new(ln_node.outputs["Normal"], bsdf.inputs["Normal"])
+        links.new(ln_node.outputs["Normal"], inputs["Normal"])
         normal_mode = "layered_macro_micro"
     elif macro_normal_socket is not None:
-        links.new(macro_normal_socket, bsdf.inputs["Normal"])
+        links.new(macro_normal_socket, inputs["Normal"])
         normal_mode = "macro_only"
     elif micro_normal_socket is not None:
-        links.new(micro_normal_socket, bsdf.inputs["Normal"])
+        links.new(micro_normal_socket, inputs["Normal"])
         normal_mode = "micro_only"
     else:
         normal_mode = "mesh_normals_only"
@@ -631,6 +646,19 @@ def _build_material_nodes(
     else:
         displacement_mode = "none"
 
+    limitations = UNSUPPORTED_OR_APPROXIMATED
+    if experimental:
+        limitations = [item for item in limitations if item not in {
+            "coat_darkening", "coat_roughness_anisotropy", "openpbr_inputs_without_native_socket",
+        }] + ["experimental_cycles_openpbr", "coat_axis_uses_shared_tangent"]
+        engine_receipt = openpbr.finish_surface(tree, bsdf)
+    else:
+        engine_receipt = engine_capability_receipt(
+            mat, bsdf, out_node, material_data, has_tangents=has_tangents,
+            tangent_mode=tangent_mode, normal_mode=normal_mode, optics_mode=optics_mode,
+            host_version=tuple(bpy.app.version), build_hash=bpy.app.build_hash.decode("ascii", errors="replace"),
+            active_engine=bpy.context.scene.render.engine,
+        )
     capabilities = {
         "optics_mode": optics_mode,
         "optics_v1_input": (
@@ -645,14 +673,9 @@ def _build_material_nodes(
         "displacement_mode": displacement_mode,
         "micro_normal_scale": list(micro_normal_scale),
         "fresnel_beta": fresnel_beta,
-        "unsupported_or_approximated": UNSUPPORTED_OR_APPROXIMATED,
+        "unsupported_or_approximated": limitations,
         "texture_resolution": int(asset_info.get("texture_resolution", 0)),
-        "engine_capabilities": engine_capability_receipt(
-            mat, bsdf, out_node, material_data, has_tangents=has_tangents,
-            tangent_mode=tangent_mode, normal_mode=normal_mode, optics_mode=optics_mode,
-            host_version=tuple(bpy.app.version), build_hash=bpy.app.build_hash.decode("ascii", errors="replace"),
-            active_engine=bpy.context.scene.render.engine,
-        ),
+        "engine_capabilities": engine_receipt,
     }
     capabilities["color_management"] = {
         "canonical_rgb": CORE_RGB_SPACE, "build_working_space": build_working_space,
@@ -660,8 +683,10 @@ def _build_material_nodes(
     mat["reachin_optics_capabilities"] = json.dumps(capabilities)
     summary = (
         f"{optics_mode} · {tangent_mode} · {normal_mode} "
-        f"· approx={len(UNSUPPORTED_OR_APPROXIMATED)}"
+        f"· approx={len(limitations)}"
     )
+    if experimental:
+        summary = "OpenPBR · " + summary
     return summary, capabilities
 
 
@@ -673,6 +698,7 @@ def build_or_update_stocking_material(
     has_tangents: bool = True,
     normal_is_dx: bool = True,
     micro_normal_scale: tuple[float, float, float] = (6.0, 6.0, 1.0),
+    surface_backend: str = "PRINCIPLED",
 ) -> tuple[str, dict[str, Any]]:
     """Build isolated datablocks before assigning a new generated material.
 
@@ -690,7 +716,7 @@ def build_or_update_stocking_material(
     try:
         result = _build_material_nodes(
             material, resources, material_data, asset_info, textures or {},
-            has_tangents, normal_is_dx, micro_normal_scale,
+            has_tangents, normal_is_dx, micro_normal_scale, surface_backend,
         )
         slots = stocking_obj.data.materials
         if old_material is not None:
@@ -718,8 +744,9 @@ def on_stocking_generated(
     has_tangents: bool = True,
     normal_is_dx: bool = True,
     micro_normal_scale: tuple[float, float, float] = (6.0, 6.0, 1.0),
+    surface_backend: str = "PRINCIPLED",
 ) -> tuple[str, dict[str, Any]]:
     return build_or_update_stocking_material(
         stocking_obj, material_data, asset_info, textures,
-        has_tangents, normal_is_dx, micro_normal_scale,
+        has_tangents, normal_is_dx, micro_normal_scale, surface_backend,
     )
