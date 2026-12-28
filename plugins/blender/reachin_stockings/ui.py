@@ -95,6 +95,13 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
             if settings.last_warnings:
                 summary_box.label(text=settings.last_warnings, icon="INFO")
 
+        attachment = layout.box()
+        attachment.label(text="Native Rig Attachment · LOD0")
+        attachment.label(text="Neutral Standard mesh + Armature + manifest")
+        row = attachment.row(align=True)
+        row.operator("reachin.attach_native_stocking", text="Attach Left").side = "LEFT"
+        row.operator("reachin.attach_native_stocking", text="Attach Right").side = "RIGHT"
+
         handoff = layout.box()
         handoff.label(text="Verified Single-Leg Package · LOD0")
         handoff.operator("reachin.import_single_leg_package", icon="FILE_FOLDER")

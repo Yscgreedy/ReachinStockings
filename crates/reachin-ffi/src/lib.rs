@@ -4,6 +4,8 @@
 //! This crate has no GPU, windowing, or host SDK dependencies. All fallible
 //! entrypoints catch Rust panics and store diagnostics in thread-local storage.
 
+mod native_attachment;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char};
@@ -374,6 +376,7 @@ pub struct ReachinStaticAssets {
     tangent_warnings: Vec<CString>,
     render_budget_json: Option<CString>,
     owned_standalone: bool,
+    native_attachment_json: Option<CString>,
 }
 
 impl Drop for ReachinStaticAssets {
@@ -420,6 +423,7 @@ impl PreparedHandle {
             tangent_warnings,
             render_budget_json: self.render_budget_json,
             owned_standalone,
+            native_attachment_json: None,
         };
         if owned_standalone {
             LIVE_HANDLES.fetch_add(1, Ordering::AcqRel);

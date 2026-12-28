@@ -263,7 +263,7 @@ pub(crate) fn compile_single_leg(
     Ok((compile_assets(recipe, &neutral, body.as_ref(), false, assets, true)?, receipt, faces, retained))
 }
 
-fn compile_assets(
+pub(crate) fn compile_assets(
     recipe: &Recipe,
     fit_recipe: &Recipe,
     body: &dyn BodyProfile,
