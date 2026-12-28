@@ -10,7 +10,7 @@ from pathlib import Path
 import bpy
 from bpy.props import BoolProperty, EnumProperty, StringProperty
 
-from . import abi, geometry, materials, render_budget
+from . import abi, geometry, materials, pose_fit, render_budget
 from .properties import set_syncing
 from .recipe import (
     apply_ui_overrides,
@@ -298,6 +298,13 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
     bl_description = "Generate or rebuild a static stocking mesh using the shared Rust ABI"
     bl_options = {"REGISTER", "UNDO"}
 
+    strict_pose_fit: BoolProperty(
+        name="Require Static Fit Check",
+        description="Reject deep or unassessable selected-body vertex fit before changing the scene",
+        default=False,
+        options={"SKIP_SAVE"},
+    )
+
     def execute(self, context: bpy.types.Context) -> set[str]:
         settings = context.scene.reachin_stockings
         unit_scale = float(context.scene.unit_settings.scale_length or 1.0)
@@ -307,7 +314,7 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
             lib, _lib_path, lib_info = abi.load_library(_configured_lib_path(context))
             budget_supported = lib_info["has_render_budget_receipt"]
             budget_status = "supported" if budget_supported else "unsupported"
-            settings.last_abi_status = (
+            abi_status = (
                 f"OK · ABI {lib_info['abi_version']} · Core {lib_info['core_version']} "
                 f"· render budget {budget_status}"
             )
@@ -319,6 +326,11 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                 source_obj is not None and source_obj.reachin_stockings.allow_preview_indentation
             )
             selected_as_supplied = source_obj is not None and not allow_preview
+            fit_exclusion = pose_fit.selected_input_exclusion(
+                source_obj, selected_as_supplied=selected_as_supplied
+            )
+            if self.strict_pose_fit and fit_exclusion:
+                raise abi.ReachinAbiError("invalid_input", f"Static fit not checked: {fit_exclusion}")
             effective = effective_body_recipe(
                 design, settings.body_mode, allow_selected_preview_indentation=allow_preview
             )
@@ -357,8 +369,22 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                     budget_request, budget_receipt, tri_count, budget_supported,
                 )
                 alignment = handle.alignment()
+                local_from_canon, target_world = geometry.core_to_blender_transform(
+                    settings.body_mode, alignment, scale_abs, unit_scale, source_obj
+                )
+                fit_screen = None
+                if source_obj is not None or self.strict_pose_fit:
+                    fit_screen = pose_fit.inspect_selected(
+                        source_obj, selected_as_supplied, positions_m, indices,
+                        lod0, local_from_canon, scale_abs,
+                    )
+                    if self.strict_pose_fit and fit_screen.status != "no_deep_vertices":
+                        raise abi.ReachinAbiError("invalid_result", fit_screen.summary())
                 material_data = handle.material()
                 warnings = handle.warnings()
+                if fit_screen and (fit_screen.status in {"deep_vertices", "inconclusive"}
+                                   or (fit_screen.status == "unavailable" and selected_as_supplied)):
+                    warnings = [fit_screen.summary(), *warnings]
                 if settings.rebuild_material:
                     raw_textures = {
                         "base_color": handle.texture_u8(abi.REACHIN_TEXTURE_BASE_COLOR),
@@ -425,9 +451,6 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
             )
 
         try:
-            local_from_canon, target_world = geometry.core_to_blender_transform(
-                settings.body_mode, alignment, scale_abs, unit_scale, source_obj
-            )
             mesh_name = (
                 f"{source_obj.name}_Stocking_Mesh"
                 if source_obj is not None
@@ -444,6 +467,10 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
             )
             if selected_as_supplied:
                 summary += " · fit: supplied body"
+            if self.strict_pose_fit:
+                summary += " · static vertex screen passed"
+            elif fit_screen is not None and fit_screen.status == "unavailable":
+                summary += " · static fit not checked"
             if budget_request is not None:
                 summary += f" · {budget_request['mode']} budget"
             metadata = {
@@ -461,6 +488,8 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                 "canonical_from_local": geometry.matrix_to_rows(local_from_canon.inverted_safe()),
                 "alignment": alignment,
             }
+            if fit_screen is not None:
+                metadata["selected_pose_fit"] = {**fit_screen.receipt(), "required": self.strict_pose_fit}
             if budget_receipt is not None:
                 metadata["render_triangle_budget_request"] = budget_request
                 metadata["render_triangle_budget"] = budget_receipt
@@ -487,6 +516,7 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
             stocking_obj.reachin_stockings.material_name = created_material.name
         if previous_material is not None:
             materials.discard_unused_material(previous_material)
+        settings.last_abi_status = abi_status
         settings.last_material_summary = material_summary
         settings.last_generation_summary = summary
         settings.last_render_budget_summary = budget_summary
