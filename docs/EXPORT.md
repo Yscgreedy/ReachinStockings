@@ -64,3 +64,81 @@ Blender 的 `import_blender.py` 只重建材质，保留 GLB 的贴合网格及�
 导出会检查 UV 接缝位置合并后的实际面连通片与裁切边界环：独立袜类应为两件、每件一个上口，露趾或非零起点时每件还需一个下口；连裤袜应为一件、一个腰口，露趾或非零起点时需两个下口。普通模式保留所选几何并给出提示；CLI 使用 `--strict-topology`（或配方 `export.require_style_topology = true`，Studio 工程导出面板也可选择严格）时，不符合或焊接存在歧义的资产包在写出前被拒绝；`export-all` 按资产包分别校验，不是整批事务。每份已导出 LOD 的实际连通片、边界环与退化 / 非流形等异常见 `manifest.json` 的 `style_topology`。
 
 使用内置 CC0 人台时，新建高筒袜默认上界为 `0.66`（两件、各一个上口），连裤袜为 `0.90`（一件、一个腰口）；原过膝袜预设的 `0.62` / `0.64` 保留。此处高度以该人台为基准：旧高筒袜的 `0.76`–`0.78` 会进入连胯区域，旧连裤袜的 `1.0` 会闭合腰部。已保存配方、手动长度及切换人台时已有的裁切不会自动修改；CLI 以 `--body` 新建基本款及 Studio 在外部人台上主动选版型时，仍使用原通用版型默认值，需按实际人台校验。校验不自动缩短、拆分、缝合或补洞，不保证任意姿态下的身体贴合或碰撞。
+
+### Opt-in neutral closed-pair material domains
+
+The ordinary full-pair export intentionally retains its historical shared
+cylindrical UV texture. To isolate the contributors of opposite legs on a
+**single connected closed pantyhose**, use:
+
+```sh
+reachin-cli export-charted-pair --recipe neutral-lod0.rsk.json --out new-directory
+reachin-cli export-charted-pair --recipe neutral-lod0.rsk.json --out left-look \
+    --left-specular-roughness 0.53
+```
+
+The new command requires an explicit bundled CC0 relaxed neutral plain-sheer
+pantyhose recipe. Require `export.fit_basis = "target_neutral"`,
+`export.export_lods = false`, `export.export_body_squish_morph = false`,
+`export.optics_v1 = true`, closed toes and `s_start = 0`, macro resolution
+256–1024 and micro resolution 64–512. No external/posed input, shared garment
+layers, accessories/decorations, render subdivision or display scene is
+accepted. The actual generated garment must pass the closed one-piece style
+topology gate; an unsupported recipe or geometry fails before the destination
+is reserved. This command does not silently modify the input recipe's output
+settings. An ordinary disk/permission error after the destination reservation
+can leave a partial newly-created directory; the command never overwrites an
+existing file.
+
+Each original triangle has a single explicit material-domain owner. A face
+belongs to Left or Right only when **all three** raw LOD0 corners have positive
+skin weights exclusively on that leg's known lower-body joints. Any mixed
+side, root or pelvis support is assigned to **SharedTransition**, a third
+material, not guessed as a leg. This is the neutral bundled joint-support
+contract, not a recovered anatomical or manufacturing panel seam. The three
+GLB primitives share the same tangent-split vertex accessors and retain the
+legacy periodic U / (1-V) file UV coordinates, normals, skin weights and every
+original triangle winding. No geometric cut, UV rescale or independent
+per-primitive tangent reconstruction takes place. A receiving importer may
+duplicate vertex instances at primitive boundaries (stock Blender 5.3 does);
+the actual physical triangle corner positions and UVs are preserved, but
+editable index connectivity or welding in an arbitrary host is **not**
+certified. No post-import proximity weld is performed.
+
+Each material has an independently baked BaseColor (including the existing
+static alpha), Normal, ORM, MicroDetail_Normal and OpticsV1 payload; both
+rasterized fit metrics and fallback stretch use only that domain's actual
+source triangles and referenced vertices (neighboring material domains can
+share common boundary vertices). Left/Right no longer contribute triangles to
+each other's textures. Optional explicit `--left-specular-roughness` and
+`--right-specular-roughness` are local overrides of the existing nominal
+primary reflection control. Their scope ends at the material boundary;
+SharedTransition uses the original recipe. These controls do not change
+geometry, the other domains, or opacity. There is no interpolated cross-domain
+material transition yet.
+
+The package is standalone `stocking_lod0.glb`, the resolved original Recipe IR
+`recipe.rsk.json`, and `chart_delivery.json`. The GLB carries the same chart
+identity in `meshes[0].extras.reachin_charted_pair_v1`; the sidecar additionally
+hashes the complete GLB. Each domain records original **generated garment**
+LOD0 face ordinals and raw corner vertex IDs in primitive index-stream order,
+the index and embedded PNG digests, reference chart scale/frequencies,
+explicit roughness flags for replay, and sampled field coverage. These IDs do
+not identify source body faces or author an arbitrary-posed binding. The
+provided per-material OpenPBR/OpticsV1 payloads use the usual portable material
+contract. A plain Blender 5.3 glTF import uses its standard
+BaseColor Alpha/Normal/ORM, rather than automatically binding the private
+OpticsV1 or micro normal metadata. The single-material managed importer and
+native attachment/pose refresh are deliberately unchanged.
+
+**Limit:** The legacy cylindrical chart can still alias multiple triangles
+within a material domain, especially the closed toe, foot and shared pelvis.
+`sampled_metric.multi_contributor_texels`, skipped degenerate faces and
+uncovered texels explicitly report the production rasterizer's residual
+ambiguity and fallback; counts at texel centres are not a continuous-space
+injectivity test. The legacy averaging/fallback is retained *within* each
+domain, never across the three contributor sets. This delivery neither
+certifies a globally unique inverse UV chart, nor supports paired posed-metric
+refresh, arbitrary rigs, full-pair nonlinear material filtering, or physical
+contact/pressure calibration. No ordinary export, recipe default or existing
+native ABI is changed.
