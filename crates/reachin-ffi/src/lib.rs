@@ -4,6 +4,7 @@
 //! This crate has no GPU, windowing, or host SDK dependencies. All fallible
 //! entrypoints catch Rust panics and store diagnostics in thread-local storage.
 
+mod charted_pair;
 mod native_attachment;
 
 use std::cell::RefCell;
