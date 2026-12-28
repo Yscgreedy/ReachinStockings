@@ -5,6 +5,7 @@
 //! and UE5/Unity/Godot 4 shader templates.
 
 pub mod attribute_audit;
+mod blender_knit_axis;
 pub mod dynamics;
 pub mod glb;
 pub mod glb_material;
@@ -277,10 +278,30 @@ pub fn export_package_with_camera(
     out_dir: &Path,
     camera: DisplayCamera,
 ) -> Result<ExportReport, String> {
+    export_package_with_managed_blender_axis(recipe, out_dir, camera, false)
+}
+
+/// Export a new package whose managed Blender importer uses the baked UV line
+/// field. The standard GLB, other host deliveries and recipe are unchanged.
+pub fn export_package_with_blender_knit_axis(
+    recipe: &Recipe,
+    out_dir: &Path,
+    camera: DisplayCamera,
+) -> Result<ExportReport, String> {
+    blender_knit_axis::validate_recipe(recipe)?;
+    export_package_with_managed_blender_axis(recipe, out_dir, camera, true)
+}
+
+fn export_package_with_managed_blender_axis(
+    recipe: &Recipe,
+    out_dir: &Path,
+    camera: DisplayCamera,
+    knit_axis: bool,
+) -> Result<ExportReport, String> {
     static_assets::validate_recipe(recipe)?;
     let body_source = BodySource::from_recipe(recipe)?;
     let body = body_source.load()?;
-    export_loaded_package(recipe, out_dir, camera, &body_source, body.as_ref())
+    export_loaded_package(recipe, out_dir, camera, &body_source, body.as_ref(), knit_axis)
 }
 
 /// Parse and fingerprint the same external mesh snapshot before reserving a new
@@ -317,7 +338,7 @@ pub fn export_new_external_package(
     fs::create_dir(out_dir).map_err(|e| {
         format!("Cannot reserve new output directory {}: {e}", out_dir.display())
     })?;
-    let report = export_loaded_package(recipe, out_dir, camera, &source, &body)
+    let report = export_loaded_package(recipe, out_dir, camera, &source, &body, false)
         .map_err(|e| format!("Export failed in newly reserved {}: {e}", out_dir.display()))?;
     Ok((report, digest))
 }
@@ -328,6 +349,7 @@ fn export_loaded_package(
     camera: DisplayCamera,
     body_source: &BodySource,
     body: &dyn reachin_body::BodyProfile,
+    knit_axis: bool,
 ) -> Result<ExportReport, String> {
     let skeleton = body.skeleton();
     let display_scene = recipe
@@ -353,6 +375,14 @@ fn export_loaded_package(
         .map(|lod| style_topology_json(lod.filename, &lod.topology))
         .collect();
 
+    let knit_axis = knit_axis
+        .then(|| blender_knit_axis::Delivery::bake(&textures, &lods[0]))
+        .transpose()?;
+    if knit_axis.is_some() {
+        fs::create_dir(out_dir).map_err(|e| {
+            format!("Blender knit axis requires a new output directory: {e}")
+        })?;
+    }
     let tex_dir = out_dir.join("textures");
     fs::create_dir_all(&tex_dir).map_err(|e| format!("create dir failed: {e}"))?;
     let bc_png = encode_png(&textures.base_color)?;
@@ -382,6 +412,12 @@ fn export_loaded_package(
         let p = tex_dir.join(name);
         fs::write(&p, bytes).map_err(|e| format!("write {name} failed: {e}"))?;
         files.push(p);
+    }
+
+    if let Some(axis) = &knit_axis {
+        let path = out_dir.join(blender_knit_axis::FILE);
+        fs::write(&path, &axis.png).map_err(|e| format!("write micro knit-axis field failed: {e}"))?;
+        files.push(path);
     }
 
     const OPTICS_V1_FILENAME: &str = "OpticsV1.png";
@@ -431,6 +467,7 @@ fn export_loaded_package(
         .sum();
 
     let mut release_files = Vec::new();
+    let mut lod0_sha = None;
     for (i, lod) in lods.iter().enumerate() {
         let filename = lod.filename;
         let prepared = &lod.prepared;
@@ -473,7 +510,11 @@ fn export_loaded_package(
             files.push(path);
         }
         let path = out_dir.join(filename);
-        fs::write(&path, document.pack()).map_err(|e| format!("write {filename} failed: {e}"))?;
+        let packed = document.pack();
+        if i == 0 && knit_axis.is_some() {
+            lod0_sha = Some(regional_fit::sha(&packed));
+        }
+        fs::write(&path, packed).map_err(|e| format!("write {filename} failed: {e}"))?;
         files.push(path);
         if prepared.has_release() {
             release_files.push(filename);
@@ -552,14 +593,14 @@ fn export_loaded_package(
     let recipe_json = package_recipe
         .to_json_pretty()
         .map_err(|e| format!("serialize recipe failed: {e}"))?;
-    fs::write(&recipe_path, recipe_json).map_err(|e| format!("write recipe failed: {e}"))?;
+    fs::write(&recipe_path, &recipe_json).map_err(|e| format!("write recipe failed: {e}"))?;
     files.push(recipe_path);
 
     let openpbr_path = out_dir.join("openpbr_material.json");
     let openpbr_json = pbr
         .to_json_pretty()
         .map_err(|e| format!("serialize openpbr_material failed: {e}"))?;
-    fs::write(&openpbr_path, openpbr_json)
+    fs::write(&openpbr_path, &openpbr_json)
         .map_err(|e| format!("write openpbr_material.json failed: {e}"))?;
     files.push(openpbr_path);
 
@@ -578,7 +619,12 @@ fn export_loaded_package(
     files.push(mtlx_path);
 
     let blender_path = out_dir.join("import_blender.py");
-    fs::write(&blender_path, templates::BLENDER_IMPORT_PY)
+    let blender_script = if knit_axis.is_some() {
+        std::borrow::Cow::Owned(blender_knit_axis::import_script())
+    } else {
+        std::borrow::Cow::Borrowed(templates::BLENDER_IMPORT_PY)
+    };
+    fs::write(&blender_path, blender_script.as_bytes())
         .map_err(|e| format!("write blender script failed: {e}"))?;
     files.push(blender_path);
 
@@ -795,6 +841,11 @@ fn export_loaded_package(
             "design_thigh_squish": recipe.silhouette.thigh_squish,
             "generation_thigh_squish": 0.0,
         });
+    }
+    if let (Some(axis), Some(lod0_sha)) = (&knit_axis, lod0_sha) {
+        manifest["blender_knit_axis"] = axis.manifest(
+            &lod0_sha, &micro_png, openpbr_json.as_bytes(), recipe_json.as_bytes(),
+        );
     }
     let manifest_json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| format!("serialize manifest failed: {e}"))?;
