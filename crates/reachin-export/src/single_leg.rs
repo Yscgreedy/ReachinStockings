@@ -91,10 +91,22 @@ pub fn export_single_leg_package_with_dye_layers(
     out: &Path,
     layers: &Path,
 ) -> Result<(), String> {
-    export_single_leg_package_inner(wardrobe, overrides, out, None, false, Some(layers))
+    export_single_leg_package_inner(wardrobe, overrides, out, None, false, Some((layers, dye_layers::Filter::Center)))
 }
 
-fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:Option<ChartMap>, retained_lods:bool, dye_layers:Option<&Path>)->Result<(),String>{
+/// Integrate the composited retained dye over each production texel. Accepts
+/// only supported full-region, identity-placement PNG grids; never falls
+/// back to center samples or changes garment opacity.
+pub fn export_single_leg_package_with_area_filtered_dye(
+    wardrobe: &Wardrobe,
+    overrides: &LegOverrides,
+    out: &Path,
+    layers: &Path,
+) -> Result<(), String> {
+    export_single_leg_package_inner(wardrobe, overrides, out, None, false, Some((layers, dye_layers::Filter::Area)))
+}
+
+fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:Option<ChartMap>, retained_lods:bool, dye_layers:Option<(&Path, dye_layers::Filter)>)->Result<(),String>{
     match fs::symlink_metadata(out) {
         Ok(_) => return Err("single-leg output directory already exists".into()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
@@ -105,7 +117,7 @@ fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, 
     let template = wardrobe.template(&piece.product).ok_or("unresolved template")?;
     if let Some(map)=&chart_map { map.validate_binding(piece,template,side)?; }
     let dye = dye_layers
-        .map(|path| dye_layers::Delivery::compile(path, &piece.id, piece.scope, side, &recipe))
+        .map(|(path, filter)| dye_layers::Delivery::compile(path, &piece.id, piece.scope, side, &recipe, filter))
         .transpose().map_err(|err| err.to_string())?;
     let (mut compiled, source, faces, retained) = if let Some(dye) = &dye {
         compile_single_leg_with_dye(&recipe, side, None, false, Some(&dye.raster))?
