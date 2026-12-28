@@ -220,6 +220,13 @@ impl ChartMap {
 
     pub(crate) fn checked_chart(&self)->&StitchChart { &self.chart }
     pub(crate) fn authored_face_count(&self)->usize { self.faces.len() }
+    /// A local damage patch must have exactly one explicitly authored face.
+    /// Do not synthesize a region-wide or seam-spanning map from sparse data.
+    pub(crate) fn local_damage_face(&self)->Result<(u32,[u32;3],&TriangleReference),String>{
+        if self.faces.len()!=1 { return Err("local damage requires exactly one authored source face".into()); }
+        let (id,face)=self.faces.first_key_value().ok_or("missing authored damage face")?;
+        Ok((*id,face.source_vertices,&face.reference))
+    }
     pub(crate) fn check_replay_topology(&self,vertices:usize,indices:&[u32])->Result<String,String>{
         if indices.is_empty() || !indices.len().is_multiple_of(3) || indices.iter().any(|&i|i as usize>=vertices) {
             return Err("invalid saved body topology".into());
