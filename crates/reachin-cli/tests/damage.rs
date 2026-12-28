@@ -5,7 +5,7 @@ use reachin_core::{
     knit_structure::{Boundary, Chart, Operation, Pattern},
     leg_override::LegSide,
     sizing::Region,
-    stitch_chart::IndexFraction,
+    stitch_chart::{CourseEnd, IndexFraction, StitchChart},
 };
 use reachin_textile::baker::{
     BakedOpticsV1, BakedTextureSet, bake_damage_swatch, bake_textile_maps_with_optics_v1,
@@ -114,6 +114,127 @@ fn seam_address_direction_seed_and_binding() {
     for invalid in [f64::NAN, -0.1, 1.01, f64::INFINITY] {
         l.marks[0].severity = invalid;
         assert!(l.compile(&c).is_err());
+    }
+}
+
+fn terminal_charts() -> [StitchChart; 2] {
+    let half_open = chart(Region::Knee);
+    let origin = half_open
+        .from_indices(
+            0,
+            0.,
+            IndexFraction {
+                index: 0,
+                fraction: 0.,
+            },
+        )
+        .unwrap();
+    let closed = StitchChart::try_new(
+        half_open.identity().clone(),
+        origin.address.rest_pattern,
+        half_open.rest(),
+        CourseEnd::Closed,
+    )
+    .unwrap();
+    [half_open, closed]
+}
+
+fn terminal_hole(chart: &StitchChart) -> DamageLayer {
+    let mut layer = DamageLayer::new(chart);
+    layer.marks.push(reachin_core::damage::Mark {
+        center: [12., 23.75],
+        length: 4.,
+        ..mark(Kind::Hole)
+    });
+    layer
+}
+
+#[test]
+fn terminal_samples_and_serialized_chart_identity() {
+    let [half_open, closed] = terminal_charts();
+    let [half_layer, closed_layer] = [terminal_hole(&half_open), terminal_hole(&closed)];
+    let h = half_layer.compile(&half_open).unwrap();
+    let c = closed_layer.compile(&closed).unwrap();
+    let terminal = IndexFraction {
+        index: 24,
+        fraction: 0.,
+    };
+    let p = closed.from_indices(12, 0.046875, terminal).unwrap();
+    assert!(half_open.from_indices(12, 0.046875, terminal).is_err());
+    assert!(h.at(&p).is_err());
+    assert!(half_layer.compile(&closed).is_err());
+    assert!(closed_layer.compile(&half_open).is_err());
+
+    let u = 128.5 / 256.;
+    assert_eq!(c.at(&p).unwrap().opening, 1.);
+    assert_eq!(c.swatch(u, 1.), c.at(&p).unwrap());
+    assert_eq!(h.swatch(u, 1.), Sample::default());
+    assert_eq!(h.swatch(u, 1.0_f64.next_down()).opening, 1.);
+    for outside in [1.0_f64.next_up(), -0.25, f64::NAN] {
+        assert_eq!(c.swatch(u, outside), Sample::default());
+        assert_eq!(h.swatch(u, outside), Sample::default());
+    }
+
+    for (layer, chart, other, mode) in [
+        (half_layer, &half_open, &closed, "half_open"),
+        (closed_layer, &closed, &half_open, "closed"),
+    ] {
+        let mut json = serde_json::to_value(&layer).unwrap();
+        assert_eq!(json["course_end"], mode);
+        let replay: DamageLayer = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(replay, layer);
+        assert!(replay.compile(chart).is_ok());
+        assert!(replay.compile(other).is_err());
+        json.as_object_mut().unwrap().remove("course_end");
+        assert!(serde_json::from_value::<DamageLayer>(json).is_err());
+    }
+}
+
+#[test]
+fn aligned_upper_cut_row_keeps_damage_for_both_chart_policies() {
+    let mut r = recipe(Region::Knee);
+    r.textile.weave_type = reachin_core::WeaveType::OpaqueVelvet;
+    let dimension = 256;
+    let x = dimension / 2;
+    let row_y = 1;
+    r.silhouette.s_end = 1. - (row_y as f32 + 0.5) / dimension as f32;
+    assert_eq!(r.silhouette.coverage_bounds(), [0., r.silhouette.s_end]);
+    let base = bake_textile_maps_with_optics_v1(&r, |_| 1.2).unwrap();
+    for chart in terminal_charts() {
+        same(
+            &base,
+            &bake_damage_swatch(
+                &r,
+                |_| 1.2,
+                &DamageLayer::new(&chart).compile(&chart).unwrap(),
+            )
+            .unwrap(),
+        );
+        let layer = terminal_hole(&chart);
+        let (damaged, optics) =
+            bake_damage_swatch(&r, |_| 1.2, &layer.compile(&chart).unwrap()).unwrap();
+        for y in [row_y, row_y + 1] {
+            let i = y * dimension + x;
+            assert!(base.0.base_color.pixels[4 * i + 3] > 0);
+            assert!(base.0.body_occlusion_mask.pixels[4 * i] > 0);
+            assert_eq!(damaged.base_color.pixels[4 * i + 3], 0);
+            assert_eq!(damaged.denier_stretch_alpha.pixels[4 * i + 3], 0);
+            assert_eq!(damaged.body_occlusion_mask.pixels[4 * i], 0);
+            assert_eq!(&optics.pixels_rgb[3 * i..3 * i + 3], &[0; 3]);
+        }
+        let outside = (row_y - 1) * dimension + x;
+        assert_eq!(
+            &damaged.base_color.pixels[4 * outside..4 * outside + 4],
+            &base.0.base_color.pixels[4 * outside..4 * outside + 4],
+        );
+        assert_eq!(
+            damaged.displacement_u16[outside],
+            base.0.displacement_u16[outside]
+        );
+        assert_eq!(
+            &optics.pixels_rgb[3 * outside..3 * outside + 3],
+            &base.1.pixels_rgb[3 * outside..3 * outside + 3],
+        );
     }
 }
 
