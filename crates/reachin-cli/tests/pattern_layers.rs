@@ -605,3 +605,178 @@ fn png_requires_exact_filtered_bytes_and_completed_zlib_stream() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+fn rgb_doc(sha: &str, encoding: &str) -> Value {
+    let mut doc = external(sha);
+    doc["assets"][1]["encoding"] = json!(encoding);
+    doc
+}
+
+#[test]
+fn rgba_luminance_edit_is_local_and_reopens_without_source() {
+    let root = setup("rgba-luma");
+    let bytes = image(
+        png::ColorType::Rgba,
+        2,
+        &[
+            128, 128, 128, 0, 255, 0, 0, 127, 0, 255, 0, 17, 0, 0, 255, 255,
+        ],
+    );
+    let sha = hash(&bytes);
+    fs::write(root.join("source"), &bytes).unwrap();
+    let mut doc = rgb_doc(&sha, "linear_rgb_luminance_v1");
+    fs::write(root.join("linear"), doc.to_string()).unwrap();
+    ok(
+        &root,
+        &["linear", "--png", &sha, "source", "--out", "first"],
+    );
+    doc["assets"][1]["encoding"] = json!("srgb_luminance_v1");
+    fs::write(root.join("srgb"), doc.to_string()).unwrap();
+    doc["assets"][1]["key"]["revision"] = json!(2);
+    doc["layers"][1]["source"]["key"]["revision"] = json!(2);
+    fs::write(root.join("rev"), doc.to_string()).unwrap();
+    let result = ok(
+        &root,
+        &[
+            "first/layers.json",
+            "--edit",
+            "srgb",
+            "--png",
+            &sha,
+            "source",
+            "--edit",
+            "rev",
+            "--png",
+            &sha,
+            "source",
+            "--out",
+            "saved",
+        ],
+    );
+    for i in [1, 2] {
+        let step = &result["steps"][i];
+        assert_eq!(step["left"]["rebuilt"], json!(["accent"]));
+        assert_eq!(step["left"]["sampler_calls"], 4096);
+        assert_eq!(step["right"]["reused"], json!(["dots"]));
+        assert_eq!(step["right"]["recomposed"], false);
+    }
+    for (path, expected) in [
+        ("first/left-mask.png", [128, 54, 182, 18]),
+        ("saved/left-mask.png", [55, 54, 182, 18]),
+        ("saved/right-mask.png", [0, 127, 17, 255]),
+    ] {
+        for (i, v) in pixels(root.join(path)).into_iter().enumerate() {
+            assert_eq!(v, expected[(i / 2048) * 2 + (i % 64) / 32]);
+        }
+    }
+    fs::remove_file(root.join("source")).unwrap();
+    fs::remove_dir_all(root.join("first")).unwrap();
+    assert_eq!(
+        fs::read(root.join(format!("saved/png-mask-v1-{sha}.png"))).unwrap(),
+        bytes
+    );
+    ok(&root, &["saved/layers.json", "--out", "cold"]);
+    assert_eq!(package(root.join("saved")).len(), 8);
+    assert_eq!(package(root.join("saved")), package(root.join("cold")));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn rgb_decodes_each_component_before_weighting() {
+    let root = setup("rgb");
+    let bytes = image(png::ColorType::Rgb, 1, &[64, 128, 192, 10, 11, 12]);
+    let sha = hash(&bytes);
+    let mut doc = rgb_doc(&sha, "srgb_luminance_v1");
+    doc["assets"][0]["encoding"] = json!("linear_rgb_luminance_v1");
+    fs::write(root.join("doc"), doc.to_string()).unwrap();
+    fs::write(root.join("source"), bytes).unwrap();
+    ok(&root, &["doc", "--png", &sha, "source", "--out", "out"]);
+    assert_eq!(
+        pixels(root.join("out/left-mask.png")),
+        [vec![52; 2048], vec![1; 2048]].concat()
+    );
+    assert_eq!(
+        pixels(root.join("out/right-mask.png")),
+        [vec![119; 2048], vec![11; 2048]].concat()
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn luminance_refuses_profiles_invalid_edits_and_fallback() {
+    use png::ColorType::*;
+    let root = setup("luminance-errors");
+    let good = image(Rgba, 1, &[100; 8]);
+    let sha = hash(&good);
+    let doc = rgb_doc(&sha, "srgb_luminance_v1");
+    fs::write(root.join("doc"), doc.to_string()).unwrap();
+    fs::write(root.join(format!("png-mask-v1-{sha}.png")), &good).unwrap();
+    ok(&root, &["doc", "--out", "saved"]);
+    let prior = package(root.join("saved"));
+    let reject = |text: String, digest: &str, bytes: &[u8], reason: &str| {
+        fs::write(root.join("edit"), text).unwrap();
+        fs::write(root.join("bad"), bytes).unwrap();
+        for dest in ["saved", "new"] {
+            let result = run(
+                &root,
+                &[
+                    "saved/layers.json",
+                    "--edit",
+                    "edit",
+                    "--png",
+                    digest,
+                    "bad",
+                    "--out",
+                    dest,
+                ],
+            );
+            let err = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                !result.status.success() && err.contains(reason),
+                "{reason}: {err}"
+            );
+            assert_eq!(package(root.join("saved")), prior);
+            assert!(!root.join("new").exists());
+        }
+    };
+    // A verified previous image and a valid sibling must not rescue a bad mapping.
+    reject(doc.to_string(), &sha, b"wrong", "SHA-256 mismatch");
+    reject(
+        doc.to_string()
+            .replace("srgb_luminance_v1", "srgb_luminance_v2"),
+        &sha,
+        &good,
+        "unknown variant",
+    );
+    let mut invalid = doc.clone();
+    invalid["assets"][1]["profile"] = json!("display-p3");
+    reject(invalid.to_string(), &sha, &good, "unknown field");
+    reject(
+        doc.to_string()
+            .replace("\"mask_gain\":1", "\"mask_gain\":1e999"),
+        &sha,
+        &good,
+        "out of range",
+    );
+    let mut tagged = Vec::new();
+    let mut enc = png::Encoder::new(&mut tagged, 1, 1);
+    enc.set_color(Rgba);
+    let mut writer = enc.write_header().unwrap();
+    writer.write_chunk(png::chunk::sRGB, &[0]).unwrap();
+    writer.write_image_data(&[0; 4]).unwrap();
+    writer.finish().unwrap();
+    for (bytes, reason) in [
+        (tagged, "unsupported or misplaced PNG chunk"),
+        (image(Rgba, 2049, &[0; 2049 * 8]), "2048"),
+        (image(GrayscaleAlpha, 1, &[0; 4]), "SrgbLuminanceV1"),
+    ] {
+        let digest = hash(&bytes);
+        reject(
+            rgb_doc(&digest, "srgb_luminance_v1").to_string(),
+            &digest,
+            &bytes,
+            reason,
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
