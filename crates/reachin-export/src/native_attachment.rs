@@ -8,6 +8,7 @@ use reachin_body::{
     semantic::{BodySemanticV1, PoseDeclaration, SemanticSide},
 };
 use reachin_core::{BuiltinMannequin, ExportFitBasis, Recipe, leg_override::LegSide};
+use reachin_core::{leg_override::LegOverrides, wardrobe::Wardrobe};
 use reachin_geometry::{
     generate_single_leg_assets_with_reference,
     rig_transfer::{
@@ -15,10 +16,15 @@ use reachin_geometry::{
         transfer_across_corner_split, transfer_rig_to_lod0,
     },
 };
+use reachin_textile::baker::DyeRaster;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::PathBuf;
 
 use crate::StaticAssets;
-use crate::static_assets::{compile_assets, validate_recipe};
+use crate::regional_fit::sha;
+use crate::single_leg::{dye_layers, resolve_recipe};
+use crate::static_assets::{compile_assets_with_dye, validate_recipe};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -106,6 +112,15 @@ pub fn compile_native_attachment(
     side: LegSide,
     probe: &NativeAttachmentProbe,
 ) -> Result<(StaticAssets, NativeAttachmentReceipt), AttachmentError> {
+    compile_native_attachment_inner(recipe, side, probe, None)
+}
+
+fn compile_native_attachment_inner(
+    recipe: &Recipe,
+    side: LegSide,
+    probe: &NativeAttachmentProbe,
+    dye: Option<&DyeRaster>,
+) -> Result<(StaticAssets, NativeAttachmentReceipt), AttachmentError> {
     use AttachmentError::*;
     validate_recipe(recipe).map_err(InvalidRecipe)?;
     if recipe.pose.mannequin != BuiltinMannequin::Cc0FemaleStandard
@@ -158,8 +173,16 @@ pub fn compile_native_attachment(
     let body = BodySource::Bundled(recipe.pose.mannequin)
         .load()
         .map_err(Generation)?;
-    let assets = compile_assets(&lod0_recipe, &lod0_recipe, body.as_ref(), false, raw, true)
-        .map_err(Generation)?;
+    let assets = compile_assets_with_dye(
+        &lod0_recipe,
+        &lod0_recipe,
+        body.as_ref(),
+        false,
+        raw,
+        true,
+        dye,
+    )
+    .map_err(Generation)?;
     let binding =
         transfer_across_corner_split(&assets.assets.lod0, &binding, assets.lods[0].mesh())
             .map_err(Generation)?;
@@ -176,4 +199,127 @@ pub fn compile_native_attachment(
             binding,
         },
     ))
+}
+
+/// The product/overrides are the sole recipe authority for this opt-in native
+/// delivery. The retained layer file must belong to the independently resolved
+/// single visible piece and the caller's explicitly selected side.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DyedAttachmentRequest {
+    version: u32,
+    wardrobe: Wardrobe,
+    leg_overrides: LegOverrides,
+    dye_layers_path: PathBuf,
+    dye_layers_sha256: String,
+    dye_filter: NativeDyeFilter,
+    knit_axis: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NativeDyeFilter {
+    Center,
+    Area,
+}
+
+#[derive(Serialize)]
+pub struct DyedAttachmentReceipt {
+    #[serde(flatten)]
+    attachment: NativeAttachmentReceipt,
+    dyed: Value,
+}
+
+/// Bake the same raw selected-leg mesh used for source-face rig transfer, never
+/// recolor an existing host material or replace the material UV coordinates.
+pub fn compile_dyed_native_attachment(
+    request: &DyedAttachmentRequest,
+    selected_side: LegSide,
+    probe: &NativeAttachmentProbe,
+) -> Result<(Recipe, StaticAssets, DyedAttachmentReceipt), AttachmentError> {
+    use AttachmentError::*;
+    if request.version != 1 || !request.dye_layers_path.is_absolute() {
+        return Err(InvalidRecipe(
+            "expected dyed native attachment v1 and an explicit absolute retained document".into(),
+        ));
+    }
+    let document_name = request
+        .dye_layers_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| {
+            name.ends_with(".json")
+                && !matches!(*name, ".json" | "..json")
+                && !name.contains(['/', '\\', ':', '\0'])
+        })
+        .ok_or_else(|| InvalidRecipe("expected a retained layer JSON basename".into()))?;
+    let (side, recipe) =
+        resolve_recipe(&request.wardrobe, &request.leg_overrides).map_err(InvalidRecipe)?;
+    if side != selected_side {
+        return Err(InvalidRecipe(
+            "dyed native attachment selected side mismatch".into(),
+        ));
+    }
+    let piece = request
+        .wardrobe
+        .piece(&request.leg_overrides.input().piece_id)
+        .ok_or_else(|| InvalidRecipe("unknown dyed native attachment piece".into()))?;
+    let template = request
+        .wardrobe
+        .template(&piece.product)
+        .ok_or_else(|| InvalidRecipe("unresolved dyed native attachment template".into()))?;
+    validate_recipe(&recipe).map_err(InvalidRecipe)?;
+    if request.knit_axis {
+        crate::blender_knit_axis::validate_recipe(&recipe).map_err(InvalidRecipe)?;
+    }
+    // The original declaration is independently validated against the actual
+    // selected scene mesh by the same native attachment path.
+    validate_neutral_probe(probe).map_err(InvalidBody)?;
+    let filter = match request.dye_filter {
+        NativeDyeFilter::Center => dye_layers::Filter::Center,
+        NativeDyeFilter::Area => dye_layers::Filter::Area,
+    };
+    let dye = dye_layers::Delivery::compile_bound(
+        &request.dye_layers_path,
+        &piece.id,
+        piece.scope,
+        side,
+        &recipe,
+        filter,
+        Some(&request.dye_layers_sha256),
+    )
+    .map_err(|err| InvalidRecipe(err.to_string()))?;
+    let mut dye_receipt = dye.manifest();
+    // Native attachment packs baked images, not the source package archive.
+    dye_receipt["document"] = json!(document_name);
+    dye_receipt["source_document_embedded"] = json!(false);
+    dye_receipt["source_resources_embedded"] = json!(false);
+    let (assets, attachment) =
+        compile_native_attachment_inner(&recipe, side, probe, Some(&dye.raster))?;
+    let base = &assets.textures.base_color;
+    let png = crate::encode_png(base).map_err(Generation)?;
+    dye_receipt["base_color_png_sha256"] = json!(sha(&png));
+    dye_receipt["base_color_rgba8_sha256"] = json!(sha(&base.pixels));
+    let axis_sha = if request.knit_axis {
+        crate::blender_knit_axis::Delivery::bake(&assets.textures, &assets.lods[0])
+            .map_err(Generation)?;
+        Some(sha(&assets
+            .textures
+            .micro_knit_axis
+            .as_ref()
+            .expect("validated axis")
+            .pixels))
+    } else {
+        None
+    };
+    let dyed = json!({
+        "schema": "reachin-native-dyed-attachment.v1",
+        "piece_id": piece.id,
+        "product": piece.product,
+        "body_asset": template.body.key,
+        "dye_layers": dye_receipt,
+        "micro_knit_axis_rgba8_sha256": axis_sha,
+        "recipe": recipe,
+    });
+    Ok((recipe, assets, DyedAttachmentReceipt { attachment, dyed }))
 }
