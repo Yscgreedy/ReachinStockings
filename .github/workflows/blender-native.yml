@@ -248,6 +248,21 @@ jobs:
           blender --background --factory-startup --threads 2 --python-exit-code 1 \
             --python plugins/blender/test_cuff_fit.py -- \
             --cuff-handoff target/release/examples/cuff_handoff
+      - name: Check selected-body static pose fit through the installed ZIP
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-selected-pose-fit.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          lib=$(realpath -e "${CARGO_TARGET_DIR:-target}/release/libreachin_ffi.so")
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_selected_pose_fit_addon.py -- --lib "$lib" --out "$root/review" \
+            2>&1 | tee "$root/host.log"
+          test "$(grep -c '^SELECTED_POSE_FIT_REJECT ' "$root/host.log")" -eq 4
+          test "$(grep -c '^BLENDER53_SELECTED_POSE_FIT_PASS ' "$root/host.log")" -eq 1
       - name: Render native Blender material in Cycles and compare its optical response
         shell: bash
         run: |
