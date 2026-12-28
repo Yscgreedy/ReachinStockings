@@ -40,3 +40,25 @@ cargo test --locked --offline --release -j2 -p reachin-body --test host_rig -p r
 ```
 
 样例包括两骨 0.75 × 0.08 m 平移，以及 17 骨双侧、每顶点 8 影响、旋转网格、半幅形态、膝/踝/反侧独立旋转、回中立和临时 blend 保存重开。验收逐点 ≤1e−5 m、权重和误差 ≤1e−6、重开完整绑定与摘要一致。缺骨、侧别、修订、拓扑、非刚体、活动形态冒充中立、权重异常及不支持的修改器应拒绝。
+
+## Blender 5.3 原生袜体跟随实验（#222，部分）
+
+[独立操作器](../plugins/blender/native_stockings.py) 使用上节的输入约束，另要求至少一个相对形态键。仅支持与示例完全相同的中立参考体（按原顺序核对全部三角和规范米坐标，分量容差 1e−12 m）。测试用参考体几何来自捆绑人体，17 骨、每点 8 权重和形态是合成数据。左右开趾过膝袜由真实单腿生成器分别生成，固定使用 black.rsk.json 的示例变体。没有把内置骨架当作外部骨架。
+
+- 单腿生成时记录 LOD0 切面来源及两级简化的顶点去向。LOD0 使用原人体三角及重心坐标插值。对 LOD1/2 仅接受每个输出顶点唯一的 exact 根，接触求解前核对复制位置，保留面须与根一致。每级用各自求解后的坐标作 Basis。被替换或坍缩的面仍然不可用，此处不恢复面地址。此样例 LOD1 和 LOD2 的索引、位置和根均相同，未验证两个不同的简化结果。
+- 在 Blender Python 中将 plugins/blender 加入模块路径，调用 `native_stockings.register_reference_operator(semantic, manifest, bridge)`。bridge 必须指向自行构建的可信示例绝对路径。只选中一个源 Mesh 和它的 Armature，在 Object Mode 调用 `bpy.ops.reachin.attach_reference()`，最后用 `bpy.utils.unregister_class(返回的类)` 注销。六个新对象共用原 Armature，默认隐藏低级别。相对形态由人体键值驱动，之后执行线性蒙皮。已存在实验对象时取消，不覆盖。此操作器未随安装包注册。
+- 本实验只验证几何、形态和权重。未接入多件 ABI 或材质导入，未覆盖任意用户人体、真实角色动画、闭趾、自动 LOD 切换、运行中源变更检测、UE、性能或物理贴合。修改源绑定后需要重新验证和生成。
+
+从仓库根目录运行。测试会重置场景，请仅用全新后台进程。输出目录须尚未创建。
+
+```sh
+export CARGO_TARGET_DIR="$(mktemp -d)"
+cargo build --locked --offline --release -j2 -p reachin-geometry --example blender_native_stockings
+cargo test --locked --offline --release -j2 -p reachin-geometry --example blender_native_stockings
+bridge="$CARGO_TARGET_DIR/release/examples/blender_native_stockings"
+out="$CARGO_TARGET_DIR/review"
+"$BLENDER" -b --factory-startup -t 2 --python-exit-code 1 -P plugins/blender/test_native_stockings.py -- "$bridge" "$out"
+"$bridge" < "$out/probe.json" > "$out/replay.json"
+```
+
+核对最后的 `Blender native stockings PASS` 和 42 条 STOCKINGS。测试要求每个顶点误差 ≤1e−5 m、每点归一误差 ≤1e−6。组合姿态保存在 stockings.blend。probe.json 是输入，oracle.json 是 Rust 预测，world.json 是 Blender 实测世界坐标。逐项逐点比较时把预测 (x,y,z) 转成 (x,−z,y)，顺序为左、右各 LOD0/1/2。
