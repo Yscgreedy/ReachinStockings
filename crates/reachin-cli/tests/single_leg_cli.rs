@@ -1211,3 +1211,6 @@ fn check_wear_side(side: LegSide) {
         println!("wear fixture {side:?} {}",root.display());
     }else{fs::remove_dir_all(root).unwrap();}
 }
+
+#[path = "single_leg_cli/dye_layers.rs"]
+mod dye_layers;
