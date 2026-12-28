@@ -20,7 +20,8 @@ const SURFACE_DISTANCE_REL: f64 = 1e-9;
 
 /// Producer-assigned anatomical identity. mapping_version is a nonzero
 /// revision of the supplied reference, not the schema version.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChartIdentity {
     pub piece_id: String,
     pub side: LegSide,

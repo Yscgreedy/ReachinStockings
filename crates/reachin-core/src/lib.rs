@@ -24,6 +24,7 @@ pub mod render_budget;
 pub mod sizing;
 pub mod staple;
 pub mod strain;
+pub mod damage;
 pub mod stitch_chart;
 pub mod tension;
 pub mod thickness;

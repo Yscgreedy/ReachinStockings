@@ -421,7 +421,25 @@ pub fn bake_textile_maps_with_stretch(
     recipe: &Recipe,
     stretch_at: impl Fn(f32) -> f32,
 ) -> BakedTextureSet {
-    bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], |_, _| {}, reinforcement_weights, None)
+    bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], |_, _| {}, reinforcement_weights, None, None)
+}
+
+/// CPU coupon: the entire covered rectangle represents one relaxed chart.
+/// This explicit mapping must not be inferred for arbitrary garment UVs.
+pub fn bake_damage_swatch(
+    recipe: &Recipe,
+    stretch_at: impl Fn(f32) -> f32,
+    field: &reachin_core::damage::Field<'_>,
+) -> Result<(BakedTextureSet, BakedOpticsV1), String> {
+    let size = recipe.export.macro_resolution.max(256);
+    if size > MAX_OPTICS_V1_RESOLUTION {
+        return Err("damage swatch exceeds Optics V1 resolution".into());
+    }
+    let mut pixels_rgb = vec![0; (size * size * 3) as usize];
+    let maps = bake_textile_maps_inner::<true>(
+        recipe, stretch_at, &mut pixels_rgb, |_, _| {}, reinforcement_weights, None, Some(field),
+    );
+    Ok((maps, BakedOpticsV1 { width: size, height: size, pixels_rgb }))
 }
 
 /// Bake the legacy maps and an optional downstream optical footprint from the same texel samples.
@@ -478,7 +496,7 @@ pub fn bake_with_field_and_dye(
     }
     if !optics {
         return Ok((
-            bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], row, reinforcement_weights, dye),
+            bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], row, reinforcement_weights, dye, None),
             None,
         ));
     }
@@ -489,7 +507,7 @@ pub fn bake_with_field_and_dye(
     }
     let size = recipe.export.macro_resolution.max(256);
     let mut pixels_rgb = vec![0; (size * size * 3) as usize];
-    let maps = bake_textile_maps_inner::<true>(recipe, stretch_at, &mut pixels_rgb, row, reinforcement_weights, dye);
+    let maps = bake_textile_maps_inner::<true>(recipe, stretch_at, &mut pixels_rgb, row, reinforcement_weights, dye, None);
     Ok((
         maps,
         Some(BakedOpticsV1 {
@@ -517,6 +535,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
     row: impl Fn(usize, &mut [Strain]),
     reinforcement: impl Fn(f32, f32, [bool; 2]) -> [f32; 2],
     dye: Option<&DyeRaster>,
+    damage: Option<&reachin_core::damage::Field<'_>>,
 ) -> BakedTextureSet {
     let size = recipe.export.macro_resolution.clamp(256, 4096);
     let micro_size = recipe.export.micro_resolution.clamp(64, 1024);
@@ -750,6 +769,29 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
             }
 
             let in_garment = v >= s_start && v <= s_end;
+            if let Some(field) = damage.filter(|_| in_garment) {
+                let d = field.swatch(f64::from(u), f64::from((v - s_start) / (s_end - s_start)));
+                // A cut removes yarn and opens the same area only once.
+                let loss = d.opening.max(d.material_loss);
+                let relief = d.raised + 0.55 * d.gather + 0.25 * d.rung;
+                if loss > 0.0 || relief > 0.0 {
+                    static_optics = true;
+                    alpha = ((alpha + 0.24 * d.gather + 0.12 * d.rung + 0.18 * d.raised)
+                        * (1.0 - loss)).clamp(0.0, 1.0);
+                    denier = ((denier + 30.0 * d.gather) * (1.0 - d.material_loss)).clamp(0.0, 180.0);
+                    height += 0.22 * relief - 0.19 * loss;
+                    ao = (ao - 0.13 * relief).clamp(0.1, 1.0);
+                    roughness_mod += 0.12 * relief + 0.06 * d.material_loss;
+                    let du = 0.5 / f64::from(size);
+                    let dv = du / f64::from(s_end - s_start);
+                    let slope = |x: f64, y: f64| {
+                        let p = field.swatch(f64::from(u) + x, f64::from((v-s_start)/(s_end-s_start)) + y);
+                        p.raised + 0.55 * p.gather + 0.25 * p.rung - 0.86 * p.opening.max(p.material_loss)
+                    };
+                    nx += slope(-du, 0.) - slope(du, 0.);
+                    ny += slope(0., -dv) - slope(0., dv);
+                }
+            }
             if !in_garment {
                 alpha = 0.0;
                 height = 0.5;
@@ -980,7 +1022,7 @@ mod tests {
             let mut new_optics = old_optics.clone();
             let old = bake_textile_maps_inner::<true>(
                 &recipe, |_| 1.35, &mut old_optics, |_, _| {}, previous_reinforcement,
-                None,
+                None, None,
             );
             let check_weights = |u, v, enabled| {
                 let actual = reinforcement_weights(u, v, enabled);
@@ -989,7 +1031,7 @@ mod tests {
             };
             let new = bake_textile_maps_inner::<true>(
                 &recipe, |_| 1.35, &mut new_optics, |_, _| {}, check_weights,
-                None,
+                None, None,
             );
             for (a, b) in [
                 (&old.base_color, &new.base_color),
