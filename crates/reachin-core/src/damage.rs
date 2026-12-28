@@ -3,7 +3,7 @@ use crate::{
     knit_structure::{Chart, Operation},
     product::AssetRef,
     sizing::RestRegion,
-    stitch_chart::{ChartIdentity, IndexFraction, ReferenceCorner, StitchChart},
+    stitch_chart::{ChartIdentity, CourseEnd, IndexFraction, ReferenceCorner, StitchChart},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -41,6 +41,7 @@ pub struct DamageLayer {
     pub chart: ChartIdentity,
     pub rest_pattern: AssetRef,
     pub rest: RestRegion,
+    pub course_end: CourseEnd,
     pub marks: Vec<Mark>,
 }
 
@@ -61,6 +62,7 @@ impl DamageLayer {
             chart: chart.identity().clone(),
             rest_pattern: origin.address.rest_pattern,
             rest: chart.rest(),
+            course_end: chart.course_end(),
             marks: vec![],
         }
     }
@@ -71,8 +73,9 @@ impl DamageLayer {
             || self.chart != expected.chart
             || self.rest_pattern != expected.rest_pattern
             || self.rest != expected.rest
+            || self.course_end != expected.course_end
         {
-            return Err("damage chart or rest revision mismatch".into());
+            return Err("damage chart, course endpoint or rest revision mismatch".into());
         }
         if self.marks.len() > MAX_MARKS {
             return Err("damage mark budget exceeded".into());
@@ -212,9 +215,15 @@ impl Field<'_> {
         ))
     }
 
-    /// Explicit rectangular swatch only. U wraps, V clips.
+    pub fn course_end(&self) -> CourseEnd {
+        self.chart.course_end()
+    }
+
+    /// Explicit rectangular swatch only. U wraps; V follows the chart's course endpoint.
     pub fn swatch(&self, u: f64, v: f64) -> Sample {
-        if !u.is_finite() || !(0.0..1.0).contains(&v) {
+        let in_course =
+            (0.0..1.0).contains(&v) || (v == 1.0 && self.course_end() == CourseEnd::Closed);
+        if !u.is_finite() || !in_course {
             return Sample::default();
         }
         self.evaluate(u.rem_euclid(1.) * self.n, v * self.h)
