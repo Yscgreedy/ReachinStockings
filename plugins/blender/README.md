@@ -153,3 +153,7 @@ blender --background --factory-startup --python-exit-code 1 \
 生成贴图打包入场景；Optics V1 使用 ABI 线性 RGB8，并**替代**而非叠乘静态 alpha。无效描述或贴图回退至静态 alpha；无切线时停用切线空间法线贴图与各向异性。16 位源仅用于凹凸着色，不移动几何。启用 Rebuild Material 会重建托管材质；关闭则保留原材质及节点编辑。新材质先在未发布的网格上准备，不改用户灯光、皮肤或共用的旧材质。
 
 验证范围以实际报告中的宿主、版本和渲染设备为准，不推断 Cycles GPU、Windows/macOS 或动态姿态已验收。跨端分层对照见 [#67](https://github.com/Yscgreedy/ReachinStockings/issues/67)。
+
+## 可选原生骨架绑定（Blender 5.3）
+
+安装包的 **Native Rig Attachment** 入口从特定 Standard CC0 中立体上的原始 Armature、Shape Keys 和显式左右声明，生成带生产材质的独立 LOD0 袜体。需要相匹配的 core、精确中立开趾配方和本地绑定 manifest。旧静态生成与 GLB 导入不受影响。输入格式、支持范围及回归说明见 [骨架传递文档](../../docs/RIG_TRANSFER.md#blender-53-安装版原生绑定222部分)。
