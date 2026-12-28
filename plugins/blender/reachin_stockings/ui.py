@@ -99,8 +99,15 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
         attachment.label(text="Native Rig Attachment · LOD0")
         attachment.label(text="Neutral Standard mesh + Armature + manifest")
         row = attachment.row(align=True)
-        row.operator("reachin.attach_native_stocking", text="Attach Left").side = "LEFT"
-        row.operator("reachin.attach_native_stocking", text="Attach Right").side = "RIGHT"
+        for side in ("LEFT", "RIGHT"):
+            op = row.operator("reachin.attach_native_stocking", text=f"Attach {side.title()}")
+            op.side, op.dyed = side, False
+        attachment.prop(settings, "micro_knit_axis", text="Knit axis (Cycles for dyed)")
+        attachment.label(text="Retained dye · product manifest (no recipe override)")
+        row = attachment.row(align=True)
+        for side in ("LEFT", "RIGHT"):
+            op = row.operator("reachin.attach_native_stocking", text=f"Dyed {side.title()}")
+            op.side, op.dyed = side, True
 
         bilateral = layout.box()
         bilateral.label(text="Independent Bilateral · LOD0")
