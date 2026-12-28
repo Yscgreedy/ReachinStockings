@@ -30,6 +30,14 @@ jobs:
         with:
           shared-key: cpu-asset-checks
       - run: cargo +stable test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli
+      - name: Certify retained material points in Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/material-points-release.log"
+          cargo +stable run --locked --release -p reachin-geometry --example material_points | tee "$receipt"
+          test "$(grep -Ec '^samples=1512 certified=1512 exact_cache_centres=1026 lost=8 ' "$receipt")" -eq 1
+          test "$(grep -Ec '^invalid face=' "$receipt")" -eq 8
       - name: Verify retained zone samples and fallback controls in Release
         shell: bash
         run: |

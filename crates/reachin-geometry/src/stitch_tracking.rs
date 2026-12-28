@@ -1,5 +1,8 @@
 //! Opt-in material tracking on the original and exactly retained raw faces.
 //! Authored references are local to one generated topology, before tangent splits.
+mod certified;
+pub use certified::InverseError;
+
 use crate::{
     AssetProvenance, FaceRetention, GarmentVertex, GeneratedMesh, StockingAssetSet,
     dynamics::{palette_mat4s, skin_point},
