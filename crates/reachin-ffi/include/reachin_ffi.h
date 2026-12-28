@@ -414,6 +414,23 @@ REACHIN_FFI_API int32_t reachin_multi_item_get_item_id_v1(
     const char** out_utf8,
     size_t* out_len
 );
+/* Optional common neutral Standard body view: exactly one visible independent
+ * item per leg, both with identical canonical backing. Buffers borrow the
+ * bundle, in right-handed Y-up meters, and are not separately freed. */
+typedef struct ReachinBilateralBodyVertex {
+    float position[3];
+    float normal[3];
+} ReachinBilateralBodyVertex;
+typedef struct ReachinBilateralBodyView {
+    const ReachinBilateralBodyVertex* vertices;
+    size_t vertex_count;
+    const uint32_t* indices;
+    size_t index_count;
+} ReachinBilateralBodyView;
+REACHIN_FFI_API int32_t reachin_multi_item_borrow_bilateral_body_v1(
+    const ReachinMultiItemBundle* bundle,
+    ReachinBilateralBodyView* out_view
+);
 /* Borrowed view valid until bundle free; do NOT pass to reachin_static_assets_free. */
 REACHIN_FFI_API int32_t reachin_multi_item_borrow_item_assets_v1(
     const ReachinMultiItemBundle* bundle,
