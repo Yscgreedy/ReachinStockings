@@ -289,6 +289,18 @@ REACHIN_FFI_API int32_t reachin_generate_dyed_native_attachment_v1(
     const uint8_t* probe_utf8, size_t probe_len, uint32_t side,
     ReachinStaticAssets** out_assets
 );
+/* Optional pose-optics snapshot, <=16 MiB UTF-8 JSON.
+ * Requires exact canonical neutral render-split LOD0 positions, indices, UVs,
+ * and corresponding posed positions for one plain Standard open-toe side.
+ * Returned assets keep neutral LOD0 and contain refreshed nominal material
+ * textures; the borrowed receipt schema is reachin-native-pose-optics.v1.
+ * Same output ownership/limits as above. No collision or live-pose claim.
+ */
+REACHIN_FFI_API int32_t reachin_generate_native_pose_optics_v1(
+    const uint8_t* recipe_utf8, size_t recipe_len,
+    const uint8_t* snapshot_utf8, size_t snapshot_len, uint32_t side,
+    ReachinStaticAssets** out_assets
+);
 REACHIN_FFI_API int32_t reachin_assets_get_native_attachment_json_v1(
     const ReachinStaticAssets* assets, const char** out_utf8, size_t* out_len
 );
