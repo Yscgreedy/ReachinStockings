@@ -58,6 +58,38 @@ python3 plugins/blender/build_zip.py \
 
 在 Blender 中：`Edit > Preferences > Add-ons > Install from Disk...` 选择生成的 ZIP 并启用 `ReachinStockings`。如需覆盖核心库位置，可在插件偏好设置中指定 `Core Library Path` 或设置环境变量 `REACHIN_FFI_LIB`。
 
+## 独立双腿交付（#225/#165）
+
+安装包含新共享核心的 ZIP，在 Blender 5.3 Object Mode 下打开
+`Reachin > Independent Bilateral · LOD0 > Generate Independent Left + Right Stockings`，
+选择 [MultiItemRequestV1](../../docs/schemas/multi-item-request.v1.schema.json) 本地 JSON。
+两件必须都可见，分别声明 `left`、`right`、各自 `item_id` 和 `design_id`；
+`inner_to_outer` 必须是两件 ID 的排列，并仅用于核对记录，不代表光学顺序。
+使用局部场景中 1 米/Blender unit，Blender 与 ABI 的约定固定为：
+
+```json
+{
+  "source_units": "m", "source_up": "y_up", "source_handedness": "right_handed",
+  "canonical_from_source": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1],
+  "host_units": "m", "host_up": "z_up", "host_handedness": "right_handed",
+  "host_from_canonical": [1,0,0,0, 0,0,1,0, 0,-1,0,0, 0,0,0,1]
+}
+```
+
+把上表作为请求的 `space_transform`，另设 `contract_version: 1`，
+`layering_mode: "disjoint_or_single"` 和两个 `items`，其中每项 `recipe` 是完整的
+共享配方对象。采用内置 `cc0_female_standard`、放松中立姿态、`target_neutral`，
+使用无配件的独立袜口；宏纹理范围 256–1024，微纹理 64–1024。
+[安装版验收](test_independent_bilateral_addon.py) 含两种配方及完整请求示例。
+可由脚本直接调用 `bpy.ops.reachin.generate_independent_bilateral(filepath="/absolute/request.json")`。
+
+每次生成独立的 collection，两个可单独选取、隐藏和编辑的袜体、两套原生材质和
+打包纹理，及一个双方 ABI 原生预览一致的中立人台。衣件保存原始侧别、设计和实例 ID，
+不会改写已存在的人台、对象或配方。新路径缺少 ABI、收到重叠、无效配方或材质错误时
+明确拒绝，不落入旧静态生成；第二件出错也不保留第一件。此入口不消费编辑 ABI、
+未绑定动画或额外 LOD，也不是同腿叠穿、物理碰撞、联合覆盖、UE 等价或拟真验收。
+旧静态和单腿入口保持原状。
+
 ## 导入已验证单腿包（#165/#217，独立于原生生成）
 
 Blender 5.3 的 Object 模式下，侧栏 `Reachin > Verified Single-Leg Package · LOD0`

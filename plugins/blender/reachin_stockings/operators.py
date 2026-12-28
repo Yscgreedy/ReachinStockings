@@ -496,10 +496,45 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class REACHIN_OT_generate_independent_bilateral(bpy.types.Operator):
+    bl_idname = "reachin.generate_independent_bilateral"
+    bl_label = "Generate Independent Left + Right Stockings"
+    bl_description = "Generate two independent native LOD0 stockings and their shared neutral Standard mannequin"
+    bl_options = {"REGISTER", "UNDO"}
+
+    filepath: StringProperty(
+        name="Bilateral Multi-Item Request", subtype="FILE_PATH", default="",
+        options={"PATH_SUPPORTS_BLEND_RELATIVE"},
+    )
+    filter_glob: StringProperty(default="*.json", options={"HIDDEN"})
+
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        return bool(context.mode == "OBJECT" and context.scene is not None
+                    and bpy.app.version[:2] == (5, 3))
+
+    def invoke(self, context: bpy.types.Context, _event: bpy.types.Event) -> set[str]:
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        from . import bilateral
+
+        try:
+            lib, _, _ = abi.load_library(_configured_lib_path(context))
+            collection = bilateral.generate(context, lib, self.filepath)
+        except Exception as exc:
+            self.report({"ERROR"}, f"Independent bilateral generation failed: {exc}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Created {collection.name}: independent L/R and one neutral reference")
+        return {"FINISHED"}
+
+
 CLASSES = (
     REACHIN_OT_check_core_library,
     REACHIN_OT_load_recipe_json,
     REACHIN_OT_generate_stocking,
     REACHIN_OT_import_single_leg_package,
     REACHIN_OT_attach_native_stocking,
+    REACHIN_OT_generate_independent_bilateral,
 )

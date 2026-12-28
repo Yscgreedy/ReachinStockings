@@ -453,23 +453,12 @@ def _status_kind(status: int) -> str:
     return "generation_failed"
 
 
-class StaticAssetsHandle:
-    """Context-managed owner of an opaque ReachinStaticAssets* handle."""
+class StaticAssetsView:
+    """Read-only static asset buffers, valid only during their owning handle."""
 
     def __init__(self, lib: ctypes.CDLL, handle: ctypes.c_void_p) -> None:
         self._lib = lib
         self._handle = handle
-
-    def __enter__(self) -> "StaticAssetsHandle":
-        return self
-
-    def __exit__(self, _exc_type, _exc, _tb) -> None:
-        self.close()
-
-    def close(self) -> None:
-        if self._handle and self._handle.value:
-            self._lib.reachin_static_assets_free(self._handle)
-            self._handle = ctypes.c_void_p()
 
     def info(self) -> dict[str, int]:
         out = ReachinAssetsInfo()
@@ -690,6 +679,20 @@ class StaticAssetsHandle:
                         messages.append(msg_ptr.value.decode("utf-8", errors="replace"))
         return messages
 
+
+class StaticAssetsHandle(StaticAssetsView):
+    """Context-managed owner of an opaque ReachinStaticAssets* handle."""
+
+    def __enter__(self) -> "StaticAssetsHandle":
+        return self
+
+    def __exit__(self, _exc_type, _exc, _tb) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self._handle and self._handle.value:
+            self._lib.reachin_static_assets_free(self._handle)
+            self._handle = ctypes.c_void_p()
 
 def _native_attachment_symbols(lib: ctypes.CDLL):
     """Do not make the extension a requirement for existing static ABI callers."""
