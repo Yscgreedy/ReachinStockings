@@ -442,6 +442,18 @@ jobs:
             --python tools/check_blender53_dye_footprint.py -- --cli target/release/reachin-cli \
             --work "$RUNNER_TEMP/blender-dye-footprint" 2>&1 | tee "$receipt"
           test "$(grep -c '^BLENDER53_SINGLE_LEG_DYE_FOOTPRINT_PASS ' "$receipt")" -eq 1
+      - name: Render actual full closed charted pair and verify material-domain isolation
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-charted-pair-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          receipt="$RUNNER_TEMP/blender-charted-pair.log"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_charted_pair.py -- --cli target/release/reachin-cli \
+            --work "$RUNNER_TEMP/blender-charted-pair" 2>&1 | tee "$receipt"
+          test "$(grep -c '^BLENDER53_CHARTED_PAIR_PASS ' "$receipt")" -eq 1
       - name: Replay static foot-local contact and fit-basis probes
         shell: bash
         run: |

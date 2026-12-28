@@ -9,6 +9,7 @@ use reachin_core::industrial::IndustrialSpec;
 use reachin_export::{DisplayCamera, export_package_with_blender_knit_axis, export_package_with_camera};
 
 mod material_look;
+mod charted_pair;
 mod mechanics;
 mod pattern_layers;
 mod product_commands;
@@ -20,6 +21,7 @@ fn print_usage() {
     eprintln!("ReachinStockings CLI 0.1.0");
     eprintln!("Usage:");
     eprintln!("  reachin-cli pattern-layers --input <layers.json> [--png <sha256> <path>]... [--edit <layers.json> [--png <sha256> <path>]... | --copy <id> <new-id> | --order <json-array>]... --out <new-dir>");
+    eprintln!("  reachin-cli export-charted-pair --recipe <neutral-lod0.rsk.json> --out <new-dir> [--left-specular-roughness <0..1>] [--right-specular-roughness <0..1>]");
     eprintln!("  reachin-cli single-leg --wardrobe <wardrobe.json> --overrides <leg_overrides.json> --out <new-dir> [--chart-map <chart_map.json> [--chart-retained-lods]] [--dye-layers <retained-layers.json> [--dye-filter area]]");
     eprintln!("  reachin-cli regional-fit --package <single-leg-dir> --input <request.json> --out <new-regional_fit.json>");
     eprintln!("  reachin-cli wear-targets --package <single-leg-dir> --fit-input <regional-request.json> --input <wear-targets.json> --out <new-report.json>");
@@ -848,6 +850,13 @@ fn main() -> ExitCode {
         "pattern-layers" => match pattern_layers::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => { eprintln!("Pattern layers: {e}"); ExitCode::FAILURE }
+        },
+        "export-charted-pair" => match charted_pair::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
         },
         "single-leg" => match single_leg::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,

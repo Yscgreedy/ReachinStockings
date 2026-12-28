@@ -315,6 +315,151 @@ impl PreparedGlb {
     }
 }
 
+/// One independent material domain on a full LOD0 garment. The index stream
+/// addresses the common, already tangent-split render vertex buffer; no UV
+/// rescaling, primitive-boundary tangent rebuild or geometric tear is allowed.
+pub(crate) struct ChartMaterial<'a> {
+    pub name: &'a str,
+    pub indices: &'a [u32],
+    pub recipe: &'a Recipe,
+    pub pbr: &'a OpenPbrSurface,
+    pub base: &'a [u8],
+    pub normal: &'a [u8],
+    pub orm: &'a [u8],
+    pub micro: &'a [u8],
+    pub optics: &'a [u8],
+}
+
+pub(crate) fn build_charted_pair_glb(
+    mesh: &GeneratedMesh,
+    skeleton: &Skeleton,
+    reference: &Reference,
+    domains: &[ChartMaterial<'_>; 3],
+    identity: serde_json::Value,
+) -> Vec<u8> {
+    let first = &domains[0];
+    let sheen = if first.recipe.export.gltf_weighted_sheen {
+        SheenMapping::WeightedFuzz
+    } else {
+        SheenMapping::LegacyTint
+    };
+    let mut first_mesh = mesh.clone();
+    first_mesh.indices = first.indices.to_vec();
+    let mut doc = build_glb_document(
+        &first_mesh,
+        skeleton,
+        first.pbr,
+        None,
+        true,
+        sheen,
+        [first.base, first.normal, first.orm],
+        &[],
+    )
+    .with_material_delivery(
+        first.pbr,
+        first.recipe,
+        Some(reference),
+        first.micro,
+        Some(first.optics),
+    );
+    // All standard maps use the same explicit periodic U and legacy repeat V
+    // sampling in this opt-in delivery. The OpticsV1 sampler remains clamp V.
+    let samplers = doc.gltf["samplers"]
+        .as_array_mut()
+        .expect("generated samplers");
+    let sampler = samplers.len();
+    samplers.push(glb_material::sampler(10497));
+    for texture in &mut doc.gltf["textures"]
+        .as_array_mut()
+        .expect("generated textures")[..3]
+    {
+        texture["sampler"] = json!(sampler);
+    }
+    doc.gltf["materials"][0]["name"] = json!(first.name);
+    for (i, name) in [
+        "BaseColor",
+        "Normal",
+        "ORM",
+        "MicroDetail_Normal",
+        "OpticsV1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        doc.gltf["images"][i]["name"] = json!(format!("{}_{}", first.name, name));
+    }
+
+    let first_primitive = doc.gltf["meshes"][0]["primitives"][0].clone();
+    let first_material = doc.gltf["materials"][0].clone();
+    for (domain_index, domain) in domains.iter().enumerate().skip(1) {
+        let mut primitive = first_primitive.clone();
+        let indices = domain.indices;
+        let (offset, length) = push_bytes(&mut doc.bin, bytemuck::cast_slice(indices));
+        let views = doc.gltf["bufferViews"]
+            .as_array_mut()
+            .expect("generated views");
+        let view = views.len();
+        views.push(
+            json!({"buffer": 0, "byteOffset": offset, "byteLength": length, "target": 34963}),
+        );
+        let accessors = doc.gltf["accessors"]
+            .as_array_mut()
+            .expect("generated accessors");
+        primitive["indices"] = json!(accessors.len());
+        accessors.push(json!({
+            "bufferView": view, "componentType": 5125, "count": indices.len(), "type": "SCALAR"
+        }));
+        primitive["material"] = json!(domain_index);
+
+        let base =
+            doc.push_delivery_image(&format!("{}_BaseColor", domain.name), domain.base, 10497);
+        let normal =
+            doc.push_delivery_image(&format!("{}_Normal", domain.name), domain.normal, 10497);
+        let orm = doc.push_delivery_image(&format!("{}_ORM", domain.name), domain.orm, 10497);
+        let micro = doc.push_delivery_image(
+            &format!("{}_MicroDetail_Normal", domain.name),
+            domain.micro,
+            10497,
+        );
+        let optics =
+            doc.push_delivery_image(&format!("{}_OpticsV1", domain.name), domain.optics, 33071);
+        // Only the authored roughness override can differ between these
+        // recipes, expressed by the existing ORM bake and OpenPBR metadata.
+        // The remaining standard material factors are identical.
+        let mut material = first_material.clone();
+        material["name"] = json!(domain.name);
+        material["pbrMetallicRoughness"]["baseColorTexture"]["index"] = json!(base);
+        material["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"] = json!(orm);
+        material["normalTexture"]["index"] = json!(normal);
+        material["occlusionTexture"]["index"] = json!(orm);
+        glb_material::stocking(
+            &mut material,
+            domain.pbr,
+            domain.recipe,
+            Some(reference),
+            true,
+            glb_material::StockingTextures {
+                base,
+                normal,
+                orm,
+                micro,
+                optics: Some(optics),
+            },
+        );
+        doc.gltf["materials"]
+            .as_array_mut()
+            .expect("generated materials")
+            .push(material);
+        doc.gltf["meshes"][0]["primitives"]
+            .as_array_mut()
+            .expect("generated primitives")
+            .push(primitive);
+    }
+    doc.gltf["meshes"][0]["extras"]["reachin_charted_pair_v1"] = identity;
+    doc.gltf["buffers"][0]["byteLength"] = json!(doc.bin.len());
+    doc.pack()
+}
+
 /// Build a standalone modular GLB containing only skinned accessory parts sharing `skeleton`.
 pub fn build_accessories_only_glb(
     skeleton: &Skeleton,

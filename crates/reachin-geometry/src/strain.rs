@@ -97,6 +97,15 @@ pub struct RestField {
     rows: Vec<Vec<Span>>,
 }
 
+/// Sampled occupancy for one material domain, excluding skipped degenerate
+/// triangles as in the production RestField.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SampledCoverage {
+    pub covered_texels: u64,
+    pub multi_contributor_texels: u64,
+    pub max_contributors: u32,
+}
+
 impl RestField {
     pub fn new(mesh: &GeneratedMesh, reference: Reference, size: u32) -> Self {
         let mut rows: Vec<Vec<Span>> = (0..size).map(|_| Vec::new()).collect();
@@ -146,6 +155,31 @@ impl RestField {
             }
         }
         Self { rows }
+    }
+
+    /// Observe the raster contributors of the actual periodic scanlines. These
+    /// counts concern texel centres, not a proof of continuous UV injectivity.
+    /// A zero count uses the baker's authored row fallback; two or more are
+    /// averaged by the legacy field. Domain-separated callers can report that
+    /// limitation without mixing the fields of distinct material domains.
+    pub fn sampled_coverage(&self) -> SampledCoverage {
+        let n = self.rows.len();
+        let mut result = SampledCoverage::default();
+        let mut counts = vec![0u32; n];
+        for row in &self.rows {
+            counts.fill(0);
+            for span in row {
+                for x in span.start..span.end {
+                    counts[x.rem_euclid(n as i32) as usize] += 1;
+                }
+            }
+            for &count in &counts {
+                result.covered_texels += u64::from(count > 0);
+                result.multi_contributor_texels += u64::from(count > 1);
+                result.max_contributors = result.max_contributors.max(count);
+            }
+        }
+        result
     }
 
     pub fn row(&self, y: usize, out: &mut [Strain]) {
