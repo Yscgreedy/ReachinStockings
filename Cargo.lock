@@ -1868,6 +1868,7 @@ dependencies = [
  "bevy_mikktspace",
  "bytemuck",
  "crc32fast",
+ "fdeflate",
  "glam",
  "png 0.17.16",
  "reachin-body",

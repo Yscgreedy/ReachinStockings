@@ -1,12 +1,14 @@
 //! Opt-in single active leg production export. The ordinary Recipe/GLB/ABI
 //! entry points remain bilateral; this package explicitly records its side.
+mod dye_layers;
+
 use std::{fs, path::Path};
 
 use reachin_core::{NormalConvention, PatternType, Recipe,
     leg_override::{LegOutcome, LegOverrides, LegSide, PatternU}, wardrobe::Wardrobe};
 use serde_json::json;
 
-use crate::{encode_png, encode_png8, glb::SheenMapping, static_assets::compile_single_leg,
+use crate::{encode_png, encode_png8, glb::SheenMapping, static_assets::{compile_single_leg, compile_single_leg_with_dye},
     style_topology_json, chart_reference::ChartMap};
 
 pub use crate::chart_reference::MAX_CHART_MAP_BYTES;
@@ -66,22 +68,33 @@ pub(crate) fn resolve_recipe(wardrobe: &Wardrobe, overrides: &LegOverrides) -> R
 /// it is exported separately as a neutral preview OBJ, not a garment mesh.
 /// The destination must not exist. Invalid inputs fail before any writes.
 pub fn export_single_leg_package(wardrobe: &Wardrobe, overrides: &LegOverrides, out: &Path) -> Result<(), String> {
-    export_single_leg_package_inner(wardrobe, overrides, out, None, false)
+    export_single_leg_package_inner(wardrobe, overrides, out, None, false, None)
 }
 
 /// Opt-in actual LOD0 source/corner chart diagnostics. Chart addresses are
 /// explicit nominal authoring, not inferred anatomy or applied material UVs.
 pub fn export_single_leg_package_with_chart_map(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:&str)->Result<(),String>{
-    export_single_leg_package_inner(wardrobe,overrides,out,Some(ChartMap::parse(chart_map)?),false)
+    export_single_leg_package_inner(wardrobe,overrides,out,Some(ChartMap::parse(chart_map)?),false,None)
 }
 
 /// Keep the existing V1 chart_samples.json unchanged and additionally report
 /// exact ordered face retention for LOD1/2. Requires an authored chart map.
 pub fn export_single_leg_package_with_retained_lods(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:&str)->Result<(),String>{
-    export_single_leg_package_inner(wardrobe,overrides,out,Some(ChartMap::parse(chart_map)?),true)
+    export_single_leg_package_inner(wardrobe,overrides,out,Some(ChartMap::parse(chart_map)?),true,None)
 }
 
-fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:Option<ChartMap>, retained_lods:bool)->Result<(),String>{
+/// Consume a retained PatternLayer document in the actual selected-leg bake.
+/// Preview images, original source paths and host node edits are not required.
+pub fn export_single_leg_package_with_dye_layers(
+    wardrobe: &Wardrobe,
+    overrides: &LegOverrides,
+    out: &Path,
+    layers: &Path,
+) -> Result<(), String> {
+    export_single_leg_package_inner(wardrobe, overrides, out, None, false, Some(layers))
+}
+
+fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:Option<ChartMap>, retained_lods:bool, dye_layers:Option<&Path>)->Result<(),String>{
     match fs::symlink_metadata(out) {
         Ok(_) => return Err("single-leg output directory already exists".into()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
@@ -91,7 +104,14 @@ fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, 
     let piece = wardrobe.piece(&overrides.input().piece_id).ok_or("unknown piece")?;
     let template = wardrobe.template(&piece.product).ok_or("unresolved template")?;
     if let Some(map)=&chart_map { map.validate_binding(piece,template,side)?; }
-    let (mut compiled, source, faces, retained) = compile_single_leg(&recipe, side, chart_map.as_ref(), retained_lods)?;
+    let dye = dye_layers
+        .map(|path| dye_layers::Delivery::compile(path, &piece.id, piece.scope, side, &recipe))
+        .transpose().map_err(|err| err.to_string())?;
+    let (mut compiled, source, faces, retained) = if let Some(dye) = &dye {
+        compile_single_leg_with_dye(&recipe, side, None, false, Some(&dye.raster))?
+    } else {
+        compile_single_leg(&recipe, side, chart_map.as_ref(), retained_lods)?
+    };
     let bc = encode_png(&compiled.textures.base_color)?;
     let orm = encode_png(&compiled.textures.orm)?;
     if recipe.export.normal_convention == NormalConvention::DirectX {
@@ -167,14 +187,40 @@ fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, 
         files.push(("chart_map.json",map_bytes));
         files.push(("chart_samples.json",samples.into_bytes()));
     } else if chart_map.is_some() { return Err("chart observation missing from compiled garment".into()); }
+    if let Some(dye) = &dye {
+        let mut receipt = dye.manifest();
+        receipt["base_color_png_sha256"] = json!(crate::regional_fit::sha(&bc));
+        manifest["dye_layers"] = receipt;
+    }
     files.push(("body_preview.obj", crate::obj::build_obj(preview).text.into_bytes()));
     files.push(("wardrobe.json", wardrobe_bytes));
     files.push(("leg_overrides.json", override_bytes));
     files.push(("single_leg_manifest.json", serde_json::to_vec_pretty(&manifest).map_err(|e|e.to_string())?));
     // Preflight has finished. create_dir rejects a racing pre-existing destination.
     fs::create_dir(out).map_err(|e| format!("create single-leg output directory: {e}"))?;
-    for (name, bytes) in files {
-        fs::write(out.join(name), bytes).map_err(|e| format!("write {name}: {e}"))?;
+    let fixed = files.iter().map(|(name, bytes)| (name.to_string(), bytes.as_slice()));
+    let dye_files = dye.iter().flat_map(dye_layers::Delivery::files);
+    let mut written = Vec::new();
+    for (name, bytes) in fixed.chain(dye_files) {
+        let path = out.join(&name);
+        let result = if dye.is_some() {
+            use std::io::Write as _;
+            fs::File::create_new(&path).and_then(|mut file| {
+                written.push(path);
+                file.write_all(bytes)
+            })
+        } else {
+            fs::write(path, bytes)
+        };
+        if let Err(err) = result {
+            if dye.is_some() {
+                for path in written {
+                    let _ = fs::remove_file(path);
+                }
+                let _ = fs::remove_dir(out);
+            }
+            return Err(format!("write {name}: {err}"));
+        }
     }
     Ok(())
 }

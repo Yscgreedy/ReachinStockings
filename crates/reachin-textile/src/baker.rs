@@ -421,7 +421,7 @@ pub fn bake_textile_maps_with_stretch(
     recipe: &Recipe,
     stretch_at: impl Fn(f32) -> f32,
 ) -> BakedTextureSet {
-    bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], |_, _| {}, reinforcement_weights)
+    bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], |_, _| {}, reinforcement_weights, None)
 }
 
 /// Bake the legacy maps and an optional downstream optical footprint from the same texel samples.
@@ -440,9 +440,45 @@ pub fn bake_with_field(
     row: impl Fn(usize, &mut [Strain]),
     optics: bool,
 ) -> Result<(BakedTextureSet, Option<BakedOpticsV1>), String> {
+    bake_with_field_and_dye(recipe, stretch_at, row, optics, None)
+}
+
+/// Premultiplied linear Rec.709 dye and its independent blend weight, in
+/// production macro texture row order. It is not garment opacity.
+pub struct DyeRaster {
+    size: u32,
+    pixels: Vec<[f64; 4]>,
+}
+
+impl DyeRaster {
+    pub fn new(size: u32, pixels: Vec<[f64; 4]>) -> Result<Self, String> {
+        if !(256..=1024).contains(&size) || pixels.len() != (size * size) as usize
+            || pixels.iter().any(|&[r, g, b, a]| {
+                !(0.0..=1.0).contains(&a)
+                    || [r, g, b].into_iter().any(|v| !(0.0..=a + 8.0 * f64::EPSILON).contains(&v))
+            })
+        {
+            return Err("invalid premultiplied linear dye raster".into());
+        }
+        Ok(Self { size, pixels })
+    }
+}
+
+/// Apply dye on the yarn's linear color immediately before sRGB encoding.
+/// Alpha, optical footprint, normal, ORM and geometry follow the old path.
+pub fn bake_with_field_and_dye(
+    recipe: &Recipe,
+    stretch_at: impl Fn(f32) -> f32,
+    row: impl Fn(usize, &mut [Strain]),
+    optics: bool,
+    dye: Option<&DyeRaster>,
+) -> Result<(BakedTextureSet, Option<BakedOpticsV1>), String> {
+    if dye.is_some_and(|raster| raster.size != recipe.export.macro_resolution.clamp(256, 4096)) {
+        return Err("dye raster does not match the production macro grid".into());
+    }
     if !optics {
         return Ok((
-            bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], row, reinforcement_weights),
+            bake_textile_maps_inner::<false>(recipe, stretch_at, &mut [], row, reinforcement_weights, dye),
             None,
         ));
     }
@@ -453,7 +489,7 @@ pub fn bake_with_field(
     }
     let size = recipe.export.macro_resolution.max(256);
     let mut pixels_rgb = vec![0; (size * size * 3) as usize];
-    let maps = bake_textile_maps_inner::<true>(recipe, stretch_at, &mut pixels_rgb, row, reinforcement_weights);
+    let maps = bake_textile_maps_inner::<true>(recipe, stretch_at, &mut pixels_rgb, row, reinforcement_weights, dye);
     Ok((
         maps,
         Some(BakedOpticsV1 {
@@ -480,6 +516,7 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
     optics: &mut [u8],
     row: impl Fn(usize, &mut [Strain]),
     reinforcement: impl Fn(f32, f32, [bool; 2]) -> [f32; 2],
+    dye: Option<&DyeRaster>,
 ) -> BakedTextureSet {
     let size = recipe.export.macro_resolution.clamp(256, 4096);
     let micro_size = recipe.export.micro_resolution.clamp(64, 1024);
@@ -744,6 +781,14 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
                 let base = pbr.specular_roughness.clamp(0.12, 0.92);
                 base + variation * (local_roughness - base)
             };
+            if in_garment && let Some(raster) = dye {
+                let [r, g, b, blend] = raster.pixels[px_idx];
+                if blend > 0.0 {
+                    for (base, addition) in yarn_rgb.iter_mut().zip([r, g, b]) {
+                        *base = (f64::from(*base) * (1.0 - blend) + addition).clamp(0.0, 1.0) as f32;
+                    }
+                }
+            }
             let yarn_r = linear_to_srgb(yarn_rgb[0]);
             let yarn_g = linear_to_srgb(yarn_rgb[1]);
             let yarn_b = linear_to_srgb(yarn_rgb[2]);
@@ -935,6 +980,7 @@ mod tests {
             let mut new_optics = old_optics.clone();
             let old = bake_textile_maps_inner::<true>(
                 &recipe, |_| 1.35, &mut old_optics, |_, _| {}, previous_reinforcement,
+                None,
             );
             let check_weights = |u, v, enabled| {
                 let actual = reinforcement_weights(u, v, enabled);
@@ -943,6 +989,7 @@ mod tests {
             };
             let new = bake_textile_maps_inner::<true>(
                 &recipe, |_| 1.35, &mut new_optics, |_, _| {}, check_weights,
+                None,
             );
             for (a, b) in [
                 (&old.base_color, &new.base_color),

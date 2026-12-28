@@ -172,24 +172,26 @@ fn read(path: &Path, hash: &str) -> Result<Vec<u8>, String> {
 }
 
 #[derive(Default)]
-pub(super) struct Masks(BTreeMap<String, Rc<Image>>);
+pub struct PngMasks(BTreeMap<String, Rc<Image>>);
 
-impl Masks {
-    pub(super) fn load<'a>(
+impl PngMasks {
+    /// Reopen a self-contained layer document without external path overrides.
+    pub fn retained(doc: &PatternLayers, path: &Path) -> Result<Self, String> {
+        let mut masks = Self::default();
+        masks.load(doc, path, &BTreeMap::new())?;
+        Ok(masks)
+    }
+
+    /// Verify exact declared resources before replacing the current inputs.
+    /// Explicit path overrides are an authoring utility, never part of a package.
+    pub fn load(
         &mut self,
         doc: &PatternLayers,
-        path: &str,
-        args: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>,
+        path: &Path,
+        paths: &BTreeMap<&str, &Path>,
     ) -> Result<(), String> {
-        let mut paths = BTreeMap::new();
-        while args.next_if_eq(&"--png").is_some() {
-            let hash = args.next().ok_or("missing PNG SHA-256")?;
-            let file = args.next().ok_or("missing PNG path")?;
-            if !doc.assets().iter().any(|a| a.content_sha256 == hash)
-                || paths.insert(hash, Path::new(file)).is_some()
-            {
-                return Err("unknown or duplicate PNG mapping".into());
-            }
+        if paths.keys().any(|hash| !doc.assets().iter().any(|a| &a.content_sha256 == hash)) {
+            return Err("unknown PNG mapping".into());
         }
         let mut next = Self::default();
         let mut total = 0;
@@ -199,7 +201,7 @@ impl Masks {
             }
             let hash = &asset.content_sha256;
             if !next.0.contains_key(hash) {
-                let sibling = Path::new(path).with_file_name(filename(hash));
+                let sibling = path.with_file_name(filename(hash));
                 let file = paths.get(hash.as_str()).copied().unwrap_or(&sibling);
                 let bytes = read(file, hash).map_err(|e| format!("{:?}: {e}", asset.key))?;
                 let image = match self.0.get(hash) {
@@ -222,14 +224,14 @@ impl Masks {
         Ok(())
     }
 
-    pub(super) fn files(&self) -> impl Iterator<Item = (String, &[u8])> {
+    pub fn files(&self) -> impl Iterator<Item = (String, &[u8])> {
         self.0
             .iter()
             .map(|(hash, img)| (filename(hash), img.original.as_slice()))
     }
 }
 
-impl AssetSampler for Masks {
+impl AssetSampler for PngMasks {
     fn version(&self) -> &'static str {
         "png-mask-v1+rgb-luminance-v1"
     }
