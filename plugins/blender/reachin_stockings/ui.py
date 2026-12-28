@@ -86,7 +86,11 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
         layout.prop(settings, "rebuild_material")
         if settings.rebuild_material:
             layout.prop(settings, "micro_knit_axis")
-        layout.operator("reachin.generate_stocking", icon="MOD_CLOTH")
+        layout.operator("reachin.generate_stocking", icon="MOD_CLOTH").strict_pose_fit = False
+        if settings.body_mode == "SELECTED_MESH":
+            layout.operator(
+                "reachin.generate_stocking", text="Generate with Static Fit Check", icon="CHECKMARK"
+            ).strict_pose_fit = True
         if settings.last_generation_summary:
             summary_box = layout.box()
             summary_box.label(text=settings.last_generation_summary)
