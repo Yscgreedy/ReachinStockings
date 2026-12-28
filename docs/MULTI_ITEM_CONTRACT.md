@@ -25,3 +25,17 @@ Borrowed mesh buffers remain in canonical space; the host applies its placement 
 LOD digests cover ordered u32 indices, f32 positions and the remaining ABI vertex fields in fixed little-endian order: normal, tangent, UV, stretch, s parameter, u16 joints, weights. The displacement receipt hashes little-endian u16 words and records dimensions; the other texture receipts hash their original byte buffers. The aggregate item digest also covers the published material and knit-coordinate metadata. It excludes item/storage identity, layer order, visibility, host placement and ancillary solver/diagnostic state, so it is **not** a full generation or scene cache key.
 
 CI links the C11 client to the built shared library on Linux and loads the built libraries in Python on Linux and Windows. The Python client recomputes the LOD and displacement receipts from borrowed buffers, checks the frozen single-item 10-corner fixture, and checks same-content and mismatched explicit body edits through the ABI. The Linux job validates actual request/manifest JSON plus invalid controls against their schemas. The existing legacy C++ and Python checks are unchanged. The preflight rejection control is a missing-symbol mock; it is not a native Blender or Unreal deployment test.
+
+
+## Blender 独立 L/R 的公共参考人台
+
+可选符号 `reachin_multi_item_borrow_bilateral_body_v1` 在恰好有两件可见、
+互相独立的左/右袜、同为 bundled Standard 且两边的中立预览位置、法线与索引完全相同
+时，借出一个共有的参考网格。位置、法线和三角索引保留 canonical Y-up 米制；
+宿主只放置一次。旧 ABI 版本与多件 capability bits 不变；需要此视图的宿主另外探测
+该符号。两种缓冲都由 bundle 持有，在释放 bundle 后失效。其他组合报告
+`REACHIN_STATUS_NOT_AVAILABLE` 并清空视图；不选择或臆测一个可替代人体。
+
+Blender 5.3 安装版 [Independent Bilateral](../plugins/blender/README.md#独立双腿交付225165)
+通过该视图与每件原有静态借用视图生成真实原生网格和分离材质，交付 LOD0。
+它不实现同侧叠穿、共有上下层光学、外部角色或额外宿主映射。
