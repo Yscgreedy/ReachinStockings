@@ -4,6 +4,8 @@
 //! This is a three-material delivery, *not* a globally injective rest atlas.
 //! Toe/foot and shared transition UV folds may still overlap within a domain;
 //! no inverse-address, pose snapshot or collision certification is implied.
+pub mod address;
+
 use std::{fs, io::Write, path::Path};
 
 use glam::{Vec2, Vec3};
