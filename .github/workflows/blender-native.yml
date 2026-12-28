@@ -119,6 +119,23 @@ jobs:
             --python plugins/blender/test_native_source.py -- \
             "${CARGO_TARGET_DIR:-target}/release/examples/blender_native_source" 2>&1 | tee "$receipt"
           python3 ci/blender/check_native_source.py "$receipt"
+      - name: Verify Blender 5.3 native stockings (1 Rust test and 42 host readbacks)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-native-stockings.XXXXXXXX")
+          cargo test --locked --release -p reachin-geometry --example blender_native_stockings \
+            -- --format pretty 2>&1 | tee "$root/rust.log"
+          grep -Fxq 'test exact_roots_preserve_production_meshes_and_reject_invalid_maps ... ok' "$root/rust.log"
+          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$root/rust.log"
+          cargo build --locked --release -p reachin-geometry --example blender_native_stockings
+          export BLENDER_USER_RESOURCES="$root/home"
+          mkdir "$BLENDER_USER_RESOURCES"
+          bridge=$(realpath -e "${CARGO_TARGET_DIR:-target}/release/examples/blender_native_stockings")
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_native_stockings.py -- "$bridge" "$root/review" 2>&1 | tee "$root/host.log"
+          python3 ci/blender/check_native_stockings.py "$root/host.log"
       - name: Verify native Blender 5.3 OpenPBR socket mapping and optical controls
         shell: bash
         run: |
