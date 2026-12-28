@@ -42,8 +42,8 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         i += 2;
     }
     if retained_lods && chart_map.is_none() {return Err("--chart-retained-lods requires --chart-map".into());}
-    if dye_layers.is_some() && chart_map.is_some() {
-        return Err("--dye-layers and --chart-map are separate opt-in deliveries".into());
+    if dye_layers.is_some() && retained_lods {
+        return Err("--dye-layers with --chart-retained-lods is not supported".into());
     }
     if area_filter && dye_layers.is_none() {
         return Err("--dye-filter requires --dye-layers".into());
@@ -55,7 +55,10 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let edits = LegOverrides::from_json(&read(overrides,"--overrides")?)?;
     let out=out.ok_or("missing --out")?;
     if let Some(path) = dye_layers {
-        if area_filter {
+        if let Some(chart)=chart_map {
+            let bytes=read_chart_map(chart)?;
+            reachin_export::single_leg::export_single_leg_package_with_chart_and_dye(&wardrobe,&edits,&out,&bytes,&path,area_filter)
+        } else if area_filter {
             reachin_export::single_leg::export_single_leg_package_with_area_filtered_dye(&wardrobe, &edits, &out, &path)
         } else {
             reachin_export::single_leg::export_single_leg_package_with_dye_layers(&wardrobe, &edits, &out, &path)

@@ -1,6 +1,6 @@
 //! Opt-in single active leg production export. The ordinary Recipe/GLB/ABI
 //! entry points remain bilateral; this package explicitly records its side.
-mod dye_layers;
+pub(crate) mod dye_layers;
 
 use std::{fs, path::Path};
 
@@ -106,12 +106,27 @@ pub fn export_single_leg_package_with_area_filtered_dye(
     export_single_leg_package_inner(wardrobe, overrides, out, None, false, Some((layers, dye_layers::Filter::Area)))
 }
 
+/// Independently validate and retain the authored sparse LOD0 chart observations
+/// and the dye on production TEXCOORD_0. The chart does not remap the dye.
+pub fn export_single_leg_package_with_chart_and_dye(
+    wardrobe: &Wardrobe,
+    overrides: &LegOverrides,
+    out: &Path,
+    chart_map: &str,
+    layers: &Path,
+    area_filter: bool,
+) -> Result<(), String> {
+    let filter = if area_filter { dye_layers::Filter::Area } else { dye_layers::Filter::Center };
+    export_single_leg_package_inner(wardrobe, overrides, out, Some(ChartMap::parse(chart_map)?), false, Some((layers, filter)))
+}
+
 fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:Option<ChartMap>, retained_lods:bool, dye_layers:Option<(&Path, dye_layers::Filter)>)->Result<(),String>{
     match fs::symlink_metadata(out) {
         Ok(_) => return Err("single-leg output directory already exists".into()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
         Err(err) => return Err(format!("inspect single-leg output destination: {err}")),
     }
+    if retained_lods && dye_layers.is_some() { return Err("dye with chart-retained-lods is not supported".into()); }
     let (side, recipe) = resolve_recipe(wardrobe, overrides)?;
     let piece = wardrobe.piece(&overrides.input().piece_id).ok_or("unknown piece")?;
     let template = wardrobe.template(&piece.product).ok_or("unresolved template")?;
@@ -120,7 +135,7 @@ fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, 
         .map(|(path, filter)| dye_layers::Delivery::compile(path, &piece.id, piece.scope, side, &recipe, filter))
         .transpose().map_err(|err| err.to_string())?;
     let (mut compiled, source, faces, retained) = if let Some(dye) = &dye {
-        compile_single_leg_with_dye(&recipe, side, None, false, Some(&dye.raster))?
+        compile_single_leg_with_dye(&recipe, side, chart_map.as_ref(), retained_lods, Some(&dye.raster))?
     } else {
         compile_single_leg(&recipe, side, chart_map.as_ref(), retained_lods)?
     };

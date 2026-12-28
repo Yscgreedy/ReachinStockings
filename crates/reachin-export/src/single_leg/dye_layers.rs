@@ -21,13 +21,13 @@ const MAX_AREA_GRID: u32 = 2048;
 const MAX_AREA_WORK: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
-pub(super) enum Filter {
+pub(crate) enum Filter {
     Center,
     Area,
 }
 
 #[derive(Debug)]
-pub(super) enum DyeError {
+pub(crate) enum DyeError {
     Document(String),
     Binding,
     Scope,
@@ -154,7 +154,7 @@ fn composite(
     Ok([r, g, b, sample.dye_coverage])
 }
 
-pub(super) struct Delivery {
+pub(crate) struct Delivery {
     pub raster: DyeRaster,
     document: Vec<u8>,
     masks: PngMasks,
@@ -173,7 +173,22 @@ impl Delivery {
         recipe: &Recipe,
         filter: Filter,
     ) -> Result<Self, DyeError> {
+        Self::compile_bound(path, piece, piece_scope, side, recipe, filter, None)
+    }
+
+    pub fn compile_bound(
+        path: &Path,
+        piece: &str,
+        piece_scope: Scope,
+        side: LegSide,
+        recipe: &Recipe,
+        filter: Filter,
+        expected_document_sha256: Option<&str>,
+    ) -> Result<Self, DyeError> {
         let document = read_document(path)?;
+        if expected_document_sha256.is_some_and(|expected| sha(&document) != expected) {
+            return Err(DyeError::Document("retained dye document SHA-256 mismatch".into()));
+        }
         let doc: PatternLayers =
             serde_json::from_slice(&document).map_err(|e| DyeError::Document(e.to_string()))?;
         if doc.piece_id() != piece {

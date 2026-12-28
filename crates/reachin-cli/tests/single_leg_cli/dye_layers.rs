@@ -189,7 +189,7 @@ fn unsupported_dye_requests_never_publish_a_partial_package() {
     for l in wrong_side["layers"].as_array_mut().unwrap() {l["scope"]=json!("right");}
     fs::write(&layers,wrong_side.to_string()).unwrap();fail("dye_layers_scope",&[]);
     fs::write(&layers,doc.to_string()).unwrap();
-    fail("separate opt-in deliveries",&["--chart-map","no.json"]);
+    fail("with --chart-retained-lods is not supported",&["--chart-map","no.json","--chart-retained-lods"]);
     fail("duplicate single-leg option",&["--dye-layers","duplicate.json"]);
     let original=fs::read(&png).unwrap();
     let mut changed=original.clone();changed[5]^=1;
@@ -408,4 +408,60 @@ fn area_dye_rejects_unproved_domains_and_work_before_output() {
     let r = Command::new(env!("CARGO_BIN_EXE_reachin-cli")).args(["single-leg","--dye-filter","area"]).output().unwrap();
     assert!(!r.status.success() && String::from_utf8_lossy(&r.stderr).contains("--dye-filter requires --dye-layers"));
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn sparse_chart_and_dye_share_the_actual_lod0_without_remapping_material_uv() {
+    let work = root();
+    for side in [LegSide::Left, LegSide::Right] {
+        let dir = work.join(format!("{side:?}"));
+        fs::create_dir(&dir).unwrap();
+        let map = open_chart_inputs(&dir, side);
+        let (_, layers, _) = fixture(&dir);
+        let plain = dir.join("chart-only");
+        let dyed = dir.join("dye-only");
+        let joint = dir.join("joint");
+        ok(run_chart(&dir, &plain));
+        ok(run_dye(&dir, &layers, &dyed, &[]));
+        let chart = dir.join("chart_map.json");
+        let args = ["--chart-map", chart.to_str().unwrap()];
+        ok(run_dye(&dir, &layers, &joint, &args));
+        // The observational map must not modify any production texture, mesh
+        // accessor or other GLB byte at any LOD.
+        for lod in 0..3 {
+            let name = format!("stocking_lod{lod}.glb");
+            assert_eq!(fs::read(dyed.join(&name)).unwrap(), fs::read(joint.join(&name)).unwrap());
+            base_view_compare(&plain.join(&name), &joint.join(&name));
+        }
+        let manifest:Value=serde_json::from_slice(&fs::read(joint.join("single_leg_manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["chart_reference"]["lod0_only"], true);
+        assert_eq!(manifest["dye_layers"]["selected_side"],json!(side));
+        assert_eq!(fs::read(joint.join("chart_map.json")).unwrap(), fs::read(&chart).unwrap());
+        let a:Value=serde_json::from_slice(&fs::read(plain.join("chart_samples.json")).unwrap()).unwrap();
+        let b:Value=serde_json::from_slice(&fs::read(joint.join("chart_samples.json")).unwrap()).unwrap();
+        // Only the production GLB digest is allowed to differ in the chart
+        // observation: it must identify the actual dyed asset.
+        assert_ne!(a,b);
+        let old_hash = file_digest(&fs::read(plain.join("stocking_lod0.glb")).unwrap());
+        let new_hash = file_digest(&fs::read(joint.join("stocking_lod0.glb")).unwrap());
+        assert_ne!(old_hash,new_hash);
+        let old = serde_json::to_string(&a).unwrap();
+        assert!(old.contains(&old_hash));
+        assert_eq!(old.replace(&old_hash,&new_hash),serde_json::to_string(&b).unwrap());
+        // Stale source binding or wrong side fails before publishing.
+        let mut bad=map.clone();
+        bad["body_topology_sha256"]=json!("0".repeat(64));
+        fs::write(&chart,bad.to_string()).unwrap();
+        let rejected=dir.join("rejected");
+        let result=run_dye(&dir,&layers,&rejected,&args);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("source topology SHA256 mismatch"));
+        assert!(!rejected.exists());
+        bad=map;bad["piece_id"]=json!("wrong");
+        fs::write(&chart,bad.to_string()).unwrap();
+        let result=run_dye(&dir,&layers,&rejected,&args);
+        assert!(!result.status.success());
+        assert!(!rejected.exists());
+    }
+    fs::remove_dir_all(work).unwrap();
 }

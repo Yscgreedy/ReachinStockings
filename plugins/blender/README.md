@@ -189,3 +189,48 @@ blender --background --factory-startup --python-exit-code 1 \
 ## 可选原生骨架绑定（Blender 5.3）
 
 安装包的 **Native Rig Attachment** 入口从特定 Standard CC0 中立体上的原始 Armature、Shape Keys 和显式左右声明，生成带生产材质的独立 LOD0 袜体。需要相匹配的 core、精确中立开趾配方和本地绑定 manifest。旧静态生成与 GLB 导入不受影响。输入格式、支持范围及回归说明见 [骨架传递文档](../../docs/RIG_TRANSFER.md#blender-53-安装版原生绑定222部分)。
+
+## 原生骨骼 + 保留染色 + 可选针织方向（#191/#159/#222 的局部连接）
+
+在 Blender 5.3 中选择原生 Standard 中立参考 Mesh 与其 Armature，使用
+`Native Rig Attachment · LOD0 > Dyed Left / Dyed Right`，显式打开以下新版本绑定文档：
+
+```json
+{
+  "schema": "reachin-blender-dyed-bind.v1",
+  "semantic": { "...": "与原生绑定文档相同的完整语义记录" },
+  "rig": { "...": "与原生绑定文档相同的完整骨骼记录" },
+  "wardrobe": { "...": "完整 Wardrobe V1，由产品与 piece 独立声明" },
+  "leg_overrides": { "...": "完整 LegOverrides V1，仅所选侧活动" },
+  "dye": {
+    "document": "layers.json",
+    "document_sha256": "<该文件的64位十六进制SHA-256>",
+    "filter": "area"
+  }
+}
+```
+
+以上只是字段结构，实际完整示例由
+[安装版验收](test_dyed_native_attachment_addon.py) 构建。染色文档是同目录的已保留
+PatternLayers 文件，PNG 资源使用原有内容寻址文件名和 SHA 检查；
+`center` 和 `area` 分别使用已交付的中心及受限面积采样契约，不回退。
+此入口只使用 Wardrobe 与 LegOverrides 解析出的完整配方，不读取或改写场景中
+普通生成界面的配方。所选侧、独立 piece、产品和中立人台必须与实际输入相符。
+脚本入口为 `bpy.ops.reachin.attach_native_stocking(filepath="/absolute/binding.json", side="LEFT", dyed=True)`；
+若需要真正针织方向，先显式开启普通面板的 `micro_knit_axis`，限 PlainSheerNylon
+与 MicroRib，且当前渲染器必须为 Cycles（Blender 5.3 EEVEE 忽略方向输入）。必须可用当前原生 ABI；缺少功能、错误资源、无法实现方向或光学路径时拒绝，
+不会静默降级为无染色/普通切向材质。
+
+在同一个新袜体中生成染色 BaseColor、UV/切向、原生形态键和 Armature，
+而不是后处理节点、重导入或修改人台。染色只改变 RGB，保持 Alpha、Optics V1、
+其他纹理与几何；对象保存 `reachin_native_dyed_attachment`，含产品/侧别对应的染色源、
+资源与真实输出纹理哈希，以及已解析配方。回执中的 `document` 是实际验证的
+原始文件名（不保存绝对路径），`source_document_embedded` 和
+`source_resources_embedded` 均为 false；原始染色文档及 PNG mask 仅是输入溯源，
+实际打包的是已烘焙材质纹理。源路径无需在动画、保存、重开或渲染时存在。
+
+CLI `single-leg --chart-map ... --dye-layers ... [--dye-filter area]` 可同时保留
+LOD0 稀疏 chart 观察及实际 GLB 染色。chart 是观察数据，并不重参数化染色 UV；
+`--chart-retained-lods` 与染色的组合仍不支持。旧版严格 chart-only package reader
+不消费这种组合；本次原生绑定使用上述显式文档，不依赖该 reader。
+不是任意身体/骨骼、多衣物叠穿、动态材料物理、全解剖 chart 或 UE 交付。
