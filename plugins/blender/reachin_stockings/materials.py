@@ -156,6 +156,8 @@ def _ensure_optics_v1_group(
     group_name: str,
     optics_image: bpy.types.Image,
     resources: list | None = None,
+    *,
+    surface_uv: str | None = None,
 ) -> bpy.types.NodeTree:
     """Create a private editable Optics V1 angular occlusion group."""
     group = bpy.data.node_groups.new(group_name, "ShaderNodeTree")
@@ -225,10 +227,19 @@ def _ensure_optics_v1_group(
     covered_t = channels.outputs["Green"]
     residual = channels.outputs["Blue"]
 
-    geo = node("ShaderNodeNewGeometry", "Unperturbed normal", 5, 3)
+    geo = node("ShaderNodeNewGeometry", "Viewing direction", 5, 3)
+    normal = geo.outputs["Normal"]
+    if surface_uv:
+        # Cycles applies material-output bump to Geometry.Normal. Tangent +Z
+        # recovers the interpolated mesh normal without flattening smooth faces.
+        surface = node("ShaderNodeNormalMap", "Optical surface before bump", 5, 6)
+        surface.space = "TANGENT"
+        surface.uv_map = surface_uv
+        surface.inputs["Color"].default_value = (0.5, 0.5, 1.0, 1.0)
+        normal = surface.outputs["Normal"]
     dot = node("ShaderNodeVectorMath", "N dot V", 6, 3)
     dot.operation = "DOT_PRODUCT"
-    group.links.new(geo.outputs["Normal"], dot.inputs[0])
+    group.links.new(normal, dot.inputs[0])
     group.links.new(geo.outputs["Incoming"], dot.inputs[1])
     cosine = math_node("ABSOLUTE", "Two-sided |N.V|", 7, 3, dot.outputs["Value"], clamp=True)
     bounded_cos = math_node("MAXIMUM", "Clamp grazing", 8, 3, cosine, min_cos)
@@ -492,7 +503,8 @@ def _build_material_nodes(
             colorspace="Non-Color",
         )
         optics_group = _ensure_optics_v1_group(
-            f"{OPTICS_GROUP_NAME} ({mat_name})", optics_img, resources
+            f"{OPTICS_GROUP_NAME} ({mat_name})", optics_img, resources,
+            surface_uv="UVMap" if has_tangents and textures.get("displacement_u16") is not None else None,
         )
         og_node = nodes.new("ShaderNodeGroup")
         og_node.node_tree = optics_group
