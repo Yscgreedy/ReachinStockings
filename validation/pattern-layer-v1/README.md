@@ -138,7 +138,7 @@ cargo test --locked -p reachin-cli --test pattern_layers
   仅缓存本次运行的有效层原始遮罩。采样依赖变化仅重建相应层，
   移除或关闭即淘汰。有效层顺序或强度变化只重合成受影响侧。
   保存重开会冷启动，测试逐字节比较七个文件。
-- 这是独立设计面样片。未接入 Studio、穿着 chart、SVG 资源导入、
+- 这是独立设计面样片。未接入 Studio、穿着 chart、
   实际织物响应或跨宿主材质。工艺通道不会改写旧配方、几何或光学参数。
 
 ## CLI 的 PNG 数据与亮度蒙版（#191，仍开放）
@@ -202,3 +202,55 @@ cargo test --locked --release -p reachin-cli --test pattern_layers
 cargo build --locked --release -p reachin-cli
 python3 tools/compare_pattern_exports.py /path/to/base-cli target/release/reachin-cli
 ```
+
+## CLI 静态 SVG 覆盖蒙版（#191 局部支持）
+
+在仓库根目录运行下例。把左侧 accent 改为菱形，保留另一层。
+输入文件随意命名，输出目录必须尚不存在。
+
+```sh
+python3 - <<'PY'
+import hashlib, json
+from pathlib import Path
+doc = json.loads(Path('crates/reachin-cli/tests/fixtures/pattern-layers.json').read_text())
+svg = b'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <path d="M32 0 L64 32 L32 64 L0 32 Z" fill="#000000" fill-opacity="0.75"/>
+</svg>'''
+Path('diamond.svg').write_bytes(svg)
+key = {'id': 'diamond', 'revision': 1}
+doc['assets'] = [dict(key=key, kind='svg_mask', encoding='linear_coverage',
+                      content_sha256=hashlib.sha256(svg).hexdigest())]
+doc['layers'][1]['source'] = dict(kind='asset', key=key)
+Path('diamond.json').write_text(json.dumps(doc))
+PY
+sha=$(sha256sum diamond.svg | cut -d' ' -f1)
+cargo run --locked --release -p reachin-cli -- pattern-layers \
+  --input diamond.json --svg "$sha" diamond.svg --out diamond-swatch
+cargo run --locked --release -p reachin-cli -- pattern-layers \
+  --input diamond-swatch/layers.json --out diamond-reopen
+diff -r diamond-swatch diamond-reopen
+```
+
+- `--input` 或 `--edit` 后可混用 `--svg SHA 路径` 与 `--png SHA 路径`。
+  SVG 按原字节计算 SHA-256，以 `svg-mask-v1-<SHA>.svg` 存一份原文。
+  未指定映射时只读 JSON 同目录对应文件。拒绝末端符号链接、类型冲突、
+  重复映射、缺失和摘要不符。每版校验所有声明，旧缓存不能掩盖损坏。
+  同摘要复用本次编辑的栅格，冷重开按 v1 重算。预览另按层的来源、
+  revision、内容、采样版本、变换等判定重建。保存仍只允许新目录。
+- 每版最多 8 个不同 SVG，每个最多 64 KiB、32 条路径、合计 256 个顶点。
+  只接受可打印 ASCII 以及制表、回车和换行。根节点须有示例中的
+  `xmlns` 和固定 `viewBox="0 0 64 64"`，可同时加 `width="64" height="64"`。
+  子节点只接受自闭合 `path`，每条含单个至少三个顶点的闭合多边形。
+  `d` 用大写绝对指令 M 起点、L/H/V 线段、Z 结束，每段显式写指令。
+  数字之间用空白分隔，最多四位整数和三位小数，可带负号，禁止指数和逗号。
+  每条可选一个 `translate(x y)` 或非零整数 `scale(x y)`，倍率绝对值 ≤16，
+  变换前后坐标及平移量绝对值 ≤4096。画布外裁掉。
+- 必填 `fill="#RRGGBB"`，只读覆盖率，黑白等效。可选 `fill-opacity` 为
+  [0,1]，默认 1。可选 `fill-rule` 为 nonzero（默认）或 evenodd。
+  透明底，64×64 左上原点，每格在 x、y 各 1/4、3/4 的四个点采样。
+  向右射线仅计严格在右、纵向含小端不含大端的边交点。每点按文档顺序
+  source-over 叠加 alpha，每步四舍五入至千分位，四点平均后四舍五入为
+  UNORM8。再按上文 PNG 的近邻和寻址规则采样。此固定网格不随缩放重绘。
+- XML 声明、实体、注释、脚本、外链、样式、组、描边、曲线、渐变、
+  引用、动画和其他未列出的属性或节点均拒绝。只接入 `pattern-layers`；
+  Studio、单腿导出和其他宿主仍未支持此 SVG 包。
