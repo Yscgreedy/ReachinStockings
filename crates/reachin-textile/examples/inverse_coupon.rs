@@ -1,4 +1,7 @@
 //! Synthetic #185 recovery on the optical_reference coupon. See docs/inverse-coupon.md.
+#[path = "inverse_coupon/measurements.rs"]
+mod measurements;
+
 use reachin_core::{OpenPbrSurface, Recipe, strain::Strain};
 use reachin_textile::{
     baker::bake_with_field,
@@ -126,11 +129,18 @@ fn reference(json: &str) -> Recipe {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut args = std::env::args_os().skip(1);
-    let (Some(dir), None) = (args.next(), args.next()) else {
-        return Err("usage: inverse_coupon NEW_OUTPUT_DIRECTORY".into());
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let dir = match args.as_slice() {
+        [flag, input, output] if flag == "--fit" => {
+            return measurements::run(Path::new(input), Path::new(output));
+        }
+        [dir] if dir != "--fit" => Path::new(dir),
+        _ => {
+            return Err(
+                "usage: inverse_coupon [--fit MEASUREMENTS.csv] NEW_OUTPUT_DIRECTORY".into(),
+            );
+        }
     };
-    let dir = Path::new(&dir);
     fs::create_dir(dir)?;
     let mut report = String::from(
         "sample,fit,rank,exact_matches,recipe,denier,roughness_override,loss,delta_normal_t,delta_peak,delta_shoulder,delta_holdout_t,delta_holdout_relit\n",

@@ -48,6 +48,7 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
         col = layout.column(align=True)
         col.label(text="Recipe")
         col.operator("reachin.load_recipe_json", icon="FILE_FOLDER")
+        col.operator("reachin.generate_snapshot", icon="PACKAGE")
         col.prop(settings, "cut_type")
         col.prop(settings, "s_end")
         fit = col.row()
@@ -86,7 +87,12 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
         layout.prop(settings, "rebuild_material")
         if settings.rebuild_material:
             layout.prop(settings, "micro_knit_axis")
-        layout.operator("reachin.generate_stocking", icon="MOD_CLOTH")
+            layout.operator("reachin.edit_highlight_controls", icon="MATERIAL")
+        layout.operator("reachin.generate_stocking", icon="MOD_CLOTH").strict_pose_fit = False
+        if settings.body_mode == "SELECTED_MESH":
+            layout.operator(
+                "reachin.generate_stocking", text="Generate with Static Fit Check", icon="CHECKMARK"
+            ).strict_pose_fit = True
         if settings.last_generation_summary:
             summary_box = layout.box()
             summary_box.label(text=settings.last_generation_summary)
@@ -94,6 +100,25 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
                 summary_box.label(text=settings.last_material_summary, icon="MATERIAL")
             if settings.last_warnings:
                 summary_box.label(text=settings.last_warnings, icon="INFO")
+
+        attachment = layout.box()
+        attachment.label(text="Native Rig Attachment · LOD0")
+        attachment.label(text="Neutral Standard mesh + Armature + manifest")
+        row = attachment.row(align=True)
+        for side in ("LEFT", "RIGHT"):
+            op = row.operator("reachin.attach_native_stocking", text=f"Attach {side.title()}")
+            op.side, op.dyed = side, False
+        attachment.prop(settings, "micro_knit_axis", text="Knit axis (Cycles for dyed)")
+        attachment.label(text="Retained dye · product manifest (no recipe override)")
+        row = attachment.row(align=True)
+        for side in ("LEFT", "RIGHT"):
+            op = row.operator("reachin.attach_native_stocking", text=f"Dyed {side.title()}")
+            op.side, op.dyed = side, True
+
+        bilateral = layout.box()
+        bilateral.label(text="Independent Bilateral · LOD0")
+        bilateral.label(text="Two recipe items, one neutral Standard mannequin")
+        bilateral.operator("reachin.generate_independent_bilateral", icon="FILE_FOLDER")
 
         handoff = layout.box()
         handoff.label(text="Verified Single-Leg Package · LOD0")

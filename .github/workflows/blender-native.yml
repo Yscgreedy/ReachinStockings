@@ -136,6 +136,161 @@ jobs:
           blender --background --factory-startup --threads 2 --python-exit-code 1 \
             --python plugins/blender/test_native_stockings.py -- "$bridge" "$root/review" 2>&1 | tee "$root/host.log"
           python3 ci/blender/check_native_stockings.py "$root/host.log"
+      - name: Install the ZIP and render native rig attachment through the shared ABI
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-native-attachment.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          build="${CARGO_TARGET_DIR:-target}/release"
+          bridge=$(realpath -e "$build/examples/blender_native_stockings")
+          lib=$(realpath -e "$build/libreachin_ffi.so")
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_native_attachment_addon.py -- "$bridge" "$root/review" "$lib" \
+            2>&1 | tee "$root/host.log"
+          test "$(grep -c '^ATTACH_READBACK ' "$root/host.log")" -eq 14
+          test "$(grep -c '^ATTACH_REJECT ' "$root/host.log")" -eq 9
+          test "$(grep -c '^BLENDER53_INSTALLED_NATIVE_ATTACHMENT_PASS ' "$root/host.log")" -eq 1
+      - name: Verify placed Standard native attachment in the installed Blender 5.3 ZIP
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-local-bind.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          build="${CARGO_TARGET_DIR:-target}/release"
+          bridge=$(realpath -e "$build/examples/blender_native_stockings")
+          lib=$(realpath -e "$build/libreachin_ffi.so")
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_local_bind_addon.py -- "$bridge" "$root/review" "$lib" \
+            2>&1 | tee "$root/host.log"
+          test "$(grep -c '^LOCAL_BIND ' "$root/host.log")" -eq 12
+          test "$(grep -c '^ATTACH_REJECT ' "$root/host.log")" -eq 7
+          test "$(grep -Fxc 'BLENDER53_LOCAL_BIND_PASS' "$root/host.log")" -eq 1
+      - name: Verify and render explicit same-side native pose optics snapshot
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-pose-optics.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          build="${CARGO_TARGET_DIR:-target}/release"
+          bridge=$(realpath -e "$build/examples/blender_native_stockings")
+          lib=$(realpath -e "$build/libreachin_ffi.so")
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_pose_optics_addon.py -- "$bridge" "$root/review" "$lib" \
+            2>&1 | tee "$root/host.log"
+          test "$(grep -c '^POSE_IDENTITY ' "$root/host.log")" -eq 1
+          test "$(grep -c '^POSE_REJECT ' "$root/host.log")" -eq 23
+          test "$(grep -c '^BLENDER53_POSE_OPTICS_PASS ' "$root/host.log")" -eq 1
+      - name: Install the ZIP and render dyed native rig with optional knit axis
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p reachin-cli
+          root=$(mktemp -d "$RUNNER_TEMP/blender-dyed-native.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          build="${CARGO_TARGET_DIR:-target}/release"
+          bridge=$(realpath -e "$build/examples/blender_native_stockings")
+          lib=$(realpath -e "$build/libreachin_ffi.so")
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_dyed_native_attachment_addon.py -- "$bridge" "$root/review" "$lib" \
+            2>&1 | tee "$root/host.log"
+          test "$(grep -c '^DYED_NATIVE_REJECT ' "$root/host.log")" -eq 15
+          test "$(grep -c '^ATTACH_READBACK ' "$root/host.log")" -eq 2
+          test "$(grep -c '^BLENDER53_DYED_NATIVE_ATTACHMENT_PASS ' "$root/host.log")" -eq 1
+      - name: Generate exact frozen ProductLibrary revisions in the installed Blender 5.3 ZIP
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-frozen-product.XXXXXXXX")
+          build="${CARGO_TARGET_DIR:-target}/release"
+          cli=$(realpath -e "$build/reachin-cli")
+          lib=$(realpath -e "$build/libreachin_ffi.so")
+          host=$(realpath -e "$(command -v blender)")
+          python3 -B plugins/blender/test_frozen_snapshot_addon.py \
+            --blender "$host" --cli "$cli" --lib "$lib" --out "$root/review" \
+            2>&1 | tee "$root/host.log"
+          test "$(grep -c '^PASS installed ZIP, material revisions, axis parity, rejected inputs, old rebuild ' "$root/host.log")" -eq 1
+          test "$(grep -c '^PASS cold reopen ' "$root/host.log")" -eq 1
+          test "$(grep -cE '^Error: (Frozen product rejected:|ReachinStockings generation failed:)' "$root/host.log")" -eq 11
+          python3 - "$root/review" "$cli" "$lib" <<'PY'
+          import hashlib
+          import json
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          work, cli, lib = map(Path, sys.argv[1:])
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+
+          fixture = json.loads((work / "fixture.json").read_bytes())
+          report = json.loads((work / "report.json").read_bytes())
+          saved = json.loads((work / "expected.json").read_bytes())
+          assert fixture["cli_sha256"] == sha(cli.read_bytes())
+          assert fixture["library_sha256"] == sha(lib.read_bytes())
+          assert report["negative_controls"] == 11 and len(report["native_loads"]) == 10
+          with zipfile.ZipFile(work / "addon.zip") as archive:
+              assert sha(archive.read(report["native_zip_member"])) == fixture["library_sha256"]
+          installed = work / "scripts/addons" / report["native_zip_member"]
+          assert sha(installed.read_bytes()) == fixture["library_sha256"]
+          assert all(Path(call["path"]).resolve() == installed.resolve()
+                     and call["sha256"] == fixture["library_sha256"]
+                     for call in report["native_loads"])
+          assert report["material_revision_1"]["material"]["revision"] == 1
+          assert report["material_revision_2"]["material"]["revision"] == 2
+          assert report["material_changed_images"]
+          assert saved["receipt"] == report["material_revision_2"] and saved["axis"] is True
+          assert len(saved["signature"]["images"]) == 7
+          assert not (work / "selected.json").exists() and not (work / "material-selected.json").exists()
+          assert (work / "result.blend").is_file()
+          print("BLENDER53_FROZEN_PRODUCT_PASS native_loads=10 rejected=11 material=1,2")
+          PY
+      - name: Verify saved dye revision editor in the installed Blender 5.3 ZIP
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-dye-editor.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          export BLENDER_USER_CONFIG="$BLENDER_USER_RESOURCES/config"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS" "$BLENDER_USER_CONFIG"
+          build="${CARGO_TARGET_DIR:-target}/release"
+          bridge=$(realpath -e "$build/examples/blender_native_stockings")
+          lib=$(realpath -e "$build/libreachin_ffi.so")
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_dye_editor_addon.py -- "$bridge" "$root/review" "$lib" \
+            2>&1 | tee "$root/host.log"
+          test "$(grep -c '^REJECT ' "$root/host.log")" -eq 6
+          test "$(grep -c '^DYE_EDITOR_PASS ' "$root/host.log")" -eq 1
+      - name: Install the ZIP and render independent bilateral multi-item LOD0 assets
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-independent-bilateral.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          lib=$(realpath -e "${CARGO_TARGET_DIR:-target}/release/libreachin_ffi.so")
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_independent_bilateral_addon.py -- "$root/review" "$lib" \
+            2>&1 | tee "$root/host.log"
+          test "$(grep -c '^BILATERAL_REJECT ' "$root/host.log")" -eq 10
+          test "$(grep -c '^BLENDER53_INDEPENDENT_BILATERAL_PASS ' "$root/host.log")" -eq 1
       - name: Verify native Blender 5.3 OpenPBR socket mapping and optical controls
         shell: bash
         run: |
@@ -196,6 +351,21 @@ jobs:
           blender --background --factory-startup --threads 2 --python-exit-code 1 \
             --python plugins/blender/test_cuff_fit.py -- \
             --cuff-handoff target/release/examples/cuff_handoff
+      - name: Check selected-body static pose fit through the installed ZIP
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-selected-pose-fit.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          lib=$(realpath -e "${CARGO_TARGET_DIR:-target}/release/libreachin_ffi.so")
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_selected_pose_fit_addon.py -- --lib "$lib" --out "$root/review" \
+            2>&1 | tee "$root/host.log"
+          test "$(grep -c '^SELECTED_POSE_FIT_REJECT ' "$root/host.log")" -eq 4
+          test "$(grep -c '^BLENDER53_SELECTED_POSE_FIT_PASS ' "$root/host.log")" -eq 1
       - name: Render native Blender material in Cycles and compare its optical response
         shell: bash
         run: |
@@ -207,6 +377,23 @@ jobs:
             --python plugins/blender/render_cycles_optics.py -- \
             --lib target/release/libreachin_ffi.so --out "$RUNNER_TEMP/blender-cycles-optics"
           cat "$RUNNER_TEMP/blender-cycles-optics/cycles_optics_report.json"
+      - name: Replay explicit material-look recipes through installed Blender 5.3 Cycles
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-material-look.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          build="${CARGO_TARGET_DIR:-target}/release"
+          cli=$(realpath -e "$build/reachin-cli")
+          lib=$(realpath -e "$build/libreachin_ffi.so")
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_material_look_addon.py -- \
+            --cli "$cli" --lib "$lib" --out "$root/review" 2>&1 | tee "$root/host.log"
+          test "$(grep -c '^MATERIAL_LOOK_READBACK ' "$root/host.log")" -eq 5
+          test "$(grep -c '^BLENDER53_MATERIAL_LOOK_PASS ' "$root/host.log")" -eq 1
       - name: Verify legacy GLB import, fit and managed UV-axis contract
         shell: bash
         run: |
@@ -291,6 +478,95 @@ jobs:
           blender --background --factory-startup --threads 2 --python-exit-code 1 \
             --python tools/check_blender53_managed_visual.py -- --charcoal "$charcoal" --mist "$mist" 2>&1 | tee "$receipt"
           test "$(grep -c '^BLENDER53_MANAGED_VISUAL_PRODUCT_PASS ' "$receipt")" -eq 1
+      - name: Render actual opt-in micro knit-axis packages in Cycles
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-managed-knit-axis-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          cli=target/release/reachin-cli
+          temp="$RUNNER_TEMP/blender-managed-knit"
+          "$cli" export --recipe validation/asset-v1/charcoal-tangent97.rsk.json --blender-knit-axis --out "$temp-charcoal"
+          "$cli" export --recipe validation/asset-v1/mist-tangent97.rsk.json --blender-knit-axis --out "$temp-mist"
+          "$cli" export --recipe validation/asset-v1/charcoal-tangent97.rsk.json --blender-knit-axis --anisotropy 0 --out "$temp-zero"
+          "$cli" export --preset jk_striped_overknee --resolution 256 --blender-knit-axis --out "$temp-rib"
+          "$cli" export --recipe validation/asset-v1/mist-tangent97.rsk.json --resolution 768 --normal gl --blender-knit-axis --out "$temp-gl"
+          if "$cli" export --preset fishnet_thigh_high --resolution 256 --blender-knit-axis --out "$temp-invalid"; then
+            echo "Unexpectedly exported an unsupported weave" >&2
+            exit 1
+          fi
+          test ! -e "$temp-invalid"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_managed_knit_axis.py -- \
+            --charcoal-off "$RUNNER_TEMP/blender-managed-visual-charcoal" --charcoal-on "$temp-charcoal" \
+            --mist-off "$RUNNER_TEMP/blender-managed-visual-mist" --mist-on "$temp-mist" \
+            --zero "$temp-zero" --rib "$temp-rib" --gl "$temp-gl" 2>&1 | tee "$temp.log"
+          test "$(grep -c '^BLENDER53_MANAGED_KNIT_AXIS_PASS ' "$temp.log")" -eq 1
+      - name: Render actual retained PNG dye on selected-leg GLBs in Cycles
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-single-leg-dye-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          receipt="$RUNNER_TEMP/blender-single-leg-dye.log"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_single_leg_dye.py -- --cli target/release/reachin-cli \
+            --work "$RUNNER_TEMP/blender-single-leg-dye" 2>&1 | tee "$receipt"
+          test "$(grep -c '^BLENDER53_SINGLE_LEG_PRODUCTION_DYE_PASS ' "$receipt")" -eq 1
+      - name: Render exact ordered dye footprints against the analytic GLB oracle
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-dye-footprint-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          receipt="$RUNNER_TEMP/blender-dye-footprint.log"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_dye_footprint.py -- --cli target/release/reachin-cli \
+            --work "$RUNNER_TEMP/blender-dye-footprint" 2>&1 | tee "$receipt"
+          test "$(grep -c '^BLENDER53_SINGLE_LEG_DYE_FOOTPRINT_PASS ' "$receipt")" -eq 1
+      - name: Render actual full closed charted pair and verify material-domain isolation
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-charted-pair-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          receipt="$RUNNER_TEMP/blender-charted-pair.log"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_charted_pair.py -- --cli target/release/reachin-cli \
+            --work "$RUNNER_TEMP/blender-charted-pair" 2>&1 | tee "$receipt"
+          test "$(grep -c '^BLENDER53_CHARTED_PAIR_PASS ' "$receipt")" -eq 1
+      - name: Import exact charted pair with three managed OpticsV1 materials
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-managed-charted-pair-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          receipt="$RUNNER_TEMP/blender-managed-charted-pair.log"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_managed_charted_pair.py -- --cli target/release/reachin-cli \
+            --lib target/release/libreachin_ffi.so --work "$RUNNER_TEMP/blender-managed-charted-pair" 2>&1 | tee "$receipt"
+          test "$(grep -c '^BLENDER53_MANAGED_CHARTED_PAIR_PASS ' "$receipt")" -eq 1
+          test "$(grep -c '^MANAGED_CHART_REJECT ' "$receipt")" -eq 7
+      - name: Render an explicit local authored LOD0 damage patch on a stock GLB
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-single-leg-damage-home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          receipt="$RUNNER_TEMP/blender-single-leg-damage.log"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_single_leg_damage.py -- --cli target/release/reachin-cli \
+            --work "$RUNNER_TEMP/blender-single-leg-damage" 2>&1 | tee "$receipt"
+          test "$(grep -c '^LOCAL_DAMAGE_PACKAGE ' "$receipt")" -eq 3
+          test "$(grep -c '^LOCAL_DAMAGE_ZERO_CONTROL ' "$receipt")" -eq 2
+          test "$(grep -c '^LOCAL_DAMAGE_REJECT ' "$receipt")" -eq 14
+          test "$(grep -c '^BLENDER53_LOCAL_DAMAGE_PASS ' "$receipt")" -eq 1
       - name: Replay static foot-local contact and fit-basis probes
         shell: bash
         run: |
@@ -364,3 +640,89 @@ jobs:
           test "$(grep -c '^OK$' "$checker_receipt")" -eq 1
           cargo run --locked --release -p reachin-geometry --example yarn_compression > "$cycle"
           python3 tools/check_yarn_compression_cycle.py validation/yarn-compression-v1/cycle.csv "$cycle"
+      - name: Replay the certified #253 same-leg stack through native Cycles
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-certified-stack.XXXXXXXX")
+          export PYTHONDONTWRITEBYTECODE=1
+          export REACHIN_STACK253_TEST_ROOT="$root"
+          export REACHIN_STACK253_TEST_BLENDER="$(realpath -e "$(command -v blender)")"
+          export REACHIN_STACK253_TEST_LIBRARY="$(realpath -e "${CARGO_TARGET_DIR:-target}/release/libreachin_ffi.so")"
+          REACHIN_STACK253_LOOKDEV_OUTPUT="$root/accepted.json" cargo test --locked --release \
+            -p reachin-geometry --lib dynamics::guarded::tests::stack253::relaxed_left \
+            -- --ignored --exact --nocapture 2>&1 | tee "$root/rust.log"
+          test "$(grep -c '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$root/rust.log")" -eq 1
+          test -f "$root/accepted.json"
+          test ! -L "$root/accepted.json"
+          raw_sha=$(sha256sum "$root/accepted.json" | cut -d' ' -f1)
+          bytes=$(wc -c < "$root/accepted.json")
+          test "$(grep -Fxc "STACK253_LOOKDEV sha256=$raw_sha bytes=$bytes" "$root/rust.log")" -eq 1
+          python3 tools/stack253_fixture.py "$root/accepted.json" --expected-raw-sha256 "$raw_sha"
+          python3 tools/build_certified_stack_blender.py --blender "$REACHIN_STACK253_TEST_BLENDER" \
+            --lib "$REACHIN_STACK253_TEST_LIBRARY" --fixture "$root/accepted.json" --out "$root/packed.blend"
+          BLENDER_USER_RESOURCES="$root/source-free-home" "$REACHIN_STACK253_TEST_BLENDER" \
+            --background --factory-startup --disable-autoexec --threads 2 --python-exit-code 1 \
+            "$root/packed.blend" --python tools/check_certified_stack_blender.py -- "$root/raw"
+          python3 -m venv "$root/python"
+          py="$root/python/bin/python"
+          "$py" -m pip install --disable-pip-version-check --only-binary=:all: --timeout 15 --retries 1 \
+            'numpy==2.3.5' 'OpenEXR==3.5.5'
+          "$py" tools/measure_certified_stack.py "$root/raw" \
+            --blend-sha256 "$(sha256sum "$root/packed.blend" | cut -d' ' -f1)" \
+            --fixture-raw-sha256 "$raw_sha"
+          "$py" -m unittest discover -s tools -p test_certified_stack_blender.py -v 2>&1 | tee "$root/check.log"
+          grep -Eq '^Ran 12 tests in ' "$root/check.log"
+          grep -Fx 'OK' "$root/check.log"
+      - name: Replay certified #195 local craft optical coupons through native Cycles
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-native-craft.XXXXXXXX")
+          export PYTHONDONTWRITEBYTECODE=1
+          export BLENDER_USER_RESOURCES="$root/home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          REACHIN_NATIVE_CRAFT_FIXTURE="$root/swatches.tsv" cargo test --locked --release \
+            -p reachin-textile --test craft_response -- --nocapture 2>&1 | tee "$root/rust.log"
+          test "$(grep -c '^test result: ok\. 11 passed; 0 failed; 0 ignored;' "$root/rust.log")" -eq 1
+          test "$(grep -c '^NATIVE_CRAFT_FIXTURE_PASS cases=9 side=128 bytes=' "$root/rust.log")" -eq 1
+          fixture_sha=$(sha256sum "$root/swatches.tsv" | cut -d' ' -f1)
+          python3 plugins/blender/build_zip.py --out "$root/addon.zip" \
+            --lib "$(realpath -e "${CARGO_TARGET_DIR:-target}/release/libreachin_ffi.so")"
+          blender --background --factory-startup --disable-autoexec --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_craft_response.py -- \
+            --fixture "$root/swatches.tsv" --fixture-sha256 "$fixture_sha" \
+            --addon "$root/addon.zip" --addon-sha256 "$(sha256sum "$root/addon.zip" | cut -d' ' -f1)" \
+            --out "$root/host" 2>&1 | tee "$root/blender.log"
+          test "$(grep -c '^NATIVE_CRAFT_COUPON_PASS 9 4 18 ' "$root/blender.log")" -eq 1
+          python3 -m venv "$root/python"
+          py="$root/python/bin/python"
+          "$py" -m pip install --disable-pip-version-check --only-binary=:all: --timeout 15 --retries 1 \
+            'numpy==2.3.5' 'OpenEXR==3.5.5'
+          "$py" tools/verify_native_craft_capture.py --fixture "$root/swatches.tsv" --fixture-sha256 "$fixture_sha" \
+            --captures "$root/host" --receipt-sha256 "$(sha256sum "$root/host/receipt.json" | cut -d' ' -f1)" \
+            | tee "$root/replay.json"
+          "$py" - "$root/replay.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          r = json.loads(Path(sys.argv[1]).read_text())
+          assert (r["cases"], r["texel_witnesses"], r["captures"], len(r["rejected"])) == (9, 36, 18, 9)
+          assert r["alpha_error"] < 2e-5 and r["direct_error"] < 2e-5
+          assert len(r["full_backing_minus_direct"]) == 4
+          PY
+      - name: Verify posed back-seam phase in Blender 5.3 Cycles
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-seam.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          mkdir "$BLENDER_USER_RESOURCES"
+          cargo build --locked --release -p reachin-geometry --example blender_seam
+          fixture="${CARGO_TARGET_DIR:-target}/release/examples/blender_seam"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_seam.py -- "$fixture" "$root/run" 2>&1 | tee "$root/host.log"
+          python3 tools/verify_blender53_seam.py "$fixture" "$root"

@@ -1848,6 +1848,7 @@ dependencies = [
  "reachin-core",
  "reachin-export",
  "reachin-textile",
+ "serde",
  "serde_json",
  "sha2",
 ]
@@ -1868,6 +1869,7 @@ dependencies = [
  "bevy_mikktspace",
  "bytemuck",
  "crc32fast",
+ "fdeflate",
  "glam",
  "png 0.17.16",
  "reachin-body",

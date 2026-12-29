@@ -2358,7 +2358,7 @@ impl StockingRenderer {
             base_flags |= 128;
         }
 
-        let pbr = OpenPbrSurface::from_recipe(&recipe);
+        let (pbr, auto_roughness) = OpenPbrSurface::from_recipe_with_auto_roughness(&recipe);
 
         let tex = &recipe.textile;
         let [tr, tg, tb] = tex.top_color.unwrap_or(pbr.base_color);
@@ -2459,7 +2459,7 @@ impl StockingRenderer {
                 1.0,
             ],
             groups,
-            pbr_controls: [pbr.specular_weight, inner_sd, outer_sd, 0.0],
+            pbr_controls: [pbr.specular_weight, inner_sd, outer_sd, auto_roughness],
             highlight: [
                 recipe.textile.axis_rotation_radians(),
                 recipe.textile.micro_normal_gain(),
@@ -3487,7 +3487,6 @@ mod tests {
             return;
         };
         let mut recipe = find_preset("sheer_20d_black").unwrap();
-        recipe.textile.specular_roughness_override = Some(0.65);
         recipe.textile.coat_weight_override = Some(0.6);
         recipe.textile.coat_roughness_override = Some(0.3);
         recipe.textile.sheen = 0.6;
@@ -3502,17 +3501,20 @@ mod tests {
             tension.contact = false;
         }
         let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
-        {
+        let full = shared.lock().unwrap().camera;
+        let close = {
             let mut state = shared.lock().unwrap();
             state
                 .camera
                 .set_yarn_closeup(recipe.silhouette.s_start, recipe.silhouette.s_end);
             state.camera.distance = 0.14;
             state.snap_pose();
-        }
+            state.camera
+        };
         let mut renderer = StockingRenderer::new(shared.clone());
         renderer.prepare(&device, &queue);
-        let mut capture = |style, weight, coat, variation, format| {
+        let mut capture = |style, weight, coat, variation, roughness, format| {
+            recipe.textile.specular_roughness_override = roughness;
             recipe.style.profile = style;
             recipe.textile.specular_weight_override = Some(weight);
             recipe.textile.coat_weight_override = Some(coat);
@@ -3526,11 +3528,12 @@ mod tests {
             reachin_core::StyleProfile::PhotorealPbr,
             reachin_core::StyleProfile::StylizedPbr,
         ] {
+            shared.lock().unwrap().camera = close;
             // Both captures run the unchanged production shader. The beauty
             // image includes tonemapping; the raw linear target also catches
             // smaller shifts that fall below the beauty quantization step.
-            let retained_auto = capture(style, 0.0, 0.6, None, beauty);
-            let retained_uniform = capture(style, 0.0, 0.6, Some(0.0), beauty);
+            let retained_auto = capture(style, 0.0, 0.6, None, Some(0.65), beauty);
+            let retained_uniform = capture(style, 0.0, 0.6, Some(0.0), Some(0.65), beauty);
             assert_frames_match(
                 &retained_auto,
                 &retained_uniform,
@@ -3538,11 +3541,19 @@ mod tests {
                 24,
                 "roughness variation reshaped the retained coat",
             );
-            let retained_linear = capture(style, 0.0, 0.6, None, linear);
-            let uniform_linear = capture(style, 0.0, 0.6, Some(0.0), linear);
-            let uncoated = capture(style, 0.0, 0.0, None, linear);
-            let glossy_auto = capture(style, 1.0, 0.6, None, linear);
-            let glossy_uniform = capture(style, 1.0, 0.6, Some(0.0), linear);
+            let retained_linear = capture(style, 0.0, 0.6, None, Some(0.65), linear);
+            let uniform_linear = capture(style, 0.0, 0.6, Some(0.0), Some(0.65), linear);
+            let uncoated = capture(style, 0.0, 0.0, None, Some(0.65), linear);
+            let glossy_auto = capture(style, 1.0, 0.6, None, Some(0.65), linear);
+            let glossy_uniform = capture(style, 1.0, 0.6, Some(0.0), Some(0.65), linear);
+            // The full leg exposes the broad strip response even when the
+            // yarn close-up misses the softbox. Compare both edits to Auto.
+            shared.lock().unwrap().camera = full;
+            let retained_rough = capture(style, 0.0, 0.6, None, Some(0.65), linear);
+            let glossy_rough = capture(style, 1.0, 0.6, None, Some(0.65), linear);
+            let retained_default = capture(style, 0.0, 0.6, None, None, linear);
+            let retained_smooth = capture(style, 0.0, 0.6, None, Some(0.18), linear);
+            let glossy_smooth = capture(style, 1.0, 0.6, None, Some(0.18), linear);
             let count_changes = |a: &[u8], b: &[u8], relative_tolerance: f32| {
                 a.chunks_exact(8)
                     .zip(b.chunks_exact(8))
@@ -3557,6 +3568,21 @@ mod tests {
                     .count()
             };
             let retained_changes = count_changes(&retained_linear, &uniform_linear, 0.002);
+            let retained_base = count_changes(&retained_default, &retained_rough, 0.002);
+            let retained_smooth = count_changes(&retained_default, &retained_smooth, 0.002);
+            let primary_base = count_changes(&glossy_rough, &glossy_smooth, 0.002);
+            eprintln!(
+                "COAT_BASE {style:?}: {retained_base} rough, {retained_smooth} smooth, \
+                 {primary_base} enabled"
+            );
+            assert!(
+                retained_base <= 24 && retained_smooth <= 24,
+                "{style:?}: base roughness reshaped the retained coat"
+            );
+            assert!(
+                primary_base > 100,
+                "{style:?}: no primary roughness response"
+            );
             let coat_response = count_changes(&retained_linear, &uncoated, 0.002);
             let primary_response = count_changes(&glossy_auto, &glossy_uniform, 0.0005);
             eprintln!(

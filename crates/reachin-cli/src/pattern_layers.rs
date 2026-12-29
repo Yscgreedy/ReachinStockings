@@ -1,5 +1,7 @@
-mod png_masks;
-use png_masks::Masks;
+mod masks;
+mod svg;
+
+use masks::Masks;
 use reachin_core::{
     pattern_layer::{
         PatternLayers,

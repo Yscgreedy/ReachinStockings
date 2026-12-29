@@ -1,0 +1,44 @@
+Cc0FemaleStandard Left Ankle face=2415 motion_m=0.317523 coverage=[0.0, 1.0, 1.0, 1.0, 1.0, 0.49122923612594604, 0.0]
+Cc0FemaleStandard Left Diamond face=1957 motion_m=0.332983 coverage=[0.0, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.0]
+Cc0FemaleStandard Left Back face=1957 motion_m=0.332983 coverage=[0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0]
+invalid face=1909 Lod2 Replaced
+legacy inverse Cc0FemaleStandard Left Cuff pose=2 Lod0 offset=0 Unrepresentable
+legacy inverse Cc0FemaleStandard Left Cuff pose=2 Lod1 offset=0 Unrepresentable
+legacy inverse Cc0FemaleStandard Left Cuff pose=2 Lod2 offset=0 Unrepresentable
+Cc0FemaleStandard Left Cuff face=1545 motion_m=0.206777 coverage=[0.015583977103233337, 0.492811381816864, 0.8799999952316284, 0.8500000238418579, 0.8799999952316284, 0.492811381816864, 0.015583977103233337]
+Cc0FemaleStandard Right Ankle face=2159 motion_m=0.229077 coverage=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+Cc0FemaleStandard Right Diamond face=443 motion_m=0.256412 coverage=[0.0, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.0]
+Cc0FemaleStandard Right Back face=443 motion_m=0.256412 coverage=[0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0]
+invalid face=395 Lod2 Replaced
+Cc0FemaleStandard Right Cuff face=32 motion_m=0.225917 coverage=[0.015583977103233337, 0.492811381816864, 0.8799999952316284, 0.8500000238418579, 0.8799999952316284, 0.492811381816864, 0.015583977103233337]
+Cc0FemaleGeneric Left Ankle face=619 motion_m=0.275945 coverage=[0.0, 1.0, 1.0, 1.0, 1.0, 0.49122923612594604, 0.0]
+Cc0FemaleGeneric Left Diamond face=708 motion_m=0.300074 coverage=[0.0, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.0]
+Cc0FemaleGeneric Left Back face=708 motion_m=0.300074 coverage=[0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0]
+invalid face=922 Lod2 Replaced
+legacy inverse Cc0FemaleGeneric Left Cuff pose=2 Lod0 offset=0 Unrepresentable
+legacy inverse Cc0FemaleGeneric Left Cuff pose=2 Lod1 offset=0 Unrepresentable
+legacy inverse Cc0FemaleGeneric Left Cuff pose=2 Lod2 offset=0 Unrepresentable
+Cc0FemaleGeneric Left Cuff face=1624 motion_m=0.199593 coverage=[0.015583977103233337, 0.492811381816864, 0.8799999952316284, 0.8500000238418579, 0.8799999952316284, 0.492811381816864, 0.015583977103233337]
+Cc0FemaleGeneric Right Ankle face=2678 motion_m=0.200060 coverage=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+Cc0FemaleGeneric Right Diamond face=2497 motion_m=0.211528 coverage=[0.0, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.0]
+Cc0FemaleGeneric Right Back face=2497 motion_m=0.211528 coverage=[0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0]
+invalid face=2289 Lod1 Collapsed
+invalid face=2289 Lod2 Collapsed
+Cc0FemaleGeneric Right Cuff face=1748 motion_m=0.218152 coverage=[0.015583977103233337, 0.492811381816864, 0.8799999952316284, 0.8500000238418579, 0.8799999952316284, 0.492811381816864, 0.015583977103233337]
+Cc0FemaleAthletic Left Ankle face=1773 motion_m=0.233189 coverage=[0.0, 1.0, 1.0, 1.0, 1.0, 0.49122923612594604, 0.0]
+Cc0FemaleAthletic Left Diamond face=1343 motion_m=0.263521 coverage=[0.0, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.0]
+Cc0FemaleAthletic Left Back face=1343 motion_m=0.263521 coverage=[0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0]
+invalid face=1177 Lod2 Collapsed
+legacy inverse Cc0FemaleAthletic Left Cuff pose=1 Lod2 offset=0 Unrepresentable
+Cc0FemaleAthletic Left Cuff face=34 motion_m=0.190279 coverage=[0.015583977103233337, 0.492811381816864, 0.8799999952316284, 0.8500000238418579, 0.8799999952316284, 0.492811381816864, 0.015583977103233337]
+Cc0FemaleAthletic Right Ankle face=1642 motion_m=0.177161 coverage=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+Cc0FemaleAthletic Right Diamond face=1354 motion_m=0.179761 coverage=[0.0, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 0.0]
+Cc0FemaleAthletic Right Back face=1354 motion_m=0.179761 coverage=[0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0]
+invalid face=1104 Lod1 Replaced
+invalid face=1104 Lod2 Replaced
+legacy inverse Cc0FemaleAthletic Right Cuff pose=0 Lod0 offset=0 Unrepresentable
+legacy inverse Cc0FemaleAthletic Right Cuff pose=0 Lod1 offset=0 Unrepresentable
+legacy inverse Cc0FemaleAthletic Right Cuff pose=2 Lod0 offset=0 Unrepresentable
+legacy inverse Cc0FemaleAthletic Right Cuff pose=2 Lod1 offset=0 Unrepresentable
+Cc0FemaleAthletic Right Cuff face=104 motion_m=0.211177 coverage=[0.015583977103233337, 0.492811381816864, 0.8799999952316284, 0.8500000238418579, 0.8799999952316284, 0.492811381816864, 0.015583977103233337]
+samples=1512 certified=1512 exact_cache_centres=1026 lost=8 legacy_invalid=11 legacy_cell_changes=578 max_inverse_needle_course=[0.0, 0.0] max_inverse_mask_lsb=0

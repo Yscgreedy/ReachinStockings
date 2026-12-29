@@ -1,0 +1,52 @@
+# `tools/` Script Index
+
+Initially verified against `main` (`6bd637ccfbee07ea91bf6d418d71813f726695c4`). Updated for #185; covers all 117 top-level scripts (33 test modules) and eight scripts in `reference_studio/` (two test modules); fixtures are listed separately. A role in this index does not imply the script runs on every PR or that a synthetic fixture constitutes measured textile calibration.
+
+## CI Gates & Packaging
+
+- Contract & schema: `asset_contract.py`, `check_product_export.py`, `check_glb_delivery.cjs`, `check_openpbr_mapping_catalog.py`, `check_hosiery_samples.py`, `check_joint_lod.py`
+- Calibration, optics & audit: `calibrate.py`, `filament_reference.py`, `identifiability.py`, `measure_optical_coupon.py`, [`check_inverse_coupon.py`](../docs/inverse-coupon.md), `check_yarn_compression_cycle.py`, `compare_blender_studio.py`, `contact_surface_audit.py`
+- Bundled by `plugins/blender/build_zip.py` (lines 29-30): `reachin_single_leg_package.py` (strict preflight and ephemeral vertex-ID transport), `import_single_leg_blender.py` (opt-in standard glTF single-leg import)
+
+## Blender 5.3 Host and Exchange Checks
+
+- Charted pair & managed import: `check_blender53_charted_pair.py`, `check_blender53_managed_charted_pair.py`, `check_blender53_managed_axis.py`, `check_blender53_managed_knit_axis.py`, `check_blender53_managed_visual.py`, `check_blender53_legacy_color.py`
+- Exchange, material & dye/damage: `check_blender53_exchange.py`, `check_blender53_material_response.py`, `check_blender53_dye_footprint.py`, `check_blender53_single_leg_damage.py`, `check_blender53_single_leg_dye.py`
+- Engine & scene probes: `check_blender_engine_capabilities.py`, `check_blender_wrinkle_drive.py`, `check_display_scene_blender.py`, `check_openpbr_mapping_blender.py`
+- Native craft, seam and certified same-leg stack: `check_blender53_craft_response.py`, `check_blender53_seam.py`, `build_certified_stack_blender.py`, `check_certified_stack_blender.py`, `stack253_blender_host.py` (internal host helper), `verify_blender53_seam.py`, `verify_native_craft_capture.py`
+- Full-leg backing / Alpha / strain replay: `blender_backing_path_probe.py`, `blender_full_leg_alpha_closure.py` (diagnostic graph only), `replay_blender53_full_leg_strain.py`
+
+## Parity/Contract Checks
+
+- Offline oracles & ledgers: `check_image_observations.py`, `check_ordered_wear_optics.py`, `check_regional_strain.py`, `check_wear_targets_223.py`, `check_yarn_mass_ledger.py`
+- Legacy diffing: `compare_pattern_exports.py`
+
+## Unit Tests
+
+33 top-level test modules:
+
+- Core, contract & calibration: `test_analytic_curvature.py`, `test_asset_contract.py`, `test_calibrate.py`, `test_check_product_export.py`, `test_check_hosiery_samples.py`, `test_check_image_observations.py`, `test_check_yarn_compression_cycle.py`, `test_compare_blender_studio.py`, `test_contact_surface_audit.py`
+- Blender & optical checks: `test_blender_import_fit.py`, `test_blender_micro_normal.py`, `test_blender_single_leg.py`, `test_check_blender53_exchange.py`, `test_grazing.py`, `test_highlight_sweep_pairs.py`, `test_measure_dual_reference.py`, `test_measure_optical_coupon.py`, `test_render_binding_experiment.py`, `test_run_hosiery_blender.py`, `test_run_hosiery_samples.py`, `test_skin_metrics.py`
+- Fixtures, curvature & toe: `test_local_curvature_feasibility.py`, `test_pattern_layer_fixture.py`, `test_stitch_chart_fixture.py`, `test_toe_contact_experiment.py`, `test_toe_front_overlap.py`, `test_toe_gap_diagnostic.py`
+- Backing, curved optics, skin, highlight and certified-stack diagnostics: `test_backing_path_metrics.py`, `test_certified_stack_blender.py`, `test_curved_optics.py`, `test_highlight_profiles.py`, `test_skin_lit_response_metrics.py`, `test_strain_gradient_metrics.py`
+
+## Runners/Workers
+
+- Batch drivers: `run_hosiery_blender.py`, `run_hosiery_samples.py`
+- Blender workers & renderers: `blender_compare_worker.py`, `hosiery_blender_worker.py`, `render_grazing_blender.py`, `render_optical_coupon_blender.py`, `render_skin_coupling.py`
+- Controlled appearance capture: `blender_bonn_nylon_coupons.py`, `blender_highlight_profiles.py`, `capture_material_repeat.py`, `render_curved_optics_blender.py`, `render_skin_lit_response.py`
+
+## One-off Diagnostics
+
+- Curvature, grazing & skin: `analytic_curvature.py`, `grazing_fixture.py`, `local_curvature_feasibility.py`, `measure_dual_reference.py`, `measure_grazing.py`, `render_binding_experiment.py`, `shoe_contact_diagnostic.py`, `skin_metrics.py`
+- Toe diagnostics: `toe_contact_experiment.py`, `toe_front_fixture.py`, `toe_front_overlap.py`, `toe_gap_diagnostic.py`
+- Unmounted Rust standalone (not in Cargo workspace; compile via `rustc --edition=2024 tools/toe_front_frames.rs`): `toe_front_frames.rs`
+- Offline backing, optical and strain readers: `backing_path_metrics.py`, `curved_optics_exr.py`, `curved_optics_fixture.py`, `highlight_profiles.py`, `material_repeat_proof.py`, `measure_bonn_nylon_lobe.py`, `measure_certified_stack.py`, `measure_reference_studio_highlights.py`, `skin_lit_response_metrics.py`, `strain_gradient_metrics.py`. Some depend on separately supplied, authorized research data or captures; no download or public rights are implied.
+- Fixture identity and packed craft contract: `native_craft_fixture.py`, `stack253_fixture.py`.
+
+## Reference studio and retained fixtures
+
+- [`reference_studio/`](reference_studio/): `reference_studio/capture.py`, `reference_studio/audit.py`, `reference_studio/host_checks.py`, `reference_studio/masks.py`, `reference_studio/prepare_control.py`, `reference_studio/demo.py` (synthetic smoke), and `reference_studio/test_audit.py`, `reference_studio/test_capture_evidence.py`. Read [the dual-reference baseline](../docs/DUAL_REFERENCE_BASELINE.md) before interpreting captures.
+- Frozen JSON fixtures: `fixtures/shoe_contact_reference_v1.json`, `fixtures/stack253_chart_u_v1.json`, `reference_studio/fixtures/CHARCOAL82D.json`, `reference_studio/fixtures/MIST55D.json`.
+
+See [docs/CLI_REFERENCE.md](../docs/CLI_REFERENCE.md) for `reachin-cli` subcommands and [docs/C_ABI.md](../docs/C_ABI.md) for the C ABI surface.

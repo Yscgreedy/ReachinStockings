@@ -111,6 +111,7 @@ extern "C" {
 
 /* Opaque handle owning generated static assets. */
 typedef struct ReachinStaticAssets ReachinStaticAssets;
+typedef struct ReachinVerifiedChartedPair ReachinVerifiedChartedPair;
 
 typedef struct ReachinAbiVersion {
     uint32_t abi_major;
@@ -264,6 +265,64 @@ REACHIN_FFI_API int32_t reachin_generate_static_assets(
 );
 REACHIN_FFI_API void reachin_static_assets_free(ReachinStaticAssets* assets);
 
+/* Optional, versioned native attachment extension. side: 0 = left, 1 = right.
+ * Request pointers hold UTF-8 recipe and neutral HostRigV1 probe JSON. Input
+ * buffers must be readable, unchanged, <=64 KiB recipe / <=16 MiB probe.
+ * out_assets starts NULL, remains NULL on failure; normal asset free applies.
+ * The borrowed receipt describes the render-split LOD0 vertex order.
+ * get_native_attachment returns NOT_AVAILABLE for ordinary static handles.
+ */
+REACHIN_FFI_API int32_t reachin_generate_native_attachment_v1(
+    const uint8_t* recipe_utf8, size_t recipe_len,
+    const uint8_t* probe_utf8, size_t probe_len, uint32_t side,
+    ReachinStaticAssets** out_assets
+);
+/* Optional dyed request, <=1 MiB UTF-8 JSON; same probe, side, ownership,
+ * and output slot rules. The receipt adds a "dyed" subrecord (material hashes,
+ * product identity and resolved recipe); the old generator is unchanged.
+ * The request names an explicit absolute retained layer file; PNG resources
+ * are read via the existing checked retained-document contract. Native receipt
+ * document names the verified source basename (not an archive path);
+ * source_document_embedded/source_resources_embedded are false.
+ */
+REACHIN_FFI_API int32_t reachin_generate_dyed_native_attachment_v1(
+    const uint8_t* request_utf8, size_t request_len,
+    const uint8_t* probe_utf8, size_t probe_len, uint32_t side,
+    ReachinStaticAssets** out_assets
+);
+/* Optional pose-optics snapshot, <=16 MiB UTF-8 JSON.
+ * Requires exact canonical neutral render-split LOD0 positions, indices, UVs,
+ * and corresponding posed positions for one plain Standard open-toe side.
+ * Returned assets keep neutral LOD0 and contain refreshed nominal material
+ * textures; the borrowed receipt schema is reachin-native-pose-optics.v1.
+ * Same output ownership/limits as above. No collision or live-pose claim.
+ */
+REACHIN_FFI_API int32_t reachin_generate_native_pose_optics_v1(
+    const uint8_t* recipe_utf8, size_t recipe_len,
+    const uint8_t* snapshot_utf8, size_t snapshot_len, uint32_t side,
+    ReachinStaticAssets** out_assets
+);
+REACHIN_FFI_API int32_t reachin_assets_get_native_attachment_json_v1(
+    const ReachinStaticAssets* assets, const char** out_utf8, size_t* out_len
+);
+
+/* Optional exact three-file charted-pair V1 verification. Bounded input,
+ * regenerated canonical byte equality, no file access or pose binding.
+ * Domains 0 left, 1 right, 2 shared transition. Texture pointers valid only
+ * while the owned result lives. Free exactly once. Missing symbol = unsupported.
+ */
+REACHIN_FFI_API int32_t reachin_verify_charted_pair_v1(
+    const uint8_t* recipe_utf8, size_t recipe_len,
+    const uint8_t* receipt_utf8, size_t receipt_len,
+    const uint8_t* glb, size_t glb_len,
+    ReachinVerifiedChartedPair** out_pair
+);
+REACHIN_FFI_API int32_t reachin_charted_pair_get_texture_v1(
+    const ReachinVerifiedChartedPair* pair, uint32_t domain, uint32_t kind,
+    ReachinImageView* out_view
+);
+REACHIN_FFI_API void reachin_charted_pair_free_v1(ReachinVerifiedChartedPair* pair);
+
 /* Read-only result accessors (pointers valid until reachin_static_assets_free) */
 REACHIN_FFI_API int32_t reachin_assets_get_info(
     const ReachinStaticAssets* assets,
@@ -397,6 +456,23 @@ REACHIN_FFI_API int32_t reachin_multi_item_get_item_id_v1(
     size_t index,
     const char** out_utf8,
     size_t* out_len
+);
+/* Optional common neutral Standard body view: exactly one visible independent
+ * item per leg, both with identical canonical backing. Buffers borrow the
+ * bundle, in right-handed Y-up meters, and are not separately freed. */
+typedef struct ReachinBilateralBodyVertex {
+    float position[3];
+    float normal[3];
+} ReachinBilateralBodyVertex;
+typedef struct ReachinBilateralBodyView {
+    const ReachinBilateralBodyVertex* vertices;
+    size_t vertex_count;
+    const uint32_t* indices;
+    size_t index_count;
+} ReachinBilateralBodyView;
+REACHIN_FFI_API int32_t reachin_multi_item_borrow_bilateral_body_v1(
+    const ReachinMultiItemBundle* bundle,
+    ReachinBilateralBodyView* out_view
 );
 /* Borrowed view valid until bundle free; do NOT pass to reachin_static_assets_free. */
 REACHIN_FFI_API int32_t reachin_multi_item_borrow_item_assets_v1(

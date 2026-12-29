@@ -2,6 +2,73 @@
 
 对应路线图 [#65](https://github.com/Yscgreedy/ReachinStockings/issues/65)。本插件直接通过 Python `ctypes` 调用共享 Rust C ABI（`libreachin_ffi`，[docs/C_ABI.md](../../docs/C_ABI.md)），在 Blender 进程内生成可撤销的静态丝袜网格（LOD0），全程无需启动 Studio 或中转 GLB。
 
+
+## 从冻结产品生成静态袜款（#186）
+
+1. 按 [ProductLibrary 示例](../../docs/PRODUCT_LIBRARY.md) 用 `product-library index`
+   核对实例、产品与材料修订，用 `freeze` 输出单实例 JSON。对可信原件运行
+   `sha256sum trial.json`（PowerShell 可用 `Get-FileHash trial.json`），独立保存摘要。
+2. 在插件偏好 **Trusted Product Library CLI** 指定同版本可信 `reachin-cli`
+   或 `reachin-cli.exe` 的绝对路径。CLI 需单独安装，插件 ZIP 只附带原生库。
+3. 选择 **Bundled #60 Mannequin**，打开 **Rebuild Material**，点击
+   **Generate Frozen Product**，在文件选择器的选项中填入原件的 **Trusted SHA-256**，
+   选择快照并确认。此操作会更新当前内置人台的受管袜款及材质。
+   面板配方保持原样，之后点击普通 **Generate / Rebuild** 会再次使用面板配方。
+   **Follow Knit Direction** 是宿主显示选项，不属于冻结配方；与普通生成入口一样，
+   此开关控制可选的针织方向贴图，不改变冻结配方、材料修订或其摘要。
+
+插件把已核对的原始字节通过标准输入交给 CLI。Rust 复查类型、引用和修订，
+只接受 1 MiB 以内、与 `freeze` 输出逐字节相同、可无损转换为旧版配方的单实例库。
+不接受重排 JSON、多实例目录、外部人体、名义棉袜或毛圈样品，也不自动修正超范围参数。
+CLI 返回配方后，由原有 C ABI 在 Blender 内生成。对象的
+`reachin_stockings.recipe_json` 保存实际配方，`reachin_stockings_meta`
+的 `frozen_product` 保存身份、来源声明、依赖指纹和摘要。保存的静态结果可离线重开，
+再次从快照生成仍需原件和 CLI。摘要不验证签名或授权，勿从待鉴别文件本身提取可信摘要。
+本入口不承诺其他宿主或实物外观一致。
+
+Linux 安装版验证（从仓库根目录执行）：
+
+```sh
+cargo build --locked -p reachin-cli -p reachin-ffi
+python3 plugins/blender/test_frozen_snapshot_addon.py --blender /absolute/path/to/blender --cli target/debug/reachin-cli --lib target/debug/libreachin_ffi.so --out /absolute/path/to/new-qa-dir
+```
+
+## 独立区域静态光学导入（Charted Pair V1）
+
+Blender 5.3 的 Cycles 中，使用 **Reachin → Verified Charted Pair → Import
+Verified Charted Pair (Static Optics)**，选择显式中立导出目录中的
+`chart_delivery.json`。目录应保留同一输出的三个原始文件：
+
+```sh
+reachin-cli export-charted-pair --recipe neutral-pantyhose.rsk.json --out neutral-charted
+# 可选对照，只改变左侧独占区域的主粗糙度：
+reachin-cli export-charted-pair --recipe neutral-pantyhose.rsk.json \
+  --left-specular-roughness 0.82 --out left-roughness
+```
+
+此入口调用新可选 ABI，在内存中用保留的已解析 neutral 配方及两个独立粗糙度参数
+**重新生成并逐字节核对三份文件**。编辑后的文件、仅重新计算哈希的 GLB、旧
+/ 不同平台或不同构建的非同源结果均拒绝导入；不会自动重新绑定或降级到标准
+glTF 材质。需要时在匹配当前插件核心的导出器重新生成整个目录。验证有
+1 MiB 配方、12 MiB 回执、96 MiB GLB 等输入上限，沿用 charted-pair
+的三区域与贴图范围限制。
+
+成功时新建一个本地静态中立网格（不更新既有资产或材质），保持原始 GLB
+render vertex 顺序、原始面序、三个材质域的索引归属、文件 UV、原始法线/切线
+属性和四路骨骼影响；Blender UVMap 作 `(u, 1-file_v)` 转换，正权重进入
+命名 vertex groups。源 inverse-bind matrices 原样保留在资产回执中。
+**没有生成 Armature 或 live pose 绑定**，不承诺可编辑焊接、动画、碰撞、动态
+物理仿真，亦不把导入对象认作人体。
+
+三个各自独立的原生材质与十五张打包纹理直接使用验证通过的 material-local
+OpenPBR 数据及 OpticsV1：BaseColor RGB/sRGB、Alpha/linear、其他纹理/Non-Color。
+OpticsV1 的角度不透明度替代 baked Alpha（静态 Alpha 是回退输入），不额外乘
+透射或重复应用拉伸。宏法线已经是 GLB 的 +Y；微法线按自己的声明转换。沿用
+现有 native Cycles 切线、颜色管理、宏/微法线层叠，并不假称新的纤维 BSDF。
+原始 pattern UV 及域内重叠没有改写；源码地址图的唯一性证明不是这个材质路径的一部分。
+保留 .blend 后不依赖源目录，且不会覆盖用户已有节点或资产；再次导入创建新对象与
+独立材质。普通 glTF 导入、原生生成、已有 ABI 默认行为不变。
+
 ## 可选线圈方向（#95）
 
 勾选 **Rebuild Material → Follow Knit Direction** 并重新生成。平纹尼龙与微罗纹将微法线的平铺坐标用于方向图，以过滤后的双角向量长度缩放 Principled 各向异性，将半角恢复为 UV 中的无向轴，并经 Blender 自身的 Mikk 切线空间转换连接 Principled Tangent。经 Cycles 的本征切线基恢复镜像 UV 的副切线符号，再在世界空间重建正交基；非均匀对象缩放不会改变同一世界网格上的方向角。不以法线轴上的同向旋转代替。当前方向响应仅验证 Cycles，不承诺 Eevee 的各向异性高光支持。材质摘要显示 `micro_knit_axis`。此选项默认关闭，仅影响 Blender 材质；共享烘焙对所支持的织法仍生成该纹理（4 × 微纹理分辨率² 字节），关闭时 Blender 不读取或打包该纹理。旧库或不支持的织法沿用 UV 切线，缺少切线时沿用各向同性。
@@ -57,6 +124,38 @@ python3 plugins/blender/build_zip.py \
 ```
 
 在 Blender 中：`Edit > Preferences > Add-ons > Install from Disk...` 选择生成的 ZIP 并启用 `ReachinStockings`。如需覆盖核心库位置，可在插件偏好设置中指定 `Core Library Path` 或设置环境变量 `REACHIN_FFI_LIB`。
+
+## 独立双腿交付（#225/#165）
+
+安装包含新共享核心的 ZIP，在 Blender 5.3 Object Mode 下打开
+`Reachin > Independent Bilateral · LOD0 > Generate Independent Left + Right Stockings`，
+选择 [MultiItemRequestV1](../../docs/schemas/multi-item-request.v1.schema.json) 本地 JSON。
+两件必须都可见，分别声明 `left`、`right`、各自 `item_id` 和 `design_id`；
+`inner_to_outer` 必须是两件 ID 的排列，并仅用于核对记录，不代表光学顺序。
+使用局部场景中 1 米/Blender unit，Blender 与 ABI 的约定固定为：
+
+```json
+{
+  "source_units": "m", "source_up": "y_up", "source_handedness": "right_handed",
+  "canonical_from_source": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1],
+  "host_units": "m", "host_up": "z_up", "host_handedness": "right_handed",
+  "host_from_canonical": [1,0,0,0, 0,0,1,0, 0,-1,0,0, 0,0,0,1]
+}
+```
+
+把上表作为请求的 `space_transform`，另设 `contract_version: 1`，
+`layering_mode: "disjoint_or_single"` 和两个 `items`，其中每项 `recipe` 是完整的
+共享配方对象。采用内置 `cc0_female_standard`、放松中立姿态、`target_neutral`，
+使用无配件的独立袜口；宏纹理范围 256–1024，微纹理 64–1024。
+[安装版验收](test_independent_bilateral_addon.py) 含两种配方及完整请求示例。
+可由脚本直接调用 `bpy.ops.reachin.generate_independent_bilateral(filepath="/absolute/request.json")`。
+
+每次生成独立的 collection，两个可单独选取、隐藏和编辑的袜体、两套原生材质和
+打包纹理，及一个双方 ABI 原生预览一致的中立人台。衣件保存原始侧别、设计和实例 ID，
+不会改写已存在的人台、对象或配方。新路径缺少 ABI、收到重叠、无效配方或材质错误时
+明确拒绝，不落入旧静态生成；第二件出错也不保留第一件。此入口不消费编辑 ABI、
+未绑定动画或额外 LOD，也不是同腿叠穿、物理碰撞、联合覆盖、UE 等价或拟真验收。
+旧静态和单腿入口保持原状。
 
 ## 导入已验证单腿包（#165/#217，独立于原生生成）
 
@@ -134,6 +233,16 @@ blender --background --factory-startup --threads 2 --python-exit-code 1 \
 
 脚本使用 CC0 人台与其局部合成凹陷副本，实际点击等价的生成算子，核对 [#80 袜口数据](../../docs/CUFF_HANDOFF.md) 的拓扑、坐标、原生 UV 和裁切。比较真实 Blender 几何的采样间距、近点法线内外侧估计、三角面 BVH 重叠和袜口轮廓跨度。故意在已凹陷副本上打开旧模式作负向对照，并回切确认可无累积重建、源网格未改。报告仅为静态几何配对；不代表实物压力、真实厚度、全表面无穿透或动态软组织结果。
 
+## 选择已摆姿人体时的静态贴合检查
+
+**Generate / Rebuild Stocking** 保留原静态生成路径；找到明显内穿顶点或无法判定时，仅报告提示。**Generate with Static Fit Check**（Python: `bpy.ops.reachin.generate_stocking(strict_pose_fit=True)`）要求对所选人体完成 LOD0 顶点筛查。若筛查发现内穿、遇到歧义或输入不可检，则在创建网格、替换旧对象及向 Blender 拷贝贴图前取消，不改源人体或已有结果。
+
+筛查使用传给核心的同一组静态人体三角面，以及实际输出网格转换后的顶点，计算时包含物体正向缩放及工程单位。支持单连通、封闭且绕序一致的网格；活跃形态键或修改器应先烘焙至静态副本，并关闭 Preview Indentation。超过人体/袜体顶点或 BVH 精度预算时会给出未检原因。由无符号最近距离与一致、非擦边的射线奇偶判断报告超过 **0.15 mm + 数值余量** 的内侧顶点。0.15 mm 是名义筛查阈值，未经过人体、织物或压力标定。
+
+通过严格筛查只表示在受检 **单帧 LOD0 顶点采样**中未发现这类内穿；不证明三角面内部、源自交、完整姿态序列或动态接触无碰撞，也不表示外部鞋/座椅压力或贴合已经被求解。结果对象的 `reachin_stockings_meta.selected_pose_fit` 记录此次检测和是否要求严格通过。仅保存本次生成时的收据：此后移动、人为编辑或驱动人体不会自动复查。
+
+CI 使用安装 ZIP + 真实核心运行 `test_selected_pose_fit_addon.py`，覆盖 CC0 中立 Standard/Generic、正向非均匀缩放与单位变换、合成深屈膝 Generic、开放体表/活跃形态键/修改器拒绝、近阈值控制、资源与选择的原子保持。该检查不改内置人台、独立原生骨架附着、CLI 或 UE 的合约。
+
 ## 范围边界与未测项
 
 - **首版边界**：不接管角色骨架。完整原生生成与光学门禁固定 Linux Blender 5.3.0；其它宿主和设备以各自验证报告为准。
@@ -153,3 +262,113 @@ blender --background --factory-startup --python-exit-code 1 \
 生成贴图打包入场景；Optics V1 使用 ABI 线性 RGB8，并**替代**而非叠乘静态 alpha。无效描述或贴图回退至静态 alpha；无切线时停用切线空间法线贴图与各向异性。16 位源仅用于凹凸着色，不移动几何。启用 Rebuild Material 会重建托管材质；关闭则保留原材质及节点编辑。新材质先在未发布的网格上准备，不改用户灯光、皮肤或共用的旧材质。
 
 验证范围以实际报告中的宿主、版本和渲染设备为准，不推断 Cycles GPU、Windows/macOS 或动态姿态已验收。跨端分层对照见 [#67](https://github.com/Yscgreedy/ReachinStockings/issues/67)。
+
+## 可选原生骨架绑定（Blender 5.3）
+
+安装包的 **Native Rig Attachment** 入口从特定 Standard CC0 中立体上的原始 Armature、Shape Keys 和显式左右声明，生成带生产材质的独立 LOD0 袜体。需要相匹配的 core、精确中立开趾配方和本地绑定 manifest。旧静态生成与 GLB 导入不受影响。输入格式、支持范围及回归说明见 [骨架传递文档](../../docs/RIG_TRANSFER.md#blender-53-安装版原生绑定222部分)。
+
+## 原生骨骼 + 保留染色 + 可选针织方向（#191/#159/#222 的局部连接）
+
+在 Blender 5.3 中选择原生 Standard 中立参考 Mesh 与其 Armature，使用
+`Native Rig Attachment · LOD0 > Dyed Left / Dyed Right`，显式打开以下新版本绑定文档：
+
+```json
+{
+  "schema": "reachin-blender-dyed-bind.v1",
+  "semantic": { "...": "与原生绑定文档相同的完整语义记录" },
+  "rig": { "...": "与原生绑定文档相同的完整骨骼记录" },
+  "wardrobe": { "...": "完整 Wardrobe V1，由产品与 piece 独立声明" },
+  "leg_overrides": { "...": "完整 LegOverrides V1，仅所选侧活动" },
+  "dye": {
+    "document": "layers.json",
+    "document_sha256": "<该文件的64位十六进制SHA-256>",
+    "filter": "area"
+  }
+}
+```
+
+以上只是字段结构，实际完整示例由
+[安装版验收](test_dyed_native_attachment_addon.py) 构建。染色文档是同目录的已保留
+PatternLayers 文件，PNG 资源使用原有内容寻址文件名和 SHA 检查；
+`center` 和 `area` 分别使用已交付的中心及受限面积采样契约，不回退。
+此入口只使用 Wardrobe 与 LegOverrides 解析出的完整配方，不读取或改写场景中
+普通生成界面的配方。所选侧、独立 piece、产品和中立人台必须与实际输入相符。
+脚本入口为 `bpy.ops.reachin.attach_native_stocking(filepath="/absolute/binding.json", side="LEFT", dyed=True)`；
+若需要真正针织方向，先显式开启普通面板的 `micro_knit_axis`，限 PlainSheerNylon
+与 MicroRib，且当前渲染器必须为 Cycles（Blender 5.3 EEVEE 忽略方向输入）。必须可用当前原生 ABI；缺少功能、错误资源、无法实现方向或光学路径时拒绝，
+不会静默降级为无染色/普通切向材质。
+
+在同一个新袜体中生成染色 BaseColor、UV/切向、原生形态键和 Armature，
+而不是后处理节点、重导入或修改人台。染色只改变 RGB，保持 Alpha、Optics V1、
+其他纹理与几何；对象保存 `reachin_native_dyed_attachment`，含产品/侧别对应的染色源、
+资源与真实输出纹理哈希，以及已解析配方。回执中的 `document` 是实际验证的
+原始文件名（不保存绝对路径），`source_document_embedded` 和
+`source_resources_embedded` 均为 false；原始染色文档及 PNG mask 仅是输入溯源，
+实际打包的是已烘焙材质纹理。源路径无需在动画、保存、重开或渲染时存在。
+
+CLI `single-leg --chart-map ... --dye-layers ... [--dye-filter area]` 可同时保留
+LOD0 稀疏 chart 观察及实际 GLB 染色。chart 是观察数据，并不重参数化染色 UV；
+`--chart-retained-lods` 与染色的组合仍不支持。旧版严格 chart-only package reader
+不消费这种组合；本次原生绑定使用上述显式文档，不依赖该 reader。
+不是任意身体/骨骼、多衣物叠穿、动态材料物理、全解剖 chart 或 UE 交付。
+
+### Blender 编辑局部染色（#190 / #159）
+
+1. 在 Blender 5.3 的物体模式中选择上述中立 Mesh 和 Armature。打开侧栏
+   **Reachin → Native Dye Layers**，按活动侧选择 **Open Left** 或 **Open Right**，
+   选择 `reachin-blender-dyed-bind.v1` 绑定文件。这个入口从已有绑定开始，
+   仅接受 1–8 层带显式染色、零工艺强度的 PNG 图层。
+2. 列表从后到前合成。可启停、调整线性 RGB 与染色权重、镜像 U/V、复制、
+   上移或下移。移动保留 ID，副本生成独立 ID，继续引用同一遮罩。
+   遮罩增益、区域、其余变换、采样方式和工艺字段沿用源数据。
+3. 在 **New folder** 输入尚不存在的本地目录，选择 **Validate & Save New Binding**。
+   打开和保存都调用原生生成器，需保留源对象选择。新目录包含 `binding.json`、
+   `layers.json` 及内容寻址的 PNG。旧文件保持不变。重新打开新绑定可继续编辑。
+   .blend 也会保留草稿及绝对路径，继续编辑需要保留对应源文件。
+4. **Attach Saved Binding** 使用当前已保存版本生成新袜体。未保存改动不会生效。
+   同一来源同侧已有绑定时须先按原生流程处理已有对象。编辑不会实时刷新、
+   替换已有材质或改写普通配方。染色只作用于 BaseColor RGB，不生成针织结构。
+
+[安装版测试](test_dye_editor_addon.py) 使用与原生绑定相同的参考人台，
+核对新旧包、独立 CLI 导出的 BaseColor、错误回退和 .blend 重开。
+在 Linux 仓库根目录使用 Blender 5.3 及全新用户目录复跑：
+
+```sh
+cargo build --locked --release -p reachin-ffi -p reachin-cli
+cargo build --locked --release -p reachin-geometry --example blender_native_stockings
+out=$(mktemp -d)
+bin="$PWD/target/release"
+BLENDER_USER_RESOURCES="$out/home" BLENDER_USER_SCRIPTS="$out/home/scripts" \
+BLENDER_USER_CONFIG="$out/home/config" blender --background --factory-startup \
+  --python-exit-code 1 --python plugins/blender/test_dye_editor_addon.py -- \
+  "$bin/examples/blender_native_stockings" "$out/check" "$bin/libreachin_ffi.so"
+```
+
+### 单腿已绑定姿态光学快照（明确选择；#20/#180）
+
+仅支持本插件新生成且保留绑定/配方/材质来源凭证的 **未分层染色 Standard
+开趾 LOD0 单侧 native attachment**，工业松弛坐标与 Optics V1 已启用，Cycles
+渲染，单位为米。先在原来源人台/骨骼上改变姿态，再选择唯一的袜对象，在
+Reachin 面板的 Native pose optics snapshot 中点击 Generate pose material copy
+(keep prior)。这是明确选择：创建新的生成材质并绑定到当前袜对象的 DATA 槽，
+以前的材质自动保留为已保存的独立 datablock（fake user），其节点、贴图、设置
+仍存在，可手动重新选择。相同姿态快照反复执行不增加材质。生成的是当前姿态的
+一张材质快照；姿态再变化时须显式重烘焙，
+不随动画实时更新。不得用于闭合全双腿/共享 UV 材质、Generic 已弯曲静态人台、
+空间叠穿或保留 PNG 染色；这些路径不能平均不同衣片的局部应变。
+
+算子重新生成精确的同侧 neutral LOD0 并逐角点校验顶点、三角和 UV。将同一
+对象实际依赖图中的对应姿态坐标回到原材质坐标，拒绝不匹配的拓扑、缝合复制点
+分离、无效梯度、超出相对环向/轴向/面积 [0.5, 2] 或绝对剪切变化 0.5、以及
+宏图纹理中心有多个来源的 UV。有效覆盖中的变形局部量对原松弛工业图表计算，
+直接用原生产纹理 baker（不重复施加 Alpha）；未覆盖的回退纹素必须与 neutral
+烘焙完全相同。只对未被手改的 Reachin-managed 材质创建新的生成材质副本，不替换几何、权重、
+形态键、绑定或姿态。支持原有 UV tangent/knit-axis 选择。拒绝对象级材质槽覆盖、
+已编辑的共享节点/贴图/材质设置、材质动画及已改变的原始绑定/生成 driver；
+人台原有形态键值与骨骼姿态可正常随用户操作或动画变化。任何验证或构图失败
+保留原材质。保存的 .blend 均可查看打包纹理而不依赖原绑定/配方文件。
+
+凭证包含 neutral chart / pose SHA、每三角相对拉伸和面积范围、宏图覆盖/变更
+计数及纹理散列。它是已穿着 neutral→posed 的工程名义静态几何衍生指标，
+并非实物测量、压力、自碰撞、连续运动或连续 UV 无交叠证明，也不支持
+Generic 深弯坐姿场景直接应用：其两腿共享的 UV 需要独立材质图表。

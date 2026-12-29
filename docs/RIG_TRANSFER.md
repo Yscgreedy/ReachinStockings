@@ -41,6 +41,57 @@ cargo test --locked --offline --release -j2 -p reachin-body --test host_rig -p r
 
 样例包括两骨 0.75 × 0.08 m 平移，以及 17 骨双侧、每顶点 8 影响、旋转网格、半幅形态、膝/踝/反侧独立旋转、回中立和临时 blend 保存重开。验收逐点 ≤1e−5 m、权重和误差 ≤1e−6、重开完整绑定与摘要一致。缺骨、侧别、修订、拓扑、非刚体、活动形态冒充中立、权重异常及不支持的修改器应拒绝。
 
+## Blender 5.3 安装版原生绑定（#222，部分）
+
+安装带新 core 的插件 ZIP。在 Reachin 面板导入精确的中立开趾配方，然后在 Object Mode 同时选中原始 Mesh 与它已有的 Armature。点击 **Native Rig Attachment → Attach Left / Attach Right**，选择本地绑定 manifest。每次只新建一个 LOD0 袜体，不替代原人台、骨架或其他袜体；同一来源同侧已有输出时拒绝，错误时不自动降级或生成静态替代物。旧 **Generate / Rebuild Stocking** 和 **Import Verified Single-Leg Package** 不变。
+
+此路径使用上节已有的 neutral sample 检查以及一个显式声明，不凭名称推测骨骼或左右。manifest JSON 格式（省略号表示已有完整数据，不是可用输入）：
+
+```text
+{
+  "schema": "reachin-blender-bind.v1",
+  "semantic": <完整 BodySemantic V1>,
+  "rig": {
+    "rig_id": "my-character",
+    "rig_revision": 7,
+    "topology_sha256": "<原始三角拓扑摘要>",
+    "joint_sides": {"my-knee-stable-id": "left", ...},
+    "vertex_sides": ["left", "right", ...]
+  }
+}
+```
+
+- 保持原始 Standard CC0 中立参考体的顶点顺序、三角面序和规范米坐标；给该体绑定自有骨架。必须匹配上节的对象/骨骼 ID、修订、拓扑和侧别声明，并以零形态、中立骨矩阵运行。此版本不做人体识别、非刚体/拓扑变化处理或自动权重映射。
+- 配方要求 `target_neutral`、`open_toe`、`thigh_squish=0`、Standard CC0、Relaxed、单腿覆盖、无配饰及无渲染细分/展示场景。仅生成 LOD0，不消费静态导出的 LOD 与 thigh-release 开关。各侧应按同一真实人体声明选取。
+- Core 按真实单腿切割三角重心转移所有权重和形态位移，然后按渲染 UV/切线拆角精确映射。C ABI 可选扩展返回与原有静态 ABI 同生命周期的袜体和借用 JSON 绑定回执。宿主保留 UV、法线和生产材质，在相对 Shape Keys 之后使用原 Armature 的线性蒙皮。档案重开不需要配方或 manifest 路径；没有从场景或声明启动任何桥接进程。
+- 当前固定原人体与 Armature 的对象坐标系，仅验证骨姿态和从原相对形态键驱动的变化。变更绑定源、源拓扑和骨架校准后应重新生成；此版本不承诺任意用户角色、真实动画序列、双层物理、自动 LOD、UE 或 MetaHuman。下节仍是独立三 LOD 验证，不代表安装入口的兼容承诺。
+
+安装版门禁使用真实共享库、打包 ZIP、双侧 17 骨/8 权重合成 CC0 参考体、14 次逐点原生姿态回读、实际纹理与相机/灯光固定 Cycles 对照，检查回中立、保留原数据及删除外部输入后的保存重开。真实贴合、材质拟真和跨宿主不是此门禁结论。
+
+### 已平移或旋转的 Standard 角色（#174 / #222）
+
+普通开趾 LOD0 绑定可选用 `reachin-blender-local-bind.v1`。在这个清单中，`semantic.frame` 描述身体对象的局部坐标系。身体的局部顶点和面序仍需精确匹配 Standard。人体和骨架可有不同的原点。只接受米制刚体变换，拒绝缩放、剪切、镜像、过期矩阵或改变过的局部参考体。普通旧清单仍按世界坐标匹配，染色产品入口不接收新清单。
+
+先保存 .blend 场景。从已有完整的普通绑定清单字典 `document` 出发，将角色置于中立姿态，选中源 Mesh 和 Armature，在 Blender Python 中记录求值后的两个世界矩阵。每个矩阵按行展开为 16 个数，末行为 [0, 0, 0, 1]，与绑定时实测值逐分量绝对误差须 ≤1e−6。
+
+```python
+import bpy, json
+from pathlib import Path
+
+bpy.context.view_layer.update()
+graph = bpy.context.evaluated_depsgraph_get()
+arm, body = sorted(bpy.context.selected_objects, key=lambda o: o.type)
+placement = {name: [x for row in obj.evaluated_get(graph).matrix_world for x in row]
+             for name, obj in (("body_world", body), ("arm_world", arm))}
+local = dict(document, schema="reachin-blender-local-bind.v1", placement=placement)
+Path(bpy.path.abspath("//local-bind.json")).write_text(
+    json.dumps(local, allow_nan=False), encoding="utf-8")
+```
+
+按上节操作选择新清单。插件在身体局部系中用 `inverse(body_world) @ arm_world` 表示骨架，复用原有三角重心和切线拆角绑定。新袜体以身体为对象父级，继续用原骨架蒙皮。改变角色整体位置时应一起移动身体和骨架。修改绑定源或两者的相对校准后需重新生成。
+
+[安装版测试](../plugins/blender/test_local_bind_addon.py) 使用实际 ZIP 和共享库，参数顺序与 test_native_attachment_addon.py 相同，输出目录须为新路径。对照原点处的生成结果，核对左右两侧权重、几何、逐角 UV、中立、合成关节 112° / 96° 屈曲、形态、共同父级移动、重开及回中立。此测试不评价深屈膝的穿插、安全间隙、解剖合理性或其他角色适配。
+
 ## Blender 5.3 原生袜体跟随实验（#222，部分）
 
 [独立操作器](../plugins/blender/native_stockings.py) 使用上节的输入约束，另要求至少一个相对形态键。仅支持与示例完全相同的中立参考体（按原顺序核对全部三角和规范米坐标，分量容差 1e−12 m）。测试用参考体几何来自捆绑人体，17 骨、每点 8 权重和形态是合成数据。左右开趾过膝袜由真实单腿生成器分别生成，固定使用 black.rsk.json 的示例变体。没有把内置骨架当作外部骨架。
