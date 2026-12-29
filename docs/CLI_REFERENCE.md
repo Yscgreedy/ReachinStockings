@@ -31,6 +31,7 @@ Common export flags (the `parse_common_flag` helper): `--resolution <256..4096>`
 - `export` / `export-all`: for an external body, use `--body <path.obj|path.glb>`; `export` can also load a recipe with an external body. Explicit `--body-axes <y_up_positive_z|y_up_negative_z|z_up_positive_y|z_up_negative_y>` and `--body-units <m|dm|cm|mm>` must be supplied together; `--body-axes auto` is used alone. See [body import](METAHUMAN_IMPORT.md).
 - `export-product`: use the ProductDocument body binding; `--external-body` only supplies its required external resource and must match the authored mesh path when present. It cannot replace a bundled body or override the axes/units; `--body`, `--body-axes`, and `--body-units` are rejected here.
 - `single-leg` / `single-leg-damage`: use the exact wardrobe and leg-overrides package described in [the single-leg V1 contract](../validation/single-leg-v1/README.md). The body library (`reachin-body`) is not a separate CLI executable.
+- `single-leg --chart-map MAP --chart-retained-lods --zone-bands FILE` emits [face-constant roughness companions](PRODUCT_ZONES.md) for exact Standard knee or ankle faces. Import `zone_lod*.glb` directly with a standard glTF importer; the managed single-leg Blender package importer rejects this opt-in directory. For managed import, export to a new directory without `--zone-bands`.
 
 ## Pattern layers and local library
 
