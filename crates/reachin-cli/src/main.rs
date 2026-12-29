@@ -22,7 +22,7 @@ mod wear_targets;
 fn print_usage() {
     eprintln!("ReachinStockings CLI 0.1.0");
     eprintln!("Usage:");
-    eprintln!("  reachin-cli pattern-layers --input <layers.json> [--png <sha256> <path>]... [--edit <layers.json> [--png <sha256> <path>]... | --copy <id> <new-id> | --order <json-array>]... --out <new-dir>");
+    eprintln!("  reachin-cli pattern-layers --input <layers.json> [--png <sha256> <path> | --svg <sha256> <path>]... [--edit <layers.json> [--png <sha256> <path> | --svg <sha256> <path>]... | --copy <id> <new-id> | --order <json-array>]... --out <new-dir>");
     eprintln!("  reachin-cli export-source-address --recipe <neutral-lod0.rsk.json> --map <authored-address-map.json> --out <new-dir>");
     eprintln!("  reachin-cli export-charted-pair --recipe <neutral-lod0.rsk.json> --out <new-dir> [--left-specular-roughness <0..1>] [--right-specular-roughness <0..1>]");
     eprintln!("  reachin-cli single-leg --wardrobe <wardrobe.json> --overrides <leg_overrides.json> --out <new-dir> [--chart-map <chart_map.json> [--chart-retained-lods]] [--dye-layers <retained-layers.json> [--dye-filter area]]");
@@ -34,6 +34,7 @@ fn print_usage() {
     eprintln!("  reachin-cli material-look list");
     eprintln!("  reachin-cli material-look apply --recipe <path.rsk.json> --out <new.rsk.json> [--profile <id>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>]");
     eprintln!("  reachin-cli list-accessory-kits");
+    eprintln!("  reachin-cli product-library <add|index|copy|freeze|resolve> (see product-library --help)");
     eprintln!("  reachin-cli migrate-product --recipe <path.rsk.json> --namespace <id>");
     eprintln!("  reachin-cli export-product --document <product.json> --out <new-dir> [--external-body <path.obj|path.glb>] [export options, except --body/--body-axes/--body-units; no --preset/--recipe/--industrial]");
     eprintln!("  reachin-cli yarn-sample --spec <spec.json> --out <dir> [--stretch <0.75..2.75>]");
@@ -839,7 +840,7 @@ fn main() -> ExitCode {
     }
 
     match args[0].as_str() {
-        "migrate-product" | "export-product" => {
+        "product-library" | "migrate-product" | "export-product" => {
             match product_commands::run(&args[0], &args[1..]) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
