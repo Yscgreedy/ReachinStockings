@@ -10,7 +10,7 @@ mod straps;
 use reachin_body::{BodyProfile, SquishBand};
 use reachin_core::{AccessoryAnchor, AccessoryItem, AccessoryKind, AccessoryMaterial, GarmentCutTemplate, Recipe};
 
-use crate::mesher::GeneratedMesh;
+use crate::mesh_types::GeneratedMesh;
 use anchors::{MeshBuilder, SocketRegistry, expand_symmetry, resolve_anchor_frame};
 
 /// Detail level for procedural accessory meshes.

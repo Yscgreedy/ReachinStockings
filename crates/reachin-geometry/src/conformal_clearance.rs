@@ -2,7 +2,7 @@ use glam::{DVec3, Vec3};
 use reachin_body::{BodyProfile, evaluate_pose};
 use reachin_core::{PoseParams, PosePreset};
 
-use crate::dynamics::{palette_mat4s, skin_point};
+use crate::skin_palette::{palette_mat4s, skin_point};
 
 use crate::GeneratedMesh;
 
