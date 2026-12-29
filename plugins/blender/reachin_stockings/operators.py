@@ -11,6 +11,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, StringProperty
 
 from . import abi, geometry, highlight_controls, materials, pose_fit, render_budget
+from .frozen_snapshot import REACHIN_OT_generate_snapshot
 from .properties import set_syncing
 from .recipe import (
     apply_ui_overrides,
@@ -306,6 +307,9 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
     )
 
     def execute(self, context: bpy.types.Context) -> set[str]:
+        return self._generate(context)
+
+    def _generate(self, context, snapshot=None):
         settings = context.scene.reachin_stockings
         unit_scale = float(context.scene.unit_settings.scale_length or 1.0)
 
@@ -319,9 +323,10 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                 f"· render budget {budget_status}"
             )
 
-            base_text = settings.recipe_json or default_recipe_json()
+            exact = snapshot is not None or settings.use_exact_recipe_json
+            base_text = snapshot[0] if snapshot is not None else settings.recipe_json or default_recipe_json()
             parsed = parse_recipe_json(base_text)
-            design = parsed if settings.use_exact_recipe_json else apply_ui_overrides(parsed, settings)
+            design = parsed if exact else apply_ui_overrides(parsed, settings)
             allow_preview = (
                 source_obj is not None and source_obj.reachin_stockings.allow_preview_indentation
             )
@@ -341,7 +346,9 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                     "This core does not support verified render triangle budgets. "
                     "Upgrade the core, or select Legacy / Off to use original geometry.",
                 )
-            recipe_json = (base_text if settings.use_exact_recipe_json and effective == parsed
+            if snapshot is not None and effective != parsed:
+                raise ValueError("Frozen body binding would change the recipe")
+            recipe_json = (base_text if exact and effective == parsed
                            else json.dumps(effective, indent=2, allow_nan=False))
 
             if settings.body_mode == "SELECTED_MESH":
@@ -406,7 +413,7 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                         raw_textures["micro_knit_axis"] = axis
         except Exception as exc:
             kind = exc.kind if isinstance(exc, abi.ReachinAbiError) else "error"
-            if isinstance(exc, abi.ReachinAbiError) and exc.kind in (
+            if snapshot is None and isinstance(exc, abi.ReachinAbiError) and exc.kind in (
                 "missing_library",
                 "incompatible_version",
             ):
@@ -488,6 +495,8 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                 "canonical_from_local": geometry.matrix_to_rows(local_from_canon.inverted_safe()),
                 "alignment": alignment,
             }
+            if snapshot is not None:
+                metadata["frozen_product"] = snapshot[1]
             if fit_screen is not None:
                 metadata["selected_pose_fit"] = {**fit_screen.receipt(), "required": self.strict_pose_fit}
             if budget_receipt is not None:
@@ -567,6 +576,7 @@ CLASSES = (
     REACHIN_OT_check_core_library,
     REACHIN_OT_load_recipe_json,
     REACHIN_OT_generate_stocking,
+    REACHIN_OT_generate_snapshot,
     REACHIN_OT_import_single_leg_package,
     REACHIN_OT_attach_native_stocking,
     REACHIN_OT_generate_independent_bilateral,

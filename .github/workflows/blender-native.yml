@@ -209,6 +209,55 @@ jobs:
           test "$(grep -c '^DYED_NATIVE_REJECT ' "$root/host.log")" -eq 15
           test "$(grep -c '^ATTACH_READBACK ' "$root/host.log")" -eq 2
           test "$(grep -c '^BLENDER53_DYED_NATIVE_ATTACHMENT_PASS ' "$root/host.log")" -eq 1
+      - name: Generate exact frozen ProductLibrary revisions in the installed Blender 5.3 ZIP
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-frozen-product.XXXXXXXX")
+          build="${CARGO_TARGET_DIR:-target}/release"
+          cli=$(realpath -e "$build/reachin-cli")
+          lib=$(realpath -e "$build/libreachin_ffi.so")
+          host=$(realpath -e "$(command -v blender)")
+          python3 -B plugins/blender/test_frozen_snapshot_addon.py \
+            --blender "$host" --cli "$cli" --lib "$lib" --out "$root/review" \
+            2>&1 | tee "$root/host.log"
+          test "$(grep -c '^PASS installed ZIP, material revisions, axis parity, rejected inputs, old rebuild ' "$root/host.log")" -eq 1
+          test "$(grep -c '^PASS cold reopen ' "$root/host.log")" -eq 1
+          test "$(grep -cE '^Error: (Frozen product rejected:|ReachinStockings generation failed:)' "$root/host.log")" -eq 11
+          python3 - "$root/review" "$cli" "$lib" <<'PY'
+          import hashlib
+          import json
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          work, cli, lib = map(Path, sys.argv[1:])
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+
+          fixture = json.loads((work / "fixture.json").read_bytes())
+          report = json.loads((work / "report.json").read_bytes())
+          saved = json.loads((work / "expected.json").read_bytes())
+          assert fixture["cli_sha256"] == sha(cli.read_bytes())
+          assert fixture["library_sha256"] == sha(lib.read_bytes())
+          assert report["negative_controls"] == 11 and len(report["native_loads"]) == 10
+          with zipfile.ZipFile(work / "addon.zip") as archive:
+              assert sha(archive.read(report["native_zip_member"])) == fixture["library_sha256"]
+          installed = work / "scripts/addons" / report["native_zip_member"]
+          assert sha(installed.read_bytes()) == fixture["library_sha256"]
+          assert all(Path(call["path"]).resolve() == installed.resolve()
+                     and call["sha256"] == fixture["library_sha256"]
+                     for call in report["native_loads"])
+          assert report["material_revision_1"]["material"]["revision"] == 1
+          assert report["material_revision_2"]["material"]["revision"] == 2
+          assert report["material_changed_images"]
+          assert saved["receipt"] == report["material_revision_2"] and saved["axis"] is True
+          assert len(saved["signature"]["images"]) == 7
+          assert not (work / "selected.json").exists() and not (work / "material-selected.json").exists()
+          assert (work / "result.blend").is_file()
+          print("BLENDER53_FROZEN_PRODUCT_PASS native_loads=10 rejected=11 material=1,2")
+          PY
       - name: Verify saved dye revision editor in the installed Blender 5.3 ZIP
         shell: bash
         timeout-minutes: 5
