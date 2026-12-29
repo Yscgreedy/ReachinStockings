@@ -67,3 +67,109 @@ Windows CI 沿用生产着色器离屏测试。固定 384×384 机位、20D 黑�
 ```sh
 REACHIN_REQUIRE_TEST_GPU=1 cargo test --locked -p reachin-gpu --lib roughness_variation_does_not_reshape_retained_coat_in_beauty -- --nocapture
 ```
+
+## 冻结姿态下的双腿高光连续性
+
+与上面的中立扫参互补，`tools/blender_highlight_profiles.py` 接受**已有的打包工程**。
+保留人体、袜体、相机、道具和灯光，先录制无袜对照；每个材质条件用相同 seed 渲染
+主镜面开启与 `Specular IOR Level = 0`，再用独立 seed 重复整对。输出场景线性
+Rec.709 EXR、同帧显示 PNG、独立左右腿射线掩码和每条横截面的 JSON。
+只在内存里动实验材质，原 .blend、配方和运行时默认值不变。
+
+```sh
+blender --background --disable-autoexec local_frozen_scene.blend --python-exit-code 1 \
+  --python tools/blender_highlight_profiles.py -- --garment "Stocking" --backing "Mannequin" \
+  --out target/posed-highlight --samples 128 --percentage 60 --roughness-mix 0.35 0.50
+PYTHONPATH=tools python -m unittest tools/test_highlight_profiles.py
+```
+
+- 掩码是实际几何的首交点，不是 Alpha，也不是透射率。按中立网格 X 的符号分配
+  左右腿（+X 为左），混合跨侧三角形不参与。检查每侧单独投影，比对近腿、人台、
+  鞋或裙摆遮挡；遮挡后看不见的部分**不重新定义为整条腿宽**。
+- 默认按指定人台中立 Z 切片推导五个显示姿态锚点。若输入不是此约定，可用
+  `--tracks` 提供每侧 `{"mask_id": 1, "anchors_px": [[x,y], ...]}`，
+  以左下角像素中心为原点，顺序大腿、膝、小腿、脚踝、脚背；脚背不可见可省略末点。
+  这些是已登记的几何/像素采样位置，不是自动人体语义识别。
+- 沿中心线的局部垂直方向采样，只取双线性邻居均为该腿的区域。扣除两肩线性
+  基线，以半高交点插值获取宽度（像素和可见/完整腿宽比例）。报告断带、位置跳跃、
+  多个半高区、边界截断、无峰、低信噪和遮挡。只有可分辨单峰参与有效连续长度，
+  被遮挡/未观测的脚背不会被标成通过。独立重复仅估计数值噪声，不代表真实物性误差。
+- `--roughness-mix FRACTION CONSTANT` 只为实验将同一个 ORM.G 与给定常量混合，
+  对照该条件自己的零镜面帧。差分包含着色能量重新分配和蒙特卡洛噪声，不能当作
+  独立纤维 BSDF。任何候选的连续性若未在相同掩码、光照及噪声条件下提高，不更新默认值。
+
+### #102 固定摄影棚的间接交叉检查
+
+`tools/measure_reference_studio_highlights.py` 从 #102 同一灯位的
+bare、native 和独立 seed repeat 三组捕获读取哈希绑定的 float32 EXR 与首交点掩码。
+须提供捕获方另行保留的 manifest SHA；不能从未知或已编辑的文件现场计算以代替来源验证。
+默认核对 EXR 中的角色 Note、样本数、灯位和 seed，与曝光无关；完整但没有标记的历史
+捕获需显式 `--allow-legacy-unstamped` 并单独标注，不与带角色标记的数据混合。
+按 [Blender 渲染通道文档](https://docs.blender.org/manual/en/5.3/render/layers/passes.html)，
+这里分析 Glossy Direct × Glossy Color 的描述性形态；不可与主镜面开关差分混算，
+也不声称它只含纤维（皮肤、涂层等也可能参与）。没有独立 seed 的材质候选只作观察。
+
+```sh
+# NumPy 和 OpenEXR Python 用于离线读回，无需安装到插件。
+python tools/measure_reference_studio_highlights.py --studio /path/to/private_capture \
+  --manifest-sha256 <capture-producer-retained-sha256> \
+  --rigs strip broad rim --out target/studio-highlight.json
+```
+
+### 真实材料参照：Bonn AppBench 0412
+
+[University of Bonn AppBench 0412](https://cg.cs.uni-bonn.de/btf/APPBENCH/html/mat0412.html)
+是实际低光泽 stretch nylon 平片。[数据文档](https://cg.cs.uni-bonn.de/data/bonn-svbrdf-database)
+说明 TAC7 辐射校正、线光源矩形几何与遮挡编码。按其研究许可在本地准备
+`mat0412.txt`、`mat0412_calibration.mat`、`mat0412_lls.exr` 和
+`mat0412_xyz_rot000.exr`，不把原始数据随仓库分发。提取器固定文件 SHA、
+中心 9,800 像素共同区域、cv02、两个转台方位及 14 个标称光源角。
+
+```sh
+# 研究用读取器需要 NumPy、SciPy、OpenEXR。
+python tools/measure_bonn_nylon_lobe.py --research-input /path/to/private_bonn_0412 \
+  --out target/nylon-angles.json
+blender --background --disable-autoexec local_frozen_scene.blend --python-exit-code 1 \
+  --python tools/blender_bonn_nylon_coupons.py -- --garment "Stocking" \
+  --scanner target/nylon-angles.json --out target/virtual-nylon-coupon
+```
+
+虚拟平片以实测灯角、灯四角和相机位置复现，仍使用现有插件材质，
+用同几何单白 Lambertian 归一化再比较去基线的峰位、半高宽及形状。
+这是受控角度**对照而非标定**：平片不是两款连裤袜、panchromatic 与 Rec.709
+响应不同、没有独立纤维透射/工艺/姿态证据，也不能将角度半高宽与腿部图像像素宽直接换算。
+
+独立带戳材质复跑（Blender 5.3、两个冻结配方/姿态、45% 摄影棚尺寸，20 spp，
+seed 31/32；不是照片配准）：条形灯下 MIST 光学候选左腿可判定单峰 59/64→64/64，
+最长不间断 95.60→170.28 px；右腿 53/55 与 107.60 px 不变，两个脚背未观测。
+CHARCOAL 的 soft 档左腿 81/108→78/108、最长 107.27 px 不变，右腿不变；
+不能因高光变软就宣称连续性改善。单独混合 65% 常量粗糙度在冻结旧灯下也未通过
+全腿改善（CHARCOAL 左腿 33→31 个可判定截面，MIST 主镜面差分低信噪）。
+因此保留原有可选档，不推广为默认，不把局部差异解释为实测材质匹配。
+
+### 条形灯材质候选复跑（独立补充）
+
+正式 #102 摄影棚的材质候选只有原 seed；不修改其捕获目录、42 帧或配方。
+若须判断候选变化是否超过数值噪声，另用原始样本配置、制作方独立提供的完整摄影棚
+manifest SHA 以及生成该摄影棚的可信 A 工具版本执行：
+
+```sh
+blender --background --disable-autoexec --factory-startup --python-exit-code 1 \
+  --python tools/capture_material_repeat.py -- \
+  --fixture /path/to/private_sample_config.json \
+  --studio /path/to/verified_studio --studio-manifest-sha256 "$STUDIO_SHA" \
+  --studio-runner tools/reference_studio --out target/strip-repeat
+python tools/material_repeat_proof.py \
+  --studio /path/to/verified_studio --studio-manifest-sha256 "$STUDIO_SHA" \
+  --supplement target/strip-repeat --supplement-manifest-sha256 "$REPEAT_SHA" \
+  --out target/strip-repeat-proof.json
+```
+
+`STUDIO_SHA` 与 `REPEAT_SHA` 分别来自各自产生方独立保存的 manifest，不可从编辑后的
+捕获文件重新计算以冒充原值。补充捕获复验原始 A 工具两文件哈希、原始工程及配方、
+场景/材质图、灯位和整个几何首交点数组；仅重跑当前候选的原 seed 和独立 seed+1，
+直接复用带原始角色标记的 bare/native/repeat。两张新 EXR 有单独的补充角色标记，
+包含原摄影棚及材质帧哈希。读回不仅校验原始哈希和角色，还分别核对原 seed 的
+Combined、Glossy Direct 与 Glossy Color 原始 float32 RGB 数值完全一致，
+拒绝仅乘积相同的伪回放及无实际差异的重复帧。再按相同掩码计算前述连续性。
+这次 MIST 结果才具有候选自身重复噪声对照；仍是固定条形灯条件，非三灯普适结论。

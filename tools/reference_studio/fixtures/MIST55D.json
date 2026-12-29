@@ -1,0 +1,38 @@
+{
+  "schema": "reachin.reference-studio.v1",
+  "sample": "MIST55D",
+  "mannequin": "Selected adult CC0 generic mannequin",
+  "garment": "Native ReachinStockings · mist garment",
+  "skirt_shadow_objects": [
+    "Pleated charcoal skirt · independent set prop",
+    "Sewn hem line",
+    "Folded elastic skirt waistband"
+  ],
+  "target_m": [
+    0.064,
+    -0.31,
+    0.4
+  ],
+  "original_full_lod_attempt": {
+    "status": "historically_failed",
+    "reason": "historical Generic full-LOD failure recorded in #97; present replay measures only the packed LOD0, not attempt or all generated LODs"
+  },
+  "sources": {
+    "native": {
+      "blend": "MIST55D-native.blend",
+      "blend_sha256": "9d78af8eafa7f23a33b0acef06608b35eee653630ef9f0ac85f8dc9cf0f7a469",
+      "recipe": "MIST55D-native.rsk.json",
+      "recipe_sha256": "9a9f5f673c14e28f03d9802146826f750064abb44aa4b870f24c48b43612cdab",
+      "generator": "cace51234cd6f391911c59c939e9ab970a5ac01b",
+      "material": "baseline"
+    },
+    "material": {
+      "blend": "MIST55D-material.blend",
+      "blend_sha256": "3ef3cbc90974ed87fddaab535bf3758a34cfa9f3df87565c824e023fd8ef93d6",
+      "recipe": "MIST55D-material.rsk.json",
+      "recipe_sha256": "f09e21c4af053b94a4c26133a3279cca1ebd21c9a9692c0fb23abe62caeac066",
+      "generator": "cace51234cd6f391911c59c939e9ab970a5ac01b",
+      "material": "generated .53 roughness/.36 specular + knit tangent"
+    }
+  }
+}
