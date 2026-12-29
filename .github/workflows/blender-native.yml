@@ -676,4 +676,4 @@ jobs:
           fixture="${CARGO_TARGET_DIR:-target}/release/examples/blender_seam"
           blender --background --factory-startup --threads 2 --python-exit-code 1 \
             --python tools/check_blender53_seam.py -- "$fixture" "$root/run" 2>&1 | tee "$root/host.log"
-          python3 ci/blender/check_seam.py "$fixture" "$root"
+          python3 tools/verify_blender53_seam.py "$fixture" "$root"

@@ -6,13 +6,22 @@ library is needed. The Python entry point registers the checkout's add-on
 and launches the built example to produce fresh inputs.
 
 ```sh
+set -euo pipefail
 cargo build --locked --release -p reachin-geometry --example blender_seam
+root=$(mktemp -d)
+export BLENDER_USER_RESOURCES="$root/home"
+mkdir "$BLENDER_USER_RESOURCES"
+fixture="${CARGO_TARGET_DIR:-target}/release/examples/blender_seam"
 blender --background --factory-startup -t 2 --python-exit-code 1 \
-  --python tools/check_blender53_seam.py -- \
-  "${CARGO_TARGET_DIR:-target}/release/examples/blender_seam" seam-run
+  --python tools/check_blender53_seam.py -- "$fixture" "$root/run" \
+  2>&1 | tee "$root/host.log"
+python3 tools/verify_blender53_seam.py "$fixture" "$root"
 ```
 
-A successful run writes `seam-run/report.json` and prints PASS. Retain
+A successful host run writes `$root/run/report.json` and prints PASS.
+The [independent verifier](../../tools/verify_blender53_seam.py) checks the
+current fixture, raw samples, report and host log before printing
+`BLENDER53_SEAM_PASS`. Retain
 `input/source.json` (recipe, complete triangle streams, two skinned vertex
 buffers per level, per-point XYZ, UV and certified addresses), the two
 top-down RGBA8 files and `readback.json` alongside the report. The hashes
