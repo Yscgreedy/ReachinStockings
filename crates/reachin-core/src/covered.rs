@@ -6,153 +6,7 @@ use std::f64::consts::{PI, TAU};
 
 pub mod directions;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-pub enum Hand {
-    S,
-    Z,
-}
-
-impl Hand {
-    pub fn sign(self) -> f64 {
-        match self {
-            Self::S => -1.,
-            Self::Z => 1.,
-        }
-    }
-}
-
-/// Single-covered yarn (SCY) process parameters.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct Process {
-    pub draft: f64,
-    pub turns_per_m: f64,
-    pub hand: Hand,
-    pub reference_mm: f64,
-    pub core_kg_m3: f64,
-    pub cover_kg_m3: f64,
-}
-
-impl Process {
-    pub(crate) fn validate(self, s: &IndustrialSpec) -> Result<(), String> {
-        if s.covering != Covering::SCY {
-            return Err("scy requires SCY covering".into());
-        }
-        for (name, x, lo, hi) in [
-            ("draft", self.draft, 1., 20.),
-            ("turns_per_m", self.turns_per_m, 1., 20000.),
-            ("reference_mm", self.reference_mm, 0.01, 1000.),
-            ("core_kg_m3", self.core_kg_m3, 100., 10000.),
-            ("cover_kg_m3", self.cover_kg_m3, 100., 10000.),
-        ] {
-            if !(lo..=hi).contains(&x) {
-                return Err(format!("scy.{name} must be in {lo}..={hi}"));
-            }
-        }
-        if s.components[1].filaments > 512
-            || s.components
-                .iter()
-                .any(|y| !(0.001..=100000.).contains(&y.denier()))
-        {
-            return Err(
-                "SCY supports up to 512 cover filaments and 0.001..100000 D per component".into(),
-            );
-        }
-        Ok(())
-    }
-    pub fn sign(self) -> f64 {
-        self.hand.sign()
-    }
-}
-
-/// Double-covered yarn (DCY) process parameters (inner + outer helical covers).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct DcyProcess {
-    pub draft: f64,
-    pub inner_turns_per_m: f64,
-    pub inner_hand: Hand,
-    pub outer_turns_per_m: f64,
-    pub outer_hand: Hand,
-    pub reference_mm: f64,
-    pub core_kg_m3: f64,
-    pub inner_kg_m3: f64,
-    pub outer_kg_m3: f64,
-}
-
-impl DcyProcess {
-    pub(crate) fn validate(self, s: &IndustrialSpec) -> Result<(), String> {
-        if s.covering != Covering::DCY {
-            return Err("dcy requires DCY covering".into());
-        }
-        for (name, x, lo, hi) in [
-            ("draft", self.draft, 1., 20.),
-            ("inner_turns_per_m", self.inner_turns_per_m, 1., 20000.),
-            ("outer_turns_per_m", self.outer_turns_per_m, 1., 20000.),
-            ("reference_mm", self.reference_mm, 0.01, 1000.),
-            ("core_kg_m3", self.core_kg_m3, 100., 10000.),
-            ("inner_kg_m3", self.inner_kg_m3, 100., 10000.),
-            ("outer_kg_m3", self.outer_kg_m3, 100., 10000.),
-        ] {
-            if !(lo..=hi).contains(&x) {
-                return Err(format!("dcy.{name} must be in {lo}..={hi}"));
-            }
-        }
-        if s.components[1].filaments.saturating_add(s.components[2].filaments) > 512
-            || s.components
-                .iter()
-                .any(|y| !(0.001..=100000.).contains(&y.denier()))
-        {
-            return Err(
-                "DCY supports up to 512 total cover filaments and 0.001..100000 D per component"
-                    .into(),
-            );
-        }
-        Ok(())
-    }
-}
-
-/// Air-covered yarn (ACY) process parameters (torque-free intermingled nips).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct AcyProcess {
-    pub draft: f64,
-    pub nips_per_m: f64,
-    pub entangle_factor: f64,
-    pub reference_mm: f64,
-    pub core_kg_m3: f64,
-    pub cover_kg_m3: f64,
-}
-
-impl AcyProcess {
-    pub(crate) fn validate(self, s: &IndustrialSpec) -> Result<(), String> {
-        if s.covering != Covering::ACY {
-            return Err("acy requires ACY covering".into());
-        }
-        for (name, x, lo, hi) in [
-            ("draft", self.draft, 1., 20.),
-            ("nips_per_m", self.nips_per_m, 1., 1000.),
-            ("entangle_factor", self.entangle_factor, 0.05, 2.0),
-            ("reference_mm", self.reference_mm, 0.01, 1000.),
-            ("core_kg_m3", self.core_kg_m3, 100., 10000.),
-            ("cover_kg_m3", self.cover_kg_m3, 100., 10000.),
-        ] {
-            if !(lo..=hi).contains(&x) {
-                return Err(format!("acy.{name} must be in {lo}..={hi}"));
-            }
-        }
-        if s.components[1].filaments > 512
-            || s.components
-                .iter()
-                .any(|y| !(0.001..=100000.).contains(&y.denier()))
-        {
-            return Err(
-                "ACY supports up to 512 cover filaments and 0.001..100000 D per component".into(),
-            );
-        }
-        Ok(())
-    }
-}
+pub use crate::industrial::{AcyProcess, DcyProcess, Hand, Process};
 
 /// Radial offset at phase zero. Each filament follows its own helix or nip wave.
 #[derive(Clone, Copy)]
@@ -703,6 +557,48 @@ impl Table {
         std::array::from_fn(|j| {
             self.0[i][j] + (self.0[(i + 1).min(8)][j] - self.0[i][j]) * index.fract()
         })
+    }
+}
+
+
+impl IndustrialSpec {
+    /// Estimated finished yarn denier clamped to optical range `[5, 180]`.
+    pub fn estimated_denier(&self) -> Option<f32> {
+        let d = if let Some(b) = Bundle::from_spec(self) {
+            b.finished_denier()
+        } else {
+            self.components.first()?.denier()
+        };
+        (d.is_finite() && d > 0.0).then_some((d as f32).clamp(5.0, 180.0))
+    }
+
+
+    /// Knitting cover factor `K = sqrt(finished_denier) / loop_length_mm`.
+    pub fn cover_factor(&self) -> f32 {
+        let d = self.estimated_denier().unwrap_or(20.0);
+        let l = (self.loop_length_mm as f32).max(0.2);
+        (d.sqrt() / l).clamp(0.1, 20.0)
+    }
+
+    /// Estimated fabric areal density (kg/m²) from finished denier and stitch geometry:
+    /// `D * loop_length_mm * wales_per_cm * courses_per_cm / 900_000`.
+    pub fn areal_density_kg_m2(&self) -> f32 {
+        let d = self.estimated_denier().unwrap_or(20.0);
+        let raw = d
+            * self.loop_length_mm as f32
+            * self.wales_per_cm as f32
+            * self.courses_per_cm as f32
+            / 900_000.0;
+        if raw.is_finite() {
+            raw.clamp(0.012, 0.28)
+        } else {
+            0.025
+        }
+    }
+
+    /// Areal density in grams per square meter (GSM).
+    pub fn areal_density_gsm(&self) -> f32 {
+        self.areal_density_kg_m2() * 1000.0
     }
 }
 
