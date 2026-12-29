@@ -94,3 +94,66 @@ cargo test --locked --release -p reachin-textile
 **未交付：** 产品配方/生产材质、Studio、GLB/Blender/UE 或 GPU 接入，
 真实开孔、纤维多次散射、标定、任意微像素空间联合覆盖或实物外观。
 #195 的跨端一致性和后续原生测量仍需继续推进。
+
+## Blender 5.3 显式局部样片交付（诊断，不是产品导入）
+
+使用冻结的同一局部组织编译器和实际原生 Optics V1 节点组，可将九组
+认证的 128² 样片转换为各自独立、可保存重开的 Blender **平面投影视图**。
+这里没有生成整件、挤出纱线、实际几何开孔、厚度位移或材料物理标定。
+同色提花和异色添纱的局部源模型有独立的真实合成针路与材料账本；
+它们在 Blender 中仍是该源采样的面积等效材质。等效镂空只改变有效覆盖，
+不得把它宣传为已改写真实针路。方向场和名义尺寸保留于源收据，
+此样片不虚构各向异性、微法线或额外散射瓣。
+
+```sh
+# 只运行此冻结样片导出测试即可；文件必须不存在。
+work="$(mktemp -d)"
+REACHIN_NATIVE_CRAFT_FIXTURE="$work/swatches.tsv" \
+  cargo test --locked -p reachin-textile --test craft_response \
+  native_craft_fixture_export -- --exact --nocapture
+fixture_sha="$(sha256sum "$work/swatches.tsv" | cut -d' ' -f1)"
+# addon 为当前 checkout 已打包的原生安装 ZIP（含实际 Blender 插件）。
+# 必须是在独立、全新的 Blender 后台进程中调用，不能在用户工程中运行。
+addon=/absolute/path/to/addon.zip
+addon_sha="$(sha256sum "$addon" | cut -d' ' -f1)"
+BLENDER_USER_RESOURCES="$work/home" \
+  blender --background --factory-startup --disable-autoexec --threads 2 \
+  --python-exit-code 1 --python tools/check_blender53_craft_response.py -- \
+  --fixture "$work/swatches.tsv" --fixture-sha256 "$fixture_sha" \
+  --addon "$addon" --addon-sha256 "$addon_sha" --out "$work/host"
+receipt_sha="$(sha256sum "$work/host/receipt.json" | cut -d' ' -f1)"
+# 用 NumPy 2.3.5、OpenEXR 3.5.5 独立解码原始 Float32 图像。
+python3 tools/verify_native_craft_capture.py \
+  --fixture "$work/swatches.tsv" --fixture-sha256 "$fixture_sha" \
+  --captures "$work/host" --receipt-sha256 "$receipt_sha"
+```
+
+导出的 TSV 为固定 ASCII、有界、逐 texel 的几何/覆盖/角色/颜色/方向/
+条件透射数据与联合 RGB8 量化响应。Row 0 定义为投影 UV 顶部；
+调用者必须明确传入 SHA-256。读取时校验完整案例与 texel 序列、每项覆盖
+面积分配、角色和 T0 对应关系、量化值及全部源角度。禁用工艺恢复原值，
+印花只修改线性颜色；等效全开或半开不删除纱线材料账，静态遮挡只在
+显式有效空白份额中填充。拒绝未声明工艺与不一致的覆盖。宿主读取每件
+独立的无色彩转换的 RGB8 光学图、线性 tint 以及名义粗糙度图；
+后两者也以显式量化的线性数据存储，并非生产 sRGB BaseColor
+或最终颜色校准方案。Principled Alpha 仅连接一个 Optics V1 Opacity
+输出，未再乘独立的染色/掩膜 alpha；没有改写表面法线。
+
+最终的 `certified-local-craft.blend` 包含九块平面及其独立的打包材质。
+不需要插件和磁盘贴图即可重开；随后在独立验证场景中按冻结 UV
+中心采样观测 texel。以三种角度（0/45/75°）获得固定角度 Alpha
+读回、白色 Transparent 与纯黑 Emission 混合的精简直接相机透过；
+独立记录 0/75° 的完整 Principled 黑/白环境图像响应。后者会包含
+环境光引起的反射和漫射等项，**不是透射率**，也不用于逆推纱线光学参数。
+均采用真实 Cycles CPU、固定相机、固定投影布局，不与 Studio 或 UE
+宣称等价。直接路径复验用不同实际种子记录重复性，即使结果在数值舍入
+误差内一致也不强行要求出现噪声。完整响应记录两次独立采样及原始 EXR。
+
+验收：九个案例 147,456 个源 texel 的预算与量化通过；实际原生
+节点在冻结观察点 Alpha 对照和精简直接路径工程容差 2×10⁻⁵，
+纯开孔均值相对黑/白背景绝对容差 3×10⁻⁶（Float32 积累）。
+大角度的探针像素与相邻 texel 保持物理投影间距，禁止混入别的样片。
+原始 EXR 检查相机角色、实际种子/采样、独立解析的投影中心、数值与
+收据。9 种畸形输入/角色/ROI 控制拒绝。当前仅局部样片材料桥梁；
+生产选腿的 PNG dye-only 方案仍拒绝非零 craft intensity，不能以这个
+诊断绕开限制。

@@ -943,3 +943,159 @@ fn tiny_positive_yarn_cannot_be_reported_as_a_fully_open_filament_hit() {
         }
     }
 }
+
+/// Fixed, synthetic #195 hand-off for the opt-in native material coupon.
+/// Always checks the full source/packing contract; only writes a new file
+/// when explicitly invoked with the export environment variable.
+#[test]
+fn native_craft_fixture_export() {
+    use std::{fmt::Write as _, fs::OpenOptions, io::Write as _};
+
+    let black = program([0.04; 3]);
+    let red = program([0.8, 0.1, 0.08]);
+    let base = swatch(&black, vec![], |_| unreachable!());
+    let dye = swatch(&black, vec![print("dye", [0.8, 0.1, 0.08])], |r| {
+        Ok(
+            if (r.source_uv[0] - 0.5).abs() + (r.source_uv[1] - 0.5).abs() < 0.4 {
+                1.
+            } else {
+                0.
+            },
+        )
+    });
+    let jac = motif(&black, CraftIntent::Jacquard);
+    let plate = motif(&red, CraftIntent::Plating);
+    let eyelet = motif(&black, CraftIntent::Eyelet);
+    let half = swatch(&black, vec![layer("half", CraftIntent::Eyelet)], |_| {
+        Ok(0.5)
+    });
+    let open = swatch(&black, vec![layer("open", CraftIntent::Eyelet)], |_| {
+        Ok(1.0)
+    });
+    let mut inactive = layer("off", CraftIntent::Jacquard);
+    inactive.enabled = false;
+    let off = swatch(&black, vec![inactive], |_| {
+        panic!("disabled craft requested")
+    });
+    let fixed = half
+        .footprints()
+        .map(|hit| 1. - hit.map_or(0., |h| h.coverage))
+        .collect::<Vec<_>>();
+
+    let mut rows = String::from("reachin-native-craft-fixture-v1\t128\n");
+    let original = compile(&base);
+    let mut written = 0;
+    for (name, source, fixed) in [
+        ("plain", &base, None),
+        ("print", &dye, None),
+        ("same-color-jacquard", &jac, None),
+        ("contrast-plating", &plate, None),
+        ("equivalent-eyelet", &eyelet, None),
+        ("half-aperture", &half, None),
+        ("full-aperture", &open, None),
+        ("disabled", &off, None),
+        ("declared-fixed", &half, Some(fixed.as_slice())),
+    ] {
+        let r = OpticalCraftResponse::compile(source, &materials(source), fixed).unwrap();
+        assert_eq!(r.side(), 128);
+        assert_eq!(r.feeds()[0].role, Role::Ground);
+        if let Some(feed) = r.feeds().get(1) {
+            assert_eq!(feed.role, Role::Plating);
+        }
+        if matches!(
+            name,
+            "plain"
+                | "print"
+                | "equivalent-eyelet"
+                | "half-aperture"
+                | "full-aperture"
+                | "disabled"
+                | "declared-fixed"
+        ) {
+            assert_eq!(source.geometry().routes, base.geometry().routes);
+            assert_eq!(r.ledger(), original.ledger());
+            assert_eq!(r.size_mm(), original.size_mm());
+        }
+        if matches!(name, "print" | "disabled") {
+            for (old, new) in original.footprints().iter().zip(r.footprints()) {
+                assert_eq!(old.budget(), new.budget());
+                assert_eq!(old.v1(), new.v1());
+                assert_eq!(
+                    old.visible()
+                        .map(|v| (&v.key, v.role, v.axis_rad, v.optics)),
+                    new.visible()
+                        .map(|v| (&v.key, v.role, v.axis_rad, v.optics)),
+                );
+            }
+        }
+        if name == "print" {
+            assert_ne!(r.mean_linear_tint(), original.mean_linear_tint());
+        }
+        if name == "disabled" {
+            assert_eq!(r.footprints(), original.footprints());
+        }
+        let b = r.budget();
+        let [w, h, thickness] = r.size_mm();
+        writeln!(
+            rows,
+            "case\t{name}\t{w}\t{h}\t{thickness}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            r.ledger().retained_gsm.unwrap(),
+            b.geometric(),
+            b.dynamic(),
+            b.fixed(),
+            b.hole(),
+            r.feeds()[0].visible_fraction,
+            r.feeds().get(1).map_or(0., |feed| feed.visible_fraction),
+        )
+        .unwrap();
+        for (idx, pixel) in r.footprints().iter().enumerate() {
+            let b = pixel.budget();
+            let v1 = pixel.v1();
+            let a = v1.packed();
+            assert_eq!(b.dynamic() + b.fixed() + b.hole(), 1.);
+            assert_eq!(b.dynamic() + b.equivalent_aperture(), b.geometric());
+            let [cov, trans, stat] = a.rgb;
+            let (role, rgb, axis, t0, roughness) =
+                pixel.visible().map_or((0, [0.; 3], 0., 1., 0.5), |y| {
+                    let feed = match y.role {
+                        Role::Ground => 1,
+                        Role::Plating => 2,
+                        _ => panic!("unexpected fixture role"),
+                    };
+                    assert_eq!(y.key, source.slots()[feed - 1].key);
+                    (
+                        feed,
+                        y.linear_rgb,
+                        y.axis_rad,
+                        f64::from(y.optics.v1_normal_t),
+                        f64::from(y.optics.roughness),
+                    )
+                });
+            let [red, green, blue] = rgb;
+            let packed_alpha =
+                [0., 45., 75.].map(|angle| v1.checked_packed_opacity(ray(angle)[2], 1.0).unwrap());
+            writeln!(
+                rows,
+                "texel\t{idx}\t{}\t{}\t{}\t{}\t{cov}\t{trans}\t{stat}\t{}\t{role}\t{red}\t{green}\t{blue}\t{axis}\t{t0}\t{roughness}\t{}\t{}\t{}",
+                b.geometric(), b.dynamic(), b.fixed(), b.hole(), a.normal_alpha,
+                packed_alpha[0], packed_alpha[1], packed_alpha[2],
+            )
+            .unwrap();
+        }
+        written += 1;
+    }
+    assert_eq!(written, 9);
+    if let Some(path) = std::env::var_os("REACHIN_NATIVE_CRAFT_FIXTURE") {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        file.write_all(rows.as_bytes()).unwrap();
+        file.sync_all().unwrap();
+        println!(
+            "NATIVE_CRAFT_FIXTURE_PASS cases={written} side=128 bytes={}",
+            rows.len()
+        );
+    }
+}

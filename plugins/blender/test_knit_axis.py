@@ -295,9 +295,58 @@ def glossy_response_after_reopen(tmp: Path):
     print(f"Knit axis scalar-rotation mutant (same-sided lobes): {mutant}")
 
 
+def optics_bump_isolation(tmp: Path):
+    """A tilted sheet has constant optical depth even with a varying bump."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    setup_cycles(scene, 128, 128, 16, raw=True)
+    cam = make_camera("Optical depth", (0, 0, 2), (0, 0, 0))
+    cam.data.type = "ORTHO"
+    cam.data.ortho_scale = 0.055
+    scene.camera = cam
+    obj = specimen_mesh("Mirrored optical sheet", 0)
+    for vertex in obj.data.vertices:
+        vertex.co *= 0.025
+    obj.rotation_euler[1] = math.radians(60)
+    size = 256
+    row = [int(32768 + 12000 * math.sin(math.tau * 16 * i / size)) for i in range(size)]
+    info = dict(result_flags=1, texture_resolution=size, optics_v1_width=size, optics_v1_height=size)
+    textures = {
+        "optics_v1": dict(width=size, height=size, channels=3, color_space=0,
+                          bytes=bytes((180, 120, 0)) * size**2),
+        "displacement_u16": dict(width=size, height=size, values=row * size),
+    }
+    mat = bpy.data.materials.new("Optics with relief")
+    materials._build_material_nodes(mat, [], {}, info, textures, True, False, (1, 1, 1))
+    obj.data.materials.append(mat)
+    tree = mat.node_tree
+    output, = [n for n in tree.nodes if n.type == "OUTPUT_MATERIAL"]
+    opacity = principled(mat).inputs["Alpha"].links[0].from_socket
+    emitter = tree.nodes.new("ShaderNodeEmission")
+    tree.links.new(opacity, emitter.inputs["Color"])
+    tree.links.new(emitter.outputs[0], output.inputs["Surface"])
+    expected = (180 / 255) * (1 - (120 / 180) ** (0.5 ** -1.05))
+    points = [(x, 64) for x in range(16, 113, 3)]
+    def error(label):
+        samples = read_render(tmp / f"{label}.exr", points)
+        return max(abs(rgb.x - expected) for rgb in samples)
+
+    assert error("with-relief") < 1e-5
+    # Force the old coupling. A disconnected or inactive bump would pass
+    # the analytic check above and fail this negative control.
+    group = opacity.node.node_tree
+    geo, = [n for n in group.nodes if n.type == "NEW_GEOMETRY"]
+    dot, = [n for n in group.nodes if n.label == "N dot V"]
+    group.links.new(geo.outputs["Normal"], dot.inputs[0])
+    assert error("coupled") > 0.02
+    output.inputs["Displacement"].links[0].from_node.inputs["Scale"].default_value = 0
+    assert error("zero-relief") < 1e-5
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="reachin-knit-axis-") as out:
         parity_and_filtering(Path(out))
         world_transform_equivalence(Path(out))
         glossy_response_after_reopen(Path(out))
+        optics_bump_isolation(Path(out))
     print(f"BLENDER_KNIT_AXIS_PASS blender={bpy.app.version_string}")

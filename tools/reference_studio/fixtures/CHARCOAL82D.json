@@ -1,0 +1,36 @@
+{
+  "schema": "reachin.reference-studio.v1",
+  "sample": "CHARCOAL82D",
+  "mannequin": "Selected Adult CC0 Mannequin",
+  "garment": "Native Reachin charcoal tights / C API",
+  "skirt_shadow_objects": [
+    "Pleated black skirt / display proxy"
+  ],
+  "target_m": [
+    0,
+    0,
+    0.5
+  ],
+  "original_full_lod_attempt": {
+    "status": "not_run",
+    "reason": "only a frozen production garment in a packed display scene is captured"
+  },
+  "sources": {
+    "native": {
+      "blend": "CHARCOAL82D-native.blend",
+      "blend_sha256": "44608469b9d1fad00ff3bf0e1a0819e061d1f6f50fd4cf5fbaf2eff6798d8921",
+      "recipe": "CHARCOAL82D-native.rsk.json",
+      "recipe_sha256": "2609a9ca3d8acf109b2a21c60fc10fbd4bd0e4c70c1aed5c337c9c1e565fd950",
+      "generator": "cace51234cd6f391911c59c939e9ab970a5ac01b",
+      "material": "baseline"
+    },
+    "material": {
+      "blend": "CHARCOAL82D-material.blend",
+      "blend_sha256": "88b2d09c4d4a161cebe1eae7d75e3445821a7b6dddc94824372b28dbbc3aafda",
+      "recipe": "CHARCOAL82D-material.rsk.json",
+      "recipe_sha256": "9b68b3f04d0fb47d778e8ae2a3c5b5343a5fb6b50667ac92cd71dba2704fc4a4",
+      "generator": "cace51234cd6f391911c59c939e9ab970a5ac01b",
+      "material": "generated soft .50 roughness/.65 specular profile"
+    }
+  }
+}

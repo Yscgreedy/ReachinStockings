@@ -63,7 +63,19 @@ def targets(mesh, world, neutral):
     return result, values
 
 
-def sample(context, mesh, arm, semantic, manifest, *, previous=None):
+def _check_placement(placement, body_world, arm_world):
+    require(isinstance(placement, dict) and set(placement) == {"body_world", "arm_world"},
+            "expected both neutral placement matrices")
+    for name, actual in (("body_world", body_world), ("arm_world", arm_world)):
+        values = placement[name]
+        require(isinstance(values, list) and len(values) == 16
+                and all(type(x) in (int, float) and np.isfinite(float(x)) for x in values)
+                and values[12:] == [0, 0, 0, 1], f"invalid {name} placement")
+        declared = rigid(np.array(values).reshape(4, 4))
+        require(np.allclose(declared, actual, atol=1e-6, rtol=0), f"stale {name} placement")
+
+
+def sample(context, mesh, arm, semantic, manifest, *, previous=None, placement=None):
     """Capture neutral first. Pass that rig as previous to sample an evaluated pose."""
     require(mesh.type == "MESH" and arm.type == "ARMATURE" and
             all(o.mode == "OBJECT" and context.view_layer.objects.get(o.name) == o
@@ -87,8 +99,15 @@ def sample(context, mesh, arm, semantic, manifest, *, previous=None):
                 and mod.show_viewport and mod.show_render and mod.use_vertex_groups
                 and not (mod.use_bone_envelopes or mod.use_deform_preserve_volume
                          or mod.use_multi_modifier or mod.vertex_group), "unsupported modifier")
-    world = WORLD_TO_M @ rigid(body.matrix_world)
-    root = WORLD_TO_M @ rigid(skeleton.matrix_world)
+    body_world, arm_world = rigid(body.matrix_world), rigid(skeleton.matrix_world)
+    if placement is None:
+        world, root = WORLD_TO_M @ body_world, WORLD_TO_M @ arm_world
+    else:
+        # Keep exact local reference coordinates. Cancelling two f32 object
+        # transforms on every vertex would break the Rust neutral equality gate.
+        _check_placement(placement, body_world, arm_world)
+        world = WORLD_TO_M
+        root = WORLD_TO_M @ np.linalg.inv(body_world) @ arm_world
     indices, digest = topology(mesh.data)
     require(digest == manifest["topology_sha256"] == topology(body.data)[1], "topology mismatch")
     sides = manifest["vertex_sides"]

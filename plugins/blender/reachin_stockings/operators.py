@@ -10,7 +10,7 @@ from pathlib import Path
 import bpy
 from bpy.props import BoolProperty, EnumProperty, StringProperty
 
-from . import abi, geometry, materials, pose_fit, render_budget
+from . import abi, geometry, highlight_controls, materials, pose_fit, render_budget
 from .properties import set_syncing
 from .recipe import (
     apply_ui_overrides,
@@ -563,6 +563,7 @@ class REACHIN_OT_generate_independent_bilateral(bpy.types.Operator):
 
 
 CLASSES = (
+    *highlight_controls.CLASSES,
     REACHIN_OT_check_core_library,
     REACHIN_OT_load_recipe_json,
     REACHIN_OT_generate_stocking,
