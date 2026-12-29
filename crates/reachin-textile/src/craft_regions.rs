@@ -2,7 +2,7 @@
 
 use std::f32::consts::TAU;
 
-use crate::baker::smoothstep;
+use crate::smoothstep;
 use reachin_core::{Recipe, product_compiler::zones::CraftSample};
 
 pub(crate) fn gusset_weight(v: f32) -> f32 {
