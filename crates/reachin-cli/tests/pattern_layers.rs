@@ -780,3 +780,235 @@ fn luminance_refuses_profiles_invalid_edits_and_fallback() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<path d="M-1 0 H31 V32 H-1 Z" fill="#000000" transform="translate(1 0)"/>
+<path d="M16 16 L32 16 V32 H16 Z" fill="#ffffff" fill-opacity="0.5" transform="scale(2 2)"/>
+</svg>"##;
+
+fn mixed(svg: &str, png: &str) -> Value {
+    let mut doc = external(png);
+    doc["assets"][1]["kind"] = json!("svg_mask");
+    doc["assets"][1]["encoding"] = json!("linear_coverage");
+    doc["assets"][1]["content_sha256"] = json!(svg);
+    doc
+}
+
+#[test]
+fn svg_matches_png_and_reopens_with_side_local_edits() {
+    let root = setup("svg-mixed");
+    let data = image(
+        png::ColorType::GrayscaleAlpha,
+        2,
+        &[0, 255, 255, 0, 255, 0, 0, 128],
+    );
+    let png = hash(&data);
+    let svg = hash(SVG.as_bytes());
+    let mut doc = mixed(&svg, &png);
+    fs::write(root.join("doc"), doc.to_string()).unwrap();
+    fs::write(root.join("vector"), SVG).unwrap();
+    fs::write(root.join("bitmap"), data).unwrap();
+    ok(
+        &root,
+        &[
+            "doc", "--svg", &svg, "vector", "--png", &png, "bitmap", "--out", "saved",
+        ],
+    );
+    let mask = pixels(root.join("saved/left-mask.png"));
+    assert_eq!(mask, pixels(root.join("saved/right-mask.png")));
+    for (i, &v) in mask.iter().enumerate() {
+        assert_eq!(v, [255, 0, 0, 128][i / 2048 * 2 + i % 64 / 32]);
+    }
+    fs::remove_file(root.join("vector")).unwrap();
+    fs::remove_file(root.join("bitmap")).unwrap();
+    let sibling = root.join(format!("saved/svg-mask-v1-{svg}.svg"));
+    assert_eq!(fs::read_to_string(&sibling).unwrap(), SVG);
+    ok(&root, &["saved/layers.json", "--out", "cold"]);
+    assert_eq!(package(root.join("saved")), package(root.join("cold")));
+    doc["layers"][1]["transform"]["mirror_u"] = json!(true);
+    fs::write(root.join("edit"), doc.to_string()).unwrap();
+    let work = ok(
+        &root,
+        &[
+            "saved/layers.json",
+            "--edit",
+            "edit",
+            "--png",
+            &png,
+            &format!("saved/png-mask-v1-{png}.png"),
+            "--svg",
+            &svg,
+            sibling.to_str().unwrap(),
+            "--out",
+            "new",
+        ],
+    );
+    assert_eq!(work["steps"][1]["left"]["rebuilt"], json!(["accent"]));
+    assert_eq!(work["steps"][1]["right"]["recomposed"], false);
+    for (i, v) in pixels(root.join("new/left-mask.png"))
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(v, mask[i ^ 63]);
+    }
+    fs::remove_file(&sibling).unwrap();
+    for reason in ["SVG unavailable", "SVG SHA-256 mismatch"] {
+        let output = run(&root, &["saved/layers.json", "--out", "bad"]);
+        assert!(
+            !output.status.success() && String::from_utf8_lossy(&output.stderr).contains(reason)
+        );
+        assert!(!root.join("bad").exists());
+        fs::write(&sibling, "tampered").unwrap();
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn svg_only(text: &str) -> Value {
+    let digest = hash(text.as_bytes());
+    let mut doc = mixed(&digest, &digest);
+    doc["assets"].as_array_mut().unwrap().remove(0);
+    doc["layers"].as_array_mut().unwrap().remove(0);
+    doc
+}
+
+#[test]
+fn svg_fixed_subsamples_winding_opacity_and_content_invalidation() {
+    let root = setup("svg-coverage");
+    let a = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+    <path d="M0 0H1V1H0L0 0H1V1H0Z" fill-rule="evenodd" fill="#ff0000"/>
+    <path d="M1 0L2 0L1 1Z" fill="#808080"/>
+    <path d="M2 0H3V1H2Z" fill="#121212" fill-opacity="0.5"/>
+    <path d="M2 0H3V1H2Z" fill="#ffffff" fill-opacity="0.5"/>
+    </svg>"##;
+    let b = a.replace("evenodd", "nonzero");
+    for (name, text) in [("a", a), ("b", b.as_str())] {
+        fs::write(root.join(name), svg_only(text).to_string()).unwrap();
+        fs::write(root.join(format!("{name}.svg")), text).unwrap();
+    }
+    ok(
+        &root,
+        &["a", "--svg", &hash(a.as_bytes()), "a.svg", "--out", "first"],
+    );
+    assert_eq!(
+        &pixels(root.join("first/left-mask.png"))[..3],
+        &[0, 64, 191]
+    );
+    let report = ok(
+        &root,
+        &[
+            "first/layers.json",
+            "--edit",
+            "b",
+            "--svg",
+            &hash(b.as_bytes()),
+            "b.svg",
+            "--out",
+            "second",
+        ],
+    );
+    assert_eq!(report["steps"][1]["left"]["sampler_calls"], 4096);
+    assert_eq!(
+        &pixels(root.join("second/left-mask.png"))[..3],
+        &[255, 64, 191]
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn svg_rejects_unsupported_or_excessive_content_before_publish() {
+    let root = setup("svg-errors");
+    let good = hash(SVG.as_bytes());
+    fs::write(root.join("doc"), svg_only(SVG).to_string()).unwrap();
+    fs::write(root.join("vector"), SVG).unwrap();
+    ok(&root, &["doc", "--svg", &good, "vector", "--out", "saved"]);
+    let prior = package(root.join("saved"));
+    let reject = |doc: Value, text: &str, args: &[&str], why: &str| {
+        fs::write(root.join("edit"), doc.to_string()).unwrap();
+        fs::write(root.join("bad"), text).unwrap();
+        for dest in ["saved", "new"] {
+            let mut cmd = vec!["saved/layers.json", "--edit", "edit"];
+            cmd.extend_from_slice(args);
+            cmd.extend(["--out", dest]);
+            let output = run(&root, &cmd);
+            let err = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success() && err.contains(why),
+                "{why}: {err}"
+            );
+            assert_eq!(package(root.join("saved")), prior);
+            assert!(!root.join("new").exists());
+        }
+    };
+    let polygon = SVG.lines().nth(1).unwrap();
+    for (bad, why) in [
+        (
+            SVG.replace("</svg>", "<script>alert(1)</script></svg>"),
+            "unsupported SVG content",
+        ),
+        (
+            SVG.replace("</svg>", "<image href='https://invalid.test/a'/></svg>"),
+            "unsupported SVG content",
+        ),
+        (format!("<!DOCTYPE svg>{SVG}"), "unsupported SVG content"),
+        (SVG.replace("#000000", "&external;"), "without entities"),
+        (SVG.replace("#000000", "url(file:///a)"), "solid SVG fill"),
+        (
+            SVG.replace("fill=", "onload='x' fill="),
+            "unsupported SVG attribute",
+        ),
+        (
+            SVG.replace("fill=", "stroke='red' fill="),
+            "unsupported SVG attribute",
+        ),
+        (
+            SVG.replace("fill=", "fill='#abcdef' fill="),
+            "duplicate SVG attribute",
+        ),
+        (SVG.replace("M-1", "C-1"), "closed SVG polygon"),
+        (SVG.replace("0.5", "1.1"), "fill-opacity"),
+        (SVG.replace("scale(2 2)", "rotate(90)"), "translate"),
+        (SVG.replace("0 0 64 64", "0 0 0 64"), "viewBox"),
+        (SVG.replace("H31", "HNaN"), "decimal"),
+        (SVG.replace("H31", "H4096"), "transformed coordinate"),
+        (SVG.replace("H31", &"H31 ".repeat(260)), "256 vertices"),
+        (SVG.replace(polygon, &polygon.repeat(33)), "32 paths"),
+        (" ".repeat(65537), "64 KiB"),
+    ] {
+        let sha = hash(bad.as_bytes());
+        reject(svg_only(&bad), &bad, &["--svg", &sha, "bad"], why);
+    }
+    let mut excess = svg_only(SVG);
+    excess["assets"] = Value::Array(
+        (0..9)
+            .map(|i| {
+                json!({
+                    "key": {"id":format!("id{i}"), "revision":1},
+                    "kind":"svg_mask", "encoding":"linear_coverage",
+                    "content_sha256":format!("{:064x}",i+1)
+                })
+            })
+            .collect(),
+    );
+    excess["layers"] = json!([]);
+    reject(excess, SVG, &[], "8 distinct resources");
+    reject(
+        svg_only(SVG),
+        SVG,
+        &["--png", &good, "bad"],
+        "unknown or duplicate PNG mapping",
+    );
+    reject(
+        svg_only(SVG),
+        SVG,
+        &["--svg", &good, "bad", "--svg", &good, "bad"],
+        "duplicate SVG",
+    );
+    fs::write(root.join(format!("svg-mask-v1-{good}.svg")), SVG).unwrap();
+    reject(
+        svg_only(SVG),
+        "tampered",
+        &["--svg", &good, "bad"],
+        "SHA-256 mismatch",
+    );
+    fs::remove_dir_all(root).unwrap();
+}
