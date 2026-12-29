@@ -686,101 +686,88 @@ fn fine_no_contact_control(
 fn finer_fixed_budget_actual_contact_response() {
     let replay = fixture();
     let m = FixedBodyShell::new(&replay, material()).unwrap();
+    let mut success_pairs = 0;
+    let mut compared_pairs = 0;
+    let mut exact_repeat = false;
     // All six predeclared combinations are attempted; no stiffness tuning,
     // no contact threshold relaxation, no claimed temporal convergence.
-    let results: Vec<(bool, bool, bool)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = [1. / 15360., 1. / 7680., 1. / 3840.]
-            .into_iter()
-            .map(|dt| {
-                let m = &m;
-                scope.spawn(move || {
-                    let neutral = m
-                        .seed_contact_inward(ContactMode::Nominal { kappa_n_m: 20. })
-                        .unwrap();
-                    let off = fine_no_contact_control(&neutral, dt);
+    for dt in [1. / 15360., 1. / 7680., 1. / 3840.] {
+        let neutral = m
+            .seed_contact_inward(ContactMode::Nominal { kappa_n_m: 20. })
+            .unwrap();
+        let off = fine_no_contact_control(&neutral, dt);
+        eprintln!(
+            "C3B_FINE_OFF dt={dt:e} result={:?}",
+            off.as_ref().map(|p| l2(neutral.positions_m(), p))
+        );
+        let mut endpoints = Vec::new();
+        for k in [20., 40.] {
+            let mut s = m
+                .seed_contact_inward(ContactMode::Nominal { kappa_n_m: k })
+                .unwrap();
+            let start = s.positions_m().to_vec();
+            let start_shell = [s.state.envelope.inner(), s.state.envelope.outer()].concat();
+            let source = &m.replay.current.geometry.envelope;
+            let source_shell = [source.inner(), source.outer()].concat();
+            let seed_shell = independent_shell(&source_shell, &start_shell, source.shell_faces());
+            assert_eq!(&seed_shell, s.seed_shell_sweep());
+            assert_eq!(seed_shell.verdict, Verdict::CertifiedClear);
+            eprintln!(
+                "C3B_SEED_SHELL dt={dt:e} k={k} candidates/certs={}/{}",
+                seed_shell.candidates.len(),
+                seed_shell.certificates
+            );
+            let velocity = s.velocities_m_s().to_vec();
+            let before = snapshot(&s);
+            eprintln!("C3B_FINE_BEGIN dt={dt:e} k={k} budget=16 speed=0");
+            if dt == 1. / 15360. {
+                independent_objective_fd(&s, &start, &velocity, dt, k);
+            }
+            match s.advance(dt, 16) {
+                Ok(ContactStepReceipt::Active(r)) => {
+                    audit_step(&s, &start, &start_shell, &velocity, &r);
+                    assert!(r.before.active_free_pairs > 0 && r.before.free_force_l2_n > 0.);
+                    assert_eq!(r.initial_inward_speed_m_s, 0.);
+                    let terminal = r.after.active_free_pairs > 0 && r.after.free_force_l2_n > 0.;
+                    let delta_off = off.as_ref().ok().map(|p| l2(s.positions_m(), p));
                     eprintln!(
-                        "C3B_FINE_OFF dt={dt:e} result={:?}",
-                        off.as_ref().map(|p| l2(neutral.positions_m(), p))
+                        "C3B_FINE_OUTCOME dt={dt:e} k={k} accepted=true active_terminal={terminal} delta_off_m={delta_off:?}"
                     );
-                    let mut endpoints = Vec::new();
-                    let mut exact_repeat = false;
-                    for k in [20., 40.] {
-                        let mut s = m
-                            .seed_contact_inward(ContactMode::Nominal { kappa_n_m: k })
-                            .unwrap();
-                        let start = s.positions_m().to_vec();
-                        let start_shell = [s.state.envelope.inner(), s.state.envelope.outer()].concat();
-                        let source = &m.replay.current.geometry.envelope;
-                        let source_shell = [source.inner(), source.outer()].concat();
-                        let seed_shell = independent_shell(&source_shell, &start_shell, source.shell_faces());
-                        assert_eq!(&seed_shell, s.seed_shell_sweep());
-                        assert_eq!(seed_shell.verdict, Verdict::CertifiedClear);
-                        eprintln!(
-                            "C3B_SEED_SHELL dt={dt:e} k={k} candidates/certs={}/{}",
-                            seed_shell.candidates.len(),
-                            seed_shell.certificates
-                        );
-                        let velocity = s.velocities_m_s().to_vec();
-                        let before = snapshot(&s);
-                        eprintln!("C3B_FINE_BEGIN dt={dt:e} k={k} budget=16 speed=0");
-                        if dt == 1. / 15360. {
-                            independent_objective_fd(&s, &start, &velocity, dt, k);
+                    if terminal {
+                        if !exact_repeat {
+                            let mut repeat = m
+                                .seed_contact_inward(ContactMode::Nominal { kappa_n_m: k })
+                                .unwrap();
+                            assert_eq!(
+                                repeat.advance(dt, 16).unwrap(),
+                                ContactStepReceipt::Active(r)
+                            );
+                            assert_eq!(snapshot(&s), snapshot(&repeat));
+                            exact_repeat = true;
                         }
-                        match s.advance(dt, 16) {
-                            Ok(ContactStepReceipt::Active(r)) => {
-                                audit_step(&s, &start, &start_shell, &velocity, &r);
-                                assert!(r.before.active_free_pairs > 0 && r.before.free_force_l2_n > 0.);
-                                assert_eq!(r.initial_inward_speed_m_s, 0.);
-                                let terminal = r.after.active_free_pairs > 0 && r.after.free_force_l2_n > 0.;
-                                let delta_off = off.as_ref().ok().map(|p| l2(s.positions_m(), p));
-                                eprintln!(
-                                    "C3B_FINE_OUTCOME dt={dt:e} k={k} accepted=true active_terminal={terminal} delta_off_m={delta_off:?}"
-                                );
-                                if terminal {
-                                    if dt == 1. / 15360. && !exact_repeat {
-                                        let mut repeat = m
-                                            .seed_contact_inward(ContactMode::Nominal { kappa_n_m: k })
-                                            .unwrap();
-                                        assert_eq!(
-                                            repeat.advance(dt, 16).unwrap(),
-                                            ContactStepReceipt::Active(r)
-                                        );
-                                        assert_eq!(snapshot(&s), snapshot(&repeat));
-                                        exact_repeat = true;
-                                    }
-                                    endpoints.push(s.positions_m().to_vec());
-                                }
-                            }
-                            Err(e) => {
-                                assert_eq!(snapshot(&s), before);
-                                eprintln!(
-                                    "C3B_FINE_OUTCOME dt={dt:e} k={k} accepted=false error={e:?} exact_rollback=true"
-                                );
-                            }
-                            _ => panic!("wrong contact mode"),
-                        }
+                        endpoints.push(s.positions_m().to_vec());
                     }
-                    let mut success = false;
-                    let mut compared = false;
-                    if endpoints.len() == 2 {
-                        let delta = l2(&endpoints[0], &endpoints[1]);
-                        assert!(delta.is_finite() && delta > 0.);
-                        if let Ok(p) = &off {
-                            assert!(endpoints.iter().all(|e| l2(e, p) > 0.));
-                            compared = true;
-                        }
-                        eprintln!("C3B_FINE_KAPPA_PAIR dt={dt:e} l2_20_vs40_m={delta:e}");
-                        success = true;
-                    }
-                    (success, compared, exact_repeat)
-                })
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
-    });
-    let success_pairs = results.iter().filter(|r| r.0).count();
-    let compared_pairs = results.iter().filter(|r| r.1).count();
-    let exact_repeat = results.iter().any(|r| r.2);
+                }
+                Err(e) => {
+                    assert_eq!(snapshot(&s), before);
+                    eprintln!(
+                        "C3B_FINE_OUTCOME dt={dt:e} k={k} accepted=false error={e:?} exact_rollback=true"
+                    );
+                }
+                _ => panic!("wrong contact mode"),
+            }
+        }
+        if endpoints.len() == 2 {
+            let delta = l2(&endpoints[0], &endpoints[1]);
+            assert!(delta.is_finite() && delta > 0.);
+            if let Ok(p) = &off {
+                assert!(endpoints.iter().all(|e| l2(e, p) > 0.));
+                compared_pairs += 1;
+            }
+            eprintln!("C3B_FINE_KAPPA_PAIR dt={dt:e} l2_20_vs40_m={delta:e}");
+            success_pairs += 1;
+        }
+    }
     assert_eq!(
         success_pairs, 3,
         "predeclared grid needs both terminal-active κ steps at each dt"

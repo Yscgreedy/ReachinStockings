@@ -6,6 +6,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let mut overrides = None;
     let mut out = None;
     let mut chart_map = None;
+    let mut zones = None;
     let mut dye_layers = None;
     let mut area_filter = false;
     let mut retained_lods=false;
@@ -32,6 +33,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             "--wardrobe" => &mut wardrobe,
             "--overrides" => &mut overrides,
             "--out" => &mut out,
+            "--zone-bands" => &mut zones,
             "--chart-map" => &mut chart_map,
             "--dye-layers" => &mut dye_layers,
             flag => return Err(format!("unknown single-leg option {flag}")),
@@ -40,6 +42,9 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         let value = args.get(i+1).filter(|s| !s.starts_with("--")).ok_or("missing single-leg option value")?;
         *slot = Some(PathBuf::from(value));
         i += 2;
+    }
+    if zones.is_some() && !retained_lods {
+        return Err("--zone-bands requires --chart-retained-lods".into());
     }
     if retained_lods && chart_map.is_none() {return Err("--chart-retained-lods requires --chart-map".into());}
     if dye_layers.is_some() && retained_lods {
@@ -65,7 +70,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         }
     } else if let Some(path)=chart_map {
         let bytes=read_chart_map(path)?;
-        if retained_lods {
+        if let Some(path) = zones {
+            let mut input = Vec::new();
+            fs::File::open(path).and_then(|f| f.take(65537).read_to_end(&mut input))
+                .map_err(|e| format!("read --zone-bands: {e}"))?;
+            reachin_export::single_leg::export_single_leg_package_with_zone_bands(&wardrobe, &edits, &out, &bytes, &input)
+        } else if retained_lods {
             reachin_export::single_leg::export_single_leg_package_with_retained_lods(&wardrobe,&edits,&out,&bytes)
         } else {
             reachin_export::single_leg::export_single_leg_package_with_chart_map(&wardrobe,&edits,&out,&bytes)

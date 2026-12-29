@@ -127,20 +127,7 @@ pub struct MappingDiagnostics {
     pub warnings: Vec<String>,
 }
 
-/// Immutable per-frame physical state captured from `LocalDynamicSolver`.
-#[derive(Debug, Clone)]
-pub struct PhysicalFrameSnapshot {
-    pub time_sec: f32,
-    pub total_substeps: u32,
-    pub indices: Vec<u32>,
-    pub positions: Vec<[f32; 3]>,
-    pub gaps_m: Vec<f32>,
-    pub penetrations_m: Vec<f32>,
-    pub slips_m: Vec<f32>,
-    pub strain_metrics: Vec<[f32; 4]>,
-    pub free_mask: Vec<bool>,
-    pub state_digest_sha256: String,
-}
+pub use crate::dynamics::PhysicalFrameSnapshot;
 
 /// Per-frame output channels transferred from a `PhysicalFrameSnapshot`.
 #[derive(Debug, Clone)]
@@ -764,7 +751,7 @@ impl RenderSurfaceBinding {
             for (v, &p) in out_mesh.vertices.iter_mut().zip(&frame.positions) {
                 v.position = p;
             }
-            crate::mesher::recompute_smooth_normals(out_mesh);
+            crate::mesh_types::recompute_smooth_normals(out_mesh);
             diagnostics.max_seam_gap_mm = self.measure_seam_gap_mm(out_mesh);
             return Ok(TransferredRenderFrame {
                 gaps_m: frame.gaps_m.clone(),
@@ -861,7 +848,7 @@ impl RenderSurfaceBinding {
             }
         }
 
-        crate::mesher::recompute_smooth_normals(out_mesh);
+        crate::mesh_types::recompute_smooth_normals(out_mesh);
 
         if diagnostics.degenerate_physical_faces > 0 {
             diagnostics.warnings.push(format!(
@@ -925,7 +912,7 @@ impl RenderSurfaceBinding {
         for (v, &position) in out_mesh.vertices.iter_mut().zip(&frame.positions) {
             v.position = position;
         }
-        crate::mesher::recompute_smooth_normals(out_mesh);
+        crate::mesh_types::recompute_smooth_normals(out_mesh);
 
         diagnostics.valid = false;
         diagnostics.same_mesh_path = true;
@@ -1236,124 +1223,96 @@ pub fn run_decoupled_dynamics_audit(
         return Err("No garment triangles generated for decoupled dynamics audit".into());
     }
     let base_cfg = recipe.industrial.dynamics.unwrap_or_default();
-    let scenarios: Vec<DecoupledScenarioReport> = std::thread::scope(|scope| {
-        let handles: Vec<_> = DecoupledMotionScenario::ALL
-            .into_iter()
-            .map(|scenario| {
-                let assets = &assets;
-                let provenance = &provenance;
-                let skeleton = &skeleton;
-                scope.spawn(move || -> Result<DecoupledScenarioReport, String> {
-                    let cfg = DynamicConfig {
-                        enabled: true,
-                        region: scenario.region(),
-                        ..base_cfg
-                    };
-                    let mut bindings = Vec::with_capacity((max_level + 1) as usize);
-                    for level in 0..=max_level {
-                        let b = RenderSurfaceBinding::bind_subdivision(
-                            &assets.lod0,
-                            level,
-                            Some(&provenance.lod0_toe_cap_faces),
-                            None,
-                        )
-                        .map_err(|e| format!("bind level {level}: {e}"))?;
-                        bindings.push(b);
-                    }
+    let mut scenarios = Vec::with_capacity(DecoupledMotionScenario::ALL.len());
 
-                    // Pass 1: run the canonical physical solver once, capture immutable
-                    // snapshots (and keyframe posed body surfaces), and transfer every
-                    // render budget 0..=max_level over those exact immutable frames.
-                    let mut solver = LocalDynamicSolver::new(assets, skeleton, recipe, cfg);
-                    let mut ref_digests = Vec::new();
-                    let mut ref_frames = Vec::new();
-                    let mut keyframe_surfaces: Vec<Option<BodySurface>> = Vec::new();
-                    let keyframe_times = [0.20_f32, 0.90_f32, 1.15_f32, SEQUENCE_DURATION_SEC];
-                    let mut captured_kf = [false; 4];
-                    while solver.time_sec() < SEQUENCE_DURATION_SEC {
-                        solver.step_scenario(dt_sec, scenario);
-                        let frame = solver.capture_physical_frame(&assets.lod0)?;
-                        ref_digests.push(frame.state_digest_sha256.clone());
-                        ref_frames.push(frame);
-                        let mut surface = None;
-                        for (ki, &kf_t) in keyframe_times.iter().enumerate() {
-                            if !captured_kf[ki]
-                                && solver.time_sec()
-                                    >= kf_t
-                                        - if kf_t == SEQUENCE_DURATION_SEC {
-                                            0.0
-                                        } else {
-                                            0.5 * dt_sec
-                                        }
-                            {
-                                captured_kf[ki] = true;
-                                surface = solver.posed_body_surface();
-                            }
-                        }
-                        keyframe_surfaces.push(surface);
-                    }
-                    let reference_digest = digest_sequence(&ref_digests);
-                    let reference_substeps = solver.total_substeps();
-                    let budget_frames_count = ref_frames.len();
+    for scenario in DecoupledMotionScenario::ALL {
+        let cfg = DynamicConfig {
+            enabled: true,
+            region: scenario.region(),
+            ..base_cfg
+        };
+        let mut bindings = Vec::with_capacity((max_level + 1) as usize);
+        for level in 0..=max_level {
+            let b = RenderSurfaceBinding::bind_subdivision(
+                &assets.lod0,
+                level,
+                Some(&provenance.lod0_toe_cap_faces),
+                None,
+            )
+            .map_err(|e| format!("bind level {level}: {e}"))?;
+            bindings.push(b);
+        }
 
-                    let budget_reports = audit_render_budgets(
-                        &bindings,
-                        &assets.lod0,
-                        &ref_frames,
-                        &keyframe_surfaces,
-                    )?;
+        // Pass 1: run the canonical physical solver once, capture immutable
+        // snapshots (and keyframe posed body surfaces), and transfer every
+        // render budget 0..=max_level over those exact immutable frames.
+        let mut solver = LocalDynamicSolver::new(&assets, &skeleton, recipe, cfg);
+        let mut ref_digests = Vec::new();
+        let mut ref_frames = Vec::new();
+        let mut keyframe_surfaces: Vec<Option<BodySurface>> = Vec::new();
+        let keyframe_times = [0.20_f32, 0.90_f32, 1.15_f32, SEQUENCE_DURATION_SEC];
+        let mut captured_kf = [false; 4];
+        while solver.time_sec() < SEQUENCE_DURATION_SEC {
+            solver.step_scenario(dt_sec, scenario);
+            let frame = solver.capture_physical_frame(&assets.lod0)?;
+            ref_digests.push(frame.state_digest_sha256.clone());
+            ref_frames.push(frame);
+            let mut surface = None;
+            for (ki, &kf_t) in keyframe_times.iter().enumerate() {
+                if !captured_kf[ki]
+                    && solver.time_sec()
+                        >= kf_t - if kf_t == SEQUENCE_DURATION_SEC { 0.0 } else { 0.5 * dt_sec }
+                {
+                    captured_kf[ki] = true;
+                    surface = solver.posed_body_surface();
+                }
+            }
+            keyframe_surfaces.push(surface);
+        }
+        let reference_digest = digest_sequence(&ref_digests);
+        let reference_substeps = solver.total_substeps();
+        let budget_frames_count = ref_frames.len();
 
-                    // Pass 2: independent mid-sequence budget switching run (0 -> 1 -> max -> 1 -> 0)
-                    // proving the physical trajectory & total substeps remain bit-identical.
-                    let mut switch_solver = LocalDynamicSolver::new(assets, skeleton, recipe, cfg);
-                    let mut switch_digests = Vec::new();
-                    let mut switch_scratches: Vec<GeneratedMesh> =
-                        bindings.iter().map(|b| b.rest_template().clone()).collect();
-                    let mut frame_i = 0usize;
-                    while switch_solver.time_sec() < SEQUENCE_DURATION_SEC {
-                        switch_solver.step_scenario(dt_sec, scenario);
-                        let frame = switch_solver.capture_physical_frame(&assets.lod0)?;
-                        switch_digests.push(frame.state_digest_sha256.clone());
-                        let last = bindings.len() - 1;
-                        let phase = (frame_i / 4) % (2 * last).max(1);
-                        let active = last - last.abs_diff(phase);
-                        bindings[active]
-                            .transfer_frame_with_fallback(
-                                &frame,
-                                &assets.lod0,
-                                &mut switch_scratches[active],
-                            )
-                            .map_err(|e| {
-                                format!("switch transfer at frame {frame_i}, level {active}: {e}")
-                            })?;
-                        frame_i += 1;
-                    }
-                    let switch_digest = digest_sequence(&switch_digests);
-                    let switch_ok = switch_digest == reference_digest
-                        && switch_solver.total_substeps() == reference_substeps;
+        let budget_reports =
+            audit_render_budgets(&bindings, &assets.lod0, &ref_frames, &keyframe_surfaces)?;
 
-                    Ok(DecoupledScenarioReport {
-                        scenario,
-                        frames: budget_frames_count,
-                        dt_sec,
-                        total_substeps: reference_substeps,
-                        physical_vertices: assets.lod0.vertices.len(),
-                        physical_triangles: assets.lod0.tri_count(),
-                        physical_trajectory_sha256: reference_digest,
-                        trajectory_invariant_across_budgets: switch_ok,
-                        timestep_invariant_across_budgets: switch_solver.total_substeps()
-                            == reference_substeps,
-                        mid_sequence_switch_invariant: switch_ok,
-                        budgets: budget_reports,
-                    })
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("decoupled dynamics scenario panicked"))
-            .collect::<Result<Vec<_>, String>>()
-    })?;
+        // Pass 2: independent mid-sequence budget switching run (0 -> 1 -> max -> 1 -> 0)
+        // proving the physical trajectory & total substeps remain bit-identical.
+        let mut switch_solver = LocalDynamicSolver::new(&assets, &skeleton, recipe, cfg);
+        let mut switch_digests = Vec::new();
+        let mut switch_scratches: Vec<GeneratedMesh> =
+            bindings.iter().map(|b| b.rest_template().clone()).collect();
+        let mut frame_i = 0usize;
+        while switch_solver.time_sec() < SEQUENCE_DURATION_SEC {
+            switch_solver.step_scenario(dt_sec, scenario);
+            let frame = switch_solver.capture_physical_frame(&assets.lod0)?;
+            switch_digests.push(frame.state_digest_sha256.clone());
+            let last = bindings.len() - 1;
+            let phase = (frame_i / 4) % (2 * last).max(1);
+            let active = last - last.abs_diff(phase);
+            bindings[active]
+                .transfer_frame_with_fallback(&frame, &assets.lod0, &mut switch_scratches[active])
+                .map_err(|e| format!("switch transfer at frame {frame_i}, level {active}: {e}"))?;
+            frame_i += 1;
+        }
+        let switch_digest = digest_sequence(&switch_digests);
+        let switch_ok = switch_digest == reference_digest
+            && switch_solver.total_substeps() == reference_substeps;
+
+        scenarios.push(DecoupledScenarioReport {
+            scenario,
+            frames: budget_frames_count,
+            dt_sec,
+            total_substeps: reference_substeps,
+            physical_vertices: assets.lod0.vertices.len(),
+            physical_triangles: assets.lod0.tri_count(),
+            physical_trajectory_sha256: reference_digest,
+            trajectory_invariant_across_budgets: switch_ok,
+            timestep_invariant_across_budgets: switch_solver.total_substeps() == reference_substeps,
+            mid_sequence_switch_invariant: switch_ok,
+            budgets: budget_reports,
+        });
+    }
 
     Ok(DecoupledDynamicsReport {
         version: 1,

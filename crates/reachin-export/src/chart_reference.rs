@@ -219,6 +219,9 @@ impl ChartMap {
     pub(crate) fn input_bytes(&self)->Vec<u8>{ self.input.clone() }
 
     pub(crate) fn checked_chart(&self)->&StitchChart { &self.chart }
+    pub(crate) fn authored_reference(&self, id:u32)->Option<&TriangleReference> {
+        self.faces.get(&id).map(|face| &face.reference)
+    }
     pub(crate) fn authored_face_count(&self)->usize { self.faces.len() }
     /// A local damage patch must have exactly one explicitly authored face.
     /// Do not synthesize a region-wide or seam-spanning map from sparse data.

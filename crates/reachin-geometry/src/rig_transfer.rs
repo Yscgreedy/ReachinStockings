@@ -16,7 +16,7 @@ use reachin_body::host_rig::{
 use reachin_body::semantic::SemanticSide;
 use serde::{Deserialize, Serialize};
 
-use crate::mesher::{FaceRetention, GeneratedMesh, SourceFaceReference};
+use crate::mesh_types::{FaceRetention, GeneratedMesh, SourceFaceReference};
 use crate::render_subdivision::LinearSubdivisionPlan;
 
 pub const RIG_TRANSFER_VERSION: u32 = 1;

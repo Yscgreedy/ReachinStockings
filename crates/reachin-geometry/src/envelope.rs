@@ -396,7 +396,7 @@ impl Reference {
         side: LegSide,
         pose: Option<&PoseParams>,
     ) -> Result<(Self, GeneratedMesh), String> {
-        use crate::dynamics::{palette_mat4s, skin_point};
+        use crate::skin_palette::{palette_mat4s, skin_point};
         use reachin_body::{BodySource, evaluate_pose};
         if let Some(pose) = pose {
             if !(0.0..=1.).contains(&pose.knee_bend)

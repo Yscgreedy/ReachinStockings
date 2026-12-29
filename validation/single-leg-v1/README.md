@@ -18,10 +18,10 @@ Independent source sanity (not Rust or GLB execution): raw CC0 OBJ standard 3900
 
 #217 remains partial pending fresh hosted native tests, arbitrary/asymmetric or multiple active legs, authored corner/region semantic contracts, independent left/right material generation, wardrobe overlap, host consumers, and full visual/physical fitting validation. No local Rust execution receipt is claimed.
 
-## 可选：把已留存的 PNG 染色带到实际袜面（#191/#159）
+## 可选：把已留存的 PNG / 静态 SVG 染色带到实际袜面（#191/#159）
 
 先使用 `pattern-layers` 保存一个已验证包，使 `layers.json` 和摘要命名的
-`png-mask-v1-<sha256>.png` 同目录。再执行：
+`png-mask-v1-<sha256>.png` 或 `svg-mask-v1-<sha256>.svg` 同目录。再执行：
 
 ```sh
 reachin-cli single-leg --wardrobe wardrobe.json --overrides leg_overrides.json \
@@ -29,9 +29,10 @@ reachin-cli single-leg --wardrobe wardrobe.json --overrides leg_overrides.json \
 ```
 
 `piece_id` 和范围必须适用于当前选中腿；至多 8 层/资源，宏图上限 1024。启用层仅
-支持已有 PNG 遮罩、显式线性 Rec.709 染色和零工艺强度。Gray、Alpha、sRGB/线性
+支持 PNG 或[受限 SVG](../pattern-layer-v1/README.md) 遮罩、显式线性 Rec.709 染色和零工艺强度。Gray、Alpha、sRGB/线性
 RGB 亮度沿用原资源解码，不按图像类型猜测遮罩。源图按精确摘要验证，输入失配不建
-输出目录。不读取旧 64×64 预览 PNG。
+输出目录。不读取旧 64×64 预览 PNG。SVG 由同一 Rust 光栅器从原文生成固定 64×64 覆盖率，
+回执记录原始 SHA 和覆盖字节 SHA，供 [Blender 原生绑定](../../plugins/blender/README.md) 对照。
 
 图案设计 UV 使用 **实际生成 GLB 的 TEXCOORD_0**：U 为原袜面 U，设计 V 从 PNG 顶行
 向下，即 `1 - 原网格 V`。在实际宏图的像素中心采样，共用 PatternLayer 的变换、
@@ -41,9 +42,9 @@ ORM、Optics V1、几何和基础材料参数不改。此坐标是已经交付�
 #193 精确织针/线圈图被用进了最终渲染；未承诺高频抗混叠或物理纤维/颜料效果。
 
 `single_leg_manifest.json` 的 `dye_layers` 记录实际侧、宏图、输入和交付 BaseColor 摘要及非零染色
-像素数。输出包含原输入的 `dye_layers.json` 与指定 PNG；直接用输出内 wardrobe、
+像素数。输出包含原输入的 `dye_layers.json` 与指定 PNG / SVG；直接用输出内 wardrobe、
 overrides 和染色文件可无原始路径重放。Blender 5.3 可用标准 glTF 直接导入，不需手工
-改节点。此 opt-in 不与 `--chart-map` 合并，不改安装版稀疏 Chart 导入操作器、
+改节点。可与 LOD0 `--chart-map` 观察并用，拒绝 `--chart-retained-lods`，不改安装版稀疏 Chart 导入操作器、
 双腿共用纹理、Studio 或 UE。保留 #191/#159 其他宿主、图案类型和工艺待办。
 
 验证：`cargo test --locked -p reachin-cli --test single_leg_cli dye_layers` 对实际
@@ -53,7 +54,7 @@ Blender CI 另执行真实 CLI → GLB → Cycles 固定环境 A/B/打包重开�
 ### 可选：把叠层印染按有效纹理像素面积烘焙
 
 在同一命令加 `--dye-filter area`。不带该参数时仍用原来的像素中心采样，
-交付包不变。面积模式只接受当前侧启用的整幅 PNG 图层：单位缩放、零偏移、
+交付包不变。面积模式只接受当前侧启用的整幅遮罩图层：单位缩放、零偏移、
 零旋转，可独立镜像 U/V。固定在相同 UV 原点的源图和生产图网格可取各轴最小
 公倍数；每个共网格轴最多 2048 格，格数乘声明的图层数最多 4,194,304。
 不支持的变换/区域或超预算网格在生成文件前明确拒绝，不回退中心采样。

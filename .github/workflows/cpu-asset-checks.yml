@@ -148,6 +148,14 @@ jobs:
           renderer::kinematic_area::tests::
           renderer::tests::uniforms_struct_is_16_byte_aligned
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
+      - name: Verify stocking WGSL source binding and uniform layout contract
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/wgsl-binding-parity.log"
+          cargo +stable test --locked -p reachin-gpu --test wgsl_binding_parity -- --test-threads=1 2>&1 | tee "$receipt"
+          test "$(grep -Ec '^test result: ok\. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$receipt")" -eq 1
       - run: cargo +stable test --locked -p reachin-gpu --example optical_diagnostic
       - run: cargo +stable test --locked -p reachin-gpu --example optical_parity -- --nocapture
       - run: cargo +stable check --locked -p reachin-gpu --example grazing

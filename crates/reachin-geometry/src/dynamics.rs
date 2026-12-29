@@ -15,7 +15,7 @@ pub mod guarded;
 use std::collections::HashMap;
 use std::time::Instant;
 
-use glam::{DVec3, Mat3, Mat4, Vec2, Vec3};
+use glam::{DVec3, Mat3, Vec2, Vec3};
 use reachin_body::{
     BodySource, Skeleton,
     pose::{SkinPalette, evaluate_motion, evaluate_motion_blended},
@@ -188,23 +188,21 @@ fn evaluate_loading_palette(
     (pose, phase, palette)
 }
 
-#[inline]
-pub(crate) fn skin_point(p: Vec3, joints: &[u16; 4], weights: &[f32; 4], mats: &[Mat4; 16]) -> Vec3 {
-    let mut sum = 0.0_f32;
-    let mut out = Vec3::ZERO;
-    for k in 0..4 {
-        let w = weights[k];
-        if w > 0.0 {
-            let j = (joints[k] as usize).min(15);
-            out += mats[j].transform_point3(p) * w;
-            sum += w;
-        }
-    }
-    if sum > 1e-6 { out / sum } else { p }
-}
+pub(crate) use crate::skin_palette::{palette_mat4s, skin_point};
 
-pub(crate) fn palette_mat4s(pal: &SkinPalette) -> [Mat4; 16] {
-    std::array::from_fn(|i| Mat4::from_cols_array_2d(&pal.matrices[i]))
+/// Immutable per-frame physical state captured from `LocalDynamicSolver`.
+#[derive(Debug, Clone)]
+pub struct PhysicalFrameSnapshot {
+    pub time_sec: f32,
+    pub total_substeps: u32,
+    pub indices: Vec<u32>,
+    pub positions: Vec<[f32; 3]>,
+    pub gaps_m: Vec<f32>,
+    pub penetrations_m: Vec<f32>,
+    pub slips_m: Vec<f32>,
+    pub strain_metrics: Vec<[f32; 4]>,
+    pub free_mask: Vec<bool>,
+    pub state_digest_sha256: String,
 }
 
 #[derive(Clone)]
@@ -1144,7 +1142,7 @@ impl LocalDynamicSolver {
     pub fn capture_physical_frame(
         &self,
         rest_lod0: &GeneratedMesh,
-    ) -> Result<crate::render_binding::PhysicalFrameSnapshot, String> {
+    ) -> Result<PhysicalFrameSnapshot, String> {
         if rest_lod0.vertices.len() != self.vert_to_node.len() {
             return Err("physical frame rest mesh vertex count does not match solver".into());
         }
@@ -1186,7 +1184,7 @@ impl LocalDynamicSolver {
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
 
-        Ok(crate::render_binding::PhysicalFrameSnapshot {
+        Ok(PhysicalFrameSnapshot {
             time_sec: self.time_sec(),
             total_substeps: self.total_substeps,
             indices: rest_lod0.indices.clone(),
@@ -1420,7 +1418,7 @@ impl LocalDynamicSolver {
             v.position = n.pos.to_array();
             gaps.push(if n.free { n.gap } else { -1.0 });
         }
-        crate::mesher::recompute_smooth_normals(out);
+        crate::mesh_types::recompute_smooth_normals(out);
         gaps
     }
 
@@ -1429,7 +1427,7 @@ impl LocalDynamicSolver {
         for (v, &ni) in out.vertices.iter_mut().zip(&self.vert_to_node) {
             v.position = self.nodes[ni].kin_pos.to_array();
         }
-        crate::mesher::recompute_smooth_normals(out);
+        crate::mesh_types::recompute_smooth_normals(out);
     }
 
     /// Return the posed body collider mesh at the current sequence time.

@@ -414,14 +414,69 @@ fn weighted_gltf_sheen_changes_only_glb_factor_and_opt_in_metadata() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+fn create_test_scratch_directory(
+    parent: &Path,
+    stem: &str,
+    next: &std::sync::atomic::AtomicU64,
+) -> std::io::Result<PathBuf> {
+    use std::{io::ErrorKind, sync::atomic::Ordering};
+
+    loop {
+        let id = next.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!("{stem}-{id}"));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn base_coat_test_scratch() -> PathBuf {
+    use std::{
+        sync::atomic::AtomicU64,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let stem = format!("reachin_base_coat_parity_{}-{stamp}", std::process::id());
+    create_test_scratch_directory(&std::env::temp_dir(), &stem, &NEXT).unwrap()
+}
+
+#[test]
+fn base_coat_scratch_preserves_existing_paths() {
+    use std::{io::ErrorKind, sync::atomic::{AtomicU64, Ordering}};
+
+    let parent = base_coat_test_scratch();
+    let existing_dir = parent.join("fixture-0");
+    let existing_file = parent.join("fixture-1");
+    fs::create_dir(&existing_dir).unwrap();
+    fs::write(existing_dir.join("sentinel"), b"existing directory data").unwrap();
+    fs::write(&existing_file, b"existing file data").unwrap();
+
+    let next = AtomicU64::new(0);
+    let first = create_test_scratch_directory(&parent, "fixture", &next).unwrap();
+    let second = create_test_scratch_directory(&parent, "fixture", &next).unwrap();
+    assert_eq!(first, parent.join("fixture-2"));
+    assert_eq!(second, parent.join("fixture-3"));
+    fs::remove_dir_all(&first).unwrap();
+    fs::remove_dir_all(&second).unwrap();
+    assert_eq!(fs::read(existing_dir.join("sentinel")).unwrap(), b"existing directory data");
+    assert_eq!(fs::read(&existing_file).unwrap(), b"existing file data");
+
+    let rejected = AtomicU64::new(0);
+    let error = create_test_scratch_directory(&existing_file, "fixture", &rejected).unwrap_err();
+    assert_ne!(error.kind(), ErrorKind::AlreadyExists);
+    assert_eq!(rejected.load(Ordering::Relaxed), 1);
+    fs::remove_dir_all(&parent).unwrap();
+}
+
 #[test]
 fn independent_base_coat_changes_only_material_weight_and_recipe() {
     use reachin_core::WeaveType;
 
-    let root = std::env::temp_dir()
-        .join(format!("reachin_base_coat_parity_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir(&root).unwrap();
+    let root = base_coat_test_scratch();
     let cases = [
         (WeaveType::PlainSheerNylon, false, false, false),
         (WeaveType::MicroRib, true, false, false),

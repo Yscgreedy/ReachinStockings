@@ -4,10 +4,19 @@
 use super::{
     MaterialChart, PatchOverlay, PhysicalCandidate, REL_LEDGER_LIMIT, Reference, Tri, overlay, rel,
 };
-use crate::{SourceFaceReference, dynamics::guarded::frozen_replay::SourceIdentity};
+use crate::SourceFaceReference;
 use glam::{DVec2, DVec3};
 use reachin_core::{Recipe, industrial::Source};
 use std::collections::{BTreeMap, BTreeSet};
+
+// Exact identities of the inputs used by the replay, not a persistent ABI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceIdentity {
+    pub body_sha256: [u8; 32],
+    pub chart_sha256: [u8; 32],
+    /// Stable physical topology, source supports and material-transfer ledger.
+    pub physical_sha256: [u8; 32],
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WornBindMetric {

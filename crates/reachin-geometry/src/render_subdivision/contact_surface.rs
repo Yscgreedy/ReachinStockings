@@ -294,7 +294,7 @@ mod tests {
     use super::*;
     use crate::{
         GarmentVertex,
-        dynamics::{palette_mat4s, skin_point},
+        skin_palette::{palette_mat4s, skin_point},
         generate_stocking_assets_for_body,
     };
     use glam::Vec3;
@@ -463,7 +463,7 @@ mod tests {
                             skin_point(Vec3::from(v.position), &v.joints, &v.weights, &pal)
                                 .to_array();
                     }
-                    crate::mesher::recompute_smooth_normals(&mut out);
+                    crate::mesh_types::recompute_smooth_normals(&mut out);
                     out
                 };
                 let source = posed(src);
