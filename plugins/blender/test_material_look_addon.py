@@ -35,7 +35,7 @@ def mesh_signature(obj):
     )
 
 
-def material_snapshot(obj):
+def material_snapshot(obj, *, axis=False):
     material, = [mat for mat in obj.data.materials if mat and mat.get("reachin_managed")]
     bsdf, = [node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED"]
     images = {}
@@ -49,7 +49,7 @@ def material_snapshot(obj):
                 assert image is not None and image.packed_file is not None
                 assert node.label not in images, node.label
                 images[node.label] = (sha(bytes(image.packed_file.data)), image)
-    assert len(images) == 6, sorted(images)
+    assert len(images) == 6 + axis, sorted(images)
     orm_label, = [label for label in images if label.startswith("ORM")]
     orm = images[orm_label][1]
     assert orm.colorspace_settings.name == "Non-Color"
@@ -131,6 +131,116 @@ def delta(a, b):
     diff = np.abs(a - b)
     return {"mean_abs_rgb": float(diff.mean()), "max_abs_rgb": float(diff.max()),
             "changed_pixels": int(np.count_nonzero(diff.max(axis=1) > 1e-6))}
+
+
+def edit_highlight(**params):
+    assert "FINISHED" in bpy.ops.reachin.edit_highlight_controls(**params)
+
+
+def check_editor_validation(settings, authored):
+    from reachin_stockings.highlight_controls import FIELDS, edit_highlight_recipe
+
+    # An unknown nested number and its escaped key must not be decoded and rewritten.
+    private = r'"\u006Fther": {"metric": 0.1000000000000000000000001, "s": "}, {"}'
+    seed = json.dumps(authored)
+    seed = seed.replace('"textile": {', '"textile": {' + private + ', "specular_weight_override": null, ', 1)
+    settings.recipe_json = seed
+    settings.use_exact_recipe_json = True
+    fields = [key.removesuffix("_override") for key in sorted(FIELDS)]
+    assert len(fields) == 7
+    edit_highlight()
+    assert settings.recipe_json == seed and settings.use_exact_recipe_json
+    edit_highlight(specular_weight_mode="SET", specular_weight=0.0)
+    assert json.loads(settings.recipe_json)["textile"][WEIGHT] == 0
+    assert private in settings.recipe_json and settings.use_exact_recipe_json
+    edit_highlight(specular_weight_mode="AUTO")
+    assert WEIGHT not in json.loads(settings.recipe_json)["textile"]
+    assert private in settings.recipe_json and settings.use_exact_recipe_json
+
+    def refused(**params):
+        state = (settings.recipe_json, settings.use_exact_recipe_json)
+        try:
+            result = bpy.ops.reachin.edit_highlight_controls(**params)
+        except RuntimeError:
+            pass  # Blender exposes ERROR reports to scripted operator callers.
+        else:
+            assert result == {"CANCELLED"}, params
+        assert (settings.recipe_json, settings.use_exact_recipe_json) == state
+
+    refused(specular_weight_mode="SET", specular_weight=-0.25)
+    refused(specular_weight_mode="SET", specular_weight=1.25)
+    refused(specular_weight_mode="SET", specular_weight=float("nan"))
+    refused(specular_weight_mode="AUTO", expected_recipe="not-the-open-recipe")
+    settings.recipe_json = seed.replace('"textile": {', '"textile": {"oiliness": 0, ', 1)
+    refused(specular_weight_mode="SET", specular_weight=0.25)
+    settings.recipe_json = '{"textile":{},"garment_class":"stocking",' + seed.lstrip()[1:]
+    refused(specular_weight_mode="SET", specular_weight=0.25)
+    for field in fields:
+        key = field + "_override"
+        assert edit_highlight_recipe(seed, {}) == seed
+        edited = edit_highlight_recipe(seed, {key: 0.0})
+        assert json.loads(edited)["textile"][key] == 0.0 and private in edited
+        assert key not in json.loads(edit_highlight_recipe(edited, {key: None}))["textile"]
+    return fields
+
+
+def check_native_fiber_editor(scene, body, source, baseline, frozen_geometry):
+    settings = scene.reachin_stockings
+    bpy.context.view_layer.objects.active = body
+    assert "FINISHED" in bpy.ops.reachin.load_recipe_json(filepath=str(source))
+    before = json.loads(settings.recipe_json)
+    settings.micro_knit_axis = True
+    choices = {
+        "coat_roughness": 0.68, "anisotropy": 0.76, "axis_rotation": 0.0,
+        "micro_normal": 0.0, "roughness_variation": 0.0,
+    }
+    kwargs = {f"{k}_mode": "SET" for k in choices}
+    edit_highlight(**kwargs, **choices)
+    raw_recipe = json.loads(settings.recipe_json)
+    for key, value in choices.items():
+        assert math.isclose(raw_recipe["textile"].pop(key + "_override"), value, abs_tol=1e-6)
+    assert raw_recipe == before
+
+    def generate():
+        bpy.context.view_layer.objects.active = body
+        assert "FINISHED" in bpy.ops.reachin.generate_stocking()
+        stock = body.reachin_stockings.generated_object
+        assert mesh_signature(stock) == frozen_geometry
+        return material_snapshot(stock, axis=True)
+
+    first = generate()
+    axis_label, = [label for label in first["images"] if label.startswith("Knit axis")]
+    micro_label, = [label for label in first["images"] if label.startswith("MicroDetail_Normal")]
+    norm_label, = [label for label in first["images"] if label == "Normal (Non-Color)"]
+    assert len(first["preserved"]["Tangent"][1]) == 1
+    assert len(first["preserved"]["Anisotropic"][1]) == 1
+    assert math.isclose(first["preserved"]["Anisotropic"][0], .76, abs_tol=1e-6)
+    assert math.isclose(first["preserved"]["Coat Roughness"][0], .68, abs_tol=1e-6)
+    assert first["preserved"]["Coat Weight"] == baseline["preserved"]["Coat Weight"]
+    assert first["images"][norm_label] == baseline["images"][norm_label]
+    assert first["images"][micro_label] != baseline["images"][micro_label]
+    for label, sha in baseline["images"].items():
+        if label not in {micro_label, baseline["orm_label"]}:
+            assert first["images"][label] == sha
+    assert np.unique(first["orm"][:, 1]).size == 1
+    assert np.array_equal(first["orm"][:, [0, 2, 3]], baseline["orm"][:, [0, 2, 3]])
+
+    edit_highlight(axis_rotation_mode="SET", axis_rotation=.5)
+    turned = generate()
+    assert turned["images"][axis_label] != first["images"][axis_label]
+    assert {k: v for k, v in turned["images"].items() if k != axis_label} == {
+        k: v for k, v in first["images"].items() if k != axis_label
+    }
+    assert turned["preserved"] == first["preserved"]
+    settings.micro_knit_axis = False
+    edit_highlight(**{f"{key}_mode": "AUTO" for key in choices})
+    assert json.loads(settings.recipe_json) == before
+    bpy.context.view_layer.objects.active = body
+    assert "FINISHED" in bpy.ops.reachin.generate_stocking()
+    reset = material_snapshot(body.reachin_stockings.generated_object)
+    assert reset["images"] == baseline["images"]
+    assert reset["preserved"] == baseline["preserved"]
+    return {"changed_micro_and_independent_axis": True, "uniform_roughness": True, "auto_restored": True}
 
 
 def main():
@@ -215,19 +325,41 @@ def main():
     settings.micro_knit_axis = False
 
     snapshots, images, report = {}, {}, {}
+    report["editor_fields"] = check_editor_validation(settings, authored)
+    paths["ui_muted"] = source
+    controls["ui_muted"] = (.53, .36)
     frozen_geometry = None
-    soft_file = out / "soft.blend"
+    packed_candidates = {name: out / (name + ".blend") for name in ("soft", "ui_muted")}
     stock_name = None
     for name, path in paths.items():
         bpy.context.view_layer.objects.active = body
         assert "FINISHED" in bpy.ops.reachin.load_recipe_json(filepath=str(path))
         assert settings.use_exact_recipe_json
+        if name == "ui_muted":
+            existing = body.reachin_stockings.generated_object
+            existing_graph = material_snapshot(existing)
+            edit_highlight(specular_roughness_mode="SET", specular_roughness=.53,
+                           specular_weight_mode="SET", specular_weight=.36)
+            assert settings.use_exact_recipe_json
+            assert existing == body.reachin_stockings.generated_object
+            current_graph = material_snapshot(existing)
+            assert compare_material(existing_graph, current_graph, False) == 0
+            assert current_graph["ior_level"] == existing_graph["ior_level"]
+            assert current_graph["roughness"] == existing_graph["roughness"]
+            requested = json.loads(settings.recipe_json)
+            for key, target in zip((ROUGHNESS, WEIGHT), controls[name]):
+                assert math.isclose(requested["textile"].pop(key), target, abs_tol=1e-6)
+            assert requested == authored
         assert "FINISHED" in bpy.ops.reachin.generate_stocking()
         stock = body.reachin_stockings.generated_object
         assert stock is not None and stock.type == "MESH"
         actual = json.loads(stock.reachin_stockings.recipe_json)
         for key, expected in zip((ROUGHNESS, WEIGHT), controls[name]):
-            assert actual["textile"].get(key) == expected
+            v = actual["textile"].get(key)
+            if name == "ui_muted":
+                assert math.isclose(v, expected, abs_tol=1e-6)
+            else:
+                assert v == expected
         bpy.context.view_layer.update()
         assert scene_signature(scene, body) == static_scene
         shape = mesh_signature(stock)
@@ -244,19 +376,21 @@ def main():
             assert math.isclose(snapshot["roughness"], roughness, abs_tol=1e-6)
         if weight is not None:
             assert math.isclose(snapshot["ior_level"], weight * .5, abs_tol=1e-6)
-        changed = compare_material(snapshots["baseline"], snapshot, name in ("roughness", "soft", "muted"))
+        changed = compare_material(snapshots["baseline"], snapshot, name in ("roughness", "soft", "muted", "ui_muted"))
         if name == "soft":
             # Same roughness and texture bytes, only the main specular weight changes.
             assert compare_material(snapshots["roughness"], snapshot, False) == 0
             assert snapshot["roughness"] == snapshots["roughness"]["roughness"]
             assert snapshot["ior_level"] != snapshots["roughness"]["ior_level"]
+        if name in packed_candidates:
             assert "FINISHED" in bpy.ops.file.pack_all()
-            assert "FINISHED" in bpy.ops.wm.save_as_mainfile(filepath=str(soft_file))
+            assert "FINISHED" in bpy.ops.wm.save_as_mainfile(filepath=str(packed_candidates[name]))
         images[name] = render(scene, out / (name + ".exr"))
         difference = delta(images["baseline"], images[name])
         report[name] = {"roughness": snapshot["roughness"], "ior_level": snapshot["ior_level"],
                         "changed_orm_green_texels": changed, "linear_vs_baseline": difference}
-        print("MATERIAL_LOOK_READBACK " + json.dumps({"lane": name, **report[name]}), flush=True)
+        marker = "MATERIAL_LOOK_EDITOR_READBACK" if name == "ui_muted" else "MATERIAL_LOOK_READBACK"
+        print(marker + " " + json.dumps({"lane": name, **report[name]}), flush=True)
 
     assert delta(images["baseline"], images["reset"])["max_abs_rgb"] <= 1e-6
     assert snapshots["baseline"]["images"] == snapshots["reset"]["images"]
@@ -265,23 +399,33 @@ def main():
         assert comparison["changed_pixels"] > 100 and comparison["mean_abs_rgb"] > 1e-6, (a, b, comparison)
         report[a + "_to_" + b] = comparison
 
+    assert snapshots["ui_muted"]["images"] == snapshots["muted"]["images"]
+    assert snapshots["ui_muted"]["preserved"] == snapshots["muted"]["preserved"]
+    assert snapshots["ui_muted"]["ior_level"] == snapshots["muted"]["ior_level"]
+    assert snapshots["ui_muted"]["roughness"] == snapshots["muted"]["roughness"]
+    report["editor_cli_parity"] = delta(images["ui_muted"], images["muted"])
+    assert report["editor_cli_parity"]["max_abs_rgb"] <= 1e-6
+    report["fiber_editor"] = check_native_fiber_editor(scene, body, source, snapshots["baseline"], frozen_geometry)
+
     # Reopen packed native output after removing now-embedded input recipes and
     # disabling the addon. Rendering consumes the saved mesh and packed textures.
-    for path in paths.values():
+    for path in set(paths.values()):
         path.unlink()
     assert "FINISHED" in bpy.ops.preferences.addon_disable(module="reachin_stockings")
-    assert "FINISHED" in bpy.ops.wm.open_mainfile(filepath=str(soft_file), load_ui=False, use_scripts=False)
-    reopened = bpy.data.objects[stock_name]
-    assert mesh_signature(reopened) == frozen_geometry
-    reopened_snapshot = material_snapshot(reopened)
-    assert compare_material(snapshots["soft"], reopened_snapshot, False) == 0
-    assert reopened_snapshot["ior_level"] == snapshots["soft"]["ior_level"]
-    assert reopened_snapshot["roughness"] == snapshots["soft"]["roughness"]
-    reopened_scene = bpy.context.scene
-    assert scene_signature(reopened_scene, bpy.data.objects[body_name]) == static_scene
-    reproduced = render(reopened_scene, out / "soft-reopened.exr")
-    report["reopen"] = delta(images["soft"], reproduced)
-    assert report["reopen"]["max_abs_rgb"] <= 1e-6, report["reopen"]
+    for name, packed in packed_candidates.items():
+        assert "FINISHED" in bpy.ops.wm.open_mainfile(filepath=str(packed), load_ui=False, use_scripts=False)
+        reopened = bpy.data.objects[stock_name]
+        assert mesh_signature(reopened) == frozen_geometry
+        reopened_snapshot = material_snapshot(reopened)
+        assert compare_material(snapshots[name], reopened_snapshot, False) == 0
+        assert reopened_snapshot["ior_level"] == snapshots[name]["ior_level"]
+        assert reopened_snapshot["roughness"] == snapshots[name]["roughness"]
+        reopened_scene = bpy.context.scene
+        assert scene_signature(reopened_scene, bpy.data.objects[body_name]) == static_scene
+        reproduced = render(reopened_scene, out / (name + "-reopened.exr"))
+        key = "reopen" if name == "soft" else "editor_reopen"
+        report[key] = delta(images[name], reproduced)
+        assert report[key]["max_abs_rgb"] <= 1e-6, report[key]
     (out / "receipt.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print("BLENDER53_MATERIAL_LOOK_PASS " + json.dumps(report), flush=True)
 
