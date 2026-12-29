@@ -22,9 +22,79 @@
 
 `baseline::offset_control` 在同一开趾 LOD0 Reference 上建立两个独立包络。先逐件通过已有体侧检查，再检查两件所有中面。返回诊断，不发布资产。标准人台左腿、相同设计两件各厚 0.15 mm，内件站距 0.2 mm，层间隙 0.05 mm。即使沿顶点法线偏移 0.201 mm，最近面距仍约 0.1571 mm，低于 0.200 mm 硬界。该拒绝是预期的负控。
 
-尚缺安全初始化、真实人台双件局部拟合、逐步运动证书、区域面积分位数、完整 48 组验收和宿主显示检查。静态距离通过也不证明开放曲面的内外顺序。光学合成另见 #163–165。
+标准体仍缺安全初始化。真实人台双件局部拟合、完整 48 组验收和宿主显示检查仍待完成。静态距离通过也不证明开放曲面的内外顺序。光学合成另见 #163–165。
 
 ```sh
 cargo test --locked -p reachin-geometry --lib static_layers -- --nocapture
 cargo test --locked -p reachin-export --test thickness_isolation
 ```
+
+## #253 单侧同款双件的 LOD0 回归
+
+```sh
+cargo test --offline --locked --release -p reachin-geometry --lib stack253 -- --include-ignored --nocapture
+```
+
+仅测试路径。Generic 左腿 Relaxed，屈膝、侧移、足弓参数均为零。采用已有可通过单件门禁的开趾及膝版型（s=0.065–0.48），禁用压痕。标准体原版型的固定裁边问题见 [初态检查](CONTINUOUS_CONTACT.md)。同一 Wardrobe 的 inner、outer 分别映射为 1、2，人体为 0。独立生成的两份图表逐项核对源面、重心、物理点映射、索引和完整顶点字节（含 UV、s、原 stretch、蒙皮）。同款共享设计，不跨件焊接，不重算应变。移除外件后比对单件 JSON、原图表顶点字节和内件中面坐标。未运行导出。
+
+两件均用未压缩的 0.15 mm 合成样片，人体与层间空气隙各 0.05 mm。中面半径各计 0.075 + 0.025 mm，人体另计 0.025 mm 和逐面代理误差，故人体硬界 0.125 mm，跨件与同件非邻接硬界均为 0.200 mm（同件偏保守）。代理最大修复 2.678247 mm，原始 8184 面人体保持不变，另以原始人体 BVH 检查所有中面扫掠。每件 952 个中面，另检每件 2104 个含侧壁壳面的连续自交。壳体对人体和另一件的连续界沿用 [冻结半厚凸组合证明](THICKNESS.md)。同源面各角点的相向壳面差在固定内件中面法向上的投影须严格为正。线性步两端均检查，面内和时间插值保持该符号。此层序证明限相同裁切、逐面对应和内件固定。
+
+先认证内件 0.2 mm 站距，再按已有双件对照预设外件 0.5 mm 站距，从该初态线性收至 0.48 mm。未模拟穿入过程。实测最小中面距从 0.250228 降至 0.233414 mm。该步全场 111272 个候选（其中跨件 12998），两件显式壳分别 21464、21498 个候选，均 CertifiedClear。继续到 0.401 mm 的试探返回 PotentialContact，保守时间下界 0.50390625，保留 0.48 mm 状态。没有用失败结果反推扩大站距。
+
+下表取接受终态。按参考面重心 s 分带，非生产工艺分区。每方向每面一个重心到对侧相向壳面的最近距离，按出发壳面面积加权，列出 P05/P50/P95/max（mm）。两方向各 952 个样本，未见反向或未知。硬界另由全场证书判定。分带最小中面距取该带对另一件全部面的最小见证，均小于 0.6 mm 搜索半径和，因此不会遗漏更近面。
+
+|左侧 s|面数|内向外|外向内|最小中面距 mm|
+|---|---:|---|---|---:|
+|<0.15|240|0.124671 / 0.128356 / 0.129337 / 0.129910|0.124619 / 0.128356 / 0.129337 / 0.129910|0.233414|
+|[0.15,0.25)|110|0.125557 / 0.128393 / 0.129473 / 0.129873|0.125541 / 0.128392 / 0.129473 / 0.129873|0.243991|
+|[0.25,0.44)|453|0.125305 / 0.127778 / 0.129428 / 0.129918|0.125285 / 0.127776 / 0.129428 / 0.129918|0.239822|
+|≥0.44|149|0.125784 / 0.128391 / 0.129614 / 0.129922|0.125786 / 0.128389 / 0.129614 / 0.129922|0.256951|
+
+该控制步不求解局部张力、接触压力或摩擦，也未测外轮廓、宿主透明排序或其他 LOD。
+
+## #253 已认证样片的 Blender 5.3 叠穿演示
+
+仅上述 Generic 左腿 Relaxed 同款双件。重跑 release 测试，旧失败回滚通过后才可在
+`REACHIN_STACK253_LOOKDEV_OUTPUT` 指定的**新文件**写出接受终态。Rust 原始回执 SHA-256
+与长度须和实际生成收据完全一致；生成器再检查该固定试片的版本化语义 SHA-256，
+并在宿主保存、EXR Note 及清单中绑定原始 SHA-256、语义版本和指纹。其他几何、已有输出或缺失匹配库不会降级为任意双件。
+Blender 场景只渲染两件中面及原始人体，收据中的半厚和距离是上游几何证书，不由 Cycles 重求。
+
+实际云端与 Ubuntu CI 同一证书的 553 个图表 U 中，515 个完全相同、34 个相差 1 ULP、
+4 个相差 2 ULP，最大绝对差 5.96046448e-8；其余全部字段（含 V、f64 中面、人体、拓扑、
+s/stretch、完整配方和几何证书）逐字段数值及类型相同。故语义校验仅对照
+[冻结 U 参考](../tools/fixtures/stack253_chart_u_v1.json)接受每索引正有限 Float32 的至多
+2 ULP（合法缝展开 U 可超过 1）；验证后仅为语义指纹替换这 553 个 U，实际渲染保留每次
+原始值。整份规范化收据、版本与冻结向量 SHA-256 均须匹配，任何其他字段变化、
+超过 2 ULP、错误原始来源或重复 JSON 字段均拒绝。这不是任意浮点误差白名单，
+也不放宽上游几何证书。旧 v1 回执复验则继续使用原始固定 SHA-256。
+
+```sh
+root="$(mktemp -d)"
+cargo build --locked --release -p reachin-ffi
+REACHIN_STACK253_LOOKDEV_OUTPUT="$root/accepted.json" cargo test --locked --release \
+  -p reachin-geometry --lib dynamics::guarded::tests::stack253::relaxed_left \
+  -- --ignored --exact --nocapture
+python3 tools/build_certified_stack_blender.py \
+  --blender "$(command -v blender)" --lib target/release/libreachin_ffi.so \
+  --fixture "$root/accepted.json" --out "$root/packed.blend"
+BLENDER_USER_RESOURCES="$root/source-free-home" blender --background --factory-startup \
+  --disable-autoexec --threads 2 --python-exit-code 1 "$root/packed.blend" \
+  --python tools/check_certified_stack_blender.py -- "$root/raw"
+# 分析脚本依赖 NumPy 2.3.5 与 OpenEXR 3.5.5。
+python3 tools/measure_certified_stack.py "$root/raw" \
+  --blend-sha256 "$(sha256sum "$root/packed.blend" | cut -d' ' -f1)" \
+  --fixture-raw-sha256 "$(sha256sum "$root/accepted.json" | cut -d' ' -f1)"
+```
+
+`packed.blend` 包含两件可分别选择、隐藏或移除的物体，保留物理点与每角 UV、
+s、stretch，分别使用真实原生 FFI 生成并打包的六通道 Optics V1 材质。颜色是刻意
+不同的对照，不是测得的纺织参数。归档内置全部材质资产，重新打开无需生成用库或插件。
+
+真实 Cycles 的 31 个 Float32 EXR 验证两视角、两个独立随机种子、双件/单件/无件、
+内外材质调换、透明反弹预算与 A/B/A。两视角共 5533 个有序射线（2769/2764），
+实际中面 BVH 无两两相交，入射充分的可见射线按外件→内件→人体命中。调换同一对
+材质后，前/后视角区域平均的最大线性 RGB 分量差分别约 0.835/0.070，
+高于种子间对应的 0.00131/0.0000403；恢复、反向对象链接顺序、移除外件与仅隐藏外件
+的对照逐像素相同。这些是限定场景的渲染响应，不是光学透射标定、任意透明排序、
+全套 48 配置、曲面接触压力或跨宿主合成的验收。现有生产多件协议没有因此开放同腿。

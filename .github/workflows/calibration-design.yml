@@ -8,6 +8,7 @@ on:
       - 'tools/identifiability.py'
       - 'tools/filament_reference.py'
       - 'tools/test_calibrate.py'
+      - 'tools/check_inverse_coupon.py'
       - 'crates/reachin-core/**'
       - 'crates/reachin-textile/**'
       - 'Cargo.toml'
@@ -21,6 +22,7 @@ on:
       - 'tools/identifiability.py'
       - 'tools/filament_reference.py'
       - 'tools/test_calibrate.py'
+      - 'tools/check_inverse_coupon.py'
       - 'crates/reachin-core/**'
       - 'crates/reachin-textile/**'
       - 'Cargo.toml'
@@ -44,6 +46,18 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: calibration-design-release
+      - name: Verify CPU inverse coupon and optics in Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/inverse-coupon-release.log"
+          cargo test --locked --release -p reachin-textile --example inverse_coupon --test optics 2>&1 | tee "$receipt"
+          grep -Fxq 'test tests::recovers_both_references_but_transmission_cannot_resolve_roughness ... ok' "$receipt"
+          for count in 1 5; do
+            test "$(grep -Fc "test result: ok. $count passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;" "$receipt")" -eq 1
+          done
+      - name: Exercise synthetic coupon input and held-out diagnostics
+        run: python3 tools/check_inverse_coupon.py "$RUNNER_TEMP/inverse-fit"
       - name: Verify synthetic-only calibration tests and Rust reference replay
         run: |
           set -euo pipefail

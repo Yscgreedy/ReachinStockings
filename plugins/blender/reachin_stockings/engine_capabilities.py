@@ -7,6 +7,14 @@ from __future__ import annotations
 
 from typing import Any
 
+__all__ = [
+    "CYCLES",
+    "EEVEE",
+    "PRINCIPLED_INPUTS",
+    "engine_capability_receipt",
+    "require_principled_contract",
+]
+
 SOURCE_COMMIT = "02f0899d78e374b63e7181d9061e1f7ab03419cc"
 SOURCE_BUILD = SOURCE_COMMIT[:12]
 CYCLES = "CYCLES"

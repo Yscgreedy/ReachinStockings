@@ -4,7 +4,48 @@
   "audited_baseline": "7f6eba70a12ef4bf1bcbd1ec9a223a254067b9c6",
   "scope": "Stocking native materials only; Studio photoreal unless a profile exception is stated. Graph input mapping is not BRDF equivalence.",
   "evidence": {"blender":"Run the native graph probe on each declared version. It does not measure BRDF response.","studio":"Source inspection of production uniform pack and WGSL; runtime parameter sweep pending.","ue":"Source inspection of production editor graph builder; active RHI shading and persisted readback for all fields pending."},
-  "sources": {"core":{"path":"crates/reachin-core/src/openpbr.rs","anchors":["pub fn from_recipe","specular_weight: 1.0","coat_weight_override"]},"bake":{"path":"crates/reachin-textile/src/baker.rs","anchors":["orm[idx + 1] = to_u8(roughness);"]},"studio_uniform":{"path":"crates/reachin-gpu/src/renderer.rs","anchors":["pbr.base_diffuse_roughness","pbr.specular_roughness_anisotropy","pbr.fuzz_roughness"]},"studio_shader":{"path":"crates/reachin-gpu/src/shaders/stocking.wgsl","anchors":["fn fs_main(","let local_rough = clamp(sqrt(","let spec_rough = mix(clamp(u.pbr_spec.y, 0.12, 0.92), local_rough, u.highlight.z);","let filtered_aniso = u.pbr_spec.z *","let spec_aniso = select(min(0.95, filtered_aniso + 0.16 * tension), filtered_aniso, manual_aniso);","let spec_f0 = sqr(","let fuzz_rough = u.pbr_ext.x;"]},"studio_optics":{"path":"crates/reachin-gpu/examples/optical_parity.rs","anchors":["this export formula is not Studio's fragment path"]},"blender":{"path":"plugins/blender/reachin_stockings/materials.py","anchors":["def build_or_update_stocking_material(","links.new(sep.outputs[\"Green\"], bsdf.inputs[\"Roughness\"])","Reachin Optics V1 (replaces alpha)"]},"ue":{"path":"plugins/unreal/ReachinStockings/Source/ReachinStockingsEditor/Private/ReachinNativeMaterial.cpp","anchors":["bool BuildNativeMaterialStage(","Roughness={ORM.Node,2};","G.Link(Slab->F0","G.Link(Root->Specular"]}},
+  "sources": {
+    "core": {"path":"crates/reachin-core/src/openpbr.rs","anchors":["pub fn from_recipe","specular_weight: 1.0","coat_weight_override"]},
+    "bake": {"path":"crates/reachin-textile/src/baker.rs","anchors":["orm[idx + 1] = to_u8(roughness);"]},
+    "studio_uniform": {
+      "path": "crates/reachin-gpu/src/renderer.rs",
+      "anchors": [
+        "pbr.base_diffuse_roughness",
+        "pbr.specular_roughness_anisotropy",
+        "pbr.fuzz_roughness",
+        "let (pbr, auto_roughness) = OpenPbrSurface::from_recipe_with_auto_roughness(&recipe);",
+        "pbr_controls: [pbr.specular_weight, inner_sd, outer_sd, auto_roughness]"
+      ]
+    },
+    "studio_shader": {
+      "path": "crates/reachin-gpu/src/shaders/stocking.wgsl",
+      "anchors": [
+        "fn fs_main(",
+        "fn textile_roughness(base: f32,",
+        "return clamp(sqrt(sqr(rough) + fiber_variance), 0.12, 0.92);",
+        "let local_rough = textile_roughness(u.pbr_spec.y, tension, grain, winding_roughness,",
+        "let spec_rough = mix(clamp(u.pbr_spec.y, 0.12, 0.92), local_rough, u.highlight.z);",
+        "let auto_base = u.pbr_controls.w;",
+        "var retained_rough = local_rough;",
+        "if (auto_base != u.pbr_spec.y) {",
+        "retained_rough = textile_roughness(auto_base, tension, grain, winding_roughness,",
+        "let shared_strip = u.highlight.z == 1.0 && auto_base == u.pbr_spec.y;",
+        "mix(spec_rough, coat_rough, coat_weight * 0.65)",
+        "mix(retained_rough, coat_rough, coat_weight * 0.65)",
+        "mix(spec_rough, coat_rough, coat_weight * 0.60)",
+        "mix(retained_rough, coat_rough, coat_weight * 0.60)",
+        "let retained = eval_strip_pair(r_dir, n, v_dir, rig, retained_shape) * coat_gain;",
+        "* ((total_gain - coat_gain) * specular_weight);",
+        "let filtered_aniso = u.pbr_spec.z *",
+        "let spec_aniso = select(min(0.95, filtered_aniso + 0.16 * tension), filtered_aniso, manual_aniso);",
+        "let spec_f0 = sqr(",
+        "let fuzz_rough = u.pbr_ext.x;"
+      ]
+    },
+    "studio_optics": {"path":"crates/reachin-gpu/examples/optical_parity.rs","anchors":["this export formula is not Studio's fragment path"]},
+    "blender": {"path":"plugins/blender/reachin_stockings/materials.py","anchors":["def build_or_update_stocking_material(","links.new(sep.outputs[\"Green\"], bsdf.inputs[\"Roughness\"])","Reachin Optics V1 (replaces alpha)"]},
+    "ue": {"path":"plugins/unreal/ReachinStockings/Source/ReachinStockingsEditor/Private/ReachinNativeMaterial.cpp","anchors":["bool BuildNativeMaterialStage(","Roughness={ORM.Node,2};","G.Link(Slab->F0","G.Link(Root->Specular"]}
+  },
   "status_meaning": {"mapped":"Existing socket, link or expression consumes the value. No claim of response parity.","approximate":"Value enters a non-equivalent lobe/transform.","conditional":"Consumer depends on host version, render path or geometric capability.","ignored":"Field currently has no effect on this mapped path."},
   "route_order": ["studio","blender","ue_substrate","ue_default_lit"],
   "fields": [

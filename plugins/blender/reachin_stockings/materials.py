@@ -19,6 +19,7 @@ from .color_space import (
     set_texture_colorspace, working_space_id,
 )
 from .engine_capabilities import engine_capability_receipt, require_principled_contract
+from .knit_axis import link_knit_axis
 
 UNSUPPORTED_OR_APPROXIMATED = [
     "cylindrical_filament_lobe",
@@ -155,6 +156,8 @@ def _ensure_optics_v1_group(
     group_name: str,
     optics_image: bpy.types.Image,
     resources: list | None = None,
+    *,
+    surface_uv: str | None = None,
 ) -> bpy.types.NodeTree:
     """Create a private editable Optics V1 angular occlusion group."""
     group = bpy.data.node_groups.new(group_name, "ShaderNodeTree")
@@ -224,10 +227,19 @@ def _ensure_optics_v1_group(
     covered_t = channels.outputs["Green"]
     residual = channels.outputs["Blue"]
 
-    geo = node("ShaderNodeNewGeometry", "Unperturbed normal", 5, 3)
+    geo = node("ShaderNodeNewGeometry", "Viewing direction", 5, 3)
+    normal = geo.outputs["Normal"]
+    if surface_uv:
+        # Cycles applies material-output bump to Geometry.Normal. Tangent +Z
+        # recovers the interpolated mesh normal without flattening smooth faces.
+        surface = node("ShaderNodeNormalMap", "Optical surface before bump", 5, 6)
+        surface.space = "TANGENT"
+        surface.uv_map = surface_uv
+        surface.inputs["Color"].default_value = (0.5, 0.5, 1.0, 1.0)
+        normal = surface.outputs["Normal"]
     dot = node("ShaderNodeVectorMath", "N dot V", 6, 3)
     dot.operation = "DOT_PRODUCT"
-    group.links.new(geo.outputs["Normal"], dot.inputs[0])
+    group.links.new(normal, dot.inputs[0])
     group.links.new(geo.outputs["Incoming"], dot.inputs[1])
     cosine = math_node("ABSOLUTE", "Two-sided |N.V|", 7, 3, dot.outputs["Value"], clamp=True)
     bounded_cos = math_node("MAXIMUM", "Clamp grazing", 8, 3, cosine, min_cos)
@@ -343,120 +355,6 @@ def _valid_knit_axis(tex, micro_normal):
     )
 
 
-def _link_knit_axis(tree, resources, name, tex, vector, uv_tangent, bsdf):
-    """Filter double-angle moments and transform the UV axis in Blender's Mikk frame."""
-    def node(kind, label, x, y):
-        n = tree.nodes.new(kind)
-        n.label = label
-        n.location = (x, y)
-        return n
-
-    link = tree.links.new
-
-    def math_node(operation, label, col, row, *values):
-        n = node("ShaderNodeMath", label, col, row)
-        n.operation = operation
-        for socket, value in zip(n.inputs, values):
-            if isinstance(value, bpy.types.NodeSocket):
-                link(value, socket)
-            else:
-                socket.default_value = value
-        return n.outputs[0]
-
-    def vector_node(operation, label, col, row, *values, scale=None):
-        n = node("ShaderNodeVectorMath", label, col, row)
-        n.operation = operation
-        for socket, value in zip(n.inputs, values):
-            if isinstance(value, bpy.types.NodeSocket):
-                link(value, socket)
-            else:
-                socket.default_value = value
-        if scale is not None:
-            link(scale, n.inputs["Scale"])
-        return n.outputs["Value" if operation in ("DOT_PRODUCT", "LENGTH") else "Vector"]
-
-    def direction_basis(label, color, row):
-        # The UV Normal Map node exposes the signed native Mikk basis, but
-        # Cycles transforms its output as a normal, not a direction. Undo
-        # the dual transform before applying the ordinary object transform.
-        normal_map = node("ShaderNodeNormalMap", f"Mikk {label} basis", -3160, row)
-        normal_map.space = "TANGENT"
-        normal_map.uv_map = "UVMap"
-        normal_map.inputs["Strength"].default_value = 1.0
-        normal_map.inputs["Color"].default_value = color
-        local = node("ShaderNodeVectorTransform", f"{label} normal to object", -2960, row)
-        local.vector_type = "NORMAL"
-        local.convert_from, local.convert_to = "WORLD", "OBJECT"
-        link(normal_map.outputs["Normal"], local.inputs["Vector"])
-        world = node("ShaderNodeVectorTransform", f"{label} direction to world", -2760, row)
-        world.vector_type = "VECTOR"
-        world.convert_from, world.convert_to = "OBJECT", "WORLD"
-        link(local.outputs["Vector"], world.inputs["Vector"])
-        return world.outputs["Vector"]
-
-    image = node("ShaderNodeTexImage", "Knit axis (Non-Color)", -1670, -1250)
-    image.image = _new_packed_image(
-        resources, f"{name}_KnitAxis", int(tex["width"]), int(tex["height"]),
-        _u8_to_blender_rgba(tex), colorspace="Non-Color",
-    )
-    link(vector, image.inputs["Vector"])
-    decode = node("ShaderNodeVectorMath", "Decode double angle", -1450, -1250)
-    decode.operation = "MULTIPLY_ADD"
-    link(image.outputs["Color"], decode.inputs[0])
-    decode.inputs[1].default_value = (255 / 127, 255 / 127, 0)
-    decode.inputs[2].default_value = (-128 / 127, -128 / 127, 0)
-
-    xy = node("ShaderNodeSeparateXYZ", "Loop moment", -1230, -1250)
-    link(decode.outputs["Vector"], xy.inputs[0])
-    angle2 = math_node("ARCTAN2", "Twice the axis angle", -1030, -1250,
-                       xy.outputs["Y"], xy.outputs["X"])
-    angle = math_node("MULTIPLY", "Axis angle in UV", -830, -1250, angle2, 0.5)
-    u = math_node("COSINE", "Axis U", -630, -1250, angle)
-    v = math_node("SINE", "Axis V", -630, -1450, angle)
-    t = direction_basis("U", (1.0, 0.5, 0.5, 1.0), -2070)
-    b = direction_basis("V", (0.5, 1.0, 0.5, 1.0), -2350)
-    n = node("ShaderNodeNewGeometry", "Knit surface normal", -2760, -2650).outputs["Normal"]
-    # Construct an orthonormal world frame after transforming the basis:
-    # nonuniform object scale must not shear or stretch the decoded angle.
-    dot = vector_node("DOT_PRODUCT", "U normal component", -2560, -2070, t, n)
-    normal_part = vector_node("SCALE", "Normal projection", -2360, -2070, n, scale=dot)
-    projected = vector_node("SUBTRACT", "Project U to surface", -2160, -2070, t, normal_part)
-    t = vector_node("NORMALIZE", "World tangent U", -1960, -2070, projected)
-    unsigned_b = vector_node("CROSS_PRODUCT", "World perpendicular V", -1760, -2070, n, t)
-    unsigned_b = vector_node("NORMALIZE", "Unit perpendicular V", -1560, -2070, unsigned_b)
-    handedness = vector_node("DOT_PRODUCT", "Mikk handedness", -1360, -2350, b, unsigned_b)
-    sign = math_node("SIGN", "Signed V basis", -1160, -2350, handedness)
-    b = vector_node("SCALE", "World tangent V", -960, -2070, unsigned_b, scale=sign)
-    along_u = vector_node("SCALE", "Knit direction along U", -760, -2070, t, scale=u)
-    along_v = vector_node("SCALE", "Knit direction along V", -760, -2270, b, scale=v)
-    world_axis = vector_node("ADD", "Knit axis in world", -560, -2130, along_u, along_v)
-    link(world_axis, bsdf.inputs["Tangent"])
-    bsdf.inputs["Anisotropic Rotation"].default_value = 0.0
-
-    # Porosity, conflicting directions, missing tangents and numerical zero
-    # must not create spurious anisotropy.
-    coherence = node("ShaderNodeVectorMath", "Covered coherence", -1230, -1590)
-    coherence.operation = "LENGTH"
-    link(decode.outputs["Vector"], coherence.inputs[0])
-    amount = coherence.outputs["Value"]
-    nonzero = math_node("GREATER_THAN", "Nonzero coherence", -1030, -1590, amount, 1e-6)
-    tangent_length = node("ShaderNodeVectorMath", "UV tangent available", -1230, -1800)
-    tangent_length.operation = "LENGTH"
-    link(uv_tangent, tangent_length.inputs[0])
-    has_tangent = math_node("GREATER_THAN", "Nonzero UV tangent", -1030, -1800,
-                            tangent_length.outputs["Value"], 1e-6)
-    valid = math_node("MULTIPLY", "Knit axis available", -830, -1700, nonzero, has_tangent)
-    parity_magnitude = math_node("ABSOLUTE", "Frame orientation magnitude", -1160, -2580, handedness)
-    parity_valid = math_node("GREATER_THAN", "Frame orientation available", -960, -2580,
-                             parity_magnitude, 1e-6)
-    valid = math_node("MULTIPLY", "Knit world frame available", -630, -1700, valid, parity_valid)
-    amount = math_node("MULTIPLY", "Valid knit coherence", -430, -1700, amount, valid)
-    strength = math_node("MULTIPLY", "Knit anisotropy", -230, -1700,
-                         amount, bsdf.inputs["Anisotropic"].default_value)
-    strength.node.use_clamp = True
-    link(strength, bsdf.inputs["Anisotropic"])
-
-
 def _build_material_nodes(
     mat: bpy.types.Material,
     resources: list,
@@ -466,7 +364,12 @@ def _build_material_nodes(
     has_tangents: bool,
     normal_is_dx: bool,
     micro_normal_scale: tuple[float, float, float],
+    *,
+    micro_normal_is_dx: bool | None = None,
 ) -> tuple[str, dict[str, Any]]:
+    # Static ABI callers historically use the same normal convention for
+    # both maps. A verified GLB has +Y macro but may retain a -Y micro map.
+    micro_dx = normal_is_dx if micro_normal_is_dx is None else micro_normal_is_dx
     mat_name = mat.name
     build_working_space = working_space_id()
 
@@ -600,7 +503,8 @@ def _build_material_nodes(
             colorspace="Non-Color",
         )
         optics_group = _ensure_optics_v1_group(
-            f"{OPTICS_GROUP_NAME} ({mat_name})", optics_img, resources
+            f"{OPTICS_GROUP_NAME} ({mat_name})", optics_img, resources,
+            surface_uv="UVMap" if has_tangents and textures.get("displacement_u16") is not None else None,
         )
         og_node = nodes.new("ShaderNodeGroup")
         og_node.node_tree = optics_group
@@ -669,9 +573,13 @@ def _build_material_nodes(
         links.new(uv_node.outputs["UV"], mapping.inputs["Vector"])
         axis = textures.get("micro_knit_axis")
         if _valid_knit_axis(axis, micro_tex_data):
-            _link_knit_axis(
-                tree, resources, mat_name, axis, mapping.outputs["Vector"],
-                tangent_node.outputs["Tangent"], bsdf,
+            axis_image = _new_packed_image(
+                resources, f"{mat_name}_KnitAxis", int(axis["width"]), int(axis["height"]),
+                _u8_to_blender_rgba(axis), colorspace="Non-Color",
+            )
+            link_knit_axis(
+                tree, axis_image, mapping.outputs["Vector"],
+                tangent_node.outputs["Tangent"], bsdf, "UVMap",
             )
             tangent_mode = "micro_knit_axis"
         micro_node = nodes.new("ShaderNodeTexImage")
@@ -680,7 +588,7 @@ def _build_material_nodes(
         micro_node.location = (-600, -600)
         links.new(mapping.outputs["Vector"], micro_node.inputs["Vector"])
         m_col_sock = micro_node.outputs["Color"]
-        if normal_is_dx:
+        if micro_dx:
             m_col_sock = _dx_to_opengl_node(tree, m_col_sock, (-380, -600))
         micro_nmap = nodes.new("ShaderNodeNormalMap")
         micro_nmap.label = "Micro Normal"
@@ -763,6 +671,10 @@ def _build_material_nodes(
             active_engine=bpy.context.scene.render.engine,
         ),
     }
+    if micro_normal_is_dx is not None:
+        capabilities["micro_normal_convention"] = (
+            "direct_x_flipped_to_opengl" if micro_dx else "open_g_l"
+        )
     capabilities["color_management"] = {
         "canonical_rgb": CORE_RGB_SPACE, "build_working_space": build_working_space,
     }

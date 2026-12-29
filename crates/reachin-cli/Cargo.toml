@@ -5,10 +5,13 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+png.workspace = true
+reachin-textile = { path = "../reachin-textile" }
 reachin-core = { path = "../reachin-core" }
 reachin-export = { path = "../reachin-export" }
-serde_json.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2 = "0.11"
 
 [dev-dependencies]
-png.workspace = true
-sha2 = "0.11"
+fdeflate = "0.3.7"

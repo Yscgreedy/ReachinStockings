@@ -1,6 +1,9 @@
 //! Zero-UI-dependency domain core for ReachinStockings.
+//!
 //! Defines the declarative Recipe IR, built-in presets, and reusable
 //! garment/domain traits for generalizing beyond stockings.
+//! Coordinate contract: canonical right-handed Y-up meters (+X left, +Z forward);
+//! owns pure domain types/parameters, not body IO, meshing, or UI.
 
 pub mod accessory;
 pub mod covered;
@@ -17,11 +20,14 @@ pub mod pattern_layer;
 pub mod presets;
 pub mod product;
 pub mod product_compiler;
+pub mod product_library;
 pub mod recipe;
 pub mod regional_strain;
 pub mod render_budget;
 pub mod sizing;
+pub mod staple;
 pub mod strain;
+pub mod damage;
 pub mod stitch_chart;
 pub mod tension;
 pub mod thickness;
@@ -29,6 +35,9 @@ pub mod yarn_count;
 
 pub mod wardrobe;
 pub mod wardrobe_replay;
+
+/// Current Recipe IR schema version.
+pub const SCHEMA_VERSION: &str = "0.1.0";
 
 pub use accessory::{
     ACCESSORY_KITS, AccessoryAnchor, AccessoryGeometryKey, AccessoryItem, AccessoryKind,
@@ -44,7 +53,7 @@ pub use presets::{
 pub use recipe::{
     BodyInputOrientation, BodyInputUnits, BuiltinMannequin, CutType, DebugViewMode,
     ExportFitBasis, ExportProfile, ExternalBodyInput, GarmentClass, LightingPreset,
-    MannequinFinish, NormalConvention, PatternType, PoseParams, PosePreset, Recipe, SCHEMA_VERSION,
+    MannequinFinish, NormalConvention, PatternType, PoseParams, PosePreset, Recipe,
     StockingSilhouette, StyleParams, StyleProfile, TextileParams, WeaveType,
 };
 

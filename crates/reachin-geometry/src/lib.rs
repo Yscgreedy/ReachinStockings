@@ -1,5 +1,9 @@
 //! Conformal all-quad garment mesher, adaptive joint loop distributor,
 //! multi-LOD generator, physical stretch attribute writer, and squish morph builder.
+//!
+//! Coordinate contract: canonical right-handed Y-up meters (+X left, +Z forward).
+//! Ownership boundary: owns mesh generation, contact/rig transfer, and LOD topology;
+//! depends on domain IR/body geometry without file export, FFI, or UI coupling.
 
 pub mod accessories;
 pub mod attribute_consistency;
@@ -37,3 +41,4 @@ pub use mesher::{
 };
 pub mod envelope;
 pub mod static_layers;
+pub mod wardrobe_cache;

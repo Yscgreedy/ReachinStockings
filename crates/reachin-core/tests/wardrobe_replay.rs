@@ -239,3 +239,22 @@ fn hidden_donor_dye_invalidates_only_its_consumer_side_and_cannot_dangle() {
     assert_eq!(s, saved);
     check(&s);
 }
+
+#[test]
+fn command_wire_errors_include_the_index_and_bad_field() {
+    let mut s = start("sheer_20d_black");
+    for visible in [false, true] {
+        s.apply(Visibility {
+            id: "a".into(),
+            visible,
+        })
+        .unwrap();
+    }
+    let json = s.to_json_pretty().unwrap();
+    for field in ["unknown", "id"] {
+        let (prefix, suffix) = json.rsplit_once("\"visible\": true").unwrap();
+        let bad = format!("{prefix}\"visible\": true, \"{field}\": \"a\"{suffix}");
+        let err = Session::from_json(&bad).unwrap_err();
+        assert!(err.contains("commands[1]") && err.contains(field), "{err}");
+    }
+}

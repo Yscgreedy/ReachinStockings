@@ -12,7 +12,7 @@ use reachin_geometry::{
     render_subdivision::{LinearSubdivisionPlan, SubdivisionLimits},
     style_topology::{StyleTopology, inspect_style_topology, inspect_subdivision_style_topology},
 };
-use reachin_textile::{BakedOpticsV1, BakedTextureSet, baker::bake_with_field};
+use reachin_textile::{BakedOpticsV1, BakedTextureSet, baker::{DyeRaster, bake_with_field_and_dye}};
 
 use crate::{
     garment_stretch, glb::PreparedGlb, style_topology_warning, validate_optics_v1_resolution,
@@ -236,6 +236,16 @@ pub(crate) fn compile_single_leg(
     chart_map: Option<&crate::chart_reference::ChartMap>,
     retained_lods: bool,
 ) -> Result<SingleLegCompilation, String> {
+    compile_single_leg_with_dye(recipe, side, chart_map, retained_lods, None)
+}
+
+pub(crate) fn compile_single_leg_with_dye(
+    recipe: &Recipe,
+    side: reachin_core::leg_override::LegSide,
+    chart_map: Option<&crate::chart_reference::ChartMap>,
+    retained_lods: bool,
+    dye: Option<&DyeRaster>,
+) -> Result<SingleLegCompilation, String> {
     validate_recipe(recipe)?;
     if recipe.export.render_triangle_budget.is_some() || recipe.export.display_scene {
         return Err("single-leg export does not yet support render subdivision or display scenes".into());
@@ -260,16 +270,28 @@ pub(crate) fn compile_single_leg(
     let mut neutral = recipe.clone();
     neutral.silhouette.thigh_squish = 0.0;
     let body = BodySource::Bundled(neutral.pose.mannequin).load()?;
-    Ok((compile_assets(recipe, &neutral, body.as_ref(), false, assets, true)?, receipt, faces, retained))
+    Ok((compile_assets_with_dye(recipe, &neutral, body.as_ref(), false, assets, true, dye)?, receipt, faces, retained))
 }
 
-fn compile_assets(
+pub(crate) fn compile_assets(
     recipe: &Recipe,
     fit_recipe: &Recipe,
     body: &dyn BodyProfile,
     external: bool,
     assets: StockingAssetSet,
     single_leg: bool,
+) -> Result<StaticAssets, String> {
+    compile_assets_with_dye(recipe, fit_recipe, body, external, assets, single_leg, None)
+}
+
+pub(crate) fn compile_assets_with_dye(
+    recipe: &Recipe,
+    fit_recipe: &Recipe,
+    body: &dyn BodyProfile,
+    external: bool,
+    assets: StockingAssetSet,
+    single_leg: bool,
+    dye: Option<&DyeRaster>,
 ) -> Result<StaticAssets, String> {
     if assets.lod0.indices.is_empty()
         || (recipe.export.export_lods
@@ -370,7 +392,7 @@ fn compile_assets(
             fit_recipe.export.macro_resolution.clamp(256, 4096),
         )
     });
-    let (textures, optical_footprint) = bake_with_field(
+    let (textures, optical_footprint) = bake_with_field_and_dye(
         fit_recipe,
         stretch_at,
         |y, row| {
@@ -379,6 +401,7 @@ fn compile_assets(
             }
         },
         recipe.export.optics_v1,
+        dye,
     )?;
     let pbr = OpenPbrSurface::from_recipe(fit_recipe);
 

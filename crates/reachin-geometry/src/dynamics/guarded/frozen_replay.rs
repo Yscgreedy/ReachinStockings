@@ -19,6 +19,8 @@ use reachin_body::Skeleton;
 use reachin_core::{PoseParams, dynamics::DynamicRegion};
 use sha2::{Digest, Sha256};
 
+pub mod endpoint_contact;
+
 const MAX_ATTEMPTS: usize = 8;
 const MAX_STEP_SEC: f32 = 1. / 30.;
 const START_ERROR_M: f64 = 1e-6;
@@ -486,3 +488,5 @@ impl FrozenRimReplay {
 }
 
 pub mod kinematic_targets;
+
+pub mod inertial_shell;

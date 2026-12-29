@@ -93,6 +93,7 @@ pub struct Envelope {
     inner: Vec<DVec3>,
     outer: Vec<DVec3>,
     faces: Vec<Face>,
+    shell: Vec<Face>,
     /// Directed edges, including cuffs and open toes. Side walls close only the cut thickness.
     rim: Vec<[u32; 2]>,
     /// Minimum local signed distances at inner and outer vertices.
@@ -211,6 +212,7 @@ impl Surface {
             inner,
             outer,
             faces,
+            shell,
             rim,
             body_gap_m: body.map(|_| bg),
             plate_gap_m: plate.map(|_| pg),
@@ -219,6 +221,104 @@ impl Surface {
 }
 
 impl Envelope {
+    /// Area-weighted normals in physical vertex order. The guarded scene
+    /// separately checks body and inter-piece clearance with frozen radii.
+    pub(crate) fn deformed(middle: Vec<DVec3>, faces: &[Face], h: Offsets) -> Checked<Self> {
+        Self::deformed_surface(middle, faces)?.build(h, None, None)
+    }
+
+    /// Use the actual deformed cloth normals while retaining independent
+    /// original-body side, hard-gap and explicit offset-surface checks.
+    pub(crate) fn deformed_against_body(
+        &self,
+        middle: Vec<DVec3>,
+        body: &GeneratedMesh,
+    ) -> Checked<Self> {
+        Self::deformed_surface(middle, &self.faces)?.build(
+            self.offsets,
+            Some(&BodySurface::new(body)),
+            None,
+        )
+    }
+
+    fn deformed_surface(middle: Vec<DVec3>, faces: &[Face]) -> Checked<Surface> {
+        let mut normal = vec![DVec3::ZERO; middle.len()];
+        for &face in faces {
+            if face.iter().any(|&id| id as usize >= middle.len()) {
+                return Err("missing ancestor");
+            }
+            let [a, b, c] = face.map(|id| middle[id as usize]);
+            let area = (b - a).cross(c - a);
+            for id in face {
+                normal[id as usize] += area;
+            }
+        }
+        for n in &mut normal {
+            *n = n.try_normalize().ok_or("undefined deformed normal")?;
+        }
+        Ok(Surface {
+            middle,
+            normal,
+            faces: faces.to_vec(),
+        })
+    }
+
+    /// Certify the explicit linear skin trajectories, including cut walls.
+    /// The geometry already includes both half thicknesses. Adding a radius
+    /// here would charge them twice. The middle-surface gate covers other
+    /// pieces and the body by convexity of the frozen radius bound.
+    pub(crate) fn certify_linear_to(&self, end: &Self) -> Checked<()> {
+        self.certify_linear_report(end).map(|_| ())
+    }
+
+    /// The same #250 gate, with independent shell certificate details for
+    /// opt-in experiments. Candidate counts here refer to the explicit skin.
+    pub(crate) fn certify_linear_report(
+        &self,
+        end: &Self,
+    ) -> Checked<crate::continuous_contact::Report> {
+        use crate::continuous_contact as contact;
+        if self.faces != end.faces
+            || self.shell != end.shell
+            || self.middle.len() != end.middle.len()
+        {
+            return Err("changed envelope topology");
+        }
+        let positions = |e: &Self, ids: Face| {
+            ids.map(|id| {
+                let i = id as usize;
+                if i < e.inner.len() {
+                    e.inner[i]
+                } else {
+                    e.outer[i - e.inner.len()]
+                }
+            })
+        };
+        let faces: Vec<_> = self
+            .shell
+            .iter()
+            .enumerate()
+            .map(|(i, &ids)| contact::Face {
+                id: contact::Id {
+                    piece_id: 1,
+                    primitive_id: i as u32,
+                },
+                surface: contact::Surface::Cloth,
+                physical_vertex_id: ids,
+                start: positions(self, ids),
+                end: positions(end, ids),
+                hard_m: 0.,
+                activation_m: 0.,
+            })
+            .collect();
+        let report = contact::certify(&faces);
+        match report.verdict {
+            contact::Verdict::CertifiedClear => Ok(report),
+            contact::Verdict::PotentialContact { .. } => Err("possible swept shell intersection"),
+            contact::Verdict::Unknown => Err("unresolved shell trajectory"),
+        }
+    }
+
     pub fn offsets(&self) -> Offsets {
         self.offsets
     }
@@ -233,6 +333,11 @@ impl Envelope {
     }
     pub fn faces(&self) -> &[Face] {
         &self.faces
+    }
+    /// Oriented triangles indexing inner() followed by outer(), including
+    /// exactly the same cut-wall diagonals as the intersection checks.
+    pub fn shell_faces(&self) -> &[Face] {
+        &self.shell
     }
     pub fn rim(&self) -> &[[u32; 2]] {
         &self.rim

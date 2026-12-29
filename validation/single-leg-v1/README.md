@@ -17,3 +17,54 @@ Outputs: `stocking_lod{0,1,2}.glb` contain one garment mesh and the usual full r
 Independent source sanity (not Rust or GLB execution): raw CC0 OBJ standard 3900V/7796T and athletic 4026V/8048T, canonical height 1.090384m/1.088042m. Conservative near-crotch feather candidates use the existing reference normalization and landmark bins. Earliest potentially shared triangle s=.631759/.628586; neither intersects [0,.62]. Each side has 3051/3060 candidate source triangles intersecting [0,.62], respectively, and 1083/1077 foot vertices in s<.10. This does not prove finalized ownership, cap, topology, tangent, contact or generated output tests pass. Generic conservative candidates reach s=.618336 and generic is outside this first scope. Independent raw standard left-body slice checks at the open-toe and upper cut planes yielded exactly one degree-2 edge cycle each (43 and 46 original crossing-edge IDs). The nominal 256² PolkaDot mask has 1780 full-mask and 17912 zero-mask pixels within .08<s<.40. These are source/analytic controls only, not a rendered or compiled acceptance receipt.
 
 #217 remains partial pending fresh hosted native tests, arbitrary/asymmetric or multiple active legs, authored corner/region semantic contracts, independent left/right material generation, wardrobe overlap, host consumers, and full visual/physical fitting validation. No local Rust execution receipt is claimed.
+
+## 可选：把已留存的 PNG 染色带到实际袜面（#191/#159）
+
+先使用 `pattern-layers` 保存一个已验证包，使 `layers.json` 和摘要命名的
+`png-mask-v1-<sha256>.png` 同目录。再执行：
+
+```sh
+reachin-cli single-leg --wardrobe wardrobe.json --overrides leg_overrides.json \
+  --dye-layers retained/layers.json --out NEW_DIRECTORY
+```
+
+`piece_id` 和范围必须适用于当前选中腿；至多 8 层/资源，宏图上限 1024。启用层仅
+支持已有 PNG 遮罩、显式线性 Rec.709 染色和零工艺强度。Gray、Alpha、sRGB/线性
+RGB 亮度沿用原资源解码，不按图像类型猜测遮罩。源图按精确摘要验证，输入失配不建
+输出目录。不读取旧 64×64 预览 PNG。
+
+图案设计 UV 使用 **实际生成 GLB 的 TEXCOORD_0**：U 为原袜面 U，设计 V 从 PNG 顶行
+向下，即 `1 - 原网格 V`。在实际宏图的像素中心采样，共用 PatternLayer 的变换、
+边界、叠层及所选侧规则。裁口不重归一化。按 premultiplied 线性 RGB 与覆盖混合原
+纱线色后一次编码为 sRGB，仅更新三个 LOD 的嵌入 BaseColor RGB；Alpha、微法线、
+ORM、Optics V1、几何和基础材料参数不改。此坐标是已经交付的纹理 UV，不是假称
+#193 精确织针/线圈图被用进了最终渲染；未承诺高频抗混叠或物理纤维/颜料效果。
+
+`single_leg_manifest.json` 的 `dye_layers` 记录实际侧、宏图、输入和交付 BaseColor 摘要及非零染色
+像素数。输出包含原输入的 `dye_layers.json` 与指定 PNG；直接用输出内 wardrobe、
+overrides 和染色文件可无原始路径重放。Blender 5.3 可用标准 glTF 直接导入，不需手工
+改节点。此 opt-in 不与 `--chart-map` 合并，不改安装版稀疏 Chart 导入操作器、
+双腿共用纹理、Studio 或 UE。保留 #191/#159 其他宿主、图案类型和工艺待办。
+
+验证：`cargo test --locked -p reachin-cli --test single_leg_cli dye_layers` 对实际
+双侧和三个 LOD 逐像素检查线性色彩、方向及不变通道，验证无源重开和拒绝输入。Native
+Blender CI 另执行真实 CLI → GLB → Cycles 固定环境 A/B/打包重开，不作照片相似度评分。
+
+### 可选：把叠层印染按有效纹理像素面积烘焙
+
+在同一命令加 `--dye-filter area`。不带该参数时仍用原来的像素中心采样，
+交付包不变。面积模式只接受当前侧启用的整幅 PNG 图层：单位缩放、零偏移、
+零旋转，可独立镜像 U/V。固定在相同 UV 原点的源图和生产图网格可取各轴最小
+公倍数；每个共网格轴最多 2048 格，格数乘声明的图层数最多 4,194,304。
+不支持的变换/区域或超预算网格在生成文件前明确拒绝，不回退中心采样。
+
+对每个共网格小格先按原图层顺序计算同一点的预乘线性染色与覆盖，再对每个
+生产纹理像素取面积平均。不能分别平均多张遮罩再叠加，例如两层各覆盖半个像素
+但反相互补，与两层遮住相同半个像素，得到不同的覆盖和颜色。裁口仍按原宏图
+裁行规则选取，袜体 Alpha、透射、几何和非颜色贴图不变。`dye_layers.dye_filter`
+记录共网格、每纹素的小格数及冷重放所需选项；重放使用包内相同的留存输入，须明确
+再传 `--dye-filter area`。
+
+真机门禁用现有 CLI 导出、标准 glTF 导入和 Blender 5.3 Cycles 两档分辨率，对比
+同场景中心采样、面积模式和独立的解析预合成输入。它只验证生产纹理内的印染
+过滤；不是镜头像素足迹、叠穿光学、织物物性或照片拟真验收。

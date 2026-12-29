@@ -658,7 +658,7 @@ def load_optics_v1(manifest, alpha, color_plan=None):
     return image, beta, min_cosine, source
 
 
-def layer_optics_v1(tree, alpha, optics):
+def layer_optics_v1(tree, alpha, optics, surface_uv):
     image, beta, min_cosine, source = optics
     group = bpy.data.node_groups.new("Reachin Optics V1", "ShaderNodeTree")
     group.interface.new_socket(name="UV", in_out="INPUT", socket_type="NodeSocketVector")
@@ -699,10 +699,19 @@ def layer_optics_v1(tree, alpha, optics):
     group.links.new(footprint.outputs["Color"], channels.inputs[0])
     coverage, covered_transmission, residual = (channels.outputs[c] for c in ("Red", "Green", "Blue"))
 
-    geo = node("ShaderNodeNewGeometry", "Unperturbed surface normal", 5, 3)
+    geo = node("ShaderNodeNewGeometry", "Viewing direction", 5, 3)
+    normal = geo.outputs["Normal"]
+    if surface_uv:
+        # Cycles applies material-output bump to Geometry.Normal. Tangent +Z
+        # recovers the interpolated mesh normal without flattening smooth faces.
+        surface = node("ShaderNodeNormalMap", "Optical surface before bump", 5, 6)
+        surface.space = "TANGENT"
+        surface.uv_map = surface_uv
+        surface.inputs["Color"].default_value = (0.5, 0.5, 1.0, 1.0)
+        normal = surface.outputs["Normal"]
     angle = node("ShaderNodeVectorMath", "Normal dot view", 6, 3)
     angle.operation = "DOT_PRODUCT"
-    group.links.new(geo.outputs["Normal"], angle.inputs[0])
+    group.links.new(normal, angle.inputs[0])
     group.links.new(geo.outputs["Incoming"], angle.inputs[1])
     cosine = math("ABSOLUTE", "Two-sided cosine", 7, 3, angle.outputs["Value"], clamp=True)
     bounded_cosine = math("MAXIMUM", "Bound grazing path", 8, 3, cosine, min_cosine)
@@ -882,8 +891,16 @@ if bsdf is not None:
 
     alpha = bsdf.inputs["Alpha"]
     optics = load_optics_v1(manifest, alpha, color_plan)
+    disp_path = os.path.join(tex_dir, "Displacement16.png")
+    use_bump = output is not None and os.path.exists(disp_path)
     if optics is not None:
-        layer_optics_v1(mat.node_tree, alpha, optics)
+        surface_uv = None
+        if use_bump:
+            if glb_axis_mode == "explicit_uv_preserves_khr_rotation":
+                surface_uv = bsdf.inputs["Tangent"].links[0].from_node.uv_map
+            else:
+                surface_uv = verified_imported_uv_name(imported_meshes)
+        layer_optics_v1(mat.node_tree, alpha, optics, surface_uv)
 
     micro_path = os.path.join(tex_dir, "MicroDetail_Normal.png")
     micro_convention = read_micro_normal_convention(manifest) if os.path.exists(micro_path) else None
@@ -911,8 +928,7 @@ if bsdf is not None:
         layer_normals(mat.node_tree, bsdf.inputs["Normal"], nmap.outputs["Normal"])
 
     # 16-bit SubD displacement map wiring.
-    disp_path = os.path.join(tex_dir, "Displacement16.png")
-    if output is not None and os.path.exists(disp_path):
+    if use_bump:
         disp_tex = nodes.new("ShaderNodeTexImage")
         disp_tex.image = bpy.data.images.load(disp_path, check_existing=False)
         tag_supplemental_data(disp_tex.image, color_plan)

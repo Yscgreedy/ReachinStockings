@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 pub const PRODUCT_VERSION: u32 = 1;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssetRef {
     pub id: String,
@@ -610,7 +610,7 @@ fn known_omission(path: &str, key: &str, value: &Value) -> bool {
 // Recipe's pre-industrial and retired-switch migrations parse through Value,
 // whose map normally keeps only the last duplicate. Inspect original JSON,
 // including keys in arrays and keys spelled with Unicode escapes.
-struct UniqueJson(Value);
+pub(crate) struct UniqueJson(pub(crate) Value);
 
 impl<'de> Deserialize<'de> for UniqueJson {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

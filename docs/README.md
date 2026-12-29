@@ -20,7 +20,7 @@
 
 ### 使用与交付
 
-- [Studio 材质与预览](STUDIO.md) · [静态资产导出](EXPORT.md) · [工业规格与单位](INDUSTRIAL.md)
+- [Studio 材质与预览](STUDIO.md) · [CLI 命令索引](CLI_REFERENCE.md) · [静态资产导出](EXPORT.md) · [工业规格与单位](INDUSTRIAL.md)
 - [外部人台与角色适配](METAHUMAN_IMPORT.md) · [单文件 GLB 材质](GLB_MATERIAL_V1.md) · [展示姿势与镜头](DISPLAY_SCENE.md)
 - [覆盖率与角度透射](OPTICS_V1.md)
 
@@ -35,7 +35,7 @@
 - [单件产品与配方迁移](../validation/product-v1/README.md) · [编译诊断与 CLI 导出](../validation/product-compiler-v1/README.md) · [穿戴组合](../validation/wardrobe-v1/README.md)
 - [左右腿独立覆写](../validation/leg-override-v1/README.md) · [内置人台单腿生成](../validation/single-leg-v1/README.md) · [多件跨宿主契约](MULTI_ITEM_CONTRACT.md)
 - [分区尺码表](../validation/sizing-v1/README.md) · [分区应变与材料余量](REGIONAL_STRAIN_LEDGER.md) · [生成网格的分区路径回放](REGIONAL_FIT_REPLAY.md)
-- [穿着目标与回放](STATIC_WEAR_TARGETS.md)
+- [穿着目标与回放](STATIC_WEAR_TARGETS.md) · [本地 ProductLibrary](PRODUCT_LIBRARY.md)
 
 ### 针织与工艺
 
@@ -57,7 +57,7 @@
 
 ### 力学与接触
 
-- [厚度压缩与包络](THICKNESS.md) · [连续接触与子步检查](CONTINUOUS_CONTACT.md) · [静态叠穿与偏移对照](STATIC_LAYERS.md)
+- [厚度压缩与包络](THICKNESS.md) · [连续接触与子步检查](CONTINUOUS_CONTACT.md) · [连续接触实验记录](CONTINUOUS_CONTACT_EXPERIMENTS.md) · [静态叠穿与偏移对照](STATIC_LAYERS.md)
 - [袜口接触区域交接](CUFF_HANDOFF.md) · [局部动力学与摩擦回复](DYNAMICS.md) · [膝后褶皱驱动诊断](WRINKLE_DRIVE_V1.md)
 - [固定参考坐标的薄壳样片](REFERENCE_SHELL.md) · [周期条带起皱稳定性](PERIODIC_WRINKLE.md) · [局部单折压缩求解样片](COMPRESSION_COUPON.md) · [纱线压缩样片](YARN_COMPRESSION.md)
 
@@ -72,5 +72,5 @@
 ### 接口与验证
 
 - [架构与职责](ARCHITECTURE.md) · [路线图与验收边界](ROADMAP.md) · [Rust 静态资产接口](STATIC_ASSETS.md)
-- [C ABI 与跨语言调用](C_ABI.md) · [黑薄丝静态资产基线](../validation/asset-v1/README.md) · [四类袜样输入](../validation/hosiery-v1/README.md)
+- [C ABI 与跨语言调用](C_ABI.md) · [工具与脚本索引](../tools/README.md) · [黑薄丝静态资产基线](../validation/asset-v1/README.md) · [四类袜样输入](../validation/hosiery-v1/README.md)
 - [四类袜样分层回归](../validation/hosiery-runner-v1/README.md) · [图像观测与留出清单](../validation/image-observation-v1/README.md) · [实物标定与公开数据](CALIBRATION.md)

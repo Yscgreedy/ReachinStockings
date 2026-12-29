@@ -1,0 +1,53 @@
+# `reachin-cli` Command Reference
+
+Verified against `main` (`6bd637ccfbee07ea91bf6d418d71813f726695c4`) in [`crates/reachin-cli/src/main.rs`](../crates/reachin-cli/src/main.rs) (`main` dispatch). The table covers all 19 top-level commands. Run with `cargo run --locked -p reachin-cli -- <command> ...`. With no command or an unknown command, the usage is printed and the process exits unsuccessfully; `product-library --help` has its own successful help entry.
+
+| Command | Dispatch line | Handler | Role |
+| --- | --- | --- | --- |
+| `export` | 927 | inline | Export a single preset, recipe, or industrial spec package |
+| `export-all` | 1048 | inline | Export all built-in presets |
+| `list-presets` | 915 | inline | List built-in stocking presets |
+| `list-accessory-kits` | 921 | inline | List built-in accessory kits |
+| `product-library` | 843 | `product_commands::run` → `library::run` | Add, index, copy, freeze and resolve local Product V1 revisions |
+| `migrate-product` | 843 | `product_commands::run` | Migrate a recipe to a namespaced product document |
+| `export-product` | 843 | `product_commands::run` | Export a product document package |
+| `material-look` | 852 | `material_look::run` | `list` or `apply` material look profiles |
+| `pattern-layers` | 856 | `pattern_layers::run` | Compose, edit, copy, or reorder retained design swatch pattern layers (builtin, PNG, limited SVG) |
+| `export-source-address` | 860 | `source_address::run` | Export an authored neutral LOD0 source-address map package |
+| `export-charted-pair` | 867 | `charted_pair::run` | Export neutral charted-pair GLB, recipe, and receipt |
+| `single-leg` | 874 | `single_leg::run` | Export a single-leg package with optional chart/dye layers |
+| `single-leg-damage` | 878 | `damage_leg::run` | Export a single-leg package with zero or one active local hole/thinning mark |
+| `regional-fit` | 882 | `regional_fit::run` | Compute regional fit report for a single-leg package |
+| `wear-targets` | 886 | `wear_targets::run` | Evaluate wear targets against a single-leg fit request |
+| `yarn-sample` | 890 | `yarn_sample` | Export yarn sample data from an industrial spec |
+| `validate-industrial` | 894 | `validate_industrial` | Validate an industrial spec or recipe (optional `--coupon-json`) |
+| `dynamic-experiment` | 901 | `run_dynamic_experiment` | Run knee/ankle dynamic experiment (optional `--ablation`) |
+| `decoupled-dynamics` | 908 | `run_decoupled_dynamics` | Run decoupled dynamics report (`--max-level 0\|1\|2`) |
+
+## Export and body routing
+
+Common export flags (the `parse_common_flag` helper): `--resolution <256..4096>`, `--normal <dx|gl>`, `--fit-basis <preview|target-neutral>`, `--style <photoreal|stylized|anime>`, `--runs <0..1>`, `--optics-v1`, `--gltf-sheen <legacy|weighted>`, `--accessory-kit` or `--accessories`, `--strict-topology`, `--display-scene` and optional `--display-camera`. Material overrides `--coat-weight`, `--coat-roughness`, `--specular-roughness`, `--specular-weight`, `--anisotropy`, `--axis-rotation`, `--micro-normal`, and `--roughness-variation` accept `auto` or a value in 0..1. Check the command's own usage for options unique to that command (for example `export --blender-knit-axis`).
+
+- `export` / `export-all`: for an external body, use `--body <path.obj|path.glb>`; `export` can also load a recipe with an external body. Explicit `--body-axes <y_up_positive_z|y_up_negative_z|z_up_positive_y|z_up_negative_y>` and `--body-units <m|dm|cm|mm>` must be supplied together; `--body-axes auto` is used alone. See [body import](METAHUMAN_IMPORT.md).
+- `export-product`: use the ProductDocument body binding; `--external-body` only supplies its required external resource and must match the authored mesh path when present. It cannot replace a bundled body or override the axes/units; `--body`, `--body-axes`, and `--body-units` are rejected here.
+- `single-leg` / `single-leg-damage`: use the exact wardrobe and leg-overrides package described in [the single-leg V1 contract](../validation/single-leg-v1/README.md). The body library (`reachin-body`) is not a separate CLI executable.
+
+## Pattern layers and local library
+
+- `pattern-layers --input <layers.json> [--png <SHA256> <path> | --svg <SHA256> <path>]... --out <new-dir>` builds the documented design swatch. Source assets are SHA-bound, including on edits and cold reopen. SVG is a bounded static polygon mask subset, not general SVG/XML or host import; see [pattern-layer V1](../validation/pattern-layer-v1/README.md).
+- `product-library --help` lists `add/index/copy/freeze/resolve/snapshot-recipe`. Exact `id@revision` selectors, declared source/license, and fresh no-overwrite output paths (a local filesystem supporting hard links) apply. `index` emits JSON; `freeze` creates a standalone library, and `resolve` writes a Product V1 document. See [ProductLibrary](PRODUCT_LIBRARY.md); this is not a remote catalog or rights-clearance service.
+- `product-library snapshot-recipe < trial.json` reads up to 1 MiB of canonical single-instance freeze bytes from stdin. It emits one JSON object with exact legacy recipe text, typed keys, provenance, dependency fingerprints and SHA-256 digests. Unsupported or lossy conversions fail without stdout. See the [Blender workflow](../plugins/blender/README.md).
+
+## Separate CPU wardrobe replay binary
+
+Run `cargo run --locked -p reachin-geometry --bin reachin-wardrobe -- <mode> <file>`.
+
+| Mode | Input | Output (stdout) |
+| --- | --- | --- |
+| `from-recipe` | V1 recipe JSON | Migrated wardrobe session JSON |
+| `replay` | Wardrobe session/history JSON | Per-step actual CPU cache hits, generation counts, and LOD0 digest with a warm reopen in the same process |
+| `single-recipe` | Wardrobe session/history JSON | Single-recipe JSON, only when the session can be reduced without loss |
+
+Use `--help` on this binary for its standalone help. Its bounded, independent LOD0 previews are not fitted multilayer garments, persistent mesh caches, or host exports. See [wardrobe V1 replay](../validation/wardrobe-v1/README.md).
+
+See also: [C ABI](C_ABI.md) · [`tools/README.md`](../tools/README.md).

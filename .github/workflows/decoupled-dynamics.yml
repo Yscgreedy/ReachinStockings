@@ -89,6 +89,19 @@ jobs:
             grep -Fx "test $test ... ok" "$log"
           done
 
+      - name: Verify source-backed knee section and tensile ankle control
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/knee-section.log"
+          cargo +stable test --locked --release -p reachin-geometry --test knee_section \
+            -- --show-output | tee "$log"
+          for test in ankle_stays_tensile knee_shortening_fold_and_overtravel no_implicit_reference_or_coarse_fold \
+            continuation::transverse_only continuation::signed_knee
+          do
+            grep -Fx "test $test ... ok" "$log"
+          done
+          grep -E '^test result: ok\. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$log"
       - name: Verify solved single-fold compression (5 fixture tests + 2 solver tests)
         shell: bash
         run: |

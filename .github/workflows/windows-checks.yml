@@ -18,9 +18,11 @@ env:
   CARGO_PROFILE_DEV_OPT_LEVEL: "1"
 
 jobs:
+  # Keep the workspace tests and Studio/FFI export checks on one runner so
+  # they share their build artifacts; rendering runs on the device runner.
   windows-core-and-existing-gates:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
@@ -28,6 +30,52 @@ jobs:
         with:
           shared-key: windows-checks-opt1-v1
       - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli -p reachin-studio
+      - run: cargo +stable-x86_64-pc-windows-msvc build --locked -p reachin-studio -p reachin-cli -p reachin-ffi
+      - run: python crates/reachin-ffi/clients/python_client.py --lib target\debug\reachin_ffi.dll
+      - name: Execute additive multi-item Python client against the Windows DLL
+        timeout-minutes: 3
+        run: python crates/reachin-ffi/clients/multi_item_python_client.py --lib target/debug/reachin_ffi.dll
+      - run: .\Launch-Studio.cmd --help
+      - name: Export and replay from a Windows path with Unicode and spaces
+        shell: pwsh
+        run: |
+          $cli = (Resolve-Path -LiteralPath 'target\debug\reachin-cli.exe').Path
+          $root = Join-Path $env:RUNNER_TEMP 'Reachin 路径 smoke'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          Push-Location -LiteralPath $root
+          try {
+            & $cli export --preset sheer_20d_black --resolution 256 --normal dx --out '导出 初始'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $cli export --recipe '导出 初始\recipe.rsk.json' --out '导出 重放'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $original = (Get-FileHash -LiteralPath '导出 初始\stocking_lod0.glb').Hash
+            $replay = (Get-FileHash -LiteralPath '导出 重放\stocking_lod0.glb').Hash
+            if ($original -ne $replay) { throw 'Replayed GLB differs from the original' }
+          } finally {
+            Pop-Location
+          }
+
+  # The two standalone replay targets resolve different dependency features
+  # from the workspace suite. Keep both exact feature sets on a parallel runner.
+  windows-static-wear-replay:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-static-wear-replay-opt1-v1
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      # The replay invokes two package-specific test targets. Build those
+      # feature sets here so its 4-minute cap measures the live replay.
+      - name: Prebuild the CLI and Studio replay test binaries
+        shell: pwsh
+        run: |
+          cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-cli --test single_leg_cli --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-studio --bin reachin-studio --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Replay both actual 400 mm CLI packages in the Studio controller
         timeout-minutes: 4
         shell: pwsh
@@ -46,6 +94,55 @@ jobs:
           cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-studio --bin reachin-studio ui::wear::tests::studio_replays_both_cli_fixtures -- --exact --include-ignored 2>&1 | Tee-Object -FilePath $receipt
           if ($LASTEXITCODE -ne 0) { throw 'Studio controller replay failed' }
           if (@(Select-String -LiteralPath $receipt -Pattern '^test ui::wear::tests::studio_replays_both_cli_fixtures \.\.\. ok$').Count -ne 1) { throw 'Required actual Studio controller test did not run' }
+
+  # Reuse the device runner's GPU build and separate cache for the render
+  # and contact checks, in parallel with the core/Studio/export runner.
+  windows-required-device-bundle:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-required-device-bundle-opt1-v1
+          # No PR cache publication in this new scope; trust successful main pushes.
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      # Keep cold compilation outside the existing 8-minute device test cap.
+      - name: Prebuild required-device bundle test binary
+        env:
+          REACHIN_REQUIRE_TEST_GPU: "1"
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib --no-run bundle_tests
+      - name: Verify covered-bundle and footprint probes on a required device
+        timeout-minutes: 8
+        shell: pwsh
+        env:
+          REACHIN_REQUIRE_TEST_GPU: "1"
+        run: |
+          $receipt = Join-Path $env:RUNNER_TEMP 'bundle-required-device.log'
+          cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib bundle_tests -- --test-threads=1 2>&1 | Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { throw 'Required-device bundle tests failed' }
+          $names = @(
+            'renderer::bundle_tests::bundle_selection_skips_ineligible_draws',
+            'renderer::bundle_tests::coverage::bundle_fragment_coverage_once',
+            'renderer::bundle_tests::bundle_gpu',
+            'renderer::bundle_tests::bundle_frame',
+            'renderer::bundle_tests::bundle_integration',
+            'renderer::bundle_tests::bundle_directional_visibility',
+            'renderer::bundle_tests::component_attribution_and_phase',
+            'renderer::bundle_tests::footprint::footprint_reference',
+            'renderer::bundle_tests::footprint::footprint_periodic_large_cells',
+            'renderer::bundle_tests::footprint::footprint_layer_mass',
+            'renderer::bundle_tests::footprint::footprint_frames',
+            'renderer::bundle_tests::layers::layer_ablation',
+            'renderer::bundle_tests::layers::layer_linear_and_fallback'
+          )
+          $summary = '^test result: ok\. ' + $names.Count + ' passed; 0 failed; 0 ignored;'
+          if (@(Select-String -LiteralPath $receipt -Pattern $summary).Count -ne 1) { throw "Expected $($names.Count) actual bundle tests" }
+          foreach ($name in $names) {
+            $pattern = '^test ' + [regex]::Escape($name) + ' \.\.\. ok$'
+            if (@(Select-String -LiteralPath $receipt -Pattern $pattern).Count -ne 1) { throw "Missing successful test $name" }
+          }
       - name: Run reachin-gpu CPU unit tests
         run: >-
           cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib --
@@ -81,102 +178,32 @@ jobs:
           cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-geometry --lib contact::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib contact_debug_and_fallback -- --nocapture
-      - run: cargo +stable-x86_64-pc-windows-msvc build --locked -p reachin-studio -p reachin-cli -p reachin-ffi
-      - run: python crates/reachin-ffi/clients/python_client.py --lib target\debug\reachin_ffi.dll
-      - name: Execute additive multi-item Python client against the Windows DLL
-        timeout-minutes: 3
-        run: python crates/reachin-ffi/clients/multi_item_python_client.py --lib target/debug/reachin_ffi.dll
-      - run: .\Launch-Studio.cmd --help
-      - name: Export and replay from a Windows path with Unicode and spaces
-        shell: pwsh
-        run: |
-          $cli = (Resolve-Path -LiteralPath 'target\debug\reachin-cli.exe').Path
-          $root = Join-Path $env:RUNNER_TEMP 'Reachin 路径 smoke'
-          New-Item -ItemType Directory -Path $root | Out-Null
-          Push-Location -LiteralPath $root
-          try {
-            & $cli export --preset sheer_20d_black --resolution 256 --normal dx --out '导出 初始'
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & $cli export --recipe '导出 初始\recipe.rsk.json' --out '导出 重放'
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $original = (Get-FileHash -LiteralPath '导出 初始\stocking_lod0.glb').Hash
-            $replay = (Get-FileHash -LiteralPath '导出 重放\stocking_lod0.glb').Hash
-            if ($original -ne $replay) { throw 'Replayed GLB differs from the original' }
-          } finally {
-            Pop-Location
-          }
 
-  # Independent runner and cache for the existing required-device gate.
-  # Prebuild only, so the unchanged 8-minute test cap still measures the
-  # executable gate rather than a cold dependency build on this new runner.
-  windows-required-device-bundle:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: windows-required-device-bundle-opt1-v1
-          # No PR cache publication in this new scope; trust successful main pushes.
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Prebuild required-device bundle test binary
-        env:
-          REACHIN_REQUIRE_TEST_GPU: "1"
-        run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib --no-run bundle_tests
-      - name: Verify covered-bundle and footprint probes on a required device
-        timeout-minutes: 8
-        shell: pwsh
-        env:
-          REACHIN_REQUIRE_TEST_GPU: "1"
-        run: |
-          $receipt = Join-Path $env:RUNNER_TEMP 'bundle-required-device.log'
-          cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib bundle_tests -- --test-threads=1 2>&1 | Tee-Object -FilePath $receipt
-          if ($LASTEXITCODE -ne 0) { throw 'Required-device bundle tests failed' }
-          $names = @(
-            'renderer::bundle_tests::bundle_selection_skips_ineligible_draws',
-            'renderer::bundle_tests::coverage::bundle_fragment_coverage_once',
-            'renderer::bundle_tests::bundle_gpu',
-            'renderer::bundle_tests::bundle_frame',
-            'renderer::bundle_tests::bundle_integration',
-            'renderer::bundle_tests::bundle_directional_visibility',
-            'renderer::bundle_tests::component_attribution_and_phase',
-            'renderer::bundle_tests::footprint::footprint_reference',
-            'renderer::bundle_tests::footprint::footprint_periodic_large_cells',
-            'renderer::bundle_tests::footprint::footprint_layer_mass',
-            'renderer::bundle_tests::footprint::footprint_frames',
-            'renderer::bundle_tests::layers::layer_ablation',
-            'renderer::bundle_tests::layers::layer_linear_and_fallback'
-          )
-          $summary = '^test result: ok\. ' + $names.Count + ' passed; 0 failed; 0 ignored;'
-          if (@(Select-String -LiteralPath $receipt -Pattern $summary).Count -ne 1) { throw "Expected $($names.Count) actual bundle tests" }
-          foreach ($name in $names) {
-            $pattern = '^test ' + [regex]::Escape($name) + ' \.\.\. ok$'
-            if (@(Select-String -LiteralPath $receipt -Pattern $pattern).Count -ne 1) { throw "Missing successful test $name" }
-          }
-
-  # Keep the pre-existing check context, but require both actual suites.
+  # Keep the pre-existing check context, but require all three actual suites.
   windows-studio-and-exports:
     name: windows-studio-and-exports
-    needs: [windows-core-and-existing-gates, windows-required-device-bundle]
+    needs: [windows-core-and-existing-gates, windows-required-device-bundle, windows-static-wear-replay]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Require success of both Windows jobs
+      - name: Require success of all three Windows jobs
         shell: bash
         env:
           CORE_RESULT: ${{ needs['windows-core-and-existing-gates'].result }}
           DEVICE_RESULT: ${{ needs['windows-required-device-bundle'].result }}
+          WEAR_RESULT: ${{ needs['windows-static-wear-replay'].result }}
         run: |
           set -euo pipefail
           core="${CORE_RESULT:-missing}"
           device="${DEVICE_RESULT:-missing}"
+          wear="${WEAR_RESULT:-missing}"
           printf 'Windows core: %s\n' "$core"
           printf 'Windows required device: %s\n' "$device"
-          if [[ "$core" != success || "$device" != success ]]; then
-            echo 'Both actual Windows jobs must succeed.'
+          printf 'Windows static wear replay: %s\n' "$wear"
+          if [[ "$core" != success || "$device" != success || "$wear" != success ]]; then
+            echo 'All three actual Windows jobs must succeed.'
             exit 1
           fi
-          echo 'Both actual Windows jobs succeeded.'
+          echo 'All three actual Windows jobs succeeded.'

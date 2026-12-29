@@ -513,6 +513,36 @@ pub(crate) fn generate_selected_source(
     retained: Option<&mut RetainedLodReference>,
     thickness_diagnostic: bool,
 ) -> Result<(StockingAssetSet, SingleLegSource), String> {
+    generate_selected_observed(recipe, side, reference, retained, thickness_diagnostic, None)
+}
+
+/// Opt-in single-leg cut witnesses and exact decimator vertex destinations.
+/// A surviving vertex does not imply that an incident triangle survived.
+pub fn generate_single_leg_with_provenance(
+    recipe: &Recipe,
+    side: reachin_core::leg_override::LegSide,
+) -> Result<(StockingAssetSet, SingleLegSource, Vec<SourceFaceReference>, [LodSimplificationMap; 2]), String> {
+    let mut faces = Vec::new();
+    let mut retained = RetainedLodReference { lod1: Vec::new(), lod2: Vec::new() };
+    let mut destinations = [Vec::new(), Vec::new()];
+    let (assets, source) = generate_selected_observed(
+        recipe, side, Some(&mut faces), Some(&mut retained), false, Some(&mut destinations),
+    )?;
+    let maps = [
+        build_simplification_map(&destinations[0], retained.lod1, assets.lod1.tri_count()),
+        build_simplification_map(&destinations[1], retained.lod2, assets.lod2.tri_count()),
+    ];
+    Ok((assets, source, faces, maps))
+}
+
+fn generate_selected_observed(
+    recipe: &Recipe,
+    side: reachin_core::leg_override::LegSide,
+    reference: Option<&mut Vec<SourceFaceReference>>,
+    retained: Option<&mut RetainedLodReference>,
+    thickness_diagnostic: bool,
+    mut destinations: Option<&mut [Vec<Option<LodDestination>>; 2]>,
+) -> Result<(StockingAssetSet, SingleLegSource), String> {
     use reachin_core::{BuiltinMannequin, CutType, ExportFitBasis, GarmentClass, PosePreset};
     recipe.validate_industrial()?;
     if recipe.garment_class != GarmentClass::Stocking || !recipe.uses_bundled_cc0()
@@ -623,13 +653,28 @@ pub(crate) fn generate_selected_source(
         [s_start, s_end], target2, true);
     let steps = lod0.tri_count().saturating_sub(target1).div_ceil(2).min(plan.len());
     let (lod1,lod2)=if let Some(retained)=retained {
-        let lod1=apply_conformal_decimation_observed(&lod0,"Stocking_LOD1",&plan[..steps],None,Some(&mut retained.lod1));
-        let lod2=apply_conformal_decimation_observed(&lod0,"Stocking_LOD2",&plan,None,Some(&mut retained.lod2));
+        let lod1=apply_conformal_decimation_observed(&lod0,"Stocking_LOD1",&plan[..steps],
+            destinations.as_mut().map(|d| &mut d[0]), Some(&mut retained.lod1));
+        let lod2=apply_conformal_decimation_observed(&lod0,"Stocking_LOD2",&plan,
+            destinations.as_mut().map(|d| &mut d[1]), Some(&mut retained.lod2));
         (lod1,lod2)
     } else {
         (apply_conformal_decimation(&lod0,"Stocking_LOD1",&plan[..steps],None),
             apply_conformal_decimation(&lod0,"Stocking_LOD2",&plan,None))
     };
+    // Check exact copy identity before the per-LOD contact solve moves points.
+    if let Some(maps) = destinations {
+        for (map, lod) in maps.iter().zip([&lod1, &lod2]) {
+            for (source, dest) in map.iter().enumerate() {
+                if let Some(d) = dest && d.exact
+                    && lod.vertices.get(d.vertex as usize).map(|v| v.position)
+                        != Some(lod0.vertices[source].position)
+                {
+                    return Err("invalid single-leg decimation root".into());
+                }
+            }
+        }
+    }
     let mut assets = StockingAssetSet { contact: None, lod0, lod1, lod2, body_preview,
         accessories_lod0: Vec::new(), accessories_lod1: Vec::new(), accessories_lod2: Vec::new() };
     solve_assets_contact(&neutral, &mut assets);

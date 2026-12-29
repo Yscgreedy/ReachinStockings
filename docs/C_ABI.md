@@ -75,3 +75,73 @@ uv run tools/asset_contract.py --report target/ffi-py-report.json
 - **已本地实测**：macOS arm64（`libreachin_ffi.dylib`），包含 Rust 单元测试、集成测试、C11 头文件检查、C++17 客户端、Python 3 `ctypes` 客户端与 `#60` JSON Schema 校验。
 - **CI 覆盖**：Linux x64（`libreachin_ffi.so`）运行 C11 头文件检查、C++17 和 Python ctypes 客户端，并逐份核对两者的 #60 契约报告。Windows x64（`reachin_ffi.dll`）运行 Rust 测试与 Python ctypes 客户端，不包含 Windows C++ 客户端。
 - **后续宿主验收**：Blender 插件（[#65](https://github.com/Yscgreedy/ReachinStockings/issues/65)）与 Unreal 编辑器插件（[#68](https://github.com/Yscgreedy/ReachinStockings/issues/68)）的进程内加载、撤销与渲染将在各自任务中单独验收。
+
+上述宿主验收项是早期 ABI 基线的历史范围。当前插件的实际支持、已执行宿主门禁与仍未覆盖的场景分别见 [Blender 5.3 插件](../plugins/blender/README.md) 和 [UE 5.9 编辑器插件](../plugins/unreal/README.md)；不应从 ABI 符号数量推断任意宿主功能或材质物理标定已验收。
+
+### Optional exact neutral charted-pair material verifier (V1)
+
+`reachin_verify_charted_pair_v1` accepts the explicit byte buffers of the
+three-file neutral `export-charted-pair` result (resolved Recipe JSON,
+chart delivery receipt JSON and complete GLB). It validates their lengths
+(1 MiB, 12 MiB, 96 MiB respectively), recipe scope, then regenerates
+the canonical package and compares **all retained bytes**. A stale, edited,
+different exporter/platform, or merely rehashed modified package is rejected.
+No filesystem reads or host scene edits are performed. A successful opaque
+`ReachinVerifiedChartedPair*` owns decoded file-order pixels; free it with
+`reachin_charted_pair_free_v1` once.
+
+`reachin_charted_pair_get_texture_v1` takes domain 0 left, 1 right, or 2
+shared transition and only the BaseColor, Normal, ORM, MicroDetailNormal or
+OpticsV1 texture kind. It returns a borrowed `ReachinImageView` until the
+handle is freed. RGBA8 BaseColor has encoded sRGB RGB and linear Alpha;
+macro Normal is already GLB +Y; MicroDetailNormal retains its material
+descriptor's independent convention; RGB8 OpticsV1 is linear. Unsupported
+domains/kinds fail. The verified GLB/receipt still carry drawing indices,
+material metadata, and all neutral mesh/skin source streams. This new symbol
+is opt-in; absence on old binaries is unsupported, not a fallback. No live
+skeleton/deformation, unique intra-domain inverse, optics calibration or
+arbitrary GLB verification is implied.
+
+## All Exported Functions Index (`reachin_ffi.h`)
+
+Verified against `main` at `6bd637ccfbee07ea91bf6d418d71813f726695c4`: 37/37 exact match between `REACHIN_FFI_API` declarations in [`crates/reachin-ffi/include/reachin_ffi.h`](../crates/reachin-ffi/include/reachin_ffi.h) and `pub extern "C" fn` / `pub unsafe extern "C" fn` exports in `crates/reachin-ffi/src/`.
+
+| Group | Function | Header line | Rust export |
+| --- | --- | --- | --- |
+| Version & Error | `reachin_abi_version` | 248 | `src/lib.rs:623` |
+| Version & Error | `reachin_abi_is_compatible` | 249 | `src/lib.rs:635` |
+| Version & Error | `reachin_last_error_message` | 250 | `src/lib.rs:640` |
+| Version & Error | `reachin_last_error_len` | 251 | `src/lib.rs:645` |
+| Version & Error | `reachin_clear_last_error` | 252 | `src/lib.rs:650` |
+| Version & Error | `reachin_live_handle_count` | 253 | `src/lib.rs:655` |
+| Static Assets | `reachin_generate_static_assets` | 262 | `src/lib.rs:669` |
+| Static Assets | `reachin_static_assets_free` | 266 | `src/lib.rs:828` |
+| Static Assets | `reachin_assets_get_info` | 327 | `src/lib.rs:875` |
+| Static Assets | `reachin_assets_get_lod_mesh` | 331 | `src/lib.rs:895` |
+| Static Assets | `reachin_assets_get_alignment` | 336 | `src/lib.rs:938` |
+| Static Assets | `reachin_assets_get_material` | 340 | `src/lib.rs:964` |
+| Static Assets | `reachin_assets_get_texture_u8` | 344 | `src/lib.rs:984` |
+| Static Assets | `reachin_assets_get_displacement_u16` | 349 | `src/lib.rs:1091` |
+| Static Assets | `reachin_assets_get_topology_warning` | 356 | `src/lib.rs:1150` |
+| Static Assets | `reachin_assets_get_tangent_warning` | 362 | `src/lib.rs:1168` |
+| Static Assets | `reachin_assets_get_render_budget_json_v1` | 375 | `src/lib.rs:843` |
+| Native Attachment | `reachin_generate_native_attachment_v1` | 275 | `src/native_attachment.rs:30` |
+| Native Attachment | `reachin_generate_dyed_native_attachment_v1` | 288 | `src/native_attachment.rs:97` |
+| Native Attachment | `reachin_generate_native_pose_optics_v1` | 300 | `src/native_attachment.rs:162` |
+| Native Attachment | `reachin_assets_get_native_attachment_json_v1` | 305 | `src/native_attachment.rs:233` |
+| Charted Pair V1 | `reachin_verify_charted_pair_v1` | 314 | `src/charted_pair.rs:22` |
+| Charted Pair V1 | `reachin_charted_pair_get_texture_v1` | 320 | `src/charted_pair.rs:67` |
+| Charted Pair V1 | `reachin_charted_pair_free_v1` | 324 | `src/charted_pair.rs:121` |
+| Optics V1 | `reachin_eval_opacity_v1` | 382 | `src/lib.rs:1187` |
+| Optics V1 | `reachin_filament_from_v1_rgb8` | 389 | `src/lib.rs:1213` |
+| Optics V1 | `reachin_sample_filament` | 398 | `src/lib.rs:1263` |
+| Multi-Item V1 | `reachin_multi_item_capabilities_v1` | 417 | `src/lib.rs:1462` |
+| Multi-Item V1 | `reachin_live_multi_item_handle_count` | 418 | `src/lib.rs:1467` |
+| Multi-Item V1 | `reachin_generate_multi_item_v1` | 419 | `src/lib.rs:1545` |
+| Multi-Item V1 | `reachin_multi_item_apply_edit_v1` | 433 | `src/lib.rs:1619` |
+| Multi-Item V1 | `reachin_multi_item_bundle_free` | 444 | `src/lib.rs:1695` |
+| Multi-Item V1 | `reachin_multi_item_get_manifest_json_v1` | 445 | `src/lib.rs:1706` |
+| Multi-Item V1 | `reachin_multi_item_get_item_count_v1` | 450 | `src/lib.rs:1730` |
+| Multi-Item V1 | `reachin_multi_item_get_item_id_v1` | 454 | `src/lib.rs:1750` |
+| Multi-Item V1 | `reachin_multi_item_borrow_bilateral_body_v1` | 473 | `src/lib.rs:1785` |
+| Multi-Item V1 | `reachin_multi_item_borrow_item_assets_v1` | 478 | `src/lib.rs:1819` |

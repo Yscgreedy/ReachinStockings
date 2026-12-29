@@ -453,23 +453,12 @@ def _status_kind(status: int) -> str:
     return "generation_failed"
 
 
-class StaticAssetsHandle:
-    """Context-managed owner of an opaque ReachinStaticAssets* handle."""
+class StaticAssetsView:
+    """Read-only static asset buffers, valid only during their owning handle."""
 
     def __init__(self, lib: ctypes.CDLL, handle: ctypes.c_void_p) -> None:
         self._lib = lib
         self._handle = handle
-
-    def __enter__(self) -> "StaticAssetsHandle":
-        return self
-
-    def __exit__(self, _exc_type, _exc, _tb) -> None:
-        self.close()
-
-    def close(self) -> None:
-        if self._handle and self._handle.value:
-            self._lib.reachin_static_assets_free(self._handle)
-            self._handle = ctypes.c_void_p()
 
     def info(self) -> dict[str, int]:
         out = ReachinAssetsInfo()
@@ -558,6 +547,28 @@ class StaticAssetsHandle:
         except (UnicodeError, ValueError) as exc:
             raise ReachinAbiError("invalid_result", f"Invalid render budget JSON: {exc}") from exc
         return result
+
+    def native_attachment_receipt(self) -> dict[str, Any]:
+        """Copy the optional borrowed native LOD0 binding data while alive."""
+        if not self._handle or not self._handle.value:
+            raise ReachinAbiError("invalid_input", "Native attachment receipt requires a live handle")
+        fn = _native_attachment_symbols(self._lib)[1]
+        out = ctypes.c_void_p()
+        length = ctypes.c_size_t()
+        status = fn(self._handle, ctypes.byref(out), ctypes.byref(length))
+        if status == REACHIN_STATUS_NOT_AVAILABLE:
+            raise ReachinAbiError("unsupported_feature", "Asset has no native attachment receipt", status)
+        if status != REACHIN_STATUS_OK:
+            raise ReachinAbiError(_status_kind(status), _last_error(self._lib), status)
+        if not out.value or not 0 < length.value <= 24 * 1024 * 1024:
+            raise ReachinAbiError("invalid_result", "Invalid native attachment receipt pointer or length")
+        try:
+            document = json.loads(ctypes.string_at(out, length.value).decode("utf-8"))
+            if not isinstance(document, dict):
+                raise ValueError("receipt is not an object")
+            return document
+        except (UnicodeError, ValueError) as exc:
+            raise ReachinAbiError("invalid_result", f"Invalid native attachment JSON: {exc}") from exc
 
     def alignment(self) -> dict[str, Any] | None:
         out = ReachinBodyAlignment()
@@ -667,6 +678,100 @@ class StaticAssetsHandle:
                     if msg_ptr.value:
                         messages.append(msg_ptr.value.decode("utf-8", errors="replace"))
         return messages
+
+
+class StaticAssetsHandle(StaticAssetsView):
+    """Context-managed owner of an opaque ReachinStaticAssets* handle."""
+
+    def __enter__(self) -> "StaticAssetsHandle":
+        return self
+
+    def __exit__(self, _exc_type, _exc, _tb) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self._handle and self._handle.value:
+            self._lib.reachin_static_assets_free(self._handle)
+            self._handle = ctypes.c_void_p()
+
+def _native_attachment_symbols(lib: ctypes.CDLL):
+    """Do not make the extension a requirement for existing static ABI callers."""
+    try:
+        generate = lib.reachin_generate_native_attachment_v1
+        receipt = lib.reachin_assets_get_native_attachment_json_v1
+    except AttributeError as exc:
+        raise ReachinAbiError("unsupported_feature", "Core lacks native attachment v1") from exc
+    generate.argtypes = [
+        ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+        ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p),
+    ]
+    generate.restype = ctypes.c_int32
+    receipt.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+                        ctypes.POINTER(ctypes.c_size_t)]
+    receipt.restype = ctypes.c_int32
+    return generate, receipt
+
+
+def generate_native_attachment(lib, recipe_json, probe, side) -> StaticAssetsHandle:
+    if side not in ("left", "right"):
+        raise ReachinAbiError("invalid_input", "Expected an explicit left or right leg")
+    generate = _native_attachment_symbols(lib)[0]
+    recipe = recipe_json.encode("utf-8")
+    source = json.dumps(probe, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    handle = ctypes.c_void_p()
+    status = generate(recipe, len(recipe), source, len(source), int(side == "right"),
+                      ctypes.byref(handle))
+    if status != REACHIN_STATUS_OK or not handle.value:
+        raise ReachinAbiError(_status_kind(status), _last_error(lib), status)
+    return StaticAssetsHandle(lib, handle)
+
+
+def generate_dyed_native_attachment(lib, request, probe, side) -> StaticAssetsHandle:
+    """Require the opt-in symbol; never silently generate an undyed garment."""
+    if side not in ("left", "right"):
+        raise ReachinAbiError("invalid_input", "Expected an explicit left or right leg")
+    _native_attachment_symbols(lib)
+    try:
+        generate = lib.reachin_generate_dyed_native_attachment_v1
+    except AttributeError as exc:
+        raise ReachinAbiError("unsupported_feature", "Core lacks dyed native attachment v1") from exc
+    generate.argtypes = [
+        ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+        ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p),
+    ]
+    generate.restype = ctypes.c_int32
+    document = json.dumps(request, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    source = json.dumps(probe, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    handle = ctypes.c_void_p()
+    status = generate(document, len(document), source, len(source), int(side == "right"),
+                      ctypes.byref(handle))
+    if status != REACHIN_STATUS_OK or not handle.value:
+        raise ReachinAbiError(_status_kind(status), _last_error(lib), status)
+    return StaticAssetsHandle(lib, handle)
+
+
+def generate_native_pose_optics(lib, recipe_json, snapshot, side) -> StaticAssetsHandle:
+    """Opt-in same-side snapshot bake, with no fallback to neutral assets."""
+    if side not in ("left", "right"):
+        raise ReachinAbiError("invalid_input", "Expected an explicit left or right leg")
+    _native_attachment_symbols(lib)
+    try:
+        generate = lib.reachin_generate_native_pose_optics_v1
+    except AttributeError as exc:
+        raise ReachinAbiError("unsupported_feature", "Core lacks native pose optics v1") from exc
+    generate.argtypes = [
+        ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+        ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p),
+    ]
+    generate.restype = ctypes.c_int32
+    recipe = recipe_json.encode("utf-8")
+    coordinates = json.dumps(snapshot, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    handle = ctypes.c_void_p()
+    status = generate(recipe, len(recipe), coordinates, len(coordinates), int(side == "right"),
+                      ctypes.byref(handle))
+    if status != REACHIN_STATUS_OK or not handle.value:
+        raise ReachinAbiError(_status_kind(status), _last_error(lib), status)
+    return StaticAssetsHandle(lib, handle)
 
 
 def generate_static_assets(

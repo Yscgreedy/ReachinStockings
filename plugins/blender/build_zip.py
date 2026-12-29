@@ -32,6 +32,10 @@ def build_zip(out_zip: Path, lib_path: Path | None = None) -> Path:
     for source in shared_sources:
         if not source.is_file() or (addon_dir / source.name).exists():
             raise ValueError(f"Missing or duplicate canonical single-leg module: {source.name}")
+    # Share the exact audited neutral host sampler with the installed operator.
+    native_source = addon_dir.parent / "native_source.py"
+    if not native_source.is_file() or (addon_dir / native_source.name).exists():
+        raise ValueError("Missing or duplicate canonical native rig sampler")
     out_zip = out_zip.resolve()
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -44,6 +48,7 @@ def build_zip(out_zip: Path, lib_path: Path | None = None) -> Path:
             zf.write(file_path, arcname.as_posix())
         for source in shared_sources:
             zf.write(source, f"reachin_stockings/{source.name}")
+        zf.write(native_source, f"reachin_stockings/{native_source.name}")
         if lib_path is not None:
             plat_dir, lib_name = platform_lib_subpath()
             zf.write(lib_path.resolve(), f"reachin_stockings/lib/{plat_dir}/{lib_name}")

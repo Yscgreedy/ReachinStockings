@@ -73,6 +73,13 @@ def set_syncing(value: bool) -> None:
 class ReachinAddonPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
+    snapshot_cli: StringProperty(
+        name="Trusted Product Library CLI",
+        description="Absolute path to the trusted reachin-cli executable used by Generate Frozen Product",
+        subtype="FILE_PATH",
+        default="",
+    )
+
     library_path: StringProperty(
         name="Core Library Path",
         description="Optional override path to libreachin_ffi.dylib / libreachin_ffi.so / reachin_ffi.dll",
@@ -83,6 +90,7 @@ class ReachinAddonPreferences(bpy.types.AddonPreferences):
     def draw(self, _context: bpy.types.Context) -> None:
         layout = self.layout
         layout.prop(self, "library_path")
+        layout.prop(self, "snapshot_cli")
 
 
 class ReachinObjectLink(bpy.types.PropertyGroup):

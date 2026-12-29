@@ -8,9 +8,10 @@ from types import SimpleNamespace
 from pathlib import Path
 
 import bpy
-from bpy.props import BoolProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, StringProperty
 
-from . import abi, geometry, materials, render_budget
+from . import abi, geometry, highlight_controls, materials, pose_fit, render_budget
+from .frozen_snapshot import REACHIN_OT_generate_snapshot
 from .properties import set_syncing
 from .recipe import (
     apply_ui_overrides,
@@ -251,13 +252,64 @@ class REACHIN_OT_import_single_leg_package(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class REACHIN_OT_attach_native_stocking(bpy.types.Operator):
+    bl_idname = "reachin.attach_native_stocking"
+    bl_label = "Attach Stocking to Selected Rig"
+    bl_description = "Attach a new LOD0 stocking to a declared neutral Standard reference rig"
+    bl_options = {"REGISTER", "UNDO"}
+
+    filepath: StringProperty(name="Binding Manifest", subtype="FILE_PATH", default="",
+                             options={"PATH_SUPPORTS_BLEND_RELATIVE"})
+    dyed: BoolProperty(name="Retained dyed product", default=False)
+    filter_glob: StringProperty(default="*.json", options={"HIDDEN"})
+    side: EnumProperty(name="Leg", items=(
+        ("UNSET", "Select leg", ""), ("LEFT", "Left", ""), ("RIGHT", "Right", ""),
+    ), default="UNSET")
+
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        return bool(context.mode == "OBJECT" and context.scene is not None
+                    and context.view_layer is not None and bpy.app.version[:2] == (5, 3)
+                    and sorted(obj.type for obj in context.selected_objects) == ["ARMATURE", "MESH"])
+
+    def invoke(self, context: bpy.types.Context, _event: bpy.types.Event) -> set[str]:
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        try:
+            from .native_attachment import attach
+            settings = context.scene.reachin_stockings
+            if not self.dyed and (not settings.use_exact_recipe_json or not settings.recipe_json):
+                raise ValueError("Load an exact neutral open-toe recipe before attaching")
+            lib, _path, _info = abi.load_library(_configured_lib_path(context))
+            obj = attach(context, lib, None if self.dyed else settings.recipe_json,
+                         self.filepath, self.side.lower(), knit_axis=settings.micro_knit_axis,
+                         dyed=self.dyed)
+        except Exception as exc:
+            self.report({"ERROR"}, f"Native stocking attachment failed: {exc}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Attached {obj.name} to the original rig")
+        return {"FINISHED"}
+
+
 class REACHIN_OT_generate_stocking(bpy.types.Operator):
     bl_idname = "reachin.generate_stocking"
     bl_label = "Generate / Rebuild Stocking"
     bl_description = "Generate or rebuild a static stocking mesh using the shared Rust ABI"
     bl_options = {"REGISTER", "UNDO"}
 
+    strict_pose_fit: BoolProperty(
+        name="Require Static Fit Check",
+        description="Reject deep or unassessable selected-body vertex fit before changing the scene",
+        default=False,
+        options={"SKIP_SAVE"},
+    )
+
     def execute(self, context: bpy.types.Context) -> set[str]:
+        return self._generate(context)
+
+    def _generate(self, context, snapshot=None):
         settings = context.scene.reachin_stockings
         unit_scale = float(context.scene.unit_settings.scale_length or 1.0)
 
@@ -266,18 +318,24 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
             lib, _lib_path, lib_info = abi.load_library(_configured_lib_path(context))
             budget_supported = lib_info["has_render_budget_receipt"]
             budget_status = "supported" if budget_supported else "unsupported"
-            settings.last_abi_status = (
+            abi_status = (
                 f"OK · ABI {lib_info['abi_version']} · Core {lib_info['core_version']} "
                 f"· render budget {budget_status}"
             )
 
-            base_text = settings.recipe_json or default_recipe_json()
+            exact = snapshot is not None or settings.use_exact_recipe_json
+            base_text = snapshot[0] if snapshot is not None else settings.recipe_json or default_recipe_json()
             parsed = parse_recipe_json(base_text)
-            design = parsed if settings.use_exact_recipe_json else apply_ui_overrides(parsed, settings)
+            design = parsed if exact else apply_ui_overrides(parsed, settings)
             allow_preview = (
                 source_obj is not None and source_obj.reachin_stockings.allow_preview_indentation
             )
             selected_as_supplied = source_obj is not None and not allow_preview
+            fit_exclusion = pose_fit.selected_input_exclusion(
+                source_obj, selected_as_supplied=selected_as_supplied
+            )
+            if self.strict_pose_fit and fit_exclusion:
+                raise abi.ReachinAbiError("invalid_input", f"Static fit not checked: {fit_exclusion}")
             effective = effective_body_recipe(
                 design, settings.body_mode, allow_selected_preview_indentation=allow_preview
             )
@@ -288,7 +346,9 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                     "This core does not support verified render triangle budgets. "
                     "Upgrade the core, or select Legacy / Off to use original geometry.",
                 )
-            recipe_json = (base_text if settings.use_exact_recipe_json and effective == parsed
+            if snapshot is not None and effective != parsed:
+                raise ValueError("Frozen body binding would change the recipe")
+            recipe_json = (base_text if exact and effective == parsed
                            else json.dumps(effective, indent=2, allow_nan=False))
 
             if settings.body_mode == "SELECTED_MESH":
@@ -316,8 +376,22 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                     budget_request, budget_receipt, tri_count, budget_supported,
                 )
                 alignment = handle.alignment()
+                local_from_canon, target_world = geometry.core_to_blender_transform(
+                    settings.body_mode, alignment, scale_abs, unit_scale, source_obj
+                )
+                fit_screen = None
+                if source_obj is not None or self.strict_pose_fit:
+                    fit_screen = pose_fit.inspect_selected(
+                        source_obj, selected_as_supplied, positions_m, indices,
+                        lod0, local_from_canon, scale_abs,
+                    )
+                    if self.strict_pose_fit and fit_screen.status != "no_deep_vertices":
+                        raise abi.ReachinAbiError("invalid_result", fit_screen.summary())
                 material_data = handle.material()
                 warnings = handle.warnings()
+                if fit_screen and (fit_screen.status in {"deep_vertices", "inconclusive"}
+                                   or (fit_screen.status == "unavailable" and selected_as_supplied)):
+                    warnings = [fit_screen.summary(), *warnings]
                 if settings.rebuild_material:
                     raw_textures = {
                         "base_color": handle.texture_u8(abi.REACHIN_TEXTURE_BASE_COLOR),
@@ -339,7 +413,7 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                         raw_textures["micro_knit_axis"] = axis
         except Exception as exc:
             kind = exc.kind if isinstance(exc, abi.ReachinAbiError) else "error"
-            if isinstance(exc, abi.ReachinAbiError) and exc.kind in (
+            if snapshot is None and isinstance(exc, abi.ReachinAbiError) and exc.kind in (
                 "missing_library",
                 "incompatible_version",
             ):
@@ -384,9 +458,6 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
             )
 
         try:
-            local_from_canon, target_world = geometry.core_to_blender_transform(
-                settings.body_mode, alignment, scale_abs, unit_scale, source_obj
-            )
             mesh_name = (
                 f"{source_obj.name}_Stocking_Mesh"
                 if source_obj is not None
@@ -403,6 +474,10 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
             )
             if selected_as_supplied:
                 summary += " · fit: supplied body"
+            if self.strict_pose_fit:
+                summary += " · static vertex screen passed"
+            elif fit_screen is not None and fit_screen.status == "unavailable":
+                summary += " · static fit not checked"
             if budget_request is not None:
                 summary += f" · {budget_request['mode']} budget"
             metadata = {
@@ -420,6 +495,10 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
                 "canonical_from_local": geometry.matrix_to_rows(local_from_canon.inverted_safe()),
                 "alignment": alignment,
             }
+            if snapshot is not None:
+                metadata["frozen_product"] = snapshot[1]
+            if fit_screen is not None:
+                metadata["selected_pose_fit"] = {**fit_screen.receipt(), "required": self.strict_pose_fit}
             if budget_receipt is not None:
                 metadata["render_triangle_budget_request"] = budget_request
                 metadata["render_triangle_budget"] = budget_receipt
@@ -446,6 +525,7 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
             stocking_obj.reachin_stockings.material_name = created_material.name
         if previous_material is not None:
             materials.discard_unused_material(previous_material)
+        settings.last_abi_status = abi_status
         settings.last_material_summary = material_summary
         settings.last_generation_summary = summary
         settings.last_render_budget_summary = budget_summary
@@ -457,9 +537,47 @@ class REACHIN_OT_generate_stocking(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class REACHIN_OT_generate_independent_bilateral(bpy.types.Operator):
+    bl_idname = "reachin.generate_independent_bilateral"
+    bl_label = "Generate Independent Left + Right Stockings"
+    bl_description = "Generate two independent native LOD0 stockings and their shared neutral Standard mannequin"
+    bl_options = {"REGISTER", "UNDO"}
+
+    filepath: StringProperty(
+        name="Bilateral Multi-Item Request", subtype="FILE_PATH", default="",
+        options={"PATH_SUPPORTS_BLEND_RELATIVE"},
+    )
+    filter_glob: StringProperty(default="*.json", options={"HIDDEN"})
+
+    @classmethod
+    def poll(cls, context: bpy.types.Context) -> bool:
+        return bool(context.mode == "OBJECT" and context.scene is not None
+                    and bpy.app.version[:2] == (5, 3))
+
+    def invoke(self, context: bpy.types.Context, _event: bpy.types.Event) -> set[str]:
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context: bpy.types.Context) -> set[str]:
+        from . import bilateral
+
+        try:
+            lib, _, _ = abi.load_library(_configured_lib_path(context))
+            collection = bilateral.generate(context, lib, self.filepath)
+        except Exception as exc:
+            self.report({"ERROR"}, f"Independent bilateral generation failed: {exc}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Created {collection.name}: independent L/R and one neutral reference")
+        return {"FINISHED"}
+
+
 CLASSES = (
+    *highlight_controls.CLASSES,
     REACHIN_OT_check_core_library,
     REACHIN_OT_load_recipe_json,
     REACHIN_OT_generate_stocking,
+    REACHIN_OT_generate_snapshot,
     REACHIN_OT_import_single_leg_package,
+    REACHIN_OT_attach_native_stocking,
+    REACHIN_OT_generate_independent_bilateral,
 )

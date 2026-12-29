@@ -1843,9 +1843,12 @@ dependencies = [
 name = "reachin-cli"
 version = "0.1.0"
 dependencies = [
+ "fdeflate",
  "png 0.17.16",
  "reachin-core",
  "reachin-export",
+ "reachin-textile",
+ "serde",
  "serde_json",
  "sha2",
 ]
@@ -1866,6 +1869,7 @@ dependencies = [
  "bevy_mikktspace",
  "bytemuck",
  "crc32fast",
+ "fdeflate",
  "glam",
  "png 0.17.16",
  "reachin-body",
