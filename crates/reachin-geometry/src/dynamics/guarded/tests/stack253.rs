@@ -168,7 +168,7 @@ fn relaxed_left() {
         Verdict::PotentialContact { .. }
     ));
     assert_eq!(safe, accepted.middle());
-    drop(accepted);
+
     w.remove("outer").unwrap();
     assert_eq!(before, w.to_json_pretty().unwrap());
     assert_eq!(
@@ -176,7 +176,22 @@ fn relaxed_left() {
         bytemuck::cast_slice::<_, u8>(&reference.chart().0.vertices)
     );
     assert_eq!(original, inner.middle());
+
+    if let Some(path) = std::env::var_os("REACHIN_STACK253_LOOKDEV_OUTPUT") {
+        lookdev_receipt::write(
+            &path,
+            &r,
+            &body,
+            &reference,
+            &inner,
+            &accepted,
+            &final_report,
+        )
+        .expect("write certified fixture to a new path");
+    }
 }
+
+mod lookdev_receipt;
 
 // With fixed inner faces the signed support test is affine in barycentric
 // coordinates and time. Check all three corners at both endpoints.
