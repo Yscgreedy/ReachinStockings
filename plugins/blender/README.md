@@ -282,6 +282,38 @@ LOD0 稀疏 chart 观察及实际 GLB 染色。chart 是观察数据，并不重
 不消费这种组合；本次原生绑定使用上述显式文档，不依赖该 reader。
 不是任意身体/骨骼、多衣物叠穿、动态材料物理、全解剖 chart 或 UE 交付。
 
+### Blender 编辑局部染色（#190 / #159）
+
+1. 在 Blender 5.3 的物体模式中选择上述中立 Mesh 和 Armature。打开侧栏
+   **Reachin → Native Dye Layers**，按活动侧选择 **Open Left** 或 **Open Right**，
+   选择 `reachin-blender-dyed-bind.v1` 绑定文件。这个入口从已有绑定开始，
+   仅接受 1–8 层带显式染色、零工艺强度的 PNG 图层。
+2. 列表从后到前合成。可启停、调整线性 RGB 与染色权重、镜像 U/V、复制、
+   上移或下移。移动保留 ID，副本生成独立 ID，继续引用同一遮罩。
+   遮罩增益、区域、其余变换、采样方式和工艺字段沿用源数据。
+3. 在 **New folder** 输入尚不存在的本地目录，选择 **Validate & Save New Binding**。
+   打开和保存都调用原生生成器，需保留源对象选择。新目录包含 `binding.json`、
+   `layers.json` 及内容寻址的 PNG。旧文件保持不变。重新打开新绑定可继续编辑。
+   .blend 也会保留草稿及绝对路径，继续编辑需要保留对应源文件。
+4. **Attach Saved Binding** 使用当前已保存版本生成新袜体。未保存改动不会生效。
+   同一来源同侧已有绑定时须先按原生流程处理已有对象。编辑不会实时刷新、
+   替换已有材质或改写普通配方。染色只作用于 BaseColor RGB，不生成针织结构。
+
+[安装版测试](test_dye_editor_addon.py) 使用与原生绑定相同的参考人台，
+核对新旧包、独立 CLI 导出的 BaseColor、错误回退和 .blend 重开。
+在 Linux 仓库根目录使用 Blender 5.3 及全新用户目录复跑：
+
+```sh
+cargo build --locked --release -p reachin-ffi -p reachin-cli
+cargo build --locked --release -p reachin-geometry --example blender_native_stockings
+out=$(mktemp -d)
+bin="$PWD/target/release"
+BLENDER_USER_RESOURCES="$out/home" BLENDER_USER_SCRIPTS="$out/home/scripts" \
+BLENDER_USER_CONFIG="$out/home/config" blender --background --factory-startup \
+  --python-exit-code 1 --python plugins/blender/test_dye_editor_addon.py -- \
+  "$bin/examples/blender_native_stockings" "$out/check" "$bin/libreachin_ffi.so"
+```
+
 ### 单腿已绑定姿态光学快照（明确选择；#20/#180）
 
 仅支持本插件新生成且保留绑定/配方/材质来源凭证的 **未分层染色 Standard

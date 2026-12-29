@@ -1,3 +1,5 @@
+mod library;
+
 use std::{
     collections::HashSet,
     fs,
@@ -18,6 +20,7 @@ use super::{ExportOverrides, parse_common_flag};
 
 pub(super) fn run(command: &str, args: &[String]) -> Result<(), String> {
     match command {
+        "product-library" => library::run(args),
         "migrate-product" => migrate(args),
         "export-product" => export(args),
         _ => unreachable!("only product commands are dispatched here"),

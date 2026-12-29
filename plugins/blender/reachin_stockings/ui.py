@@ -86,6 +86,7 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
         layout.prop(settings, "rebuild_material")
         if settings.rebuild_material:
             layout.prop(settings, "micro_knit_axis")
+            layout.operator("reachin.edit_highlight_controls", icon="MATERIAL")
         layout.operator("reachin.generate_stocking", icon="MOD_CLOTH").strict_pose_fit = False
         if settings.body_mode == "SELECTED_MESH":
             layout.operator(

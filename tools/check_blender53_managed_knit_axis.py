@@ -165,6 +165,35 @@ def transverse_profiles(mask, stock_report, camera, before, after, bare):
     return profiles
 
 
+def check_optical_normal(mat, ids, directory, label):
+    """Isolate the Alpha input on the reopened, smoothly shaded CLI shell."""
+    scene = bpy.context.scene
+    scene.cycles.max_bounces = 0
+    tree = mat.node_tree
+    opacity = principled(mat).inputs["Alpha"].links[0].from_socket
+    output, = [n for n in tree.nodes if n.type == "OUTPUT_MATERIAL"]
+    scale = output.inputs["Displacement"].links[0].from_node.inputs["Scale"]
+    emitter = tree.nodes.new("ShaderNodeEmission")
+    tree.links.new(opacity, emitter.inputs["Color"])
+    tree.links.new(emitter.outputs[0], output.inputs["Surface"])
+
+    def capture(name):
+        pixels = render(scene, directory / f"{label}-opacity-{name}.exr")
+        return [pixels[4*i] for i in ids]
+
+    actual = capture("production")
+    group = opacity.node.node_tree
+    geo, = [n for n in group.nodes if n.type == "NEW_GEOMETRY"]
+    dot, = [n for n in group.nodes if n.label == "Normal dot view"]
+    group.links.new(geo.outputs["Normal"], dot.inputs[0])
+    coupled = capture("coupled")
+    scale.default_value = 0
+    reference = capture("no-bump")
+    errors = [max(abs(a-b) for a, b in zip(values, reference)) for values in (actual, coupled)]
+    assert errors[0] < 1e-5 and errors[1] > 1e-4, (label, errors)
+    return {"production_max_error": errors[0], "coupled_max_error": errors[1]}
+
+
 def compare(label, uniform, knit, directory):
     digest = packaging(uniform, knit)
     stock, mat, shader = loaded_package(uniform)
@@ -216,6 +245,7 @@ def compare(label, uniform, knit, directory):
         "pixels": roi["pixels"], "abs_delta": roi["abs_delta"],
         "background_rgb_max_delta": max(bg["rgb_max_abs_delta"]), "packed_reopen_rgb_max_delta": rgb_reopen,
         "transverse_profile_proxies": profiles,
+        "optical_normal": check_optical_normal(mat, masks["interior_shell"], directory, label),
     }
 
 

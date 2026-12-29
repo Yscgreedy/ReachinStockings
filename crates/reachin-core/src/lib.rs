@@ -1,6 +1,9 @@
 //! Zero-UI-dependency domain core for ReachinStockings.
+//!
 //! Defines the declarative Recipe IR, built-in presets, and reusable
 //! garment/domain traits for generalizing beyond stockings.
+//! Coordinate contract: canonical right-handed Y-up meters (+X left, +Z forward);
+//! owns pure domain types/parameters, not body IO, meshing, or UI.
 
 pub mod accessory;
 pub mod covered;

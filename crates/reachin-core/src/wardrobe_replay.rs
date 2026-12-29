@@ -106,6 +106,10 @@ impl Session {
             overrides: BTreeMap::new(),
         }
     }
+    /// Borrow the validated starting wardrobe and ordered commands for stepwise playback.
+    pub fn replay_inputs(&self) -> (&Wardrobe, &[Command]) {
+        (&self.history.initial, &self.history.commands)
+    }
     pub fn wardrobe(&self) -> &Wardrobe {
         &self.current
     }
@@ -116,11 +120,19 @@ impl Session {
         }
     }
     pub fn from_json(json: &str) -> Result<Self, String> {
+        Self::from_json_with_command_limit(json, usize::MAX)
+    }
+    /// Bound the number of edits before applying any of them. Callers reading
+    /// untrusted files should also bound the encoded input size before parsing.
+    pub fn from_json_with_command_limit(json: &str, limit: usize) -> Result<Self, String> {
         let mut deserializer = serde_json::Deserializer::from_str(json);
         let h: History = deserialize_object(&mut deserializer).map_err(|e| e.to_string())?;
         deserializer.end().map_err(|e| e.to_string())?;
         if h.wardrobe_replay_version != 1 {
             return Err("unsupported wardrobe_replay_version".into());
+        }
+        if h.commands.len() > limit {
+            return Err(format!("history exceeds {limit} commands"));
         }
         let mut session = Self::new(h.initial);
         for cmd in h.commands {

@@ -1,7 +1,7 @@
 //! Covered yarn models (SCY, DCY, ACY). All geometry uses millimetres and the
 //! drafted core as the reference axis. Yarns are phase averaged before shading.
 use crate::industrial::{Covering, IndustrialSpec};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::f64::consts::{PI, TAU};
 
 pub mod directions;
@@ -560,7 +560,6 @@ impl Table {
     }
 }
 
-
 impl IndustrialSpec {
     /// Estimated finished yarn denier clamped to optical range `[5, 180]`.
     pub fn estimated_denier(&self) -> Option<f32> {
@@ -571,7 +570,6 @@ impl IndustrialSpec {
         };
         (d.is_finite() && d > 0.0).then_some((d as f32).clamp(5.0, 180.0))
     }
-
 
     /// Knitting cover factor `K = sqrt(finished_denier) / loop_length_mm`.
     pub fn cover_factor(&self) -> f32 {

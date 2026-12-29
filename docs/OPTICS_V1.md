@@ -39,6 +39,10 @@ float path = pow(clamp(abs(NdotV), 0.09, 1.0), -Beta);
 return saturate(Optics.b + coverage * (1.0 - pow(baseTransmission, path)));
 ```
 
-UE 将贴图设为非 sRGB 数据、保留三个通道，选择可混合透明的材质而非单纯二值 Masked。在 Blender 将图像设为 Non-Color，经 Separate Color 分出三路，用 Geometry Normal 与 Incoming 的点积、Absolute、Clamp、Power 等 Math 节点构造同式，结果接 Principled Alpha；保留原材质颜色及正常的漫反射/粗糙度/法线链。这个角度项不使用纹理扰动后的法线，也不会修复网格切线错误。GLB 导入仍以自带的静态 alpha 为后备。
+UE 将贴图设为非 sRGB 数据、保留三个通道，选择可混合透明的材质而非单纯二值 Masked。
+
+在 Blender 将图像设为 Non-Color，经 Separate Color 分出三路。将表面法线与 Geometry 的 Incoming 点积后接 Absolute、Clamp、Power 等节点，结果接 Principled Alpha。GLB 导入仍以自带的静态 alpha 为后备。
+
+在 Blender 5.3 Cycles 中，材质输出的 Displacement 即使仅作凹凸，也会影响 Geometry 的 Normal。原生插件和配套导入器在有凹凸贴图及可用 UV 切线时，使用对应 UV 的切线空间 Normal Map，颜色固定为线性 `(0.5, 0.5, 1)`，单独取回扰动前的平滑法线。True Normal 逐面取值，会在光滑曲面产生分面。原有高光、宏微法线和凹凸接线不变。无切线或无凹凸贴图时仍用 Geometry Normal，缺少切线时无法保证凹凸与透肤隔离。已有 .blend 需重新生成材质或重新导入才会采用新接线。
 
 这是用于跨宿主观察、调参的**遮挡近似**，不是布料仿真、真实纤维测量、染色后的折射/散射或 Studio BRDF 的等价实现。UE 仍需手动接线。Blender 自动接线及上述参考不保证透明排序或实时渲染一致。
