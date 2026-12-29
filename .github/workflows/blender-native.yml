@@ -556,7 +556,6 @@ jobs:
           cargo run --locked --release -p reachin-geometry --example yarn_compression > "$cycle"
           python3 tools/check_yarn_compression_cycle.py validation/yarn-compression-v1/cycle.csv "$cycle"
       - name: Replay the certified #253 same-leg stack through native Cycles
-        id: certified-stack
         shell: bash
         timeout-minutes: 8
         run: |
@@ -570,36 +569,12 @@ jobs:
             -p reachin-geometry --lib dynamics::guarded::tests::stack253::relaxed_left \
             -- --ignored --exact --nocapture 2>&1 | tee "$root/rust.log"
           test "$(grep -c '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$root/rust.log")" -eq 1
-          # Diagnostic only: retain the public, generated fixture if the existing strict pin fails.
           test -f "$root/accepted.json"
           test ! -L "$root/accepted.json"
-          python3 - "$root/accepted.json" <<'PY_DIAG'
-          import hashlib, json, sys
-          from pathlib import Path
-          path = Path(sys.argv[1])
-          raw = path.read_bytes()
-          if not 0 < len(raw) <= 2 * 1024 * 1024:
-              raise ValueError("Invalid generated fixture size")
-          doc = json.loads(raw)
-          def digest(value):
-              data = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode()
-              return hashlib.sha256(data).hexdigest()
-          print(f"STACK253_DIAG raw_sha256={hashlib.sha256(raw).hexdigest()} bytes={len(raw)}")
-          for section, value in sorted(doc.items()):
-              print(f"STACK253_DIAG {section} json_semantic_sha256={digest(value)}")
-              if isinstance(value, dict):
-                  for field, item in sorted(value.items()):
-                      print(f"STACK253_DIAG {section}.{field} json_semantic_sha256={digest(item)}")
-              elif section == "pieces":
-                  for ix, item in enumerate(value):
-                      print(f"STACK253_DIAG pieces[{ix}] json_semantic_sha256={digest(item)}")
-                      for field, component in sorted(item.items()):
-                          print(f"STACK253_DIAG pieces[{ix}].{field} json_semantic_sha256={digest(component)}")
-          PY_DIAG
-          if ! grep -Fx 'STACK253_LOOKDEV sha256=c3eb859c95d42fdf3794afac14272770b100da478703f30495ed3da5e12fc627 bytes=496052' "$root/rust.log"; then
-            printf 'receipt=%s\n' "$root/accepted.json" >> "$GITHUB_OUTPUT"
-            exit 1
-          fi
+          raw_sha=$(sha256sum "$root/accepted.json" | cut -d' ' -f1)
+          bytes=$(wc -c < "$root/accepted.json")
+          test "$(grep -Fxc "STACK253_LOOKDEV sha256=$raw_sha bytes=$bytes" "$root/rust.log")" -eq 1
+          python3 tools/stack253_fixture.py "$root/accepted.json" --expected-raw-sha256 "$raw_sha"
           python3 tools/build_certified_stack_blender.py --blender "$REACHIN_STACK253_TEST_BLENDER" \
             --lib "$REACHIN_STACK253_TEST_LIBRARY" --fixture "$root/accepted.json" --out "$root/packed.blend"
           BLENDER_USER_RESOURCES="$root/source-free-home" "$REACHIN_STACK253_TEST_BLENDER" \
@@ -610,15 +585,8 @@ jobs:
           "$py" -m pip install --disable-pip-version-check --only-binary=:all: --timeout 15 --retries 1 \
             'numpy==2.3.5' 'OpenEXR==3.5.5'
           "$py" tools/measure_certified_stack.py "$root/raw" \
-            --blend-sha256 "$(sha256sum "$root/packed.blend" | cut -d' ' -f1)"
+            --blend-sha256 "$(sha256sum "$root/packed.blend" | cut -d' ' -f1)" \
+            --fixture-raw-sha256 "$raw_sha"
           "$py" -m unittest discover -s tools -p test_certified_stack_blender.py -v 2>&1 | tee "$root/check.log"
-          grep -Eq '^Ran 8 tests in ' "$root/check.log"
+          grep -Eq '^Ran 12 tests in ' "$root/check.log"
           grep -Fx 'OK' "$root/check.log"
-      - name: Retain generated certified fixture only when its strict receipt pin fails
-        if: ${{ failure() && steps.certified-stack.outcome == 'failure' && steps.certified-stack.outputs.receipt != '' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: stack253-generated-fixture-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ steps.certified-stack.outputs.receipt }}
-          if-no-files-found: error
-          retention-days: 1

@@ -55,9 +55,19 @@ cargo test --offline --locked --release -p reachin-geometry --lib stack253 -- --
 ## #253 已认证样片的 Blender 5.3 叠穿演示
 
 仅上述 Generic 左腿 Relaxed 同款双件。重跑 release 测试，旧失败回滚通过后才可在
-`REACHIN_STACK253_LOOKDEV_OUTPUT` 指定的**新文件**写出接受终态。生成器固定读取该收据
-的 SHA-256；其他几何、已有输出或缺失匹配库不会降级为任意双件。Blender 场景只渲染两件
-中面及原始人体，收据中的半厚和距离是上游几何证书，不由 Cycles 重求。
+`REACHIN_STACK253_LOOKDEV_OUTPUT` 指定的**新文件**写出接受终态。Rust 原始回执 SHA-256
+与长度须和实际生成收据完全一致；生成器再检查该固定试片的版本化语义 SHA-256，
+并在宿主保存、EXR Note 及清单中绑定原始 SHA-256、语义版本和指纹。其他几何、已有输出或缺失匹配库不会降级为任意双件。
+Blender 场景只渲染两件中面及原始人体，收据中的半厚和距离是上游几何证书，不由 Cycles 重求。
+
+实际云端与 Ubuntu CI 同一证书的 553 个图表 U 中，515 个完全相同、34 个相差 1 ULP、
+4 个相差 2 ULP，最大绝对差 5.96046448e-8；其余全部字段（含 V、f64 中面、人体、拓扑、
+s/stretch、完整配方和几何证书）逐字段数值及类型相同。故语义校验仅对照
+[冻结 U 参考](../tools/fixtures/stack253_chart_u_v1.json)接受每索引正有限 Float32 的至多
+2 ULP（合法缝展开 U 可超过 1）；验证后仅为语义指纹替换这 553 个 U，实际渲染保留每次
+原始值。整份规范化收据、版本与冻结向量 SHA-256 均须匹配，任何其他字段变化、
+超过 2 ULP、错误原始来源或重复 JSON 字段均拒绝。这不是任意浮点误差白名单，
+也不放宽上游几何证书。旧 v1 回执复验则继续使用原始固定 SHA-256。
 
 ```sh
 root="$(mktemp -d)"
@@ -73,7 +83,8 @@ BLENDER_USER_RESOURCES="$root/source-free-home" blender --background --factory-s
   --python tools/check_certified_stack_blender.py -- "$root/raw"
 # 分析脚本依赖 NumPy 2.3.5 与 OpenEXR 3.5.5。
 python3 tools/measure_certified_stack.py "$root/raw" \
-  --blend-sha256 "$(sha256sum "$root/packed.blend" | cut -d' ' -f1)"
+  --blend-sha256 "$(sha256sum "$root/packed.blend" | cut -d' ' -f1)" \
+  --fixture-raw-sha256 "$(sha256sum "$root/accepted.json" | cut -d' ' -f1)"
 ```
 
 `packed.blend` 包含两件可分别选择、隐藏或移除的物体，保留物理点与每角 UV、

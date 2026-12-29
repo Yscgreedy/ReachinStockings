@@ -14,7 +14,7 @@ from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from build_certified_stack_blender import FIXTURE_SHA256, load_fixture
+from stack253_fixture import read_fixture
 
 COLORS = {"inner": [0.038, 0.037, 0.043], "outer": [0.55, 0.48, 0.52]}
 
@@ -142,10 +142,11 @@ def stage(body, inner):
 def main():
     if not bpy.app.background or bpy.app.version[:2] != (5,3) or bpy.data.filepath:
         raise RuntimeError("Use an isolated Blender 5.3 background process")
-    fixture, library, target = (Path(s).resolve() for s in sys.argv[sys.argv.index("--")+1:])
+    fixture_arg, library_arg, target_arg, raw_pin = sys.argv[sys.argv.index("--")+1:]
+    fixture, library, target = (Path(s).resolve() for s in (fixture_arg, library_arg, target_arg))
     if target.exists():
         raise ValueError("Existing output")
-    receipt = load_fixture(fixture)
+    receipt, identity = read_fixture(fixture, raw_pin)
     bpy.ops.wm.read_factory_settings(use_empty=True)
     core, sha = install(target.parent, library)
     bpy.context.scene.render.engine = "CYCLES"
@@ -156,7 +157,8 @@ def main():
         parts.append(obj)
     bpy.context.view_layer.update()
     stage(receipt["body"], parts[0])
-    bpy.context.scene["stack253_fixture_sha256"] = FIXTURE_SHA256
+    bpy.context.scene["stack253_fixture_sha256"] = identity["raw_sha256"]
+    bpy.context.scene["stack253_fixture_identity"] = json.dumps(identity, sort_keys=True)
     bpy.context.scene["stack253_ffi_sha256"] = sha
     bpy.context.scene["stack253_geometric_lease"] = json.dumps(receipt["lease"],sort_keys=True)
     bpy.context.scene["stack253_scope"] = "Static #253 fixture, not general same-leg generation"

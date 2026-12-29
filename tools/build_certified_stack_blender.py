@@ -6,25 +6,14 @@ This does not extend the general multi-item API or compute new physical states.
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 
+from stack253_fixture import read_fixture
+
 ROOT = Path(__file__).resolve().parents[1]
-# Strictly limited to the accepted Generic left Relaxed #332 release replay.
-FIXTURE_SHA256 = "c3eb859c95d42fdf3794afac14272770b100da478703f30495ed3da5e12fc627"
-MAX_BYTES = 2 * 1024 * 1024
-
-
-def load_fixture(path):
-    with Path(path).open("rb") as stream:
-        raw = stream.read(MAX_BYTES + 1)
-    if len(raw) > MAX_BYTES or hashlib.sha256(raw).hexdigest() != FIXTURE_SHA256:
-        raise ValueError("Unsupported geometry: replay the exact certified #253 fixture")
-    return json.loads(raw)
 
 
 def build(blender, lib, fixture, out):
@@ -32,7 +21,7 @@ def build(blender, lib, fixture, out):
     out = Path(out).absolute()
     if out.suffix.lower() != ".blend" or os.path.lexists(out):
         raise ValueError("Use a new .blend output file")
-    load_fixture(fixture)
+    _, identity = read_fixture(fixture)
     if not (blender.is_file() and lib.is_file()):
         raise ValueError("Blender executable and matching Reachin FFI library are required")
     with tempfile.TemporaryDirectory(prefix=".reachin-stack-", dir=out.parent) as tmp:
@@ -46,7 +35,8 @@ def build(blender, lib, fixture, out):
         staged = work / "packed.blend"
         subprocess.run([str(blender), "--background", "--factory-startup", "-t", "2",
                         "--python-exit-code", "1", "-P", str(ROOT / "tools/stack253_blender_host.py"),
-                        "--", str(fixture), str(lib), str(staged)], check=True, env=env)
+                        "--", str(fixture), str(lib), str(staged), identity["raw_sha256"]],
+                       check=True, env=env)
         if not staged.is_file() or not staged.stat().st_size:
             raise RuntimeError("Blender did not save the packed scene")
         os.link(staged, out)

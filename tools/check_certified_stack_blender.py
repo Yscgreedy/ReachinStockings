@@ -11,7 +11,7 @@ from mathutils.bvhtree import BVHTree
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from build_certified_stack_blender import FIXTURE_SHA256
+from stack253_fixture import LEGACY_RAW_SHA256, note_binding, strict_json, validate_identity
 
 
 def surfaces(obj):
@@ -65,7 +65,16 @@ def capture(out):
     if bpy.context.preferences.addons.get("reachin_stockings") is not None:
         raise ValueError("Reopen the packed result without the Reachin addon")
     scene = bpy.context.scene
-    if scene.get("stack253_fixture_sha256") != FIXTURE_SHA256:
+    fixture_raw = scene.get("stack253_fixture_sha256")
+    if "stack253_fixture_identity" in scene:
+        identity = validate_identity(strict_json(scene["stack253_fixture_identity"]))
+        if fixture_raw != identity["raw_sha256"]:
+            raise ValueError("Packed raw fixture identity differs from semantic receipt")
+        schema = "stack253/native/2"
+    elif fixture_raw == LEGACY_RAW_SHA256:
+        identity = None
+        schema = "stack253/native/1"
+    else:
         raise ValueError("Wrong scene input")
     out.mkdir(exist_ok=False)
     file_sha = hashlib.sha256(Path(bpy.data.filepath).read_bytes()).hexdigest()
@@ -100,7 +109,7 @@ def capture(out):
     records, masks = [],{}
     def render(view,seed,role):
         scene.cycles.seed = seed
-        tag = json.dumps(["stack253/native/1",file_sha,view,seed,role],separators=(",",":"))
+        tag = note_binding(schema, file_sha, identity, view, seed, role)
         name = f"{view}-{seed}-{role}.exr"
         scene.render.use_stamp=False;scene.render.use_stamp_note=True
         scene.render.stamp_note_text=tag
@@ -136,8 +145,10 @@ def capture(out):
     bpy.data.objects.remove(outer,do_unlink=True)
     render("back",23,"removed")
     assert inner.data.materials[0] == original[1] and descendants(original[1])==imgs[1]
-    doc={"schema":"stack253/native/1","file_sha256":file_sha,"fixture_sha256":FIXTURE_SHA256,
+    doc={"schema":schema,"file_sha256":file_sha,"fixture_sha256":fixture_raw,
          "width":112,"height":144,"roi_indices":masks,"frames":records}
+    if identity is not None:
+        doc["fixture_identity"] = identity
     (out/"manifest.json").write_text(json.dumps(doc,sort_keys=True),encoding="utf8")
 
 
