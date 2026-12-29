@@ -17,6 +17,7 @@ from .recipe import compute_micro_normal_scale, parse_recipe_json
 MANIFEST_SCHEMA = "reachin-blender-bind.v1"
 LOCAL_MANIFEST_SCHEMA = "reachin-blender-local-bind.v1"
 DYED_MANIFEST_SCHEMA = "reachin-blender-dyed-bind.v1"
+LOCAL_DYED_MANIFEST_SCHEMA = "reachin-blender-local-dyed-bind.v1"
 DYED_RECEIPT_SCHEMA = "reachin-native-dyed-attachment.v1"
 ATTACHMENT_SCHEMA = "reachin-native-attachment.v1"
 MAX_MANIFEST_BYTES = 1024 * 1024
@@ -56,8 +57,9 @@ def _load_manifest(filepath, *, dyed, allow_local=False):
     schema = DYED_MANIFEST_SCHEMA if dyed else MANIFEST_SCHEMA
     if dyed:
         expected |= {"wardrobe", "leg_overrides", "dye"}
-    elif allow_local and isinstance(document, dict) and document.get("schema") == LOCAL_MANIFEST_SCHEMA:
-        schema = LOCAL_MANIFEST_SCHEMA
+    local_schema = LOCAL_DYED_MANIFEST_SCHEMA if dyed else LOCAL_MANIFEST_SCHEMA
+    if allow_local and isinstance(document, dict) and document.get("schema") == local_schema:
+        schema = local_schema
         expected.add("placement")
         require(isinstance(document.get("placement"), dict), "expected neutral placement")
     require(isinstance(document, dict) and set(document) == expected and document["schema"] == schema,
@@ -77,6 +79,10 @@ def load_manifest(filepath):
 
 def load_dyed_manifest(filepath, knit_axis):
     path, document, semantic, manifest = _load_manifest(filepath, dyed=True)
+    return semantic, manifest, _dyed_request(path, document, knit_axis)
+
+
+def _dyed_request(path, document, knit_axis):
     dye = document["dye"]
     require(isinstance(dye, dict) and set(dye) == {"document", "document_sha256", "filter"}
             and dye["filter"] in ("center", "area"), "invalid retained dye declaration")
@@ -88,7 +94,7 @@ def load_dyed_manifest(filepath, knit_axis):
             and all(c in "0123456789abcdef" for c in digest), "invalid retained dye SHA-256")
     require(isinstance(document["wardrobe"], dict) and isinstance(document["leg_overrides"], dict),
             "expected explicit wardrobe and leg overrides")
-    request = {
+    return {
         "version": 1,
         "wardrobe": document["wardrobe"],
         "leg_overrides": document["leg_overrides"],
@@ -97,7 +103,6 @@ def load_dyed_manifest(filepath, knit_axis):
         "dye_filter": dye["filter"],
         "knit_axis": bool(knit_axis),
     }
-    return semantic, manifest, request
 
 
 def selected_pair(context):
@@ -259,15 +264,14 @@ def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False, dyed=F
     require(not any(obj.get(SOURCE_PROP) == body and obj.get("reachin_attachment_side") == side
                     for obj in context.scene.objects),
             "a native attachment already exists for this source and side")
-    request = placement = None
     if dyed:
         require(recipe_json is None, "dyed native attachment uses its declared product recipe")
         if knit_axis:
             require(context.scene.render.engine == "CYCLES", "dyed native knit axis requires Cycles")
-        semantic, manifest, request = load_dyed_manifest(filepath, knit_axis)
-    else:
-        _, document, semantic, manifest = _load_manifest(filepath, dyed=False, allow_local=True)
-        placement = document.get("placement")
+    path, document, semantic, manifest = _load_manifest(filepath, dyed=dyed, allow_local=True)
+    placement = document.get("placement")
+    if dyed:
+        request = _dyed_request(path, document, knit_axis)
     context.view_layer.update()
     probe, _observed = sample(context, body, arm, semantic, manifest, placement=placement)
     probe["version"] = 1
@@ -308,7 +312,7 @@ def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False, dyed=F
             # object's placement, never its mesh deformation a second time.
             obj.parent = body
             obj["reachin_local_bind"] = json.dumps(
-                {"schema": LOCAL_MANIFEST_SCHEMA, "placement": placement}, allow_nan=False)
+                {"schema": document["schema"], "placement": placement}, allow_nan=False)
         _install_rig(obj, body, arm, lod0, binding["vertices"], side)
         materials.on_stocking_generated(
             obj, material_data, info, textures, True,
