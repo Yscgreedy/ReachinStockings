@@ -1,11 +1,11 @@
 # `tools/` Script Index
 
-Verified against `main` (`6bd637ccfbee07ea91bf6d418d71813f726695c4`). Covers all 116 top-level scripts (33 test modules) and eight scripts in `reference_studio/` (two test modules); fixtures are listed separately. A role in this index does not imply the script runs on every PR or that a synthetic fixture constitutes measured textile calibration.
+Initially verified against `main` (`6bd637ccfbee07ea91bf6d418d71813f726695c4`). Updated for #185; covers all 117 top-level scripts (33 test modules) and eight scripts in `reference_studio/` (two test modules); fixtures are listed separately. A role in this index does not imply the script runs on every PR or that a synthetic fixture constitutes measured textile calibration.
 
 ## CI Gates & Packaging
 
 - Contract & schema: `asset_contract.py`, `check_product_export.py`, `check_glb_delivery.cjs`, `check_openpbr_mapping_catalog.py`, `check_hosiery_samples.py`, `check_joint_lod.py`
-- Calibration, optics & audit: `calibrate.py`, `filament_reference.py`, `identifiability.py`, `measure_optical_coupon.py`, `check_yarn_compression_cycle.py`, `compare_blender_studio.py`, `contact_surface_audit.py`
+- Calibration, optics & audit: `calibrate.py`, `filament_reference.py`, `identifiability.py`, `measure_optical_coupon.py`, [`check_inverse_coupon.py`](../docs/inverse-coupon.md), `check_yarn_compression_cycle.py`, `compare_blender_studio.py`, `contact_surface_audit.py`
 - Bundled by `plugins/blender/build_zip.py` (lines 29-30): `reachin_single_leg_package.py` (strict preflight and ephemeral vertex-ID transport), `import_single_leg_blender.py` (opt-in standard glTF single-leg import)
 
 ## Blender 5.3 Host and Exchange Checks
