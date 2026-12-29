@@ -1,0 +1,101 @@
+# Blender 5.3：实际袜体局部应变到透肤的全腿诊断
+
+关联 [#232](https://github.com/Yscgreedy/ReachinStockings/issues/232)
+和 [#218](https://github.com/Yscgreedy/ReachinStockings/issues/218)。
+本流程是对生产原生绑定、局部姿态光学快照及 Cycles 真实渲染的可重跑验收，
+不替换 [区域材料账本](REGIONAL_STRAIN_LEDGER.md)，不改变默认配方、材质或宿主能力。
+
+## 验收范围
+
+- 使用随仓库分发的 CC0 Standard 人台、实际生成的左腿 LOD0，以及生产
+  `attach_native_stocking` 和 `refresh_pose_optics` 操作。受支持
+  `s_end=.62`、露趾、无大腿压痕、无细分；实际覆盖从脚背到大腿下部。
+  不把未覆盖的趾尖/大腿上段当作零误差。更长的切线遭遇共享或未解析源面时
+  应拒绝，不可改写身份、裁源绕过或代用闭趾双腿中立图集。
+- 在标准人台的原生相对形态键上施加已知的非均匀轴向位移，传递给实际
+  生成袜体。「Legacy」和「Refreshed」共用完全相同的已评估位置、面
+  顺序、UV、绑定和相机；仅光学快照输入从中立几何切换到实际评估几何。
+  它不是扫描动作或由压力求解出来的物理形变。
+- 用同一源 UV 的双边 Jacobian 独立计算环向倍率、轴向倍率、面积倍率、
+  切向余弦，区分配方名义松弛参考、已穿着中立面和当前表面；相对量
+  对中立面求比（剪切求差）。不把名义来源、实际几何应变和实物
+  纺织标定混为一谈；不推断松弛纱长分配、未消化余量或质量守恒。
+- 五段 ROI 由标准裸体在中立姿态的局部位置定义，并由相同人体三角形的
+  重心坐标回读；每段分别要求正面、中角与轮廓三档有足够有效像素。
+  全腿固定相机负责大腿、膝、小腿和踝；同一姿态和灯光下固定脚背特写
+  提供全腿画面无法分辨的脚背中角、轮廓采样。分别登记，不拼接图像或
+  混用像素坐标。拒绝反面、错误侧、无皮肤背板、深度顺序不符、过大间隙、
+  二次袜体交点、亚像素皮肤覆盖不足或亮度不足；极掠射区不外推。相机射线间隙不等于实测法向接触，
+  BVH/近点筛查也不等于连续碰撞证书。
+
+## 测量方式
+
+1. 无灯、无反射/漫反射间接反弹，切换同一人台为线性单位白/黑自发光。
+   原地相减，量出已注册相机射线到皮肤接收面的可见比例；无袜
+   对照必须是 1，黑对照必须接近 0。使用两组 Cycles seed；两组中
+   任一出现部分覆盖的白背板像素记为排除，不做亮度比归一化。
+   对照由真实 packed OpticsV1 RGB、原 Alpha 与每射线法线估算的
+   独立首交点结果。这不是把屏幕亮度或肤色比当成透射率，也不等于
+   物理积分透射。
+2. 保持形态与相机，固定两档灯位分别捕获无袜、组合、袜体仅投影、
+   无皮肤的纤维场景控制。记录线性 RGB、相对无袜差、粗糙度等快照
+   改变后的合成差，保存展示 PNG。组合、纤维和投影控制不是可直接
+   相加的物理分解，不叠加烘焙接触 AO。
+3. 保存原始 float32 场景线性 Rec.709 EXR、报告、逐像素源面采样和
+   图像哈希。恢复中立材质在同姿态下重渲必须零 RGB 差；真实打包
+   场景关闭插件后重开渲染也必须零 RGB 差。
+
+## 复跑
+
+以下为 Linux 示例，使用干净的 Blender 5.3 独立配置目录和本提交编译的
+桥接工具及 FFI：
+
+```sh
+cargo build --locked --release -p reachin-ffi
+cargo build --locked --release -p reachin-geometry --example blender_native_stockings
+python3 -m unittest discover -s tools -p test_strain_gradient_metrics.py
+work=$(mktemp -d)
+target=$(realpath "${CARGO_TARGET_DIR:-target}/release")
+export BLENDER_USER_RESOURCES="$work/home"
+export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+mkdir -p "$BLENDER_USER_SCRIPTS"
+blender --background --factory-startup --python-exit-code 1 \
+  --python plugins/blender/test_full_leg_strain_optics_addon.py -- \
+  "$target/examples/blender_native_stockings" "$work/evidence" "$target/libreachin_ffi.so"
+```
+
+成功标志是 `BLENDER53_FULL_LEG_STRAIN_PASS`。验收 JSON 包含每个 ROI
+和视角的环向、轴向、面积与剪切、方向、相机间隙、覆盖 R、静态 B、Alpha、
+实际白黑差分、重复误差、独立估算误差及每种灯光的 RGB 控制。
+`ray_address_whole_leg.npz` / `ray_address_instep.npz` 是顶左行序：原袜体面号（缺失为 -1）、左侧为 1、
+ROI 编号为 1 至 5（大腿、膝、小腿、踝、脚背）、重心坐标、
+皮肤配对与有效信号遮罩、UV 和 `abs_ndotv`。三角形行序与
+`source_chart.npz` 一致；`measurement_samples_<view>.npz` 的行对应
+`measurement_mask` 中为真的像素，按行优先，与排除了低信号的
+`usable_signal_mask` 不同。滤波后的计算是纹理采样估计、
+线性渲染是独立的实际观察。
+
+这不是普通人在穿着时的软组织压迫、同腿多层、任意人台全腿、真实色彩
+标定或 UE 对等的测试。报告不得把没有测量的部分标为通过。
+
+### 从原始产物复算
+
+独立记录成功运行日志中的 `receipt_sha256`（不要从待审文件夹重新生成
+锚点），用另一个 Blender 进程读取原始 EXR、打包几何与 UV、像素
+配准遮罩和两次实际 seed 响应：
+
+```sh
+blender --background --factory-startup --python-exit-code 1 \
+  --python tools/replay_blender53_full_leg_strain.py -- \
+  --evidence "$work/evidence" --receipt-sha256 "$trusted_capture_sha256"
+```
+
+`BLENDER53_FULL_LEG_STRAIN_REPLAY_PASS` 表示摘要中的 ROI 和两个 seed
+均由原始文件复算，源位置、面顺序和角点 UV 对得上。核对的还有打包材料
+的绝对可见度估算、全部应变/剪切/合成/投影/纤维 RGB 统计，以及 A/B/A
+和关闭插件重开后保留 EXR 的逐像素一致性。只允许 Blender 5.3，且回读须
+与原渲染版本一致。绝对首交点估算偏差
+大于 0.03 的探针单独标记 `unresolved`，不能当成光学模型绝对准确；
+实际材料切换的测量差与独立估算差另有更紧的 0.004 工程门限。重复
+seed 证明来自像素值的非平凡区别；没有可靠小变化的格子明示
+`unresolved_small_difference`，不当作拟真提升。
