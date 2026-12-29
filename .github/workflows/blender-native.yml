@@ -154,6 +154,24 @@ jobs:
           test "$(grep -c '^ATTACH_READBACK ' "$root/host.log")" -eq 14
           test "$(grep -c '^ATTACH_REJECT ' "$root/host.log")" -eq 9
           test "$(grep -c '^BLENDER53_INSTALLED_NATIVE_ATTACHMENT_PASS ' "$root/host.log")" -eq 1
+      - name: Verify placed Standard native attachment in the installed Blender 5.3 ZIP
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-local-bind.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          build="${CARGO_TARGET_DIR:-target}/release"
+          bridge=$(realpath -e "$build/examples/blender_native_stockings")
+          lib=$(realpath -e "$build/libreachin_ffi.so")
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_local_bind_addon.py -- "$bridge" "$root/review" "$lib" \
+            2>&1 | tee "$root/host.log"
+          test "$(grep -c '^LOCAL_BIND ' "$root/host.log")" -eq 12
+          test "$(grep -c '^ATTACH_REJECT ' "$root/host.log")" -eq 7
+          test "$(grep -Fxc 'BLENDER53_LOCAL_BIND_PASS' "$root/host.log")" -eq 1
       - name: Verify and render explicit same-side native pose optics snapshot
         shell: bash
         timeout-minutes: 5
@@ -191,6 +209,24 @@ jobs:
           test "$(grep -c '^DYED_NATIVE_REJECT ' "$root/host.log")" -eq 15
           test "$(grep -c '^ATTACH_READBACK ' "$root/host.log")" -eq 2
           test "$(grep -c '^BLENDER53_DYED_NATIVE_ATTACHMENT_PASS ' "$root/host.log")" -eq 1
+      - name: Verify saved dye revision editor in the installed Blender 5.3 ZIP
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-dye-editor.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          export BLENDER_USER_CONFIG="$BLENDER_USER_RESOURCES/config"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS" "$BLENDER_USER_CONFIG"
+          build="${CARGO_TARGET_DIR:-target}/release"
+          bridge=$(realpath -e "$build/examples/blender_native_stockings")
+          lib=$(realpath -e "$build/libreachin_ffi.so")
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python plugins/blender/test_dye_editor_addon.py -- "$bridge" "$root/review" "$lib" \
+            2>&1 | tee "$root/host.log"
+          test "$(grep -c '^REJECT ' "$root/host.log")" -eq 6
+          test "$(grep -c '^DYE_EDITOR_PASS ' "$root/host.log")" -eq 1
       - name: Install the ZIP and render independent bilateral multi-item LOD0 assets
         shell: bash
         timeout-minutes: 5
@@ -590,3 +626,54 @@ jobs:
           "$py" -m unittest discover -s tools -p test_certified_stack_blender.py -v 2>&1 | tee "$root/check.log"
           grep -Eq '^Ran 12 tests in ' "$root/check.log"
           grep -Fx 'OK' "$root/check.log"
+      - name: Replay certified #195 local craft optical coupons through native Cycles
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-native-craft.XXXXXXXX")
+          export PYTHONDONTWRITEBYTECODE=1
+          export BLENDER_USER_RESOURCES="$root/home"
+          mkdir -p "$BLENDER_USER_RESOURCES"
+          REACHIN_NATIVE_CRAFT_FIXTURE="$root/swatches.tsv" cargo test --locked --release \
+            -p reachin-textile --test craft_response -- --nocapture 2>&1 | tee "$root/rust.log"
+          test "$(grep -c '^test result: ok\. 11 passed; 0 failed; 0 ignored;' "$root/rust.log")" -eq 1
+          test "$(grep -c '^NATIVE_CRAFT_FIXTURE_PASS cases=9 side=128 bytes=' "$root/rust.log")" -eq 1
+          fixture_sha=$(sha256sum "$root/swatches.tsv" | cut -d' ' -f1)
+          python3 plugins/blender/build_zip.py --out "$root/addon.zip" \
+            --lib "$(realpath -e "${CARGO_TARGET_DIR:-target}/release/libreachin_ffi.so")"
+          blender --background --factory-startup --disable-autoexec --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_craft_response.py -- \
+            --fixture "$root/swatches.tsv" --fixture-sha256 "$fixture_sha" \
+            --addon "$root/addon.zip" --addon-sha256 "$(sha256sum "$root/addon.zip" | cut -d' ' -f1)" \
+            --out "$root/host" 2>&1 | tee "$root/blender.log"
+          test "$(grep -c '^NATIVE_CRAFT_COUPON_PASS 9 4 18 ' "$root/blender.log")" -eq 1
+          python3 -m venv "$root/python"
+          py="$root/python/bin/python"
+          "$py" -m pip install --disable-pip-version-check --only-binary=:all: --timeout 15 --retries 1 \
+            'numpy==2.3.5' 'OpenEXR==3.5.5'
+          "$py" tools/verify_native_craft_capture.py --fixture "$root/swatches.tsv" --fixture-sha256 "$fixture_sha" \
+            --captures "$root/host" --receipt-sha256 "$(sha256sum "$root/host/receipt.json" | cut -d' ' -f1)" \
+            | tee "$root/replay.json"
+          "$py" - "$root/replay.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          r = json.loads(Path(sys.argv[1]).read_text())
+          assert (r["cases"], r["texel_witnesses"], r["captures"], len(r["rejected"])) == (9, 36, 18, 9)
+          assert r["alpha_error"] < 2e-5 and r["direct_error"] < 2e-5
+          assert len(r["full_backing_minus_direct"]) == 4
+          PY
+      - name: Verify posed back-seam phase in Blender 5.3 Cycles
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-seam.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          mkdir "$BLENDER_USER_RESOURCES"
+          cargo build --locked --release -p reachin-geometry --example blender_seam
+          fixture="${CARGO_TARGET_DIR:-target}/release/examples/blender_seam"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_seam.py -- "$fixture" "$root/run" 2>&1 | tee "$root/host.log"
+          python3 tools/verify_blender53_seam.py "$fixture" "$root"

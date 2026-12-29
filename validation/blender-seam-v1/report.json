@@ -1,0 +1,31 @@
+{
+  "blender": "5.3.0",
+  "build": "02f0899d78e3",
+  "certified": 138,
+  "max_cpu_alpha_lsb": 0.07259160280227661,
+  "max_cpu_uv_units": [
+    0.0002491474151611328,
+    8.440017700195312e-05
+  ],
+  "max_phase_alpha_lsb": 0.0,
+  "max_phase_units": [
+    0.0,
+    0.0
+  ],
+  "max_position_error_m": 1.217526091087788e-06,
+  "min_centre_contrast_lsb": 167.44514375925064,
+  "min_pose_motion_m": 0.28803076281228723,
+  "samples": 276,
+  "sha256": {
+    "blender_seam": "dbda530ed3682f9a94e9cd61dcfda7dd6abbbb3b9b16774768ecf951e9364f30",
+    "readback.json": "bd3aaa5d33416551b1d22416fd2b437f3c99c46436e96790272d968e3f042959",
+    "seam-false.rgba": "ae0c209790af2dff4da78d4042b317c9a285cb47f0cce71a978e24ed62393dd7",
+    "seam-true.rgba": "ca86beebb5ecdf6ac51097af77970cc9525d3469aa5f7fbf0125b545d98eca1e",
+    "source.json": "1ba36c228d329ebefc7842b1a0b96e891233d762d1377fe7caa198c9011065e2"
+  },
+  "shifted_controls": 69,
+  "shifted_needle_range": [
+    0.9997508525848389,
+    0.9997607469558716
+  ]
+}
