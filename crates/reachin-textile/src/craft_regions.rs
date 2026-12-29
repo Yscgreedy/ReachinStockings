@@ -2,7 +2,6 @@
 
 use std::f32::consts::TAU;
 
-use crate::baker::smoothstep;
 use reachin_core::{Recipe, product_compiler::zones::CraftSample};
 
 pub(crate) fn gusset_weight(v: f32) -> f32 {
@@ -37,6 +36,12 @@ pub fn legacy_zone_sample(
 #[inline]
 fn active(weight: f32) -> f32 {
     if weight > 0.001 { weight } else { 0.0 }
+}
+
+#[inline]
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Opt-in toe and heel process weights on the periodic garment chart.
