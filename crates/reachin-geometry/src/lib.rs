@@ -17,12 +17,14 @@ pub mod contact;
 pub mod continuous_contact;
 pub mod dynamics;
 pub mod foot_frame;
+mod mesh_types;
 pub mod mesher;
 pub mod periodic_wrinkle;
 pub mod reference_shell;
 pub mod render_binding;
 pub mod render_subdivision;
 pub mod rig_transfer;
+mod skin_palette;
 pub mod yarn;
 pub mod strain;
 pub mod stitch_tracking;
@@ -31,10 +33,13 @@ pub mod style_topology;
 pub use accessories::{
     AccessoryLod, AccessoryPartMesh, collect_squish_bands, generate_accessories_for_body,
 };
+pub use mesh_types::{
+    FaceRetention, GarmentVertex, GeneratedMesh, LodSimplificationMap, LodVertexDestination,
+    RetainedLodReference, SingleLegSource, SourceFaceReference,
+};
 pub use mesher::{
-    AssetProvenance, FaceRetention, GarmentVertex, GeneratedMesh, LodSimplificationMap,
-    LodVertexDestination, RetainedLodReference, SingleLegSource, SourceFaceReference,
-    StockingAssetSet, generate_single_leg_assets, generate_single_leg_assets_with_reference,
+    AssetProvenance, StockingAssetSet, generate_single_leg_assets,
+    generate_single_leg_assets_with_reference,
     generate_single_leg_assets_with_retained_reference, generate_stocking_assets,
     generate_stocking_assets_for_body, generate_stocking_assets_with_provenance,
     generate_stocking_assets_with_toe_closure_diagnostic,

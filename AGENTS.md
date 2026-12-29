@@ -75,7 +75,7 @@ cargo build --locked -p reachin-ffi
 - Enforce a hard ceiling of `1,500` lines (`60 KB`) for non-generated source files and `1,800` lines for test files.
 - Apply **split-on-touch**: before adding features to any legacy monolith below, extract a cohesive sibling module in a behavior-preserving commit first.
 
-The active-debt snapshot below reflects the reviewed governance integration of #369, #367, #370 and #371 plus the MetaHuman test extraction for #359, not the earlier main snapshot used for the workspace map. Re-measure touched files rather than applying the historical table after a split.
+The active-debt snapshot below reflects the reviewed governance integration of #369, #367, #370 and #371 plus the MetaHuman and recipe test extractions for #359, not the earlier main snapshot used for the workspace map. Re-measure touched files rather than applying the historical table after a split.
 
 | Legacy Monolith | Lines | Size |
 | :--- | ---: | ---: |
@@ -86,10 +86,9 @@ The active-debt snapshot below reflects the reviewed governance integration of #
 | `crates/reachin-geometry/src/dynamics.rs` | 2,472 | 90.3 KiB |
 | `crates/reachin-ffi/src/lib.rs` | 1,937 | 65.1 KiB |
 | `crates/reachin-geometry/src/render_binding.rs` | 1,729 | 70.8 KiB |
-| `crates/reachin-core/src/recipe.rs` | 1,715 | 59.2 KiB |
 | `tools/compare_blender_studio.py` | 1,495 | 65.0 KiB |
 
-Completed splits (not active debt): `crates/reachin-export/src/lib.rs` (875 lines / 34.0 KiB), `crates/reachin-textile/src/baker.rs` (1,061 lines / 44.1 KiB) and `crates/reachin-body/src/metahuman.rs` (1,415 lines / 50.3 KiB). Their extracted test modules now live under `crates/reachin-export/src/tests/`, `crates/reachin-textile/src/baker/tests.rs` and `crates/reachin-body/src/metahuman/tests.rs`.
+Completed splits (not active debt): `crates/reachin-export/src/lib.rs` (875 lines / 34.0 KiB), `crates/reachin-textile/src/baker.rs` (1,061 lines / 44.1 KiB), `crates/reachin-body/src/metahuman.rs` (1,415 lines / 50.3 KiB) and `crates/reachin-core/src/recipe.rs` (1,248 lines / 39.8 KiB). Their extracted test modules now live under `crates/reachin-export/src/tests/`, `crates/reachin-textile/src/baker/tests.rs`, `crates/reachin-body/src/metahuman/tests.rs` and `crates/reachin-core/src/recipe/tests.rs`.
 
 ## Active CI Gates
 

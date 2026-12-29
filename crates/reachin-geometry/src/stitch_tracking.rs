@@ -5,7 +5,7 @@ pub use certified::InverseError;
 
 use crate::{
     AssetProvenance, FaceRetention, GarmentVertex, GeneratedMesh, StockingAssetSet,
-    dynamics::{palette_mat4s, skin_point},
+    skin_palette::{palette_mat4s, skin_point},
     mesher::bind_leg,
 };
 use glam::Vec3;

@@ -4,7 +4,7 @@ use super::*;
 pub use crate::envelope::resampled_rim::{
     material_handoff::{
         MaterialTriangle, NominalMassContribution, NominalMaterialReference, NominalNodeMass,
-        OriginalMaterialFace, PhysicalMaterialFace, WornBindMetric,
+        OriginalMaterialFace, PhysicalMaterialFace, SourceIdentity, WornBindMetric,
     },
     replay::{ReplayGeometry, SourceSupport},
 };
@@ -24,15 +24,6 @@ pub mod endpoint_contact;
 const MAX_ATTEMPTS: usize = 8;
 const MAX_STEP_SEC: f32 = 1. / 30.;
 const START_ERROR_M: f64 = 1e-6;
-
-// Exact identities of the inputs used by the replay, not a persistent ABI.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceIdentity {
-    pub body_sha256: [u8; 32],
-    pub chart_sha256: [u8; 32],
-    /// Stable physical topology, source supports and material-transfer ledger.
-    pub physical_sha256: [u8; 32],
-}
 
 fn hash_mesh(h: &mut Sha256, m: &GeneratedMesh) {
     h.update((m.vertices.len() as u64).to_le_bytes());
@@ -490,3 +481,25 @@ impl FrozenRimReplay {
 pub mod kinematic_targets;
 
 pub mod inertial_shell;
+
+impl crate::reference_shell::PeriodicSourceShell {
+    /// Only accept the immutable, certified neutral replay topology and its
+    /// source material receipt. Never use the current moving frame as rest.
+    pub fn from_replay(
+        replay: &FrozenRimReplay,
+        material: crate::reference_shell::ShellMaterial,
+    ) -> Result<Self, crate::reference_shell::PeriodicShellError> {
+        let ledger = replay
+            .nominal_material_reference()
+            .map_err(crate::reference_shell::PeriodicShellError::SourceReceipt)?;
+        let frozen = replay.frozen();
+        Self::from_material_ledger(
+            ledger,
+            replay.source_identity(),
+            &frozen.retained_ids,
+            frozen.envelope.faces(),
+            frozen.envelope.middle(),
+            material,
+        )
+    }
+}

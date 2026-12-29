@@ -3,43 +3,16 @@
 use crate::{
     GeneratedMesh, StockingAssetSet,
     conformal_clearance::{BodySurface, keeps_orientation, motion_may_hit},
-    dynamics::{palette_mat4s, skin_point},
     foot_frame::{FootObservation, NeutralBodyFrame, diagnose_neutral_feet},
-    mesher::{build_unsolved_observed, recompute_smooth_normals, solve_assets_contact},
-    toe_closure::{BuildTrace, ClipOrigin, ConstructorSide, LodDestination, ToeClosureDiagnostic},
+    mesh_types::recompute_smooth_normals,
+    mesher::{build_unsolved_observed, solve_assets_contact},
+    skin_palette::{palette_mat4s, skin_point},
+    toe_closure::{CapMap, ToeClosureDiagnostic},
 };
 use glam::{DVec3, Vec3};
 use reachin_body::{BodyProfile, evaluate_pose};
 use reachin_core::{PoseParams, PosePreset, Recipe};
 use std::collections::{BTreeMap, BTreeSet};
-
-#[derive(Default)]
-pub(crate) struct CapMap {
-    // (constructor id, side index) per retained cap vertex. Cut loop excluded.
-    levels: [BTreeMap<u32, (u32, usize)>; 3],
-}
-impl CapMap {
-    pub(crate) fn capture(&mut self, trace: &BuildTrace, maps: [&[Option<LodDestination>]; 2]) {
-        for (i, origin) in trace.clip_origins.iter().enumerate() {
-            let ClipOrigin::Original {
-                source_vertex: id, ..
-            } = *origin
-            else {
-                continue;
-            };
-            let Some(r) = trace.ridges.iter().find(|r| r.cap_vertices.contains(&id)) else {
-                continue;
-            };
-            let owner = (id, usize::from(r.side == ConstructorSide::NegativeX));
-            self.levels[0].insert(i as u32, owner);
-            for (lod, map) in maps.iter().enumerate() {
-                if let Some(d) = map[i].filter(|d| d.exact) {
-                    self.levels[lod + 1].insert(d.vertex, owner);
-                }
-            }
-        }
-    }
-}
 
 #[derive(Clone, Debug, Default)]
 pub struct ToeFit {
