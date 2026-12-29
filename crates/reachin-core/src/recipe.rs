@@ -3,8 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::accessory::{AccessoryGeometryKey, AccessoryItem, sanitize_accessories};
 use crate::GarmentCutTemplate;
 
-/// Current Recipe IR schema version.
-pub const SCHEMA_VERSION: &str = "0.1.0";
+pub use crate::SCHEMA_VERSION;
 
 /// High-level garment category. Stockings are Vertical Slice #1;
 /// additional categories reuse the same manifold, textile, and export core.
