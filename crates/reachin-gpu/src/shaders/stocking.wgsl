@@ -19,7 +19,7 @@ struct Uniforms {
     fabric: vec4<f32>, // metres per UV interval, stitch counts per UV interval
     winding: array<vec4<f32>, 9>, // phase-integrated SCY samples
     loads: array<vec4<f32>, 65>,
-    pbr_controls: vec4<f32>, // x = primary specular weight, yz = layer tilt deviations, w reserved
+    pbr_controls: vec4<f32>, // x = primary specular weight, yz = layer tilt deviations, w = automatic base roughness
     groups: array<vec4<f32>,15>, // #146 role-aware effective coefficients
     highlight: vec4<f32>, // rotation (rad), micro gain, roughness variation, explicit anisotropy
     // pass_flags bitmask: 1=is_stocking, 2=has_welt, 4=lace_welt, 8=back_seam, 16=reinf_toe, 32=reinf_heel, 64=reinf_gusset, 128=srgb_encode
@@ -746,6 +746,13 @@ fn eval_strip_softbox(
     return edge * vert_fade * fresnel_boost * energy_norm;
 }
 
+fn textile_roughness(base: f32, tension: f32, grain: f32, winding_roughness: f32,
+                     weave_alpha: f32, pat: f32, fiber_variance: f32) -> f32 {
+    let rough = base * (1.06 - 0.30 * tension) + 0.06 * grain + winding_roughness
+        + 0.03 * (1.0 - weave_alpha) + 0.05 * pat;
+    return clamp(sqrt(sqr(rough) + fiber_variance), 0.12, 0.92);
+}
+
 struct StripShape {
     widths: vec2<f32>,
     roughness: f32,
@@ -761,11 +768,11 @@ fn eval_strip_pair(r_dir: vec3<f32>, n: vec3<f32>, v_dir: vec3<f32>, rig: Studio
 fn eval_weighted_strip_pair(
     r_dir: vec3<f32>, n: vec3<f32>, v_dir: vec3<f32>, rig: StudioRig,
     primary_shape: StripShape, retained_shape: StripShape,
-    total_gain: f32, coat_gain: f32, specular_weight: f32, roughness_variation: f32,
+    total_gain: f32, coat_gain: f32, specular_weight: f32, shared_shape: bool,
 ) -> vec3<f32> {
     // Preserve the legacy operation order at the default shape and avoid
     // sampling a second lobe when there is no retained coat contribution.
-    if (roughness_variation == 1.0 || coat_gain == 0.0) {
+    if (shared_shape || coat_gain == 0.0) {
         return eval_strip_pair(r_dir, n, v_dir, rig, primary_shape)
             * weighted_strip_gain(total_gain, coat_gain, specular_weight);
     }
@@ -2176,12 +2183,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // Fold the variance of unresolved fiber normals into the highlight
     // width so the relief control still works without resolving stitches.
     let fiber_variance = silk * (1.0 - overlay) * sqr(0.14 * u.top_dye.w) / stretch;
-    // The shared IR already resolves automatic industrial modifiers or an
-    // explicit base roughness. Apply only the local textile modulation here.
-    let rough = u.pbr_spec.y * (1.06 - 0.30 * tension) + 0.06 * grain + winding_roughness
-        + 0.03 * (1.0 - weave_alpha) + 0.05 * pat;
-    let local_rough = clamp(sqrt(sqr(rough) + fiber_variance), 0.12, 0.92);
+    let local_rough = textile_roughness(u.pbr_spec.y, tension, grain, winding_roughness,
+                                        weave_alpha, pat, fiber_variance);
     let spec_rough = mix(clamp(u.pbr_spec.y, 0.12, 0.92), local_rough, u.highlight.z);
+    // Preserve the automatic shape of the coat even with an edited primary.
+    let auto_base = u.pbr_controls.w;
+    var retained_rough = local_rough;
+    if (auto_base != u.pbr_spec.y) {
+        retained_rough = textile_roughness(auto_base, tension, grain, winding_roughness,
+                                           weave_alpha, pat, fiber_variance);
+    }
+    let shared_strip = u.highlight.z == 1.0 && auto_base == u.pbr_spec.y;
     let filtered_aniso = u.pbr_spec.z * (0.48 + 0.52 * coherence);
     let manual_aniso = u.highlight.w > 0.5;
     let spec_aniso = select(min(0.95, filtered_aniso + 0.16 * tension), filtered_aniso, manual_aniso);
@@ -2278,12 +2290,12 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let main_strip = StripShape(vec2<f32>(main_width, main_width * 0.85),
                                    mix(spec_rough, coat_rough, coat_weight * 0.65));
         let retained_strip = StripShape(vec2<f32>(auto_width, auto_width * 0.85),
-                                       mix(local_rough, coat_rough, coat_weight * 0.65));
+                                       mix(retained_rough, coat_rough, coat_weight * 0.65));
         let legacy_strip_gain = mix(0.015, 0.16, coat_weight * 0.70 + oiliness * 0.30)
             + 0.22 * satin * (0.30 + 0.70 * oiliness);
         let coat_strip_gain = (0.16 - 0.015) * 0.70 * coat_weight;
         let strip_energy = eval_weighted_strip_pair(r_dir, n, v_dir, rig, main_strip, retained_strip,
-                                                   legacy_strip_gain, coat_strip_gain, specular_weight, u.highlight.z)
+                                                   legacy_strip_gain, coat_strip_gain, specular_weight, shared_strip)
             * mix(0.28, 1.0, yarn_cover)
             * tension_luster;
 
@@ -2342,11 +2354,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let band = smoothstep(1.0 - hi_width * 0.65, 1.0 - hi_width * 0.2, ndoth);
         let strip_widths = vec2<f32>(0.095, 0.085);
         let main_strip = StripShape(strip_widths, mix(spec_rough, coat_rough, coat_weight * 0.60));
-        let retained_strip = StripShape(strip_widths, mix(local_rough, coat_rough, coat_weight * 0.60));
+        let retained_strip = StripShape(strip_widths, mix(retained_rough, coat_rough, coat_weight * 0.60));
         let coat_strip_gain = 0.28 * coat_weight;
         let strip_energy = eval_weighted_strip_pair(r_dir, n, v_dir, rig, main_strip, retained_strip,
                                                    0.16 + coat_strip_gain, coat_strip_gain,
-                                                   specular_weight, u.highlight.z);
+                                                   specular_weight, shared_strip);
 
         let fuzz_k = eval_charlie_fuzz(n, v_dir, rig.l_key, fuzz_rough);
         let fuzz_rim = safe_pow(1.0 - ndotv, 2.6) * fuzz_weight;
