@@ -6,6 +6,7 @@ pub mod craft_response;
 pub mod local_stitch;
 pub mod layers;
 pub mod ordered_wear;
+pub mod wetness;
 
 /// Evaluate a linear Optics V1 footprint (filtered or unpacked RGB8).
 /// Missing/invalid V1 data uses the static alpha even at grazing incidence.
