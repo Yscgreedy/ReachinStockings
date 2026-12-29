@@ -19,11 +19,24 @@ Nine-member Rust 2024 workspace (`Cargo.toml`):
 - `crates/reachin-textile`: CPU texture baking (`bake_with_field`), Optics V1, bundle/layer optics.
 - `crates/reachin-export`: CPU static asset compilation and GLB/OBJ/MaterialX/PBR export. Must remain free of `wgpu` dependencies.
 - `crates/reachin-ffi`: versioned C ABI shared library (`include/reachin_ffi.h`) for Blender and Unreal Engine. Keep host SDK and GPU device types out of the ABI.
-- `crates/reachin-cli`: headless CLI (`list-presets`, `export`, `export-all`, `export-product`, `migrate-product`).
+- `crates/reachin-cli`: headless CLI (`docs/CLI_REFERENCE.md` lists all 15 subcommands on this branch).
 - `crates/reachin-gpu`: `wgpu` real-time renderer, WGSL shaders, optical parity diagnostics.
 - `apps/reachin-studio`: desktop preview studio (macOS and Windows x64).
 
-Core geometry uses right-handed Y-up coordinates in meters. Host adapters (`plugins/blender`, `plugins/unreal`) convert units, axes, winding, and tangent sign once at the boundary.
+Core geometry uses right-handed Y-up coordinates in meters. Host adapters (`plugins/blender`, `plugins/unreal`) convert units, axes, winding, and tangent sign once at the boundary. See `docs/CLI_REFERENCE.md` for CLI commands.
+
+## Task -> Minimal Read Set -> Verify
+
+| Task | Minimal Read Set | Verify |
+| :--- | :--- | :--- |
+| Edit recipe / preset / OpenPBR core | `crates/reachin-core/src/`, `docs/OPENPBR_MAPPING.md` | `cargo test --locked -p reachin-core` |
+| Change mannequin / alignment / rig | `crates/reachin-body/src/`, `docs/METAHUMAN_IMPORT.md` | `cargo test --locked -p reachin-body` |
+| Adjust fitting / contact / dynamics | `crates/reachin-geometry/src/`, `docs/DYNAMICS.md` | `cargo test --locked -p reachin-geometry` |
+| Update texture bake / Optics V1 | `crates/reachin-textile/src/`, `docs/OPTICS_V1.md` | `cargo test --locked -p reachin-textile` |
+| Modify GLB / PBR / static export | `crates/reachin-export/src/`, `docs/EXPORT.md` | `cargo test --locked -p reachin-export` + `tools/check_glb_delivery.cjs` |
+| Change C ABI header or exports | `crates/reachin-ffi/include/reachin_ffi.h`, `crates/reachin-ffi/src/`, `docs/C_ABI.md` | C11 `-fsyntax-only` check + `cargo test --locked -p reachin-ffi` |
+| Add or update CLI subcommand | `crates/reachin-cli/src/main.rs`, `docs/CLI_REFERENCE.md` | `cargo test --locked -p reachin-cli` |
+| Update docs or `tools/` scripts | `docs/README.md`, `.github/workflows/` | `python3 tools/check_hosiery_samples.py` + `tools/check_openpbr_mapping_catalog.py` |
 
 ## Verification Commands
 
@@ -40,6 +53,13 @@ cargo build --locked -p reachin-ffi
 - **Windows Studio build check**: `.\Launch-Studio.cmd --build-only`
 - **C ABI header syntax check (Linux/macOS)**: `cc -std=c11 -Wall -Wextra -Werror -x c -fsyntax-only -I crates/reachin-ffi/include crates/reachin-ffi/include/reachin_ffi.h`
 - **CPU-only environments**: run the 7-crate CPU test slice above plus `tools/check_openpbr_mapping_catalog.py` and relevant `python3 -m unittest` suites under `tools/`; treat GPU, Windows, and Blender 5.3 checks as CI-verified (L3).
+
+## Context Traps (Do Not Read Whole)
+
+- `validation/chart-retained-lods-v1/interior-faces.json` (133.3 KB): large frozen face-index dataset; query with Python instead of loading whole.
+- `crates/reachin-body/assets/mannequins/*.obj` (192.8-202.7 KB each): binary-like mesh snapshots (`cc0_female_lower.obj`, `cc0_female_athletic_lower.obj`, `cc0_female_generic_lower.obj`).
+- `Cargo.lock` (75.3 KB): generated lockfile; update only via Cargo commands and never read whole in diffs.
+- `crates/reachin-cli/tests/single_leg_cli.rs` (85.6 KB) and legacy monoliths below: read targeted line ranges or symbols only.
 
 ## Generated & Frozen Red Lines
 

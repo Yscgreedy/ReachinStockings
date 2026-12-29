@@ -75,3 +75,43 @@ uv run tools/asset_contract.py --report target/ffi-py-report.json
 - **已本地实测**：macOS arm64（`libreachin_ffi.dylib`），包含 Rust 单元测试、集成测试、C11 头文件检查、C++17 客户端、Python 3 `ctypes` 客户端与 `#60` JSON Schema 校验。
 - **CI 覆盖**：Linux x64（`libreachin_ffi.so`）运行 C11 头文件检查、C++17 和 Python ctypes 客户端，并逐份核对两者的 #60 契约报告。Windows x64（`reachin_ffi.dll`）运行 Rust 测试与 Python ctypes 客户端，不包含 Windows C++ 客户端。
 - **后续宿主验收**：Blender 插件（[#65](https://github.com/Yscgreedy/ReachinStockings/issues/65)）与 Unreal 编辑器插件（[#68](https://github.com/Yscgreedy/ReachinStockings/issues/68)）的进程内加载、撤销与渲染将在各自任务中单独验收。
+
+## 导出符号索引（本分支 33 个函数）
+
+以下索引严格来自本分支 [reachin_ffi.h](../crates/reachin-ffi/include/reachin_ffi.h) 中声明的全部 `REACHIN_FFI_API` 函数（33 个），并与 `crates/reachin-ffi/src/` 导出符号一一对应；合并最新 `main` 时需同步补充后续新增的 `charted_pair` 导出项。
+
+| # | 符号 | 分组 | 返回类型 | 说明 |
+| ---: | --- | --- | --- | --- |
+| 1 | `reachin_abi_version` | 版本与诊断 | `ReachinAbiVersion` | 返回主/次/修订号、能力掩码、核心版本与配方 schema 版本 |
+| 2 | `reachin_abi_is_compatible` | 版本与诊断 | `bool` | 检查调用方编译期 `(major, minor)` 是否与当前库兼容 |
+| 3 | `reachin_last_error_message` | 版本与诊断 | `const char*` | 读取当前线程上次错误的借用 UTF-8 字符串 |
+| 4 | `reachin_last_error_len` | 版本与诊断 | `size_t` | 返回当前线程上次错误字节长度 |
+| 5 | `reachin_clear_last_error` | 版本与诊断 | `void` | 清空当前线程的上次错误状态 |
+| 6 | `reachin_live_handle_count` | 版本与诊断 | `size_t` | 返回当前进程内未释放的 `ReachinStaticAssets` 句柄数 |
+| 7 | `reachin_generate_static_assets` | 生成与生命周期 | `int32_t` | 校验 12 字节前缀后生成静态资产句柄 |
+| 8 | `reachin_static_assets_free` | 生成与生命周期 | `void` | 释放 `ReachinStaticAssets*` 句柄（传入 `NULL` 安全无副作用） |
+| 9 | `reachin_generate_native_attachment_v1` | 原生附着扩展 | `int32_t` | 使用 recipe 与 `HostRigV1` probe JSON 生成单侧原生附着句柄 |
+| 10 | `reachin_generate_dyed_native_attachment_v1` | 原生附着扩展 | `int32_t` | 生成带染色图层契约记录的单侧原生附着句柄 |
+| 11 | `reachin_assets_get_native_attachment_json_v1` | 原生附着扩展 | `int32_t` | 读取借用的原生附着回执 JSON（普通句柄返回 `NOT_AVAILABLE`） |
+| 12 | `reachin_assets_get_info` | 只读结果访问 | `int32_t` | 读取 LOD 数量、结果标记、告警数量与贴图分辨率 |
+| 13 | `reachin_assets_get_lod_mesh` | 只读结果访问 | `int32_t` | 借用指定 LOD 的顶点、索引与片区统计视图 |
+| 14 | `reachin_assets_get_alignment` | 只读结果访问 | `int32_t` | 读取 `canonical_from_positions` 及其逆矩阵与单位缩放 |
+| 15 | `reachin_assets_get_material` | 只读结果访问 | `int32_t` | 读取 `ReachinOpenPbrSurface` 材质参数与袜体光学扩展 |
+| 16 | `reachin_assets_get_texture_u8` | 只读结果访问 | `int32_t` | 借用指定类型（0-7）的 8 位贴图字节视图 |
+| 17 | `reachin_assets_get_displacement_u16` | 只读结果访问 | `int32_t` | 借用 16 位位移贴图数据与宽高 |
+| 18 | `reachin_assets_get_topology_warning` | 只读结果访问 | `int32_t` | 借用指定索引的拓扑告警 UTF-8 字符串 |
+| 19 | `reachin_assets_get_tangent_warning` | 只读结果访问 | `int32_t` | 借用指定索引的切线告警 UTF-8 字符串 |
+| 20 | `reachin_assets_get_render_budget_json_v1` | 只读结果访问 | `int32_t` | 读取可选三角面预算回执 JSON（无显式请求返回 `NOT_AVAILABLE`） |
+| 21 | `reachin_eval_opacity_v1` | 光学参考采样 | `int32_t` | 根据 Optics V1 RGB 与视角计算不透明度 |
+| 22 | `reachin_filament_from_v1_rgb8` | 光学参考采样 | `int32_t` | 从 Optics V1 8 位通道分解单丝散射输入参数 |
+| 23 | `reachin_sample_filament` | 光学参考采样 | `int32_t` | 按 TBN 视线与光线方向采样单丝光学响应 |
+| 24 | `reachin_multi_item_capabilities_v1` | 多件契约（#221） | `uint32_t` | 返回 `REACHIN_MULTI_ITEM_CAP_*` 能力位掩码 |
+| 25 | `reachin_live_multi_item_handle_count` | 多件契约（#221） | `size_t` | 返回当前进程内未释放的 `ReachinMultiItemBundle` 句柄数 |
+| 26 | `reachin_generate_multi_item_v1` | 多件契约（#221） | `int32_t` | 生成多件资产包句柄 |
+| 27 | `reachin_multi_item_apply_edit_v1` | 多件契约（#221） | `int32_t` | 在原人体输入一致时事务化应用编辑并生成新句柄 |
+| 28 | `reachin_multi_item_bundle_free` | 多件契约（#221） | `void` | 释放 `ReachinMultiItemBundle*` 句柄 |
+| 29 | `reachin_multi_item_get_manifest_json_v1` | 多件契约（#221） | `int32_t` | 借用多件 manifest UTF-8 JSON |
+| 30 | `reachin_multi_item_get_item_count_v1` | 多件契约（#221） | `int32_t` | 读取多件资产包中的条目数量 |
+| 31 | `reachin_multi_item_get_item_id_v1` | 多件契约（#221） | `int32_t` | 借用指定索引的条目 ID UTF-8 字符串 |
+| 32 | `reachin_multi_item_borrow_bilateral_body_v1` | 多件契约（#221） | `int32_t` | 借用双侧标准中立人体顶点与索引视图 |
+| 33 | `reachin_multi_item_borrow_item_assets_v1` | 多件契约（#221） | `int32_t` | 借用单个条目的 `ReachinStaticAssets*`（勿传给 `reachin_static_assets_free`） |
