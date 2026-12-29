@@ -20,8 +20,10 @@ sys.path[:0] = [str(HERE), str(ROOT / "tools")]
 from test_native_attachment_addon import BRIDGE, LIB, OUT, configure_render, reference, refuse
 from test_pose_optics_addon import fit_proxy
 from render_optical_coupon_blender import exr_channels
+from blender_full_leg_alpha_closure import CLOSURE_MATERIAL_NAMES, check_isolated_closure, make_isolated_closure
 from strain_gradient_metrics import (
     ABSOLUTE_VISIBILITY_LIMIT, BANDS, INTERVENTION_LIMIT, REGIONS_M, SKIN_MIN_LUMA,
+    CLOSURE_PROTOCOL, closure_capture_identity, closure_exr_note, closure_frame_note, closure_measurements, isolated_gradient_proof,
     direct_visibility, face_metrics, independent_seeds, region_id,
     relative_metrics, roi_masks, sample_repeat_u_clamp_v, summary,
 )
@@ -37,6 +39,10 @@ MAX_GAP_M = 0.03
 RAY_EPS_M = 4e-6
 BEAUTY_SPP, TRANSFER_SPP = 32, 128
 SEED, REPEAT_SEED = 251021, 251022
+CLOSURE_MODE = os.getenv("REACHIN_FULL_LEG_CLOSURE_ISOLATION", "0")
+if CLOSURE_MODE not in ("0", "1"):
+    raise ValueError("REACHIN_FULL_LEG_CLOSURE_ISOLATION must be 0 or 1")
+ISOLATE_CLOSURE = CLOSURE_MODE == "1"
 CAMERAS = {
     "whole_leg": ((0.24, -1.9, 0.61), (0.115, -0.035, 0.375), 0.76,
                   ("thigh", "knee", "calf", "ankle")),
@@ -196,13 +202,19 @@ def registration(scene, body, stocking, snapshot):
     }, why
 
 
-def rendered_rgb(scene, label, display=False):
+def rendered_rgb(scene, label, display=False, note=None):
     path = OUT / (label + ".exr")
     scene.render.filepath = str(path)
     scene.render.image_settings.file_format = "OPEN_EXR"
     scene.render.image_settings.color_depth = "32"
     scene.render.image_settings.color_mode = "RGB"
+    scene.render.use_stamp = False
+    scene.render.use_stamp_note = note is not None
+    if note is not None:
+        scene.render.stamp_note_text = note
     bpy.ops.render.render(write_still=True)
+    if note is not None:
+        require(closure_exr_note(path) == note, f"{label}: native EXR role metadata mismatch")
     channels = exr_channels(path)
     require(channels == dict(R=2, G=2, B=2), f"{label}: expected RGB float32 EXR channels: {channels}")
     im = bpy.data.images.load(str(path), check_existing=False)
@@ -256,13 +268,18 @@ def optics_read(mat, uv, mu):
     return rgb, alpha, visibility, invalid
 
 
-def direct_camera_controls(view, scene, lamp, body, stockings, materials, mask, seed):
-    # One black/white difference isolates camera visibility. No lamps, world,
-    # surface bounce or material-driven skin reflection in these captures.
+def direct_camera_controls(view, scene, lamp, body, stockings, materials, mask, seed,
+                           stage="direct", identity=None):
+    # A white/black camera gain. Full Principled includes its full camera
+    # response; only the isolated Alpha closure is a direct pore control.
+    # No lamps, world, secondary bounce or reflective skin in either lane.
     scene.cycles.max_bounces = 0
     scene.cycles.samples = TRANSFER_SPP
     scene.cycles.seed = seed
     lamp.data.energy = 0.0
+    require(all(obj.data.energy == 0.0 for obj in scene.objects if obj.type == "LIGHT")
+            and scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value == 0.0,
+            "direct closure controls require dark world and lamps")
     mat = bpy.data.materials.new("Camera transfer backing")
     mat.use_nodes = True
     mat.cycles.emission_sampling = "NONE"
@@ -273,6 +290,8 @@ def direct_camera_controls(view, scene, lamp, body, stockings, materials, mask, 
     tree.links.new(emit.outputs[0], tree.nodes.new("ShaderNodeOutputMaterial").inputs[0])
     body.data.materials[0] = mat
     data = {}
+    if identity is not None:
+        data["raw_frames"] = {}
     for label, material in (("bare", None), *materials.items()):
         stockings.hide_render = material is None
         if material is not None:
@@ -280,8 +299,11 @@ def direct_camera_controls(view, scene, lamp, body, stockings, materials, mask, 
         pair = []
         for strength, background in enumerate(("black", "white")):
             emit.inputs["Strength"].default_value = strength
-            pair.append(rendered_rgb(scene, f"{view}_direct_{seed}_{label}_{background}"))
+            note = closure_frame_note(identity, view, seed, stage, label, background) if identity is not None else None
+            pair.append(rendered_rgb(scene, f"{view}_{stage}_{seed}_{label}_{background}", note=note))
         data[label] = (pair[1] - pair[0])[mask]
+        if identity is not None:
+            data["raw_frames"][label] = pair
         require(np.abs(pair[0][mask]).max() <= 1e-6, f"{label}: direct black control leaked")
     # A centre ray does not prove whole-pixel coverage. Mark antialiased
     # partial skin backing separately rather than dividing by dimmer white.
@@ -340,7 +362,8 @@ def setup_camera(scene, view):
     }, regions
 
 
-def measure_view(view, scene, lamp, target, body, skin, stocking, materials, snapshot, jacobians):
+def measure_view(view, scene, lamp, target, body, skin, stocking, materials, snapshot, jacobians,
+                 closure_materials=None, native_receipt=None):
     camera_info, regions = setup_camera(scene, view)
     geometry_mask, attrition = registration(scene, body, stocking, snapshot)
     ids = [list(REGIONS_M).index(name) + 1 for name in regions]
@@ -353,8 +376,26 @@ def measure_view(view, scene, lamp, target, body, skin, stocking, materials, sna
                   roi_masks(region, np.ones(len(mu), bool), mu, required_regions=regions)}
     print("FULL_LEG_REGISTERED_RAYS", view, json.dumps(registered), flush=True)
     optics = {name: optics_read(mat, uv, mu) for name, mat in materials.items()}
-    direct = [direct_camera_controls(view, scene, lamp, body, stocking, materials, paired, seed)
-              for seed in (SEED, REPEAT_SEED)]
+    identity = None
+    isolated = None
+    if closure_materials is not None:
+        identity = closure_capture_identity(sha_file(OUT / "source_chart.npz"), sha_file(OUT / "recipe.rsk.json"),
+                                            sha_file(OUT / "binding.json"), native_receipt, camera_info, paired)
+    direct = [direct_camera_controls(view, scene, lamp, body, stocking, materials, paired, seed,
+                                     identity=identity) for seed in (SEED, REPEAT_SEED)]
+    if closure_materials is not None:
+        isolated = [direct_camera_controls(view, scene, lamp, body, stocking, closure_materials, paired, seed,
+                                           stage="isolated_alpha", identity=identity) for seed in (SEED, REPEAT_SEED)]
+        restored = direct_camera_controls(view, scene, lamp, body, stocking, {"refreshed": materials["refreshed"]},
+                                          paired, SEED, stage="restored", identity=identity)
+        for first, second in zip(direct, isolated, strict=True):
+            require(all(np.array_equal(x, y) for x, y in zip(first["raw_frames"]["bare"], second["raw_frames"]["bare"], strict=True)),
+                    "isolated closure changed the actual bare backing")
+        for state in ("bare", "refreshed"):
+            require(all(np.array_equal(x, y) for x, y in zip(direct[0]["raw_frames"][state], restored["raw_frames"][state], strict=True)),
+                    "full camera A/B/A did not restore exact RGB")
+        for state, material in materials.items():
+            check_isolated_closure(material, closure_materials[state], CLOSURE_MATERIAL_NAMES[state])
     beauty_full, beauty = visual_controls(view, scene, lamp, target, body, skin, stocking, materials, paired)
     metric_rows = []
     y_weights = np.array((0.2126, 0.7152, 0.0722))
@@ -363,10 +404,24 @@ def measure_view(view, scene, lamp, target, body, skin, stocking, materials, sna
     usable = light_valid & full_backing
     seed_proof = {name: independent_seeds(direct[0][name][usable], direct[1][name][usable])
                   for name in materials}
+    closure_seed_proof = None if isolated is None else {
+        name: independent_seeds(isolated[0][name][usable], isolated[1][name][usable]) for name in materials
+    }
     neutral_j, posed_j, metric_delta = jacobians
     for name, band, group in roi_masks(region, usable, mu, required_regions=regions):
         keep = np.flatnonzero(group)
-        row = optic_row(name, band, keep, optics, direct)
+        row = optic_row(name, band, keep, optics, direct, closure_isolation=isolated is not None)
+        if isolated is not None:
+            closure = closure_measurements(
+                {state: optics[state][2][keep] for state in materials},
+                {state: [d[state][keep] for d in direct] for state in materials},
+                {state: [d[state][keep] for d in isolated] for state in materials},
+            )
+            require(all(r["isolated_status"] == "within_engineering_tolerance" for r in closure["states"].values()),
+                    f"{name}/{band}: isolated Alpha control disagrees with first-hit visibility")
+            require(closure["isolated_material_delta_status"] == "within_engineering_tolerance",
+                    f"{name}/{band}: isolated material intervention disagrees with first-hit visibility")
+            row["closure_isolation"] = closure
         k = geometry_mask["source_face"][paired][keep]
         row.update(
             view_deg=summary(np.degrees(np.arccos(mu[keep]))),
@@ -398,16 +453,23 @@ def measure_view(view, scene, lamp, target, body, skin, stocking, materials, sna
         aux[name + "_fallback"] = invalid
         aux[name + "_direct_seed0"] = direct[0][name]
         aux[name + "_direct_seed1"] = direct[1][name]
+        if isolated is not None:
+            aux[name + "_isolated_alpha_seed0"] = isolated[0][name]
+            aux[name + "_isolated_alpha_seed1"] = isolated[1][name]
     np.savez_compressed(OUT / f"measurement_samples_{view}.npz", **aux)
-    return {
+    result = {
         "camera": camera_info, "required_regions": regions, "ray_visibility_counts": attrition,
         "registered_roi_counts": registered, "dim_excluded": int((~light_valid).sum()),
         "partial_backing_excluded": int((~full_backing).sum()),
         "independent_seed_readback": seed_proof, "regions": metric_rows,
-    }, beauty_full[0]["refreshed"]
+    }
+    if isolated is not None:
+        result["closure_isolation"] = {"source_identity": identity, "independent_seed_readback": closure_seed_proof,
+                                       "full_camera_restore_max_rgb": 0}
+    return result, beauty_full[0]["refreshed"]
 
 
-def optic_row(region, band, keep, optics, direct):
+def optic_row(region, band, keep, optics, direct, closure_isolation=False):
     typed = {}
     for name, (rgb, alpha, predicted, invalid) in optics.items():
         measured = direct[0][name][keep]
@@ -426,12 +488,14 @@ def optic_row(region, band, keep, optics, direct):
         typed[name]["absolute_visibility_status"] = (
             "within_engineering_tolerance" if absolute_error <= ABSOLUTE_VISIBILITY_LIMIT else "unresolved"
         )
-        require(absolute_error < 0.08, f"{region}/{band}/{name}: gross visibility discrepancy ({absolute_error})")
+        if not closure_isolation:
+            require(absolute_error < 0.08, f"{region}/{band}/{name}: gross visibility discrepancy ({absolute_error})")
     l, r = optics["legacy"][2][keep], optics["refreshed"][2][keep]
     delta = [summary(q["refreshed"][keep] - q["legacy"][keep]) for q in direct]
     expected = float((r - l).mean())
     errors = [max(abs(channel - expected) for channel in row["mean"]) for row in delta]
-    require(max(errors) < INTERVENTION_LIMIT, f"{region}/{band}: repeated material delta disagrees with optical control")
+    if not closure_isolation:
+        require(max(errors) < INTERVENTION_LIMIT, f"{region}/{band}: repeated material delta disagrees with optical control")
     observed = [float(np.mean(d["mean"])) for d in delta]
     resolved = (min(map(abs, observed)) >= 0.003 and observed[0] * observed[1] > 0
                 and expected * observed[0] > 0 and abs(observed[0] - observed[1]) < 0.002)
@@ -543,6 +607,8 @@ def main():
             and receipt["changed_texels"]["optics_v1"] > 0
             and receipt["changed_texels"]["base_rgb"] == 0, "unexpected authored material channel changes")
     materials = {"legacy": legacy, "refreshed": refreshed}
+    closure_materials = ({state: make_isolated_closure(mat, CLOSURE_MATERIAL_NAMES[state])
+                          for state, mat in materials.items()} if ISOLATE_CLOSURE else None)
     np.savez_compressed(OUT / "source_chart.npz", source_faces=triangles, neutral_positions_m=neutral,
                         posed_positions_m=posed, uv=chart, neutral_metric=neutral_j, posed_metric=posed_j)
     reports = {}
@@ -550,20 +616,23 @@ def main():
     for view in CAMERAS:
         reports[view], reopened_candidate = measure_view(
             view, scene, lamp, target, body, skin, stocking, materials, snapshot,
-            (neutral_j, posed_j, metric_delta),
+            (neutral_j, posed_j, metric_delta), closure_materials=closure_materials, native_receipt=receipt,
         )
         if view == "whole_leg":
             packed_expected = reopened_candidate
     rows = [row for report in reports.values() for row in report["regions"]]
     require(len(rows) == len(REGIONS_M) * len(BANDS), "missing region/view measurement")
-    require(len({r["region"] for r in rows if r["material_delta_status"] == "resolved_engineering_effect"}) >= 2,
-            "no resolved transfer gradient across distinct regions")
-    require(max(abs(r["measured_material_delta_rgb"]["mean"][0]) for r in rows) > 0.009
-            and max(abs(r["repeated_material_delta_rgb"]["mean"][0]) for r in rows) > 0.009,
-            "no resolved optical delta across both seeds in any registered ROI")
+    if ISOLATE_CLOSURE:
+        print("FULL_LEG_ISOLATED_GRADIENT", json.dumps(isolated_gradient_proof(rows)), flush=True)
+    else:
+        require(len({r["region"] for r in rows if r["material_delta_status"] == "resolved_engineering_effect"}) >= 2,
+                "no resolved transfer gradient across distinct regions")
+        require(max(abs(r["measured_material_delta_rgb"]["mean"][0]) for r in rows) > 0.009
+                and max(abs(r["repeated_material_delta_rgb"]["mean"][0]) for r in rows) > 0.009,
+                "no resolved optical delta across both seeds in any registered ROI")
     packed_path = verify_reopen(scene, lamp, target, stocking, refreshed, packed_expected)
     report = {
-        "schema": "reachin-blender-full-leg-strain.v1",
+        "schema": "reachin-blender-full-leg-strain.v2" if ISOLATE_CLOSURE else "reachin-blender-full-leg-strain.v1",
         "scope": "native Standard left LOD0 open toe, instep through lower thigh; static engineering diagnostic",
         "blender": bpy.app.version_string, "color": "scene-linear Rec.709", "image_origin": "top-left",
         "base_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
@@ -587,6 +656,14 @@ def main():
         "outputs": {p.name: sha_file(p) for p in sorted(OUT.iterdir()) if p.suffix in (".npz", ".png", ".exr")},
         "camera_views": reports,
     }
+    if ISOLATE_CLOSURE:
+        report["closure_protocol"] = {
+            "id": CLOSURE_PROTOCOL, "materials": CLOSURE_MATERIAL_NAMES,
+            "neutral_backing": "black_or_unit_white_emission_no_sampling",
+            "alpha_closure": "native_Opacity_mixes_white_Transparent_and_black_Diffuse",
+            "scene_controls": {"world_energy": 0, "lamp_energy": 0, "max_bounces": 0},
+            "full_camera_response_is_not_direct_transmittance": True,
+        }
     out = OUT / "full_leg_strain_receipt.json"
     out.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     print("BLENDER53_FULL_LEG_STRAIN_PASS", json.dumps({

@@ -11,8 +11,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from render_optical_coupon_blender import exr_channels
+from blender_full_leg_alpha_closure import CLOSURE_MATERIAL_NAMES, check_isolated_closure
 from strain_gradient_metrics import (
     ABSOLUTE_VISIBILITY_LIMIT, BANDS, INTERVENTION_LIMIT, REGIONS_M, SKIN_MIN_LUMA,
+    CLOSURE_PROTOCOL, closure_capture_identity, closure_exr_note, closure_frame_note, closure_measurements, isolated_gradient_proof,
     direct_visibility, face_metrics, independent_seeds, relative_metrics, roi_masks,
     sample_repeat_u_clamp_v, summary,
 )
@@ -107,7 +109,7 @@ def check_summary(values, declared, label):
             f"reported {label} does not match raw evidence")
 
 
-def check_optics_row(row, keep, captures, optics):
+def check_optics_row(row, keep, captures, optics, closure_isolation=False):
     key = row["region"] + "/" + row["view"]
     for state, (rgb, alpha, model, invalid) in optics.items():
         claimed = row["optics"][state]
@@ -131,8 +133,10 @@ def check_optics_row(row, keep, captures, optics):
         d.append(y.mean(axis=0, dtype=np.float64))
     max_error = max(abs(float(x) - e) for y in d for x in y)
     require(abs(e - row["analytic_material_delta"]) < 3e-7 and
-            abs(max_error - row["material_delta_mean_abs_error_rgb_max"]) < 3e-7
-            and max_error < INTERVENTION_LIMIT, "paired intervention error differs from the raw control")
+            abs(max_error - row["material_delta_mean_abs_error_rgb_max"]) < 3e-7,
+            "paired intervention error differs from the raw control")
+    if not closure_isolation:
+        require(max_error < INTERVENTION_LIMIT, "legacy paired intervention exceeds tolerance")
     o = [float(y.mean()) for y in d]
     resolved = min(map(abs, o)) >= 0.003 and o[0] * o[1] > 0 and e * o[0] > 0 and abs(o[0] - o[1]) < 0.002
     status = "resolved_engineering_effect" if resolved else "unresolved_small_difference"
@@ -152,7 +156,24 @@ def check_beauty_row(claimed, frames, keep):
                       row["refreshed_minus_legacy_rgb"], "beauty material delta")
 
 
+def compare_claim(actual, claimed, label):
+    if isinstance(actual, dict):
+        require(isinstance(claimed, dict) and actual.keys() == claimed.keys(), f"{label}: measurement contract differs")
+        for key in actual:
+            compare_claim(actual[key], claimed[key], label + "/" + key)
+    elif isinstance(actual, list):
+        require(isinstance(claimed, list) and len(actual) == len(claimed), f"{label}: measurement shape differs")
+        for i, (a, b) in enumerate(zip(actual, claimed, strict=True)):
+            compare_claim(a, b, label + "/" + str(i))
+    elif isinstance(actual, float):
+        require(type(claimed) in (float, int) and np.isfinite(claimed) and abs(actual - claimed) <= 3e-7,
+                f"{label}: measured value differs from raw evidence")
+    else:
+        require(type(actual) is type(claimed) and actual == claimed, f"{label}: measurement status differs")
+
+
 def check_view(name, settings, folder, report, chart, materials):
+    closure_isolation = report["schema"] == "reachin-blender-full-leg-strain.v2"
     seed0, seed1 = report["sample_settings"]["seeds"]
     require(seed0 != seed1, "duplicate seed labels")
     shape = settings["camera"]["resolution"]
@@ -174,23 +195,54 @@ def check_view(name, settings, folder, report, chart, materials):
         gap = masks["camera_ray_gap_m"][mask]
         regions = masks["region"][mask]
         optics = {state: material_inputs(mat, masks["uv"][mask], mu) for state, mat in materials.items()}
+    identity = None
+    if closure_isolation:
+        identity = closure_capture_identity(report["outputs"]["source_chart.npz"], report["recipe_sha256"],
+                                            report["binding_sha256"], report["native_pose_optics_receipt"],
+                                            settings["camera"], mask)
+        require(identity == settings["closure_isolation"]["source_identity"], "closure source identity changed")
+
+    def read_role(stage, seed, state, backing):
+        filename = f"{name}_{stage}_{seed}_{state}_{backing}.exr"
+        if closure_isolation:
+            require(filename in report["outputs"], "missing role artifact hash")
+            note = closure_frame_note(identity, name, seed, stage, state, backing)
+            require(closure_exr_note(folder / filename) == note, f"raw EXR role mismatch: {filename}")
+        return exr(folder / filename, shape)
+
     with np.load(folder / f"measurement_samples_{name}.npz", allow_pickle=False) as samples:
         captures = []
+        isolated = []
         full_backing = np.ones(len(fi), dtype=bool)
         for i, seed in enumerate((seed0, seed1)):
             data = {}
+            pore = {}
             for state in ("bare", "legacy", "refreshed"):
-                black, white = (
-                    exr(folder / f"{name}_direct_{seed}_{state}_{v}.exr", shape)[mask]
-                    for v in ("black", "white")
-                )
-                require(np.abs(black).max() <= 1e-6, f"raw direct black leak: {name}/{seed}/{state}")
-                data[state] = white - black
+                black, white = (read_role("direct", seed, state, v) for v in ("black", "white"))
+                require(np.abs(black[mask]).max() <= 1e-6, f"raw direct black leak: {name}/{seed}/{state}")
+                data[state] = white[mask] - black[mask]
                 if state != "bare":
                     require(np.array_equal(data[state], samples[f"{state}_direct_seed{i}"]),
                             f"raw EXR readback differs from registered pixels: {name}/{seed}/{state}")
+                if closure_isolation:
+                    p_black, p_white = (read_role("isolated_alpha", seed, state, v) for v in ("black", "white"))
+                    require(np.abs(p_black[mask]).max() <= 1e-6, f"isolated Alpha black leak: {name}/{seed}/{state}")
+                    pore[state] = p_white[mask] - p_black[mask]
+                    if state == "bare":
+                        require(np.array_equal(black, p_black) and np.array_equal(white, p_white),
+                                "isolated bare backing differs from full control")
+                    else:
+                        require(np.array_equal(pore[state], samples[f"{state}_isolated_alpha_seed{i}"]),
+                                "isolated raw evidence differs from registered samples")
+                    if seed == seed0 and state in ("bare", "refreshed"):
+                        r_black, r_white = (read_role("restored", seed, state, v) for v in ("black", "white"))
+                        require(np.array_equal(black, r_black) and np.array_equal(white, r_white)
+                                and settings["closure_isolation"]["full_camera_restore_max_rgb"] == 0,
+                                "full camera A/B/A restore differs from raw EXR")
             full_backing &= np.max(abs(data["bare"] - 1), axis=1) <= 1e-6
             captures.append(data)
+            if closure_isolation:
+                isolated.append(pore)
         y = np.array([0.2126, 0.7152, 0.0722])
         labels = ("skin_only", "legacy", "refreshed", "legacy_shadow", "refreshed_shadow",
                   "legacy_yarn", "refreshed_yarn")
@@ -213,6 +265,17 @@ def check_view(name, settings, folder, report, chart, materials):
             seed_proof = independent_seeds(samples[state + "_direct_seed0"][valid],
                                            samples[state + "_direct_seed1"][valid])
             require(seed_proof == settings["independent_seed_readback"][state], "seed proof differs from raw data")
+            if closure_isolation:
+                proof = independent_seeds(isolated[0][state][valid], isolated[1][state][valid])
+                require(proof == settings["closure_isolation"]["independent_seed_readback"][state],
+                        "isolated seed proof differs from raw data")
+        if closure_isolation:
+            for data in captures:
+                require(np.max(abs(data["legacy"][valid] - data["refreshed"][valid])) >= 0.02,
+                        "full camera controls are insensitive to the material intervention")
+            for frame in frames:
+                require(np.max(abs(frame["legacy"][valid] - frame["refreshed"][valid])) > 0.002,
+                        "full beauty controls are insensitive to the material intervention")
         by_key = {(r["region"], r["view"]): r for r in settings["regions"]}
         require(len(by_key) == len(settings["regions"]) == len(settings["required_regions"]) * len(BANDS),
                 "duplicate or missing reported cohort")
@@ -233,7 +296,17 @@ def check_view(name, settings, folder, report, chart, materials):
             check_summary(np.degrees(np.arccos(mu[sel])), row["view_deg"], "shading-angle")
             check_summary(gap[sel], row["ray_gap_m"], "camera-ray gap")
             keep = np.flatnonzero(sel)
-            check_optics_row(row, keep, captures, optics)
+            check_optics_row(row, keep, captures, optics, closure_isolation=closure_isolation)
+            if closure_isolation:
+                control = closure_measurements(
+                    {state: optics[state][2][keep] for state in materials},
+                    {state: [d[state][keep] for d in captures] for state in materials},
+                    {state: [d[state][keep] for d in isolated] for state in materials},
+                )
+                compare_claim(control, row["closure_isolation"], region + "/" + band + "/closure")
+                require(all(r["isolated_status"] == "within_engineering_tolerance" for r in control["states"].values())
+                        and control["isolated_material_delta_status"] == "within_engineering_tolerance",
+                        "isolated Alpha first-hit or paired intervention exceeds tolerance")
             check_beauty_row(row["lights"], frames, keep)
     return int(accepted.sum()), set(by_key)
 
@@ -242,7 +315,43 @@ def run(folder, pinned_receipt):
     require(bpy.app.version[:2] == (5, 3), "replay requires Blender 5.3")
     path = checked_file(folder, "full_leg_strain_receipt.json", pinned_receipt)
     report = json.loads(path.read_bytes())
-    require(report["schema"] == "reachin-blender-full-leg-strain.v1", "unexpected report schema")
+    require(report["schema"] in ("reachin-blender-full-leg-strain.v1", "reachin-blender-full-leg-strain.v2"),
+            "unexpected report schema")
+    closure_isolation = report["schema"] == "reachin-blender-full-leg-strain.v2"
+    if closure_isolation:
+        require(report["closure_protocol"] == {
+            "id": CLOSURE_PROTOCOL, "materials": CLOSURE_MATERIAL_NAMES,
+            "neutral_backing": "black_or_unit_white_emission_no_sampling",
+            "alpha_closure": "native_Opacity_mixes_white_Transparent_and_black_Diffuse",
+            "scene_controls": {"world_energy": 0, "lamp_energy": 0, "max_bounces": 0},
+            "full_camera_response_is_not_direct_transmittance": True,
+        }, "unexpected closure protocol")
+        checked_file(folder, "recipe.rsk.json", report["recipe_sha256"])
+        checked_file(folder, "binding.json", report["binding_sha256"])
+        require(set(report["camera_views"]) == {"whole_leg", "instep"} and report["sample_settings"]["seeds"] == [251021, 251022]
+                and report["sample_settings"]["direct_spp"] == 128, "unexpected registered closure cameras or sampling")
+        expected_exrs = set()
+        for view in ("whole_leg", "instep"):
+            for stage in ("direct", "isolated_alpha", "restored"):
+                seeds = (251021,) if stage == "restored" else (251021, 251022)
+                states = ("bare", "refreshed") if stage == "restored" else ("bare", "legacy", "refreshed")
+                expected_exrs.update(f"{view}_{stage}_{seed}_{state}_{back}.exr" for seed in seeds
+                                     for state in states for back in ("black", "white"))
+            expected_exrs.update(f"{view}_light_{i}_{state}.exr" for i in (0, 1)
+                                 for state in ("skin_only", "legacy", "refreshed", "legacy_shadow", "refreshed_shadow",
+                                               "legacy_yarn", "refreshed_yarn"))
+            expected_exrs.add(f"{view}_light_0_legacy_restored.exr")
+        expected_exrs.add("whole_leg_light_0_refreshed_packed_reopen.exr")
+        require(expected_exrs == {name for name in report["outputs"] if name.endswith(".exr")},
+                "incomplete or unexpected EXR role manifest")
+        expected_npz = {"source_chart.npz"} | {f"{kind}_{view}.npz" for kind in ("ray_address", "measurement_samples")
+                                                  for view in ("whole_leg", "instep")}
+        require(expected_npz == {name for name in report["outputs"] if name.endswith(".npz")},
+                "incomplete or unexpected source registration manifest")
+    else:
+        require("closure_protocol" not in report and all("closure_isolation" not in view and
+                all("closure_isolation" not in row for row in view["regions"]) for view in report["camera_views"].values()),
+                "v2 closure claims cannot be replayed as v1")
     require(report["blender"] == bpy.app.version_string, "capture and replay Blender versions differ")
     require(report["visibility_limits"] == {"absolute_mean_bias": ABSOLUTE_VISIBILITY_LIMIT,
                                             "paired_intervention_max_mean_error": INTERVENTION_LIMIT},
@@ -252,6 +361,12 @@ def run(folder, pinned_receipt):
     blend = checked_file(folder, "full_leg_strain_snapshot.blend", report["packed_scene_sha256"])
     with np.load(folder / "source_chart.npz", allow_pickle=False) as chart:
         materials = check_packed_chart(blend, chart, report["native_pose_optics_receipt"])
+        if closure_isolation:
+            for state, material in materials.items():
+                name = CLOSURE_MATERIAL_NAMES[state]
+                isolated = bpy.data.materials.get(name)
+                require(isolated is not None, "packed isolated Alpha graph missing")
+                check_isolated_closure(material, isolated, name)
         faces = chart["source_faces"]
         for phase in ("neutral", "posed"):
             metric = face_metrics(chart[phase + "_positions_m"][faces], chart["uv"][faces],
@@ -265,8 +380,12 @@ def run(folder, pinned_receipt):
             covered += n
             groups |= measured
     require(groups == {(r, b) for r in REGIONS_M for b in BANDS}, "incomplete actual ROI readback")
+    if closure_isolation:
+        rows = [row for view in report["camera_views"].values() for row in view["regions"]]
+        print("FULL_LEG_ISOLATED_GRADIENT_REPLAY", json.dumps(isolated_gradient_proof(rows)), flush=True)
     print("BLENDER53_FULL_LEG_STRAIN_REPLAY_PASS", json.dumps({
         "cohorts": len(groups), "pixels": covered, "receipt_sha256": pinned_receipt,
+        "closure_isolation": closure_isolation,
     }), flush=True)
 
 
