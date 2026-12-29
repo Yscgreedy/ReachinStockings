@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::recipe::SCHEMA_VERSION;
+use crate::SCHEMA_VERSION;
 
 /// Bilateral placement / symmetry mode for an accessory item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]

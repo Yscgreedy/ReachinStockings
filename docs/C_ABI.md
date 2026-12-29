@@ -76,6 +76,8 @@ uv run tools/asset_contract.py --report target/ffi-py-report.json
 - **CI 覆盖**：Linux x64（`libreachin_ffi.so`）运行 C11 头文件检查、C++17 和 Python ctypes 客户端，并逐份核对两者的 #60 契约报告。Windows x64（`reachin_ffi.dll`）运行 Rust 测试与 Python ctypes 客户端，不包含 Windows C++ 客户端。
 - **后续宿主验收**：Blender 插件（[#65](https://github.com/Yscgreedy/ReachinStockings/issues/65)）与 Unreal 编辑器插件（[#68](https://github.com/Yscgreedy/ReachinStockings/issues/68)）的进程内加载、撤销与渲染将在各自任务中单独验收。
 
+上述宿主验收项是早期 ABI 基线的历史范围。当前插件的实际支持、已执行宿主门禁与仍未覆盖的场景分别见 [Blender 5.3 插件](../plugins/blender/README.md) 和 [UE 5.9 编辑器插件](../plugins/unreal/README.md)；不应从 ABI 符号数量推断任意宿主功能或材质物理标定已验收。
+
 ### Optional exact neutral charted-pair material verifier (V1)
 
 `reachin_verify_charted_pair_v1` accepts the explicit byte buffers of the
@@ -102,7 +104,7 @@ arbitrary GLB verification is implied.
 
 ## All Exported Functions Index (`reachin_ffi.h`)
 
-Verified 37/37 exact match between `REACHIN_FFI_API` declarations in [`crates/reachin-ffi/include/reachin_ffi.h`](../crates/reachin-ffi/include/reachin_ffi.h) and `pub extern "C" fn` exports in `crates/reachin-ffi/src/`.
+Verified against `main` at `6bd637ccfbee07ea91bf6d418d71813f726695c4`: 37/37 exact match between `REACHIN_FFI_API` declarations in [`crates/reachin-ffi/include/reachin_ffi.h`](../crates/reachin-ffi/include/reachin_ffi.h) and `pub extern "C" fn` / `pub unsafe extern "C" fn` exports in `crates/reachin-ffi/src/`.
 
 | Group | Function | Header line | Rust export |
 | --- | --- | --- | --- |

@@ -1,10 +1,60 @@
 # Local Product V1 library (#186)
 
 Use `reachin_core::product_library::ProductLibrary` to store small, self-contained
-projects in one JSON file. This opt-in Rust API leaves the Recipe, Product V1,
+projects in one JSON file. This opt-in CLI and Rust API leaves the Recipe, Product V1,
 pattern cache and generated export package formats unchanged.
 
-## Save and reopen
+## CLI walkthrough
+
+Run from the repository root with `reachin-cli` on PATH and fresh output names.
+This example imports the existing black fixture. Its second revision is a
+synthetic edit in denier for testing. No measurement or license is implied.
+
+```sh
+reachin-cli migrate-product --recipe validation/asset-v1/black.rsk.json --namespace base > base.json
+reachin-cli product-library add --document base.json --source fixture --license unknown --out one.json
+reachin-cli product-library freeze --library one.json --instance base/instance@1 --out original.json
+
+# Prepare a second Product V1 document, updating both ends of each changed link.
+python3 - <<'PYTHON'
+import json
+with open("base.json", encoding="utf-8") as f:
+    doc = json.load(f)
+for role in ("instance", "product", "material"):
+    doc[role]["key"]["revision"] = 2
+doc["instance"]["data"]["product"]["revision"] = 2
+doc["product"]["data"]["material"]["revision"] = 2
+doc["material"]["data"]["legacy"]["industrial"]["components"][1]["linear_density"] = 16.0
+with open("revision.json", "x", encoding="utf-8") as f:
+    json.dump(doc, f)
+PYTHON
+
+reachin-cli product-library add --library one.json --document revision.json --source "synthetic edit" --license unknown --out two.json
+reachin-cli product-library index --library two.json
+reachin-cli product-library copy --library two.json --from base/instance@1 --product trial/product@1 --instance trial/instance@1 --material base/material@2 --source "synthetic edit" --license unknown --out three.json
+reachin-cli product-library freeze --library three.json --instance trial/instance@1 --out trial.json
+reachin-cli product-library resolve --library trial.json --instance trial/instance@1 --out resolved.json
+reachin-cli export-product --document resolved.json --out trial-export
+```
+
+`index` writes a versioned JSON report to stdout. Join `projects[].material` to
+`materials[].material` to see the original typed units and construction. Copy
+the exact selector from the report. The last `@` separates the ID from a
+positive decimal revision. Project rows include the instance, product,
+provenance, CLI capability and compiler diagnostics. A valid unsupported
+product can be archived. It cannot be exported via an implicit fallback.
+
+Omit `--material` to copy with the original material. Both destination keys
+must be fresh. Use `resolve` on `original.json` with `base/instance@1` to recover
+the original product independently. The index is a report, not a library file.
+
+All `product-library --out` operations validate first, write a new sibling and
+link it to a fresh output path. Use a local filesystem supporting hard links.
+An existing destination is never replaced. Directory durability after power
+loss is outside this guarantee. The shell redirection for `migrate-product`
+above requires a fresh filename to avoid shell truncation.
+
+## Rust API for save and reopen
 
 Starting with an existing checked Product V1 document, the following function
 writes a single-project library. Choose a fresh destination since `fs::write`
@@ -81,7 +131,7 @@ Run from the repository root with cached dependencies.
 
 ```sh
 cargo test --locked --offline -p reachin-core --test product_library
-cargo test --locked --offline -p reachin-cli --test product_library
+cargo test --locked --offline -p reachin-cli --test product_library --test product_library_commands
 ```
 
 The CLI test drops the original library, reads the snapshot from disk, exports
