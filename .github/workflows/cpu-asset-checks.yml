@@ -181,7 +181,7 @@ jobs:
               ("test_grazing", 12),
               ("test_curved_optics", 16),
               ("test_skin_metrics", 17),
-              ("test_strain_gradient_metrics", 6),
+              ("test_strain_gradient_metrics", 10),
               ("test_measure_dual_reference", 5),
               ("reference_studio.test_audit", 3),
               ("test_highlight_sweep_pairs", 4),
