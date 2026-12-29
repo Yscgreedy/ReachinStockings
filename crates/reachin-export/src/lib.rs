@@ -23,6 +23,7 @@ pub mod wear_targets;
 mod chart_reference;
 mod chart_retained_lods;
 pub mod obj;
+pub mod pattern_masks;
 pub mod pattern_png;
 pub mod templates;
 pub mod yarn;

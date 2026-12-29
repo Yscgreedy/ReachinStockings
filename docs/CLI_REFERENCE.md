@@ -35,7 +35,7 @@ Common export flags (the `parse_common_flag` helper): `--resolution <256..4096>`
 
 ## Pattern layers and local library
 
-- `pattern-layers --input <layers.json> [--png <SHA256> <path> | --svg <SHA256> <path>]... --out <new-dir>` builds the documented design swatch. Source assets are SHA-bound, including on edits and cold reopen. SVG is a bounded static polygon mask subset, not general SVG/XML or host import; see [pattern-layer V1](../validation/pattern-layer-v1/README.md).
+- `pattern-layers --input <layers.json> [--png <SHA256> <path> | --svg <SHA256> <path>]... --out <new-dir>` builds the documented design swatch. Source assets are SHA-bound, including on edits and cold reopen. SVG is a bounded static polygon mask subset, also accepted by single-leg and native Blender dye bindings, without general SVG/XML support; see [pattern-layer V1](../validation/pattern-layer-v1/README.md).
 - `product-library --help` lists `add/index/copy/freeze/resolve/snapshot-recipe`. Exact `id@revision` selectors, declared source/license, and fresh no-overwrite output paths (a local filesystem supporting hard links) apply. `index` emits JSON; `freeze` creates a standalone library, and `resolve` writes a Product V1 document. See [ProductLibrary](PRODUCT_LIBRARY.md); this is not a remote catalog or rights-clearance service.
 - `product-library snapshot-recipe < trial.json` reads up to 1 MiB of canonical single-instance freeze bytes from stdin. It emits one JSON object with exact legacy recipe text, typed keys, provenance, dependency fingerprints and SHA-256 digests. Unsupported or lossy conversions fail without stdout. See the [Blender workflow](../plugins/blender/README.md).
 

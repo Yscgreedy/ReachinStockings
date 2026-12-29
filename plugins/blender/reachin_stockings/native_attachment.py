@@ -140,6 +140,55 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def validate_dye_sources(dye, request):
+    # Resolve only filenames derived from the bound document. Rust produces
+    # coverage; the host never evaluates SVG or resolves its references.
+    path = Path(request["dye_layers_path"])
+    require(not path.is_symlink() and path.is_file(), "Expected a regular retained document")
+    with path.open("rb") as f:
+        raw = f.read((2 << 20) + 1)
+    require(len(raw) <= 2 << 20 and _sha(raw) == request["dye_layers_sha256"],
+            "Changed retained dye document")
+    doc = json.loads(raw.decode(), object_pairs_hook=_unique_fields, parse_constant=_bad_constant)
+    if not any(a["kind"] == "svg_mask" for a in doc["assets"]):
+        return
+    files = retained_resources(doc)
+    records = dye["resources"]
+    require(dye["mask_sampler"] == "png-mask-v1+rgb-luminance-v1+svg-mask-v1"
+            and len(files) == len(records) and set(files) == {r["file"] for r in records},
+            "Invalid retained SVG resource set")
+    for record in records:
+        name = record["file"]
+        limit, digest = files[name]
+        source = path.with_name(name)
+        require(not source.is_symlink() and source.is_file(), "Expected a regular retained mask")
+        with source.open("rb") as f:
+            data = f.read(limit + 1)
+        require(len(data) <= limit and _sha(data) == digest == record["sha256"],
+                "Invalid retained mask SHA-256")
+        if name.endswith(".svg"):
+            coverage = record["coverage_u8_sha256"]
+            require(record["rasterizer"] == "svg-mask-v1"
+                    and record["encoding"] == "linear_coverage"
+                    and record["coverage_grid"] == [64, 64]
+                    and isinstance(coverage, str) and len(coverage) == 64
+                    and all(c in "0123456789abcdef" for c in coverage), "Invalid SVG coverage receipt")
+
+
+def retained_resources(doc):
+    files = {}
+    for asset in doc["assets"]:
+        digest = asset["content_sha256"]
+        require(isinstance(digest, str) and len(digest) == 64
+                and all(c in "0123456789abcdef" for c in digest), "Invalid retained digest")
+        if asset["kind"] == "svg_mask" and asset["encoding"] == "linear_coverage":
+            files[f"svg-mask-v1-{digest}.svg"] = (64 << 10, digest)
+        else:
+            require(asset["kind"] == "png_mask", "Unsupported retained mask")
+            files[f"png-mask-v1-{digest}.png"] = (4 << 20, digest)
+    return files
+
+
 def _validate_dyed_input(receipt, request, side, info, textures):
     dyed = receipt.get("dyed")
     require(isinstance(dyed, dict) and dyed.get("schema") == DYED_RECEIPT_SCHEMA
@@ -161,6 +210,7 @@ def _validate_dyed_input(receipt, request, side, info, textures):
             and len(base["bytes"]) == base["width"] * base["height"] * 4
             and _sha(base["bytes"]) == dye["base_color_rgba8_sha256"],
             "invalid retained dye BaseColor resource receipt")
+    validate_dye_sources(dye, request)
     recipe = parse_recipe_json(json.dumps(dyed["recipe"], allow_nan=False))
     axis_digest = dyed["micro_knit_axis_rgba8_sha256"]
     if request["knit_axis"]:

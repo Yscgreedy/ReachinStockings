@@ -262,6 +262,28 @@ jobs:
           assert (work / "result.blend").is_file()
           print("BLENDER53_FROZEN_PRODUCT_PASS native_loads=10 rejected=11 material=1,2")
           PY
+      - name: Verify retained SVG dye and cold native replay without the addon
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-svg-dye.XXXXXXXX")
+          build="${CARGO_TARGET_DIR:-target}/release"
+          bridge=$(realpath -e "$build/examples/blender_native_stockings")
+          lib=$(realpath -e "$build/libreachin_ffi.so")
+          for cold in 0 1; do
+            export REACHIN_SVG_COLD="$cold"
+            export BLENDER_USER_RESOURCES="$root/home-$cold"
+            export BLENDER_USER_CONFIG="$BLENDER_USER_RESOURCES/config"
+            export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+            mkdir -p "$BLENDER_USER_SCRIPTS" "$BLENDER_USER_CONFIG"
+            blender --background --factory-startup --threads 2 --python-exit-code 1 \
+              --python plugins/blender/test_svg_dye_addon.py -- "$bridge" "$root/review" "$lib" \
+              2>&1 | tee "$root/host-$cold.log"
+          done
+          test "$(grep -c '^DYED_NATIVE_REJECT ' "$root/host-0.log")" -eq 5
+          grep -q '^SVG_DYE_PASS ' "$root/host-0.log"
+          grep -q '^SVG_DYE_COLD_PASS ' "$root/host-1.log"
       - name: Verify saved dye revision editor in the installed Blender 5.3 ZIP
         shell: bash
         timeout-minutes: 5

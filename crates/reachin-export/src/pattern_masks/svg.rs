@@ -2,13 +2,13 @@
 //! No entity expansion, CSS, resource resolution, recursion or unbounded curves.
 use std::collections::BTreeMap;
 
-const SIDE: usize = 64;
+pub(super) const SIDE: usize = 64;
 const UNIT: i64 = 1000;
 type Point = [i64; 2];
 
 pub(super) struct Mask {
     pub original: Vec<u8>,
-    pixels: Vec<u8>,
+    pub(super) pixels: Vec<u8>,
 }
 
 impl Mask {
