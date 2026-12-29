@@ -1,5 +1,9 @@
 """ReachinStockings native Blender addon (Issue #65: static mesh generation)."""
 
+# Packaging note: plugins/blender/build_zip.py injects 3 external canonical
+# modules into this package at build time: tools/reachin_single_leg_package.py,
+# tools/import_single_leg_blender.py, and plugins/blender/native_source.py.
+
 from __future__ import annotations
 
 import bpy
