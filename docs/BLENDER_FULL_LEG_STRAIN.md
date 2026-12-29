@@ -30,8 +30,8 @@
 
 ## 测量方式
 
-1. 无灯、无反射/漫反射间接反弹，切换同一人台为线性单位白/黑自发光。
-   原地相减，量出已注册相机射线到皮肤接收面的可见比例；无袜
+1. 关闭场景光源并设 Cycles `max_bounces=0`，切换同一人台为线性单位白/黑自发光。
+   原地相减，量出已注册像素上的完整材质相机增益。这个设置不等于只接受相机射线；无袜
    对照必须是 1，黑对照必须接近 0。使用两组 Cycles seed；两组中
    任一出现部分覆盖的白背板像素记为排除，不做亮度比归一化。
    对照由真实 packed OpticsV1 RGB、原 Alpha 与每射线法线估算的
@@ -102,7 +102,7 @@ seed 证明来自像素值的非平凡区别；没有可靠小变化的格子明
 
 ### 可选 v2：分离直接 Alpha 孔隙控制与完整相机响应
 
-完整 Principled 材质在无灯、无次级反弹的黑/白自发光背板控制中，仍可能
+完整 Principled 材质在无灯且 `max_bounces=0` 的黑/白自发光背板控制中，仍可能
 得到不等于 `1 − Opacity` 的相机增益。该差值不能强行解释为 OpticsV1
 直透估算误差、某个独立 BSDF 叶瓣的贡献，或实物积分透射率。v1 的
 完整相机估算偏差和工程差分仍保留原有定义。
@@ -146,3 +146,39 @@ v2 中完整相机响应与首交点估算的绝对/差分比较只保留作为�
 packed 复制图、原生 EXR 角色与 hash 完整集合、同一源/相机/遮罩 ID、所有
 黑白控制与恢复、seed 独立性和全部 15 队列的隔离增益、残差及应变驱动
 差值；改写角色、错误互换帧、重复 seed、改写摘要或缺少任一队列应拒绝。
+
+### 可选：完整材质的背板光路分类（#232 / #100）
+
+完整相机增益高于隔离 Alpha 时，先定位额外信号，再决定是否改材质。
+从可信 v2 回执独立复验并重开同一个 packed 场景，只改变**自发光背板**
+在哪一类 Cycles 到达射线上发光。真实的 Legacy / Refreshed 袜材质、几何、
+UV 和姿态不变。使用两台登记相机、原两组 seed 和相同的 128 SPP。
+
+分别按 Light Path 的 Camera → Diffuse → Glossy 优先级形成互斥类别；
+不属于任何一类的信号归入 Other，不假定其为零。每次输出黑、单位白、
+四类背板、独立权重编码背板、恢复单位白共八张 RGB float32 EXR。
+分类之和须重建单位背板实际像素，按 1/16、1/4、5/8、7/8 加权后须
+重建另一张实际编码背板图；两项逐像素舍入容差均为 1e−5。仅检查总和
+无法检出类别互换。单位黑白差须逐像素等于原 v2 的对应 seed/state，
+恢复图也要与单位图完全一致。每张 EXR 的非叠加 Note 绑定源 v2 pin、
+相机、材质、seed 和类别。完整重放校验全部 64 帧、两种材质各自的
+15 个 ROI、两组种子的逐类 RGB 以及相机类与原隔离 Alpha 的差。
+不把没有可分辨信号的类别当成错误，也不把相机类强行拟合到解析值。
+
+已有 v2 文件时，以下两个操作分别使用**新的**输出目录和独立保留的可信哈希：
+```sh
+blender -b --factory-startup --python-exit-code 1 --python tools/blender_backing_path_probe.py -- \
+  capture --source "$work/evidence" --source-sha256 "$trusted_v2_sha" --output "$work/backing"
+blender -b --factory-startup --python-exit-code 1 --python tools/blender_backing_path_probe.py -- \
+  replay --source "$work/evidence" --source-sha256 "$trusted_v2_sha" --output "$work/backing" \
+  --receipt-sha256 "$trusted_backing_sha"
+```
+
+在当前 Standard 左腿露趾场景中，大腿下段轮廓 Refreshed 红通道的完整
+单位白增益约 0.131。背板仅对相机类发光时约 0.056，与原隔离
+Alpha 控制约 0.056 一致到该区域均值的几万分之一；Diffuse 类约
+0.015、Glossy 类约 0.060。两 seed 重现。这里分的是**到达这个发光背板
+时的渲染器路径类型**，不是分离袜体的主镜面、Coat、Sheen 等单一叶瓣，
+也不表示默认灯光下的最终画面有 0.060 来自某一物理机制。不能把工程
+背板试验当作真实织物 BRDF、积分透射、实物接触或跨宿主一致性验证。
+本流程不修改生产材质，不以消除完整增益−隔离 Alpha 的差作为调参目标。

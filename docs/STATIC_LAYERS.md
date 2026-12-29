@@ -51,3 +51,39 @@ cargo test --offline --locked --release -p reachin-geometry --lib stack253 -- --
 |≥0.44|149|0.125784 / 0.128391 / 0.129614 / 0.129922|0.125786 / 0.128389 / 0.129614 / 0.129922|0.256951|
 
 该控制步不求解局部张力、接触压力或摩擦，也未测外轮廓、宿主透明排序或其他 LOD。
+
+## #253 已认证样片的 Blender 5.3 叠穿演示
+
+仅上述 Generic 左腿 Relaxed 同款双件。重跑 release 测试，旧失败回滚通过后才可在
+`REACHIN_STACK253_LOOKDEV_OUTPUT` 指定的**新文件**写出接受终态。生成器固定读取该收据
+的 SHA-256；其他几何、已有输出或缺失匹配库不会降级为任意双件。Blender 场景只渲染两件
+中面及原始人体，收据中的半厚和距离是上游几何证书，不由 Cycles 重求。
+
+```sh
+root="$(mktemp -d)"
+cargo build --locked --release -p reachin-ffi
+REACHIN_STACK253_LOOKDEV_OUTPUT="$root/accepted.json" cargo test --locked --release \
+  -p reachin-geometry --lib dynamics::guarded::tests::stack253::relaxed_left \
+  -- --ignored --exact --nocapture
+python3 tools/build_certified_stack_blender.py \
+  --blender "$(command -v blender)" --lib target/release/libreachin_ffi.so \
+  --fixture "$root/accepted.json" --out "$root/packed.blend"
+BLENDER_USER_RESOURCES="$root/source-free-home" blender --background --factory-startup \
+  --disable-autoexec --threads 2 --python-exit-code 1 "$root/packed.blend" \
+  --python tools/check_certified_stack_blender.py -- "$root/raw"
+# 分析脚本依赖 NumPy 2.3.5 与 OpenEXR 3.5.5。
+python3 tools/measure_certified_stack.py "$root/raw" \
+  --blend-sha256 "$(sha256sum "$root/packed.blend" | cut -d' ' -f1)"
+```
+
+`packed.blend` 包含两件可分别选择、隐藏或移除的物体，保留物理点与每角 UV、
+s、stretch，分别使用真实原生 FFI 生成并打包的六通道 Optics V1 材质。颜色是刻意
+不同的对照，不是测得的纺织参数。归档内置全部材质资产，重新打开无需生成用库或插件。
+
+真实 Cycles 的 31 个 Float32 EXR 验证两视角、两个独立随机种子、双件/单件/无件、
+内外材质调换、透明反弹预算与 A/B/A。两视角共 5533 个有序射线（2769/2764），
+实际中面 BVH 无两两相交，入射充分的可见射线按外件→内件→人体命中。调换同一对
+材质后，前/后视角区域平均的最大线性 RGB 分量差分别约 0.835/0.070，
+高于种子间对应的 0.00131/0.0000403；恢复、反向对象链接顺序、移除外件与仅隐藏外件
+的对照逐像素相同。这些是限定场景的渲染响应，不是光学透射标定、任意透明排序、
+全套 48 配置、曲面接触压力或跨宿主合成的验收。现有生产多件协议没有因此开放同腿。

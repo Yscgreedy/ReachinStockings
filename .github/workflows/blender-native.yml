@@ -555,3 +555,32 @@ jobs:
           test "$(grep -c '^OK$' "$checker_receipt")" -eq 1
           cargo run --locked --release -p reachin-geometry --example yarn_compression > "$cycle"
           python3 tools/check_yarn_compression_cycle.py validation/yarn-compression-v1/cycle.csv "$cycle"
+      - name: Replay the certified #253 same-leg stack through native Cycles
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-certified-stack.XXXXXXXX")
+          export PYTHONDONTWRITEBYTECODE=1
+          export REACHIN_STACK253_TEST_ROOT="$root"
+          export REACHIN_STACK253_TEST_BLENDER="$(realpath -e "$(command -v blender)")"
+          export REACHIN_STACK253_TEST_LIBRARY="$(realpath -e "${CARGO_TARGET_DIR:-target}/release/libreachin_ffi.so")"
+          REACHIN_STACK253_LOOKDEV_OUTPUT="$root/accepted.json" cargo test --locked --release \
+            -p reachin-geometry --lib dynamics::guarded::tests::stack253::relaxed_left \
+            -- --ignored --exact --nocapture 2>&1 | tee "$root/rust.log"
+          test "$(grep -c '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$root/rust.log")" -eq 1
+          grep -Fx 'STACK253_LOOKDEV sha256=c3eb859c95d42fdf3794afac14272770b100da478703f30495ed3da5e12fc627 bytes=496052' "$root/rust.log"
+          python3 tools/build_certified_stack_blender.py --blender "$REACHIN_STACK253_TEST_BLENDER" \
+            --lib "$REACHIN_STACK253_TEST_LIBRARY" --fixture "$root/accepted.json" --out "$root/packed.blend"
+          BLENDER_USER_RESOURCES="$root/source-free-home" "$REACHIN_STACK253_TEST_BLENDER" \
+            --background --factory-startup --disable-autoexec --threads 2 --python-exit-code 1 \
+            "$root/packed.blend" --python tools/check_certified_stack_blender.py -- "$root/raw"
+          python3 -m venv "$root/python"
+          py="$root/python/bin/python"
+          "$py" -m pip install --disable-pip-version-check --only-binary=:all: --timeout 15 --retries 1 \
+            'numpy==2.3.5' 'OpenEXR==3.5.5'
+          "$py" tools/measure_certified_stack.py "$root/raw" \
+            --blend-sha256 "$(sha256sum "$root/packed.blend" | cut -d' ' -f1)"
+          "$py" -m unittest discover -s tools -p test_certified_stack_blender.py -v 2>&1 | tee "$root/check.log"
+          grep -Eq '^Ran 8 tests in ' "$root/check.log"
+          grep -Fx 'OK' "$root/check.log"

@@ -272,7 +272,7 @@ def direct_camera_controls(view, scene, lamp, body, stockings, materials, mask, 
                            stage="direct", identity=None):
     # A white/black camera gain. Full Principled includes its full camera
     # response; only the isolated Alpha closure is a direct pore control.
-    # No lamps, world, secondary bounce or reflective skin in either lane.
+    # A zero max-bounce setting does not make the emissive backing camera-ray-only.
     scene.cycles.max_bounces = 0
     scene.cycles.samples = TRANSFER_SPP
     scene.cycles.seed = seed
