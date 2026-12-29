@@ -1,6 +1,41 @@
 # 穿戴组合 V1
 
-[#207](https://github.com/Yscgreedy/ReachinStockings/issues/207) 的 [Wardrobe](../../crates/reachin-core/src/wardrobe.rs) 描述同一人体上的多件袜类。组合文件使用独立的 `wardrobe_version: 1`。已有 CLI 和宿主仍读取单件 Recipe，不能直接消费组合文件。应用遇到不支持的版本或组合时应报告不支持，禁止截取首件导出。
+[#207](https://github.com/Yscgreedy/ReachinStockings/issues/207) 的 [Wardrobe](../../crates/reachin-core/src/wardrobe.rs) 描述同一人体上的多件袜类。组合文件使用独立的 `wardrobe_version: 1`。旧单件 Recipe 入口不能直接消费组合文件。应用遇到不支持的版本或组合时应报告不支持，禁止截取首件导出。
+
+## 命令行回放（#212）
+
+在仓库根目录构建独立的 CPU 工具。以下示例使用新文件名，避免重定向覆盖输入。
+
+```sh
+cargo build --release --locked -p reachin-geometry --bin reachin-wardrobe
+target/release/reachin-wardrobe from-recipe validation/asset-v1/black.rsk.json > black.wardrobe-replay.json
+target/release/reachin-wardrobe replay black.wardrobe-replay.json
+target/release/reachin-wardrobe single-recipe black.wardrobe-replay.json > restored.rsk.json
+```
+
+`from-recipe` 使用固定命名空间 `design` 创建单件历史。将上述历史的 `commands`
+替换为下列数组，再运行 `replay`，即可查看复制、隐藏和重新显示时的复用情况。
+
+```json
+[
+  {"op":"copy","source":"design/piece","id":"second"},
+  {"op":"visibility","id":"second","visible":false},
+  {"op":"visibility","id":"second","visible":true}
+]
+```
+
+报告的 `initial` 是初始帧，`commands[i]` 是第 i 条命令后的帧（从 0 开始）。
+`reopened` 在同一进程中重新读取原文件、核对输入字节、重新解析历史并复用末帧。
+每帧给出可见 ID 顺序、命中和新生成 ID、生成次数、组合命中及完整 LOD0 摘要。
+只要有一步无法预览或两次读取内容不同，命令就以非零状态退出，错误写入 stderr。
+新进程从空缓存开始，不保存网格到磁盘。每件独立生成，顺序只用于组织预览，
+不计算件间接触，也不输出叠穿资产。
+
+工具最多读取 2 MiB UTF-8 JSON，历史最多 128 条命令，预览每步最多 16 件（含隐藏件）。
+`single-recipe` 只导出能由旧配方表示的末态设计，无法保留历史；复制后即使隐藏副本也会拒绝。
+导出沿用主线配方序列化规则，可能调整字段顺序并补写默认的 `pose.use_cc0_mannequin`，不保留原始 JSON 排版。
+运行 `cargo test --release --locked -p reachin-geometry --test wardrobe_cli -- --nocapture`
+可查看真实子进程回放证据。
 
 ## 数据与身份
 

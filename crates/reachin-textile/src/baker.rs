@@ -2,7 +2,7 @@ use std::f32::consts::TAU;
 
 use reachin_core::strain::{Reference, Strain};
 
-use crate::craft_regions::reinforcement_weights;
+use crate::{craft_regions::reinforcement_weights, smoothstep};
 use reachin_core::{
     GarmentCutTemplate, NormalConvention, OpenPbrSurface, PatternType, Recipe, WeaveType,
 };
@@ -62,12 +62,6 @@ fn linear_to_srgb(x: f32) -> f32 {
     } else {
         1.055 * x.powf(1.0 / 2.4) - 0.055
     }
-}
-
-#[inline]
-pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// Periodic dye and twist variation in garment UVs. Integer circumferential

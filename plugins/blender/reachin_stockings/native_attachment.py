@@ -15,6 +15,7 @@ from .native_source import require, sample
 from .recipe import compute_micro_normal_scale, parse_recipe_json
 
 MANIFEST_SCHEMA = "reachin-blender-bind.v1"
+LOCAL_MANIFEST_SCHEMA = "reachin-blender-local-bind.v1"
 DYED_MANIFEST_SCHEMA = "reachin-blender-dyed-bind.v1"
 DYED_RECEIPT_SCHEMA = "reachin-native-dyed-attachment.v1"
 ATTACHMENT_SCHEMA = "reachin-native-attachment.v1"
@@ -37,7 +38,7 @@ def _bad_constant(value):
     raise ValueError(f"non-finite manifest value: {value}")
 
 
-def _load_manifest(filepath, *, dyed):
+def _load_manifest(filepath, *, dyed, allow_local=False):
     require(filepath and "\0" not in filepath, "select a local binding manifest JSON")
     if filepath.startswith("//"):
         require(bpy.data.filepath and Path(bpy.data.filepath).is_absolute(),
@@ -52,11 +53,14 @@ def _load_manifest(filepath, *, dyed):
     document = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields,
                           parse_constant=_bad_constant)
     expected = {"schema", "semantic", "rig"}
+    schema = DYED_MANIFEST_SCHEMA if dyed else MANIFEST_SCHEMA
     if dyed:
         expected |= {"wardrobe", "leg_overrides", "dye"}
-    require(isinstance(document, dict)
-            and set(document) == expected
-            and document["schema"] == (DYED_MANIFEST_SCHEMA if dyed else MANIFEST_SCHEMA),
+    elif allow_local and isinstance(document, dict) and document.get("schema") == LOCAL_MANIFEST_SCHEMA:
+        schema = LOCAL_MANIFEST_SCHEMA
+        expected.add("placement")
+        require(isinstance(document.get("placement"), dict), "expected neutral placement")
+    require(isinstance(document, dict) and set(document) == expected and document["schema"] == schema,
             "invalid binding manifest schema")
     semantic, manifest = document["semantic"], document["rig"]
     require(isinstance(semantic, dict) and isinstance(manifest, dict)
@@ -255,16 +259,17 @@ def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False, dyed=F
     require(not any(obj.get(SOURCE_PROP) == body and obj.get("reachin_attachment_side") == side
                     for obj in context.scene.objects),
             "a native attachment already exists for this source and side")
-    request = None
+    request = placement = None
     if dyed:
         require(recipe_json is None, "dyed native attachment uses its declared product recipe")
         if knit_axis:
             require(context.scene.render.engine == "CYCLES", "dyed native knit axis requires Cycles")
         semantic, manifest, request = load_dyed_manifest(filepath, knit_axis)
     else:
-        semantic, manifest = load_manifest(filepath)
+        _, document, semantic, manifest = _load_manifest(filepath, dyed=False, allow_local=True)
+        placement = document.get("placement")
     context.view_layer.update()
-    probe, _observed = sample(context, body, arm, semantic, manifest)
+    probe, _observed = sample(context, body, arm, semantic, manifest, placement=placement)
     probe["version"] = 1
     if dyed:
         generated = abi.generate_dyed_native_attachment(lib, request, probe, side)
@@ -298,6 +303,12 @@ def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False, dyed=F
     try:
         require(len(mesh.polygons) == lod0["triangle_count"], "invalid output triangle count")
         obj = bpy.data.objects.new(name, mesh)
+        if placement is not None:
+            # Identity local basis and parent inverse. Inherit only the source
+            # object's placement, never its mesh deformation a second time.
+            obj.parent = body
+            obj["reachin_local_bind"] = json.dumps(
+                {"schema": LOCAL_MANIFEST_SCHEMA, "placement": placement}, allow_nan=False)
         _install_rig(obj, body, arm, lod0, binding["vertices"], side)
         materials.on_stocking_generated(
             obj, material_data, info, textures, True,
