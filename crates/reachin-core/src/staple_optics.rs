@@ -208,7 +208,7 @@ impl Tile {
             }
         }
         let mut rows = Vec::with_capacity(SIDE * (SIDE + 1));
-        for row in cells.chunks_exact(SIDE) {
+        for row in cells.as_chunks::<SIDE>().0 {
             let mut total = [0.; 3];
             rows.push(total);
             for cell in row {
@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn roundoff_partition_is_tiny_and_material_failures_refuse() {
-        assert!(PARTITION_ROUNDOFF < 1. / SCALE);
+        const { assert!(PARTITION_ROUNDOFF < 1. / SCALE) };
         let ordinary = [0.2, 0.3, 0.4];
         assert_eq!(
             bounded_partition(ordinary).unwrap(),

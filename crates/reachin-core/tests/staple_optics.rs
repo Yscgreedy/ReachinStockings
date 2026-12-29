@@ -1,5 +1,7 @@
 use reachin_core::{
-    OpenPbrSurface, PRESETS, Recipe, fabric::Fabric, find_preset,
+    OpenPbrSurface, PRESETS, Recipe,
+    fabric::Fabric,
+    find_preset,
     staple::{Coupon, Origin, Profile, generate},
     staple_optics::{PITCH_MM, Response, SIDE, Tile},
 };
@@ -29,7 +31,13 @@ fn check_energy(r: Response) {
     assert_eq!(r.source, Origin::Derived);
     assert!((0.0..=r.transmission).contains(&r.gap) && r.transmission <= 1.);
     for i in 0..3 {
-        for v in [r.primary[i], r.geometry[i], r.fuzz[i], r.absorbed[i], r.reflection()[i]] {
+        for v in [
+            r.primary[i],
+            r.geometry[i],
+            r.fuzz[i],
+            r.absorbed[i],
+            r.reflection()[i],
+        ] {
             assert!((0.0..=1.).contains(&v));
         }
         assert!((r.reflection()[i] + r.transmission + r.absorbed[i] - 1.).abs() < 1e-10);
@@ -59,18 +67,40 @@ fn legacy_bytes() {
     let presets = PRESETS.iter().map(|p| find_preset(p.id).unwrap());
     for recipe in std::iter::once(Recipe::default()).chain(presets) {
         hash.update(serde_json::to_vec(&recipe).unwrap());
-        hash.update(OpenPbrSurface::from_recipe(&recipe).to_json_pretty().unwrap());
+        hash.update(
+            OpenPbrSurface::from_recipe(&recipe)
+                .to_json_pretty()
+                .unwrap(),
+        );
     }
     let digest: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(digest, "a90419f964ca142c5dd1392f746e1b971699ad59ca57722d79ebb8d20cd502cd");
+    assert_eq!(
+        digest,
+        "a90419f964ca142c5dd1392f746e1b971699ad59ca57722d79ebb8d20cd502cd"
+    );
 }
 
 #[test]
 fn fixed_finish_sweep() {
     for (name, input, rho, reference) in [
-        ("cotton", COTTON, None, [0.900966644, 0.016988608, 0.002855328, 0.906200180]),
-        ("wool", WOOL, None, [0.298618317, 0.116585512, 0.008421493, 0.373455718]),
-        ("cotton_1F", BLEND, Some(1200.), [0.878002167, 0.020981193, 0.002855328, 0.885186577]),
+        (
+            "cotton",
+            COTTON,
+            None,
+            [0.900966644, 0.016988608, 0.002855328, 0.906200180],
+        ),
+        (
+            "wool",
+            WOOL,
+            None,
+            [0.298618317, 0.116585512, 0.008421493, 0.373455718],
+        ),
+        (
+            "cotton_1F",
+            BLEND,
+            Some(1200.),
+            [0.878002167, 0.020981193, 0.002855328, 0.885186577],
+        ),
     ] {
         let c = coupon(input);
         let x = c.hairs[anchor(&c)].points_mm[0][0];
@@ -139,8 +169,16 @@ fn geometry_mass_and_empty_space() {
     assert_eq!(hole.absorbed, [0.; 3]);
     let plated = coupon(BLEND);
     assert!(Tile::project(&plated, x, 0., None).is_err());
-    let mixed = checked(&Tile::project(&plated, x, 0., Some(1200.)).unwrap(), [0.; 2], 1.024);
-    let plain = checked(&Tile::project(&coupon(COTTON), x, 0., None).unwrap(), [0.; 2], 1.024);
+    let mixed = checked(
+        &Tile::project(&plated, x, 0., Some(1200.)).unwrap(),
+        [0.; 2],
+        1.024,
+    );
+    let plain = checked(
+        &Tile::project(&coupon(COTTON), x, 0., None).unwrap(),
+        [0.; 2],
+        1.024,
+    );
     assert!(mixed.primary[0] > plain.primary[0]);
 }
 
