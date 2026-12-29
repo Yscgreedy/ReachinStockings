@@ -726,3 +726,19 @@ jobs:
           blender --background --factory-startup --threads 2 --python-exit-code 1 \
             --python tools/check_blender53_seam.py -- "$fixture" "$root/run" 2>&1 | tee "$root/host.log"
           python3 tools/verify_blender53_seam.py "$fixture" "$root"
+      - name: Verify installed Athletic left calf in Blender 5.3 Cycles
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/athletic-seam.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          mkdir "$BLENDER_USER_RESOURCES"
+          fixture="${CARGO_TARGET_DIR:-target}/release/examples/blender_seam"
+          lib=$(realpath -e "${CARGO_TARGET_DIR:-target}/release/libreachin_ffi.so")
+          python3 tools/test_verify_blender53_seam.py -v
+          python3 plugins/blender/build_zip.py --out "$root/addon.zip" --lib "$lib"
+          blender --background --factory-startup --disable-autoexec --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_seam.py -- "$fixture" "$root/run" "$root/addon.zip" "$lib" \
+            2>&1 | tee "$root/host.log"
+          python3 tools/verify_blender53_seam.py "$fixture" "$root" "$root/addon.zip" "$lib"

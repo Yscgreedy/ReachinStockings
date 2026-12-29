@@ -70,3 +70,47 @@ This exercises static-alpha fallback with an instrumented output. It does
 not validate final BSDF appearance, live armature binding, an installed
 package, Optics V1, Studio, GPU, animated filtering, the periodic U join,
 forefoot discontinuities or a general chart remap. No runtime path changes.
+
+## Installed Athletic left calf candidate
+
+The additional gate uses the Athletic left calf witness from
+`material_points`, raw face 1343 in order [740,782,784]. It uses the same
+23 weights, three levels and two poses as Standard. The historical raw
+corner U values approximately [0.537909,0.4627499,0.5372698] put x=32
+near the seam. The gate requires centre contrast there and exterior
+controls at x=6 and 50. No U unwrap or smoothing is applied.
+
+Run the following from the repository root on Linux with Blender 5.3.0,
+a writable RUNNER_TEMP and the Rust dependencies. Native CI already
+builds the library and example for earlier steps.
+
+```bash
+cargo build --locked --release -p reachin-ffi
+cargo build --locked --release -p reachin-geometry --example blender_seam
+set -euo pipefail
+root=$(mktemp -d "$RUNNER_TEMP/athletic-seam.XXXXXXXX")
+export BLENDER_USER_RESOURCES="$root/home"
+mkdir "$BLENDER_USER_RESOURCES"
+fixture="${CARGO_TARGET_DIR:-target}/release/examples/blender_seam"
+lib=$(realpath -e "${CARGO_TARGET_DIR:-target}/release/libreachin_ffi.so")
+python3 tools/test_verify_blender53_seam.py -v
+python3 plugins/blender/build_zip.py --out "$root/addon.zip" --lib "$lib"
+blender --background --factory-startup --disable-autoexec --threads 2 --python-exit-code 1 \
+  --python tools/check_blender53_seam.py -- "$fixture" "$root/run" "$root/addon.zip" "$lib" \
+  2>&1 | tee "$root/host.log"
+python3 tools/verify_blender53_seam.py "$fixture" "$root" "$root/addon.zip" "$lib"
+```
+
+The gate loads the ZIP in an isolated Blender profile. It requires the
+packaged ABI to match the build and runs Load Recipe JSON and Generate
+Stocking with the seam off and on. Prepared vertex indices may be split,
+so each operator corner must match its ordered raw position and UV. Copies
+of those managed materials supply the actual Alpha sockets. A separate
+invocation of the installed Rust ABI supplies the CPU texture bytes.
+The pose endpoints and LOD meshes still come from the Rust fixture, not
+a live Blender rig. The raw receipt and measured outputs are under
+`$root/run` and the host log is `$root/host.log`.
+
+This candidate awaits an installed host run. The existing report.json is
+Standard only. The lightweight Python tests use synthetic receipt data
+and do not measure Blender, physical garment fit or Generic U continuity.
