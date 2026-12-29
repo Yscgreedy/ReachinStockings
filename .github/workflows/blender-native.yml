@@ -209,6 +209,10 @@ jobs:
           test "$(grep -c '^DYED_NATIVE_REJECT ' "$root/host.log")" -eq 15
           test "$(grep -c '^ATTACH_READBACK ' "$root/host.log")" -eq 2
           test "$(grep -c '^BLENDER53_DYED_NATIVE_ATTACHMENT_PASS ' "$root/host.log")" -eq 1
+      - name: Verify placed dyed Standard LOD0 and cold reopen in Blender 5.3
+        shell: bash
+        timeout-minutes: 5
+        run: bash plugins/blender/local_dyed_bind.sh
       - name: Generate exact frozen ProductLibrary revisions in the installed Blender 5.3 ZIP
         shell: bash
         timeout-minutes: 5

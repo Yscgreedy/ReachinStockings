@@ -30,7 +30,8 @@ def pose(body, arm, names, left, right, pulse):
     bpy.context.view_layer.update()
 
 
-def check(objects, body, arm, baseline, predictions, label):
+def check(objects, body, arm, baseline, predictions, label, *,
+          schema="reachin-blender-local-bind.v1"):
     assert set(objects) == {"left", "right"} and len(bpy.data.armatures) == 1
     graph = bpy.context.evaluated_depsgraph_get()
     result = {}
@@ -39,7 +40,7 @@ def check(objects, body, arm, baseline, predictions, label):
         prediction = predictions[side]
         assert obj.parent == body and obj.modifiers[0].object == arm and len(obj.modifiers) == 1
         assert obj["reachin_native_attachment_source"] == body
-        assert json.loads(obj["reachin_local_bind"])["schema"] == "reachin-blender-local-bind.v1"
+        assert json.loads(obj["reachin_local_bind"])["schema"] == schema
         evaluated = obj.evaluated_get(graph)
         for data in (obj.data, evaluated.data):
             assert [loop.vertex_index for loop in data.loops] == mesh["indices"]
