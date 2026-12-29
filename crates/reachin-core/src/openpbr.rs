@@ -62,6 +62,12 @@ pub struct OpenPbrSurface {
 impl OpenPbrSurface {
     /// Compile a deterministic [`Recipe`] into a physically grounded [`OpenPbrSurface`].
     pub fn from_recipe(recipe: &Recipe) -> Self {
+        Self::from_recipe_with_auto_roughness(recipe).0
+    }
+
+    /// Also retain the unedited roughness for Studio's legacy coat strip.
+    /// This is a shading input only, not another serialized material field.
+    pub fn from_recipe_with_auto_roughness(recipe: &Recipe) -> (Self, f32) {
         let tex = &recipe.textile;
         let oil = tex.oiliness.clamp(0.0, 1.0);
         let sheen = tex.sheen.clamp(0.0, 1.0);
@@ -156,7 +162,9 @@ impl OpenPbrSurface {
             - (-effective_absorption_k * denier / 1.32_f32.powf(tex.stretch_power)).exp())
         .clamp(0.12, 0.99);
 
-        Self {
+        let auto_roughness =
+            ((specular_roughness + opt.roughness_bias) * style_spec_scale).clamp(0.06, 0.95);
+        let surface = Self {
             base_weight: 1.0,
             base_color,
             base_diffuse_roughness: (base_diffuse_roughness + opt.diffuse_bias).clamp(0.0, 1.0),
@@ -170,9 +178,7 @@ impl OpenPbrSurface {
             specular_roughness: tex
                 .specular_roughness_override
                 .filter(|value| (0.0..=1.0).contains(value))
-                .unwrap_or_else(|| {
-                    ((specular_roughness + opt.roughness_bias) * style_spec_scale).clamp(0.06, 0.95)
-                }),
+                .unwrap_or(auto_roughness),
             specular_roughness_anisotropy: tex
                 .anisotropy_override
                 .filter(|value| (0.0..=1.0).contains(value))
@@ -207,7 +213,8 @@ impl OpenPbrSurface {
                 fresnel_beta,
                 absorption_k: effective_absorption_k,
             },
-        }
+        };
+        (surface, auto_roughness)
     }
 
     /// Compile an independent [`AccessoryMaterial`] into canonical OpenPBR 1.0.
@@ -328,6 +335,10 @@ mod tests {
                         let mut expected = auto.clone();
                         expected.specular_roughness = value;
                         assert_eq!(OpenPbrSurface::from_recipe(&recipe), expected);
+                        assert_eq!(
+                            OpenPbrSurface::from_recipe_with_auto_roughness(&recipe).1,
+                            auto.specular_roughness
+                        );
                     }
                     for invalid in [-0.1, 1.1, f32::NAN, f32::INFINITY] {
                         recipe.textile.specular_roughness_override = Some(invalid);
