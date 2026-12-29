@@ -8,6 +8,7 @@
 pub mod accessory;
 pub mod covered;
 pub mod dynamics;
+pub mod external_contact;
 pub mod fabric;
 pub mod industrial;
 pub mod knit;
