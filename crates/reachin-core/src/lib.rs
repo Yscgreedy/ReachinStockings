@@ -31,6 +31,7 @@ pub mod damage;
 pub mod stitch_chart;
 pub mod tension;
 pub mod thickness;
+pub mod wetness;
 pub mod yarn_count;
 
 pub mod wardrobe;
