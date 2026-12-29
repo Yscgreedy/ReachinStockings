@@ -48,6 +48,7 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
         col = layout.column(align=True)
         col.label(text="Recipe")
         col.operator("reachin.load_recipe_json", icon="FILE_FOLDER")
+        col.operator("reachin.generate_snapshot", icon="PACKAGE")
         col.prop(settings, "cut_type")
         col.prop(settings, "s_end")
         fit = col.row()

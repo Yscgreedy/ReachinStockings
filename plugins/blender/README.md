@@ -3,6 +3,36 @@
 对应路线图 [#65](https://github.com/Yscgreedy/ReachinStockings/issues/65)。本插件直接通过 Python `ctypes` 调用共享 Rust C ABI（`libreachin_ffi`，[docs/C_ABI.md](../../docs/C_ABI.md)），在 Blender 进程内生成可撤销的静态丝袜网格（LOD0），全程无需启动 Studio 或中转 GLB。
 
 
+## 从冻结产品生成静态袜款（#186）
+
+1. 按 [ProductLibrary 示例](../../docs/PRODUCT_LIBRARY.md) 用 `product-library index`
+   核对实例、产品与材料修订，用 `freeze` 输出单实例 JSON。对可信原件运行
+   `sha256sum trial.json`（PowerShell 可用 `Get-FileHash trial.json`），独立保存摘要。
+2. 在插件偏好 **Trusted Product Library CLI** 指定同版本可信 `reachin-cli`
+   或 `reachin-cli.exe` 的绝对路径。CLI 需单独安装，插件 ZIP 只附带原生库。
+3. 选择 **Bundled #60 Mannequin**，打开 **Rebuild Material**，点击
+   **Generate Frozen Product**，在文件选择器的选项中填入原件的 **Trusted SHA-256**，
+   选择快照并确认。此操作会更新当前内置人台的受管袜款及材质。
+   面板配方保持原样，之后点击普通 **Generate / Rebuild** 会再次使用面板配方。
+   **Follow Knit Direction** 是宿主显示选项，不属于冻结配方；与普通生成入口一样，
+   此开关控制可选的针织方向贴图，不改变冻结配方、材料修订或其摘要。
+
+插件把已核对的原始字节通过标准输入交给 CLI。Rust 复查类型、引用和修订，
+只接受 1 MiB 以内、与 `freeze` 输出逐字节相同、可无损转换为旧版配方的单实例库。
+不接受重排 JSON、多实例目录、外部人体、名义棉袜或毛圈样品，也不自动修正超范围参数。
+CLI 返回配方后，由原有 C ABI 在 Blender 内生成。对象的
+`reachin_stockings.recipe_json` 保存实际配方，`reachin_stockings_meta`
+的 `frozen_product` 保存身份、来源声明、依赖指纹和摘要。保存的静态结果可离线重开，
+再次从快照生成仍需原件和 CLI。摘要不验证签名或授权，勿从待鉴别文件本身提取可信摘要。
+本入口不承诺其他宿主或实物外观一致。
+
+Linux 安装版验证（从仓库根目录执行）：
+
+```sh
+cargo build --locked -p reachin-cli -p reachin-ffi
+python3 plugins/blender/test_frozen_snapshot_addon.py --blender /absolute/path/to/blender --cli target/debug/reachin-cli --lib target/debug/libreachin_ffi.so --out /absolute/path/to/new-qa-dir
+```
+
 ## 独立区域静态光学导入（Charted Pair V1）
 
 Blender 5.3 的 Cycles 中，使用 **Reachin → Verified Charted Pair → Import
