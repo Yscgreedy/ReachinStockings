@@ -56,6 +56,17 @@ fn replay(
 }
 
 impl SemanticBody {
+    /// Bind a single already parsed snapshot, e.g. when a host must hash
+    /// exactly the bytes it imports. Auto normalisation remains unsupported.
+    pub fn from_imported(
+        body: ImportedBodyMesh,
+        expected: &NeutralAsset,
+        base: &BodySemanticV1,
+        corrections: &[Correction],
+    ) -> Result<Self, String> {
+        Self::bind_file(body, replay(expected, base, corrections)?)
+    }
+
     pub(super) fn bind_file(
         body: ImportedBodyMesh,
         document: BodySemanticV1,
