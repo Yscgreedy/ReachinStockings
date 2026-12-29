@@ -16,6 +16,7 @@ pub mod toe_contact;
 pub mod contact;
 pub mod continuous_contact;
 pub mod dynamics;
+pub mod external_contact;
 pub mod foot_frame;
 mod mesh_types;
 pub mod mesher;
