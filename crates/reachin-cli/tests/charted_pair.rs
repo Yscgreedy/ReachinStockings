@@ -6,26 +6,40 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs,
-    io::Cursor,
+    io::{self, Cursor},
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let stem = format!(
             "reachin-charted-pair-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        Self(root)
+        );
+        Self::allocate(&std::env::temp_dir(), &stem, &NEXT).unwrap()
     }
+
+    fn allocate(parent: &Path, stem: &str, next: &AtomicU64) -> io::Result<Self> {
+        loop {
+            let id = next.fetch_add(1, Ordering::Relaxed);
+            let root = parent.join(format!("{stem}-{id}"));
+            match fs::create_dir(&root) {
+                Ok(()) => return Ok(Self(root)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
@@ -34,6 +48,62 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn scratch_allocations_are_exclusive_even_with_a_shared_clock_tick() {
+    use std::{sync::Barrier, thread};
+
+    const WORKERS: usize = 8;
+    let tmp = Scratch::new();
+    let next = AtomicU64::new(0);
+    let stem = "identical-clock-tick";
+    let existing_dir = tmp.path(&format!("{stem}-0"));
+    let existing_file = tmp.path(&format!("{stem}-1"));
+    fs::create_dir(&existing_dir).unwrap();
+    fs::write(existing_dir.join("owner"), b"unrelated directory data").unwrap();
+    fs::write(&existing_file, b"unrelated file data").unwrap();
+    let ready = Barrier::new(WORKERS);
+
+    let scratches = thread::scope(|scope| {
+        (0..WORKERS)
+            .map(|worker| {
+                let (parent, next, ready) = (&tmp.0, &next, &ready);
+                scope.spawn(move || {
+                    ready.wait();
+                    let scratch = Scratch::allocate(parent, stem, next).unwrap();
+                    fs::write(scratch.path("owner"), [worker as u8]).unwrap();
+                    scratch
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+
+    let paths: BTreeSet<_> = scratches.iter().map(|scratch| scratch.0.clone()).collect();
+    let expected: BTreeSet<_> = (2..2 + WORKERS)
+        .map(|id| tmp.path(&format!("{stem}-{id}")))
+        .collect();
+    assert_eq!(paths, expected);
+    assert_eq!(next.load(Ordering::Relaxed), (2 + WORKERS) as u64);
+    for (worker, scratch) in scratches.iter().enumerate() {
+        assert_eq!(fs::read(scratch.path("owner")).unwrap(), [worker as u8]);
+    }
+    drop(scratches);
+    assert_eq!(
+        fs::read(existing_dir.join("owner")).unwrap(),
+        b"unrelated directory data"
+    );
+    assert_eq!(fs::read(&existing_file).unwrap(), b"unrelated file data");
+
+    let rejected = AtomicU64::new(0);
+    let Err(error) = Scratch::allocate(&existing_file, stem, &rejected) else {
+        panic!("scratch allocation accepted a non-directory parent");
+    };
+    assert_ne!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(rejected.load(Ordering::Relaxed), 1);
 }
 
 fn cli() -> Command {
