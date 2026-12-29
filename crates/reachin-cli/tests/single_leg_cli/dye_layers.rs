@@ -465,3 +465,62 @@ fn sparse_chart_and_dye_share_the_actual_lod0_without_remapping_material_uv() {
     }
     fs::remove_dir_all(work).unwrap();
 }
+
+#[test]
+fn mixed_svg_dye_matches_frozen_png_on_both_filters_and_replays() {
+    let dir = root();
+    inputs(&dir, recipe(BuiltinMannequin::Cc0FemaleStandard), Some(LegSide::Right));
+    let (mut doc, layers, _) = fixture(&dir);
+    doc["layers"][1]["region"] = json!({"kind":"full"});
+    let xml = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+      <path d="M0 0 H32 V64 H0 Z" fill="#000000" fill-opacity="0.5"/>
+    </svg>"##;
+    let hash = file_digest(xml);
+    let name = format!("svg-mask-v1-{hash}.svg");
+    fs::write(dir.join(&name), xml).unwrap();
+    let coverage: Vec<u8> = (0..4096).map(|i| if i%64 < 32 {128} else {0}).collect();
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 64, 64);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.write_header().unwrap().write_image_data(&coverage).unwrap();
+    }
+    let gray = file_digest(&png);
+    fs::write(dir.join(format!("png-mask-v1-{gray}.png")), png).unwrap();
+    let mut vector = doc.clone();
+    vector["assets"][1]["kind"] = json!("svg_mask");
+    vector["assets"][1]["encoding"] = json!("linear_coverage");
+    vector["assets"][1]["content_sha256"] = json!(hash);
+    doc["assets"][1]["encoding"] = json!("linear_gray");
+    doc["assets"][1]["content_sha256"] = json!(gray);
+    let oracle = dir.join("oracle.json");
+    fs::write(&oracle, doc.to_string()).unwrap();
+    fs::write(&layers, vector.to_string()).unwrap();
+    for (label, args) in [("center", &[][..]), ("area", &["--dye-filter", "area"][..])] {
+        let out = dir.join(label);
+        let expected = dir.join(format!("{label}-png"));
+        ok(run_dye(&dir, &layers, &out, args));
+        ok(run_dye(&dir, &oracle, &expected, args));
+        let manifest: Value = serde_json::from_slice(&fs::read(out.join("single_leg_manifest.json")).unwrap()).unwrap();
+        let resources = &manifest["dye_layers"]["resources"];
+        assert_eq!(resources[1], json!({
+            "file":name, "sha256":hash, "rasterizer":"svg-mask-v1",
+            "encoding":"linear_coverage", "coverage_grid":[64,64],
+            "coverage_u8_sha256":file_digest(&coverage)
+        }));
+        assert_eq!(fs::read(out.join(&name)).unwrap(), xml);
+        for lod in 0..3 {
+            let glb = format!("stocking_lod{lod}.glb");
+            assert!(fs::read(out.join(&glb)).unwrap() == fs::read(expected.join(glb)).unwrap());
+        }
+        let replay = dir.join(format!("{label}-replay"));
+        ok(run_dye(&out, &out.join("dye_layers.json"), &replay, args));
+        same_files(&out, &replay);
+    }
+    let bad = dir.join("rejected");
+    fs::write(dir.join(&name), b"changed").unwrap();
+    let result = run_dye(&dir, &layers, &bad, &[]);
+    assert!(!result.status.success() && !bad.exists());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("SVG SHA-256 mismatch"));
+    fs::remove_dir_all(dir).unwrap();
+}

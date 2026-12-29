@@ -12,7 +12,7 @@ use reachin_core::{
 use reachin_textile::baker::DyeRaster;
 use serde_json::{Value, json};
 
-use crate::{pattern_png::PngMasks, regional_fit::sha};
+use crate::{pattern_masks::Masks, regional_fit::sha};
 
 const DOCUMENT: &str = "dye_layers.json";
 const MAX_LAYERS: usize = 8;
@@ -45,7 +45,7 @@ impl fmt::Display for DyeError {
             Self::Document(e) => write!(f, "dye_layers_document: {e}"),
             Self::Binding => write!(f, "dye_layers_binding: document piece does not match the selected piece"),
             Self::Scope => write!(f, "dye_layers_scope: incompatible piece scope or inactive document side"),
-            Self::UnsupportedLayer(id) => write!(f, "dye_layers_unsupported_layer: {id:?} must use a PNG asset, explicit dye and zero craft intensity"),
+            Self::UnsupportedLayer(id) => write!(f, "dye_layers_unsupported_layer: {id:?} must use a PNG or static SVG asset, explicit dye and zero craft intensity"),
             Self::Budget => write!(f, "dye_layers_budget: at most {MAX_LAYERS} layers/assets and {MAX_GRID} macro pixels per axis"),
             Self::AreaPlacement(id) => write!(f, "dye_layers_area_placement: applicable layer {id:?} must have full region, unit scale, zero offset and zero rotation"),
             Self::AreaBudget => write!(f, "dye_layers_area_budget: common grid at most {MAX_AREA_GRID} cells per axis and {MAX_AREA_WORK} cell-layer work units"),
@@ -56,7 +56,7 @@ impl fmt::Display for DyeError {
 }
 
 /// Common refinement of the production grid and every applicable source axis.
-/// With identity placement and optional reflection at 1/2, nearest PNG picks
+/// With identity placement and optional reflection at 1/2, nearest mask picks
 /// are constant in every open cell, including with Repeat. All breakpoints
 /// are integer grid lines, so a single interior sample per cell suffices.
 struct AreaGrid {
@@ -68,7 +68,7 @@ impl AreaGrid {
     fn new(
         size: u32,
         doc: &PatternLayers,
-        masks: &PngMasks,
+        masks: &Masks,
         scope: Scope,
     ) -> Result<Self, DyeError> {
         let mut cells = [size; 2];
@@ -137,7 +137,7 @@ fn center(i: u32, n: u32) -> f64 {
 
 fn composite(
     doc: &PatternLayers,
-    masks: &PngMasks,
+    masks: &Masks,
     point: &SamplePoint<'_>,
 ) -> Result<[f64; 4], DyeError> {
     let requests = doc.mask_requests(point).map_err(DyeError::Sampling)?;
@@ -157,7 +157,7 @@ fn composite(
 pub(crate) struct Delivery {
     pub raster: DyeRaster,
     document: Vec<u8>,
-    masks: PngMasks,
+    masks: Masks,
     scope: Scope,
     size: u32,
     dye_texels: usize,
@@ -216,7 +216,7 @@ impl Delivery {
                 return Err(DyeError::UnsupportedLayer(layer.id.clone()));
             }
         }
-        let masks = PngMasks::retained(&doc, path).map_err(DyeError::Resources)?;
+        let masks = Masks::retained(&doc, path).map_err(DyeError::Resources)?;
         let area = match filter {
             Filter::Center => None,
             Filter::Area => Some(AreaGrid::new(size, &doc, &masks, scope)?),
@@ -247,9 +247,7 @@ impl Delivery {
     }
 
     pub fn manifest(&self) -> Value {
-        let assets: Vec<_> = self.masks.files().map(|(path, bytes)| {
-            json!({"file": path, "sha256": sha(bytes)})
-        }).collect();
+        let assets = self.masks.resources();
         let mut manifest = json!({
             "version": 1,
             "document": DOCUMENT,
@@ -259,7 +257,7 @@ impl Delivery {
             "material_channel": "base_color_rgb_only",
             "color_space": "premultiplied_linear_rec709_composition_then_srgb_png",
             "design_coordinate": "production_texcoord_0_top_down_texel_centers",
-            "mask_sampler": self.masks.version(),
+            "mask_sampler": self.masks.receipt_version(),
             "macro_grid": [self.size, self.size],
             "nonzero_dye_texels_in_cut_rows": self.dye_texels,
         });

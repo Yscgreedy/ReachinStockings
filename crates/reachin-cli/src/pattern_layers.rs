@@ -1,7 +1,6 @@
 mod masks;
-mod svg;
 
-use masks::Masks;
+use reachin_export::pattern_masks::Masks;
 use reachin_core::{
     pattern_layer::{
         PatternLayers,
@@ -112,7 +111,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let path = args.next().ok_or("missing layer input")?;
     let mut doc = load(path)?;
     let mut masks = Masks::default();
-    masks.load(&doc, path, &mut args)?;
+    masks::load(&mut masks, &doc, path, &mut args)?;
     let mut left = Preview::new(Scope::Left, builtin_design_mask)?;
     let mut right = Preview::new(Scope::Right, builtin_design_mask)?;
     let mut steps = Vec::new();
@@ -136,7 +135,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
                 if edit.piece_id() != doc.piece_id() || edit.piece_scope() != doc.piece_scope() {
                     return Err("edit must keep piece identity and scope".into());
                 }
-                masks.load(&edit, path, &mut args)?;
+                masks::load(&mut masks, &edit, path, &mut args)?;
                 doc = edit;
             }
             "--copy" => doc.copy_layer(

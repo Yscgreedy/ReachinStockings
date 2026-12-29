@@ -289,7 +289,8 @@ blender --background --factory-startup --python-exit-code 1 \
 
 以上只是字段结构，实际完整示例由
 [安装版验收](test_dyed_native_attachment_addon.py) 构建。染色文档是同目录的已保留
-PatternLayers 文件，PNG 资源使用原有内容寻址文件名和 SHA 检查；
+PatternLayers 文件，PNG 和受限 SVG 资源按内容寻址并核对 SHA。
+可在同一文档混用，两者共享 CLI 与原生绑定的 Rust 采样器。
 `center` 和 `area` 分别使用已交付的中心及受限面积采样契约，不回退。
 此入口只使用 Wardrobe 与 LegOverrides 解析出的完整配方，不读取或改写场景中
 普通生成界面的配方。所选侧、独立 piece、产品和中立人台必须与实际输入相符。
@@ -303,7 +304,7 @@ PatternLayers 文件，PNG 资源使用原有内容寻址文件名和 SHA 检查
 其他纹理与几何；对象保存 `reachin_native_dyed_attachment`，含产品/侧别对应的染色源、
 资源与真实输出纹理哈希，以及已解析配方。回执中的 `document` 是实际验证的
 原始文件名（不保存绝对路径），`source_document_embedded` 和
-`source_resources_embedded` 均为 false；原始染色文档及 PNG mask 仅是输入溯源，
+`source_resources_embedded` 均为 false；原始染色文档及 PNG/SVG mask 仅是输入溯源，
 实际打包的是已烘焙材质纹理。源路径无需在动画、保存、重开或渲染时存在。
 
 CLI `single-leg --chart-map ... --dye-layers ... [--dye-filter area]` 可同时保留
@@ -312,18 +313,39 @@ LOD0 稀疏 chart 观察及实际 GLB 染色。chart 是观察数据，并不重
 不消费这种组合；本次原生绑定使用上述显式文档，不依赖该 reader。
 不是任意身体/骨骼、多衣物叠穿、动态材料物理、全解剖 chart 或 UE 交付。
 
+### 从已有绑定引入受限 SVG
+
+1. 在绑定的 PatternLayers 中，将一个资源的 `kind` 设为 `svg_mask`，
+   `encoding` 设为 `linear_coverage`，`content_sha256` 填原始 SVG 的小写 SHA-256。
+   更新资源 revision 时同步修改引用。沿用原有侧别、piece、染色和零工艺强度。
+2. 用 [pattern-layers](../../validation/pattern-layer-v1/README.md) 的
+   `--svg SHA 路径` 保存到新目录，其他遮罩也须映射或按摘要放在输入旁。
+   在新目录另存原绑定的副本，令 `dye.document` 指向 `layers.json`，
+   `dye.document_sha256` 为这份保存后 JSON 的实际字节摘要。
+3. 打开这个新绑定。原生生成器按 `svg-mask-v1-<SHA>.svg` 读取同目录原文，
+   检查摘要，按固定规则重新得到 64×64 线性覆盖，不读取预览图。
+   路径填色不决定纱线色，只有覆盖率参与原有染色。
+   `resources` 中的 SVG 项同时记录原文摘要、栅格版本、编码、网格和
+   `coverage_u8_sha256`（从顶行起逐行每像素一个字节）。
+   `area` 对这个离散网格做面积合成，不能恢复网格外的细节。
+
+[SVG 安装验收](test_svg_dye_addon.py) 使用下方编辑器测试的参数和新的输出目录，
+把脚本名改为 `test_svg_dye_addon.py`。首次成功后用另一套全新 Blender 用户目录
+和同一输出目录，加环境变量 `REACHIN_SVG_COLD=1` 再运行一次。第二次不安装插件，
+校验源路径移走后的原生材质、打包图像及 Cycles 输出。
+
 ### Blender 编辑局部染色（#190 / #159）
 
 1. 在 Blender 5.3 的物体模式中选择上述中立 Mesh 和 Armature。打开侧栏
    **Reachin → Native Dye Layers**，按活动侧选择 **Open Left** 或 **Open Right**，
    选择 `reachin-blender-dyed-bind.v1` 绑定文件。这个入口从已有绑定开始，
-   仅接受 1–8 层带显式染色、零工艺强度的 PNG 图层。
+   仅接受 1–8 层带显式染色、零工艺强度的 PNG 或受限 SVG 图层。
 2. 列表从后到前合成。可启停、调整线性 RGB 与染色权重、镜像 U/V、复制、
    上移或下移。移动保留 ID，副本生成独立 ID，继续引用同一遮罩。
    遮罩增益、区域、其余变换、采样方式和工艺字段沿用源数据。
 3. 在 **New folder** 输入尚不存在的本地目录，选择 **Validate & Save New Binding**。
    打开和保存都调用原生生成器，需保留源对象选择。新目录包含 `binding.json`、
-   `layers.json` 及内容寻址的 PNG。旧文件保持不变。重新打开新绑定可继续编辑。
+   `layers.json` 及内容寻址的 PNG 和 SVG。旧文件保持不变。重新打开新绑定可继续编辑。
    .blend 也会保留草稿及绝对路径，继续编辑需要保留对应源文件。
 4. **Attach Saved Binding** 使用当前已保存版本生成新袜体。未保存改动不会生效。
    同一来源同侧已有绑定时须先按原生流程处理已有对象。编辑不会实时刷新、
