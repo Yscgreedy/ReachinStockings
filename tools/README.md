@@ -4,7 +4,7 @@ Initially verified against `main` (`6bd637ccfbee07ea91bf6d418d71813f726695c4`). 
 
 ## CI Gates & Packaging
 
-- Contract & schema: `asset_contract.py`, `check_product_export.py`, `check_glb_delivery.cjs`, `check_openpbr_mapping_catalog.py`, `check_hosiery_samples.py`, `check_joint_lod.py`
+- Contract & schema: `asset_contract.py`, `check_product_export.py`, `check_glb_delivery.cjs`, `check_openpbr_mapping_catalog.py`, `check_hosiery_samples.py`, `check_joint_lod.py`, `ci_change_classifier.py`
 - Calibration, optics & audit: `calibrate.py`, `filament_reference.py`, `identifiability.py`, `measure_optical_coupon.py`, [`check_inverse_coupon.py`](../docs/inverse-coupon.md), `check_yarn_compression_cycle.py`, `compare_blender_studio.py`, `contact_surface_audit.py`
 - Bundled by `plugins/blender/build_zip.py` (lines 29-30): `reachin_single_leg_package.py` (strict preflight and ephemeral vertex-ID transport), `import_single_leg_blender.py` (opt-in standard glTF single-leg import)
 
@@ -25,7 +25,7 @@ Initially verified against `main` (`6bd637ccfbee07ea91bf6d418d71813f726695c4`). 
 
 33 top-level test modules:
 
-- Core, contract & calibration: `test_analytic_curvature.py`, `test_asset_contract.py`, `test_calibrate.py`, `test_check_product_export.py`, `test_check_hosiery_samples.py`, `test_check_image_observations.py`, `test_check_yarn_compression_cycle.py`, `test_compare_blender_studio.py`, `test_contact_surface_audit.py`
+- Core, contract & calibration: `test_analytic_curvature.py`, `test_asset_contract.py`, `test_calibrate.py`, `test_check_product_export.py`, `test_check_hosiery_samples.py`, `test_check_image_observations.py`, `test_check_yarn_compression_cycle.py`, `test_ci_change_classifier.py`, `test_compare_blender_studio.py`, `test_contact_surface_audit.py`
 - Blender & optical checks: `test_blender_import_fit.py`, `test_blender_micro_normal.py`, `test_blender_single_leg.py`, `test_check_blender53_exchange.py`, `test_grazing.py`, `test_highlight_sweep_pairs.py`, `test_measure_dual_reference.py`, `test_measure_optical_coupon.py`, `test_render_binding_experiment.py`, `test_run_hosiery_blender.py`, `test_run_hosiery_samples.py`, `test_skin_metrics.py`
 - Fixtures, curvature & toe: `test_local_curvature_feasibility.py`, `test_pattern_layer_fixture.py`, `test_stitch_chart_fixture.py`, `test_toe_contact_experiment.py`, `test_toe_front_overlap.py`, `test_toe_gap_diagnostic.py`
 - Backing, curved optics, skin, highlight and certified-stack diagnostics: `test_backing_path_metrics.py`, `test_certified_stack_blender.py`, `test_curved_optics.py`, `test_highlight_profiles.py`, `test_skin_lit_response_metrics.py`, `test_strain_gradient_metrics.py`

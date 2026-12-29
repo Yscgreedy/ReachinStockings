@@ -92,6 +92,6 @@ Completed splits (not active debt): `crates/reachin-export/src/lib.rs` (875 line
 
 ## Active CI Gates
 
-- **Unconditional on every PR**: `.github/workflows/cpu-asset-checks.yml`, `.github/workflows/windows-checks.yml`, `.github/workflows/blender-native.yml`.
-- **Path-filtered on PR**: `calibration-design.yml`, `craft-regions.yml`, `decoupled-dynamics.yml`, `dynamic-offline-audit.yml`, `guarded-dynamics.yml`, `joint-lod.yml`, `publish-blender-carrier.yml`, `wrinkle-handoff.yml`.
-- **Scheduled and manual dispatch**: `check-blender-source-availability.yml` (weekly). `dynamic-offline-audit.yml` and `publish-blender-carrier.yml` also have manual dispatch; check each workflow's paths and event before interpreting its absence.
+- **In-workflow tiered gating (always report gate status on PR, push to `main`, and `workflow_dispatch`)**: `.github/workflows/cpu-asset-checks.yml` (fan-in gate `asset-tests`), `.github/workflows/windows-checks.yml` (fan-in gate `windows-studio-and-exports`, independently gating `windows-core-and-existing-gates`, `windows-static-wear-replay`, and `windows-required-device-bundle`), `.github/workflows/blender-native.yml` (gated `addon` job). All three invoke `tools/ci_change_classifier.py` via a fast `changes` job and fall back to full-run when base SHA is missing, diff fails, or `workflow_dispatch` runs. See `docs/CI_TIERS.md`.
+- **Path-filtered on PR**: `calibration-design.yml`, `craft-regions.yml`, `decoupled-dynamics.yml`, `dynamic-offline-audit.yml`, `guarded-dynamics.yml`, `joint-lod.yml`, `publish-blender-carrier.yml`, `wrinkle-handoff.yml` (safe `*.md` and unrelated cross-crate `tests/**` exclusions applied where sound).
+- **Scheduled and manual dispatch**: `check-blender-source-availability.yml` (weekly). `cpu-asset-checks.yml`, `windows-checks.yml`, `blender-native.yml`, `craft-regions.yml`, `joint-lod.yml`, `dynamic-offline-audit.yml`, and `publish-blender-carrier.yml` also support `workflow_dispatch`.

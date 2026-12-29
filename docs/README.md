@@ -73,4 +73,4 @@
 
 - [架构与职责](ARCHITECTURE.md) · [路线图与验收边界](ROADMAP.md) · [Rust 静态资产接口](STATIC_ASSETS.md)
 - [C ABI 与跨语言调用](C_ABI.md) · [工具与脚本索引](../tools/README.md) · [黑薄丝静态资产基线](../validation/asset-v1/README.md) · [四类袜样输入](../validation/hosiery-v1/README.md)
-- [四类袜样分层回归](../validation/hosiery-runner-v1/README.md) · [图像观测与留出清单](../validation/image-observation-v1/README.md) · [实物标定与公开数据](CALIBRATION.md)
+- [四类袜样分层回归](../validation/hosiery-runner-v1/README.md) · [图像观测与留出清单](../validation/image-observation-v1/README.md) · [实物标定与公开数据](CALIBRATION.md) · [CI 分层跳过与缓存](CI_TIERS.md)

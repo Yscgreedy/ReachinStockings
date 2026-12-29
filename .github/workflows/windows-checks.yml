@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,9 +19,42 @@ env:
   CARGO_PROFILE_DEV_OPT_LEVEL: "1"
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tier: ${{ steps.classify.outputs.tier }}
+      full_run: ${{ steps.classify.outputs.full_run }}
+      reason: ${{ steps.classify.outputs.reason }}
+      win_core: ${{ steps.classify.outputs.win_core }}
+      win_wear: ${{ steps.classify.outputs.win_wear }}
+      win_device: ${{ steps.classify.outputs.win_device }}
+      win_any: ${{ steps.classify.outputs.win_any }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changed files into CI tiers
+        id: classify
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          python3 tools/ci_change_classifier.py \
+            --event "$EVENT_NAME" \
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA" \
+            --format github-output
+
   # Keep the workspace tests and Studio/FFI export checks on one runner so
   # they share their build artifacts; rendering runs on the device runner.
   windows-core-and-existing-gates:
+    needs: [changes]
+    if: needs.changes.outputs.win_core == 'true'
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -58,6 +92,8 @@ jobs:
   # The two standalone replay targets resolve different dependency features
   # from the workspace suite. Keep both exact feature sets on a parallel runner.
   windows-static-wear-replay:
+    needs: [changes]
+    if: needs.changes.outputs.win_wear == 'true'
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -98,6 +134,8 @@ jobs:
   # Reuse the device runner's GPU build and separate cache for the render
   # and contact checks, in parallel with the core/Studio/export runner.
   windows-required-device-bundle:
+    needs: [changes]
+    if: needs.changes.outputs.win_device == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -179,31 +217,41 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib contact_debug_and_fallback -- --nocapture
 
-  # Keep the pre-existing check context, but require all three actual suites.
+  # Keep the pre-existing check context, requiring every job that `changes` marks necessary.
   windows-studio-and-exports:
     name: windows-studio-and-exports
-    needs: [windows-core-and-existing-gates, windows-required-device-bundle, windows-static-wear-replay]
+    needs: [changes, windows-core-and-existing-gates, windows-required-device-bundle, windows-static-wear-replay]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Require success of all three Windows jobs
+      - name: Require success of all required Windows jobs
         shell: bash
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          TIER: ${{ needs.changes.outputs.tier }}
+          REASON: ${{ needs.changes.outputs.reason }}
+          CORE_REQUIRED: ${{ needs.changes.outputs.win_core }}
           CORE_RESULT: ${{ needs['windows-core-and-existing-gates'].result }}
+          DEVICE_REQUIRED: ${{ needs.changes.outputs.win_device }}
           DEVICE_RESULT: ${{ needs['windows-required-device-bundle'].result }}
+          WEAR_REQUIRED: ${{ needs.changes.outputs.win_wear }}
           WEAR_RESULT: ${{ needs['windows-static-wear-replay'].result }}
         run: |
           set -euo pipefail
-          core="${CORE_RESULT:-missing}"
-          device="${DEVICE_RESULT:-missing}"
-          wear="${WEAR_RESULT:-missing}"
-          printf 'Windows core: %s\n' "$core"
-          printf 'Windows required device: %s\n' "$device"
-          printf 'Windows static wear replay: %s\n' "$wear"
-          if [[ "$core" != success || "$device" != success || "$wear" != success ]]; then
-            echo 'All three actual Windows jobs must succeed.'
-            exit 1
-          fi
-          echo 'All three actual Windows jobs succeeded.'
+          printf 'Tier: %s (%s)\n' "${TIER:-unknown}" "${REASON:-unknown}"
+          check_job() {
+            local label="$1" required="$2" result="$3"
+            printf '%s: required=%s result=%s\n' "$label" "$required" "$result"
+            if [[ "$required" == "true" ]]; then
+              [[ "$result" == "success" ]] || { echo "$label was required but finished with $result"; exit 1; }
+            else
+              [[ "$result" == "skipped" || "$result" == "success" ]] || { echo "$label was not required but finished with $result"; exit 1; }
+            fi
+          }
+          check_job "changes" "true" "${CHANGES_RESULT:-missing}"
+          check_job "windows-core-and-existing-gates" "${CORE_REQUIRED:-true}" "${CORE_RESULT:-missing}"
+          check_job "windows-required-device-bundle" "${DEVICE_REQUIRED:-true}" "${DEVICE_RESULT:-missing}"
+          check_job "windows-static-wear-replay" "${WEAR_REQUIRED:-true}" "${WEAR_RESULT:-missing}"
+          echo 'All required Windows jobs succeeded.'

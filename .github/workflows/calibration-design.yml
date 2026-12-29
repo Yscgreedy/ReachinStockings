@@ -14,6 +14,8 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'validation/asset-v1/**'
+      - '!crates/reachin-core/tests/**'
+      - '!**/*.md'
   push:
     branches: [main]
     paths:
@@ -28,6 +30,8 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'validation/asset-v1/**'
+      - '!crates/reachin-core/tests/**'
+      - '!**/*.md'
 
 permissions:
   contents: read
