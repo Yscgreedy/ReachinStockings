@@ -33,6 +33,9 @@ pub mod yarn_count;
 pub mod wardrobe;
 pub mod wardrobe_replay;
 
+/// Current Recipe IR schema version.
+pub const SCHEMA_VERSION: &str = "0.1.0";
+
 pub use accessory::{
     ACCESSORY_KITS, AccessoryAnchor, AccessoryGeometryKey, AccessoryItem, AccessoryKind,
     AccessoryKit, AccessoryKitInfo, AccessoryMaterial, AccessoryMaterialPreset, CharmShape,
@@ -47,7 +50,7 @@ pub use presets::{
 pub use recipe::{
     BodyInputOrientation, BodyInputUnits, BuiltinMannequin, CutType, DebugViewMode,
     ExportFitBasis, ExportProfile, ExternalBodyInput, GarmentClass, LightingPreset,
-    MannequinFinish, NormalConvention, PatternType, PoseParams, PosePreset, Recipe, SCHEMA_VERSION,
+    MannequinFinish, NormalConvention, PatternType, PoseParams, PosePreset, Recipe,
     StockingSilhouette, StyleParams, StyleProfile, TextileParams, WeaveType,
 };
 
