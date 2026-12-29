@@ -638,7 +638,15 @@ fn blender_ctypes_structs_and_symbols_match_header() {
     );
 }
 
+// A Git checkout may use CRLF on Windows, while mutation targets have literal
+// LF line breaks. Normalize only CRLF at the mutation boundary: no trimming,
+// BOM removal, lone CR removal or changes to the structural parsers.
+fn normalize_crlf(source: &str) -> String {
+    source.replace("\r\n", "\n")
+}
+
 fn mutate_once(source: &str, old: &str, new: &str) -> String {
+    let source = normalize_crlf(source);
     assert_eq!(
         source.matches(old).count(),
         1,
@@ -662,10 +670,38 @@ fn ffi_source_parity_rejects_field_and_annotation_drift() {
     let abi_py = read_file(&dir.join("../../plugins/blender/reachin_stockings/abi.py"));
     let multi_py =
         read_file(&dir.join("../../plugins/blender/reachin_stockings/multi_item_abi.py"));
-    assert_struct_parity(&header, &rust_sources, &abi_py, &multi_py);
+    // Run the complete baseline and all thirteen mutation controls on both
+    // newline styles, independent of the checkout's actual core.autocrlf.
+    for ending in ["\n", "\r\n"] {
+        let variant = |source: &str| normalize_crlf(source).replace('\n', ending);
+        let header = variant(&header);
+        let rust_sources = rust_sources
+            .clone()
+            .map(|(file, source)| (file, variant(&source)));
+        let abi_py = variant(&abi_py);
+        let multi_py = variant(&multi_py);
+        assert_source_parity_and_mutations(&header, &rust_sources, &abi_py, &multi_py);
+    }
+}
+
+#[test]
+fn ffi_mutation_boundary_preserves_non_crlf_characters() {
     assert_eq!(
-        parse_rust_exports(&rust_sources),
-        parse_header_exports(&header)
+        mutate_once("\u{feff}a\r\nb\rc\n", "b", "changed"),
+        "\u{feff}a\nchanged\rc\n"
+    );
+}
+
+fn assert_source_parity_and_mutations(
+    header: &str,
+    rust_sources: &[(&str, String); 3],
+    abi_py: &str,
+    multi_py: &str,
+) {
+    assert_struct_parity(header, rust_sources, abi_py, multi_py);
+    assert_eq!(
+        parse_rust_exports(rust_sources),
+        parse_header_exports(header)
     );
 
     for (label, old, new) in [
@@ -686,9 +722,9 @@ fn ffi_source_parity_rejects_field_and_annotation_drift() {
             "float* body_positions;",
         ),
     ] {
-        let changed = mutate_once(&header, old, new);
+        let changed = mutate_once(header, old, new);
         assert_rejected(label, || {
-            assert_struct_parity(&changed, &rust_sources, &abi_py, &multi_py)
+            assert_struct_parity(&changed, rust_sources, abi_py, multi_py)
         });
     }
     for (label, old, new) in [
@@ -713,10 +749,10 @@ fn ffi_source_parity_rejects_field_and_annotation_drift() {
             "#[derive(Debug, Clone, Copy)]\npub struct ReachinVertex {",
         ),
     ] {
-        let mut changed = rust_sources.clone();
+        let mut changed = (*rust_sources).clone();
         changed[0].1 = mutate_once(&changed[0].1, old, new);
         assert_rejected(label, || {
-            assert_struct_parity(&header, &changed, &abi_py, &multi_py)
+            assert_struct_parity(header, &changed, abi_py, multi_py)
         });
     }
     for (label, old, new) in [
@@ -736,17 +772,17 @@ fn ffi_source_parity_rejects_field_and_annotation_drift() {
             "(\"body_positions\", ctypes.POINTER(ctypes.c_uint32))",
         ),
     ] {
-        let changed = mutate_once(&abi_py, old, new);
+        let changed = mutate_once(abi_py, old, new);
         assert_rejected(label, || {
-            assert_struct_parity(&header, &rust_sources, &changed, &multi_py)
+            assert_struct_parity(header, rust_sources, &changed, multi_py)
         });
     }
-    let changed = mutate_once(&multi_py, "U32 = C.c_uint32", "U32 = C.c_float");
+    let changed = mutate_once(multi_py, "U32 = C.c_uint32", "U32 = C.c_float");
     assert_rejected("multi-item alias drift", || {
-        assert_struct_parity(&header, &rust_sources, &abi_py, &changed)
+        assert_struct_parity(header, rust_sources, abi_py, &changed)
     });
 
-    let mut changed = rust_sources.clone();
+    let mut changed = (*rust_sources).clone();
     changed[0].1 = mutate_once(
         &changed[0].1,
         "#[unsafe(no_mangle)]\npub extern \"C\" fn reachin_abi_version(",
