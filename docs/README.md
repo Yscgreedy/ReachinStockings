@@ -57,7 +57,7 @@
 
 ### 力学与接触
 
-- [厚度压缩与包络](THICKNESS.md) · [连续接触与子步检查](CONTINUOUS_CONTACT.md) · [静态叠穿与偏移对照](STATIC_LAYERS.md)
+- [厚度压缩与包络](THICKNESS.md) · [连续接触与子步检查](CONTINUOUS_CONTACT.md) · [连续接触实验记录](CONTINUOUS_CONTACT_EXPERIMENTS.md) · [静态叠穿与偏移对照](STATIC_LAYERS.md)
 - [袜口接触区域交接](CUFF_HANDOFF.md) · [局部动力学与摩擦回复](DYNAMICS.md) · [膝后褶皱驱动诊断](WRINKLE_DRIVE_V1.md)
 - [固定参考坐标的薄壳样片](REFERENCE_SHELL.md) · [周期条带起皱稳定性](PERIODIC_WRINKLE.md) · [局部单折压缩求解样片](COMPRESSION_COUPON.md) · [纱线压缩样片](YARN_COMPRESSION.md)
 
