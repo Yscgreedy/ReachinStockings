@@ -2,7 +2,7 @@
 import unittest
 from copy import deepcopy
 
-from verify_blender53_seam import SOURCE, XS, anchors
+from verify_blender53_seam import SOURCE, XS, anchors, parse, require_static_alpha
 
 ATHLETIC = [1343, [740, 782, 784]]
 
@@ -38,6 +38,23 @@ class SourceContract(unittest.TestCase):
         for athletic in (False, True):
             data = fixture(athletic)
             self.assertEqual(len(list(anchors(data, athletic, ATHLETIC if athletic else SOURCE))), 138)
+
+    def test_static_alpha_recipe(self):
+        # Rust omits the field when false; explicit false is also valid JSON.
+        for raw in ('{"export":{}}', '{"export":{"optics_v1":false}}'):
+            with self.subTest(raw=raw):
+                require_static_alpha(parse(raw))
+
+        for value in ('true', 'null', '0', '0.0', '"false"', '[]', '{}'):
+            with self.subTest(optics_v1=value), self.assertRaisesRegex(ValueError, "static alpha required"):
+                require_static_alpha(parse('{"export":{"optics_v1":' + value + '}}'))
+        for raw in ('{"export":null}', '{"export":[]}', '{"export":0}', '{"export":"false"}'):
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "static alpha required"):
+                require_static_alpha(parse(raw))
+        with self.assertRaises(KeyError):
+            require_static_alpha(parse('{}'))
+        with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+            parse('{"export":{"optics_v1":true,"optics_v1":false}}')
 
     def test_refusals(self):
         for reason, mutate in [

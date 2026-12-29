@@ -86,6 +86,13 @@ def anchors(data, athletic, identity):
                 yield level, pose, x, face, ids, uv, sample
 
 
+def require_static_alpha(recipe):
+    # ExportProfile.optics_v1 defaults to false and omits false on serialization.
+    export = recipe["export"]
+    require(type(export) is dict and export.get("optics_v1", False) is False,
+            "static alpha required")
+
+
 def verify(fixture, root, *extra):
     require(len(extra) in (0, 2), "expected archive and library")
     athletic = bool(extra)
@@ -123,7 +130,7 @@ def verify(fixture, root, *extra):
             data["recipe"]["pose"]["mannequin"] == ("cc0_female_athletic" if athletic else "cc0_female_standard") and
             data["recipe"]["silhouette"]["back_seam"] is True, "wrong fixture")
     if athletic:
-        require(data["recipe"]["export"]["optics_v1"] is False, "static alpha required")
+        require_static_alpha(data["recipe"])
         for name, enabled in (("false", False), ("true", True)):
             recipe = parse((run / f"input/{name}.rsk.json").read_bytes())
             require(recipe["silhouette"]["back_seam"] is enabled, "seam recipe role")
