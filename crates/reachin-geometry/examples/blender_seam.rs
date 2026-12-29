@@ -21,9 +21,6 @@ use reachin_textile::bake_textile_maps;
 use serde_json::json;
 use std::{env, fs, path::PathBuf};
 
-const SOURCE: u32 = 341;
-const IDS: [u32; 3] = [244, 258, 271];
-
 // Evaluate the whole shape key. The three queried positions must also agree
 // bit for bit with the production PosedFace skinning and retention checks.
 fn posed(mesh: &GeneratedMesh, palette: &SkinPalette) -> Vec<[f32; 3]> {
@@ -47,9 +44,34 @@ fn posed(mesh: &GeneratedMesh, palette: &SkinPalette) -> Vec<[f32; 3]> {
 }
 
 fn main() {
-    let root = PathBuf::from(env::args_os().nth(1).expect("new output directory"));
+    let mut args = env::args_os().skip(1);
+    let root = PathBuf::from(args.next().expect("new output directory"));
+    let athletic = match args.next() {
+        None => false,
+        Some(arg) if arg == "--athletic-left" => true,
+        _ => panic!("expected --athletic-left"),
+    };
+    assert!(args.next().is_none());
+    let (mannequin, side, source, vertices) = if athletic {
+        (
+            BuiltinMannequin::Cc0FemaleAthletic,
+            LegSide::Left,
+            1343,
+            [740, 782, 784],
+        )
+    } else {
+        (
+            BuiltinMannequin::Cc0FemaleStandard,
+            LegSide::Right,
+            341,
+            [244, 258, 271],
+        )
+    };
     let mut recipe = Recipe::default();
-    recipe.pose.mannequin = BuiltinMannequin::Cc0FemaleStandard;
+    recipe.pose.mannequin = mannequin;
+    if athletic {
+        recipe.export.optics_v1 = false;
+    }
     recipe.export.macro_resolution = 256;
     recipe.export.micro_resolution = 64;
     recipe.silhouette.back_seam = true;
@@ -60,7 +82,7 @@ fn main() {
     let chart = StitchChart::try_new(
         ChartIdentity {
             piece_id: "stocking".into(),
-            side: LegSide::Right,
+            side,
             chart_id: "raw-uv".into(),
             region,
             mapping_version: 1,
@@ -84,7 +106,7 @@ fn main() {
     .unwrap();
     let reference = TriangleReference {
         patch: PatchKind::SingleLegRegion,
-        corners: IDS.map(|i| {
+        corners: vertices.map(|i| {
             let [u, v] = assets.lod0.vertices[i as usize]
                 .uv
                 .map(|x| 128. * f64::from(x));
@@ -101,8 +123,8 @@ fn main() {
         }),
     };
     let binding = Binding {
-        source_triangle: SOURCE,
-        vertices: IDS,
+        source_triangle: source,
+        vertices,
         reference: Reference::Leg(&chart, &reference),
     };
     let poses = [PosePreset::Relaxed, PosePreset::Squat].map(|preset| {
@@ -110,6 +132,23 @@ fn main() {
         pose.preset = preset;
         evaluate_pose(body.skeleton(), &pose, 0.)
     });
+    if athletic {
+        // Reordering and changing the owner must fail before any sampling.
+        for (id, ordered, reason) in [
+            (source, [740, 784, 782], Failure::InvalidProvenance),
+            (1354, [744, 788, 790], Failure::WrongOwner),
+        ] {
+            let wrong = Binding {
+                source_triangle: id,
+                vertices: ordered,
+                reference: Reference::Leg(&chart, &reference),
+            };
+            assert_eq!(
+                PosedFace::bind(&assets, &prov, &wrong, Level::Lod0, &poses[0]).err(),
+                Some(reason)
+            );
+        }
+    }
     let mut lods = vec![];
     for (level, mesh) in [
         (Level::Lod0, &assets.lod0),
@@ -161,11 +200,15 @@ fn main() {
         );
     }
     fs::create_dir(&root).unwrap();
-    fs::write(
-        root.join("source.json"),
-        serde_json::to_vec(&json!({"source":[SOURCE,IDS],"recipe":recipe,"lods":lods})).unwrap(),
-    )
-    .unwrap();
+    let mut receipt = json!({"source":[source,vertices],"recipe":recipe,"lods":lods});
+    if athletic {
+        receipt["original_xyz"] = json!(vertices.map(|i| assets.lod0.vertices[i as usize].position));
+    }
+    fs::write(root.join("source.json"), serde_json::to_vec(&receipt).unwrap()).unwrap();
+    // The installed case obtains both textures from the packaged static ABI.
+    if athletic {
+        return;
+    }
     for enabled in [false, true] {
         recipe.silhouette.back_seam = enabled;
         let image = bake_textile_maps(&recipe).base_color;
