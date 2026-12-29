@@ -420,88 +420,101 @@ fn independent_base_coat_changes_only_material_weight_and_recipe() {
 
     let root = std::env::temp_dir()
         .join(format!("reachin_base_coat_parity_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
     fs::create_dir(&root).unwrap();
-    for (weave, optics, weighted_sheen, lace) in [
+    let cases = [
         (WeaveType::PlainSheerNylon, false, false, false),
         (WeaveType::MicroRib, true, false, false),
         (WeaveType::Fishnet, false, true, false),
         (WeaveType::OpaqueVelvet, true, true, false),
         (WeaveType::PlainSheerNylon, true, true, true),
-    ] {
-        let mut recipe = find_preset("sheer_20d_black").unwrap();
-        recipe.silhouette.s_end = 0.62;
-        recipe.silhouette.lace_welt = lace;
-        recipe.silhouette.back_seam = lace;
-        recipe.textile.weave_type = weave;
-        recipe.export.macro_resolution = 256;
-        recipe.export.micro_resolution = 64;
-        recipe.export.optics_v1 = optics;
-        recipe.export.gltf_weighted_sheen = weighted_sheen;
-        recipe.export.require_style_topology = true;
+    ];
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = cases
+            .into_iter()
+            .map(|(weave, optics, weighted_sheen, lace)| {
+                let root = &root;
+                scope.spawn(move || {
+                    let mut recipe = find_preset("sheer_20d_black").unwrap();
+                    recipe.silhouette.s_end = 0.62;
+                    recipe.silhouette.lace_welt = lace;
+                    recipe.silhouette.back_seam = lace;
+                    recipe.textile.weave_type = weave;
+                    recipe.export.macro_resolution = 256;
+                    recipe.export.micro_resolution = 64;
+                    recipe.export.optics_v1 = optics;
+                    recipe.export.gltf_weighted_sheen = weighted_sheen;
+                    recipe.export.require_style_topology = true;
 
-        let fixture = root.join(format!("{weave:?}-{lace}"));
-        let auto_dir = fixture.join("auto");
-        let auto = OpenPbrSurface::from_recipe(&recipe);
-        let baseline = export_package(&recipe, &auto_dir).unwrap();
-        let coat_input = |weight: f32| {
-            format!("<input name=\"coat_weight\" type=\"float\" value=\"{weight:.3}\" />")
-        };
-        for weight in [0.0, 0.25, 0.5, 1.0] {
-            recipe.textile.coat_weight_override = Some(weight);
-            let manual_dir = fixture.join(format!("{weight}"));
-            let manual = export_package(&recipe, &manual_dir).unwrap();
-            assert_eq!(baseline.files.len(), manual.files.len());
-            let mut expected = auto.clone();
-            expected.coat_weight = weight;
+                    let fixture = root.join(format!("{weave:?}-{lace}"));
+                    let auto_dir = fixture.join("auto");
+                    let auto = OpenPbrSurface::from_recipe(&recipe);
+                    let baseline = export_package(&recipe, &auto_dir).unwrap();
+                    let coat_input = |weight: f32| {
+                        format!("<input name=\"coat_weight\" type=\"float\" value=\"{weight:.3}\" />")
+                    };
+                    for weight in [0.0, 0.25, 0.5, 1.0] {
+                        recipe.textile.coat_weight_override = Some(weight);
+                        let manual_dir = fixture.join(format!("{weight}"));
+                        let manual = export_package(&recipe, &manual_dir).unwrap();
+                        assert_eq!(baseline.files.len(), manual.files.len());
+                        let mut expected = auto.clone();
+                        expected.coat_weight = weight;
 
-            for file in &baseline.files {
-                let relative = file.strip_prefix(&auto_dir).unwrap();
-                let old = fs::read(file).unwrap();
-                let new = fs::read(manual_dir.join(relative)).unwrap();
-                match relative.to_str().unwrap() {
-                    "recipe.rsk.json" => {
-                        let original: serde_json::Value = serde_json::from_slice(&old).unwrap();
-                        let mut updated: serde_json::Value = serde_json::from_slice(&new).unwrap();
-                        assert_eq!(
-                            updated["textile"].as_object_mut().unwrap().remove("coat_weight_override"),
-                            Some(serde_json::json!(weight)),
-                        );
-                        assert_eq!(updated, original);
+                        for file in &baseline.files {
+                            let relative = file.strip_prefix(&auto_dir).unwrap();
+                            let old = fs::read(file).unwrap();
+                            let new = fs::read(manual_dir.join(relative)).unwrap();
+                            match relative.to_str().unwrap() {
+                                "recipe.rsk.json" => {
+                                    let original: serde_json::Value = serde_json::from_slice(&old).unwrap();
+                                    let mut updated: serde_json::Value = serde_json::from_slice(&new).unwrap();
+                                    assert_eq!(
+                                        updated["textile"].as_object_mut().unwrap().remove("coat_weight_override"),
+                                        Some(serde_json::json!(weight)),
+                                    );
+                                    assert_eq!(updated, original);
+                                }
+                                "openpbr_material.json" => {
+                                    let updated: OpenPbrSurface = serde_json::from_slice(&new).unwrap();
+                                    assert_eq!(updated, expected);
+                                }
+                                "stocking.mtlx" => {
+                                    let original = std::str::from_utf8(&old).unwrap();
+                                    assert_eq!(original.matches(&coat_input(auto.coat_weight)).count(), 1);
+                                    assert_eq!(
+                                        std::str::from_utf8(&new).unwrap(),
+                                        original.replace(&coat_input(auto.coat_weight), &coat_input(weight)),
+                                    );
+                                }
+                                path if path.ends_with(".glb") => {
+                                    let (original, original_bin) = read_glb_json(&old);
+                                    let (mut updated, updated_bin) = read_glb_json(&new);
+                                    assert!(updated_bin == original_bin, "GLB binary payload changed");
+                                    let clearcoat = &mut updated["materials"][0]["extensions"]["KHR_materials_clearcoat"];
+                                    assert_eq!(clearcoat["clearcoatFactor"], serde_json::json!(weight));
+                                    clearcoat["clearcoatFactor"] = original["materials"][0]["extensions"]
+                                        ["KHR_materials_clearcoat"]["clearcoatFactor"].clone();
+                                    let embedded = &mut updated["materials"][0]["extras"][glb_material::KEY]
+                                        ["openpbr_surface"];
+                                    assert_eq!(
+                                        serde_json::from_value::<OpenPbrSurface>(embedded.clone()).unwrap(),
+                                        expected
+                                    );
+                                    embedded["coat_weight"] = serde_json::json!(auto.coat_weight);
+                                    assert_eq!(updated, original);
+                                }
+                                path => assert!(new == old, "{path} changed"),
+                            }
+                        }
                     }
-                    "openpbr_material.json" => {
-                        let updated: OpenPbrSurface = serde_json::from_slice(&new).unwrap();
-                        assert_eq!(updated, expected);
-                    }
-                    "stocking.mtlx" => {
-                        let original = std::str::from_utf8(&old).unwrap();
-                        assert_eq!(original.matches(&coat_input(auto.coat_weight)).count(), 1);
-                        assert_eq!(
-                            std::str::from_utf8(&new).unwrap(),
-                            original.replace(&coat_input(auto.coat_weight), &coat_input(weight)),
-                        );
-                    }
-                    path if path.ends_with(".glb") => {
-                        let (original, original_bin) = read_glb_json(&old);
-                        let (mut updated, updated_bin) = read_glb_json(&new);
-                        assert!(updated_bin == original_bin, "GLB binary payload changed");
-                        let clearcoat = &mut updated["materials"][0]["extensions"]["KHR_materials_clearcoat"];
-                        assert_eq!(clearcoat["clearcoatFactor"], serde_json::json!(weight));
-                        clearcoat["clearcoatFactor"] = original["materials"][0]["extensions"]
-                            ["KHR_materials_clearcoat"]["clearcoatFactor"].clone();
-                        let embedded = &mut updated["materials"][0]["extras"][glb_material::KEY]
-                            ["openpbr_surface"];
-                        assert_eq!(
-                            serde_json::from_value::<OpenPbrSurface>(embedded.clone()).unwrap(),
-                            expected
-                        );
-                        embedded["coat_weight"] = serde_json::json!(auto.coat_weight);
-                        assert_eq!(updated, original);
-                    }
-                    path => assert!(new == old, "{path} changed"),
-                }
-            }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
         }
-    }
+    });
     fs::remove_dir_all(&root).unwrap();
 }
 
