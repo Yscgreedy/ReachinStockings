@@ -1,5 +1,5 @@
 use super::*;
-use crate::dynamics::guarded::Layer;
+use crate::dynamics::guarded::{Layer, frozen_replay::FrozenRimReplay};
 use crate::envelope::Policy;
 use reachin_core::{
     BuiltinMannequin, CutType, ExportFitBasis, Recipe,

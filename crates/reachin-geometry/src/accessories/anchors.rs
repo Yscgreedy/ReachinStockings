@@ -7,7 +7,7 @@ use glam::Vec3;
 use reachin_body::{BodyProfile, LegSide, SquishBand, SurfaceSample};
 use reachin_core::{AccessoryAnchor, ParentSocket, SymmetryMode};
 
-use crate::mesher::{GarmentVertex, GeneratedMesh};
+use crate::mesh_types::{GarmentVertex, GeneratedMesh};
 
 /// Resolved 3D frame on the body or parent accessory surface.
 #[derive(Debug, Clone, Copy)]

@@ -812,7 +812,7 @@ mod tests {
     use crate::{
         GeneratedMesh,
         conformal_clearance::BodySurface,
-        dynamics::{palette_mat4s, skin_point},
+        skin_palette::{palette_mat4s, skin_point},
         generate_stocking_assets_for_body,
     };
 
