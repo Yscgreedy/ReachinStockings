@@ -92,6 +92,6 @@ Completed splits (not active debt): `crates/reachin-export/src/lib.rs` (875 line
 
 ## Active CI Gates
 
-- **Unconditional on every PR**: `.github/workflows/cpu-asset-checks.yml`, `.github/workflows/windows-checks.yml`, `.github/workflows/blender-native.yml`.
+- **Unconditional on every PR and push to main**: `.github/workflows/cpu-asset-checks.yml` (all four lanes, strict fan-in `asset-tests`), `.github/workflows/windows-checks.yml` (all three lanes, strict fan-in `windows-studio-and-exports`), and `.github/workflows/blender-native.yml` (full `addon` acceptance). CI change classification is reporting only; it never selects or skips a gate. See [CI parallelism and reporting](docs/CI_TIERS.md).
 - **Path-filtered on PR**: `calibration-design.yml`, `craft-regions.yml`, `decoupled-dynamics.yml`, `dynamic-offline-audit.yml`, `guarded-dynamics.yml`, `joint-lod.yml`, `publish-blender-carrier.yml`, `wrinkle-handoff.yml`.
-- **Scheduled and manual dispatch**: `check-blender-source-availability.yml` (weekly). `dynamic-offline-audit.yml` and `publish-blender-carrier.yml` also have manual dispatch; check each workflow's paths and event before interpreting its absence.
+- **Scheduled and manual dispatch**: `check-blender-source-availability.yml` (weekly). `cpu-asset-checks.yml`, `windows-checks.yml`, `dynamic-offline-audit.yml` and `publish-blender-carrier.yml` also support `workflow_dispatch`; check each workflow's paths and event before interpreting its absence.
