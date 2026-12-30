@@ -154,6 +154,41 @@ Write-Host "[setup] WorkDir=$WorkDir"
 Write-Host "[setup] RunnerName=$RunnerName"
 Write-Host "[setup] Labels=$Labels"
 
+function Assert-TokenFileAcl {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Governor token file does not exist: $Path"
+    }
+    $acl = Get-Acl -LiteralPath $Path
+    $broadIdentities = @(
+        'Everyone',
+        'BUILTIN\Users',
+        'NT AUTHORITY\Authenticated Users',
+        'Users'
+    )
+    foreach ($rule in $acl.Access) {
+        if ($rule.AccessControlType -ne 'Allow') { continue }
+        $id = $rule.IdentityReference.Value
+        foreach ($broad in $broadIdentities) {
+            if ($id -ieq $broad) {
+                throw "Governor token file '$Path' grants Allow access to broad identity '$id'. Restrict ACL to the dedicated governor account only (icacls `"$Path`" /inheritance:r /grant:r `"%USERDOMAIN%\%USERNAME%:R`")."
+            }
+        }
+    }
+}
+
+# Enforce strict credential & execution identity separation BEFORE any download,
+# directory creation, or runner registration side effects.
+if ($InstallGovernorTask -and (-not $SkipStartupTask) -and (-not $AllowUnsafeSingleUserWorkstation)) {
+    throw 'Refusing to install both CI runner and Host Load Governor under the same Windows user account. Run the CI runner under a dedicated non-admin account, and install the governor separately with -SkipStartupTask -InstallGovernorTask -GovernorTokenFile "<ACL-protected-path>". On a personal single-user workstation, pass -AllowUnsafeSingleUserWorkstation explicitly.'
+}
+if ($InstallGovernorTask -and (-not $GovernorTokenFile) -and (-not $AllowUnsafeSingleUserWorkstation)) {
+    throw 'Refusing to install Governor task without -GovernorTokenFile (required for ACL-protected credential storage). Pass -GovernorTokenFile "<path>" or explicitly opt in with -AllowUnsafeSingleUserWorkstation.'
+}
+if ($GovernorTokenFile) {
+    Assert-TokenFileAcl -Path $GovernorTokenFile
+}
+
 # 1. Create persistent directories (warm Cargo cache + target dir)
 foreach ($dir in @($WorkDir, $RunnerDir, $RunnerWorkDir, $CargoHome, $TargetDir, $DownloadsDir, $LogsDir)) {
     if (-not (Test-Path -LiteralPath $dir)) {
@@ -371,40 +406,6 @@ function Write-HiddenLauncherVbs {
         'WScript.Quit rc'
     ) -join "`r`n"
     Set-Content -LiteralPath $VbsPath -Value $VbsContent -Encoding ASCII
-}
-
-function Assert-TokenFileAcl {
-    param([string]$Path)
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        throw "Governor token file does not exist: $Path"
-    }
-    $acl = Get-Acl -LiteralPath $Path
-    $broadIdentities = @(
-        'Everyone',
-        'BUILTIN\Users',
-        'NT AUTHORITY\Authenticated Users',
-        'Users'
-    )
-    foreach ($rule in $acl.Access) {
-        if ($rule.AccessControlType -ne 'Allow') { continue }
-        $id = $rule.IdentityReference.Value
-        foreach ($broad in $broadIdentities) {
-            if ($id -ieq $broad) {
-                throw "Governor token file '$Path' grants Allow access to broad identity '$id'. Restrict ACL to the dedicated governor account only (icacls `"$Path`" /inheritance:r /grant:r `"%USERDOMAIN%\%USERNAME%:R`")."
-            }
-        }
-    }
-}
-
-# Enforce strict credential & execution identity separation by default
-if ($InstallGovernorTask -and (-not $SkipStartupTask) -and (-not $AllowUnsafeSingleUserWorkstation)) {
-    throw 'Refusing to install both CI runner and Host Load Governor under the same Windows user account. Run the CI runner under a dedicated non-admin account, and install the governor separately with -SkipStartupTask -InstallGovernorTask -GovernorTokenFile "<ACL-protected-path>". On a personal single-user workstation, pass -AllowUnsafeSingleUserWorkstation explicitly.'
-}
-if ($InstallGovernorTask -and (-not $GovernorTokenFile) -and (-not $AllowUnsafeSingleUserWorkstation)) {
-    throw 'Refusing to install Governor task without -GovernorTokenFile (required for ACL-protected credential storage). Pass -GovernorTokenFile "<path>" or explicitly opt in with -AllowUnsafeSingleUserWorkstation.'
-}
-if ($GovernorTokenFile) {
-    Assert-TokenFileAcl -Path $GovernorTokenFile
 }
 
 # 5. Windows Scheduled Task (enabled by default; pass -SkipStartupTask to opt out)

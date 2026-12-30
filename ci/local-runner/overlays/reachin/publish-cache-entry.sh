@@ -51,23 +51,46 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
 fi
 HAVE_LOCK=1
 
+detect_json_validator() {
+  if command -v python3 >/dev/null 2>&1 && python3 -c "import json" >/dev/null 2>&1; then
+    echo "python3"
+    return 0
+  fi
+  if command -v python >/dev/null 2>&1 && python -c "import json" >/dev/null 2>&1; then
+    echo "python"
+    return 0
+  fi
+  if command -v jq >/dev/null 2>&1 && jq -n '{}' >/dev/null 2>&1; then
+    echo "jq"
+    return 0
+  fi
+  return 1
+}
+
+JSON_TOOL="$(detect_json_validator || true)"
+if [ -z "$JSON_TOOL" ]; then
+  echo "Verification failed: no strict JSON parser found (need python3, python, or jq; use helper image python:3.12-alpine)." >&2
+  exit 1
+fi
+
 is_json_object_file() {
   _jf="$1"
   [ -s "$_jf" ] || return 1
-  if command -v jq >/dev/null 2>&1; then
+  if [ "$JSON_TOOL" = "jq" ]; then
     jq -e 'type == "object"' "$_jf" >/dev/null 2>&1
     return $?
   fi
-  if command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); assert isinstance(d, dict)' "$_jf" >/dev/null 2>&1
+  "$JSON_TOOL" -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); assert isinstance(d, dict)' "$_jf" >/dev/null 2>&1
+}
+
+is_nonempty_json_array_file() {
+  _jf="$1"
+  [ -s "$_jf" ] || return 1
+  if [ "$JSON_TOOL" = "jq" ]; then
+    jq -e 'type == "array" and length > 0' "$_jf" >/dev/null 2>&1
     return $?
   fi
-  # Minimal POSIX fallback (e.g. minimal Alpine without jq/python3)
-  _compact="$(tr -d ' \t\r\n' < "$_jf")"
-  case "$_compact" in
-    \{*\}) return 0 ;;
-    *) return 1 ;;
-  esac
+  "$JSON_TOOL" -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); assert isinstance(d, list) and len(d) > 0' "$_jf" >/dev/null 2>&1
 }
 
 verify_entry() {
@@ -79,12 +102,19 @@ verify_entry() {
     fi
   done
 
-  for _jf in labels.json carrier/receipt.json carrier/licenses.json; do
+  # Production schema (ci/blender/carrier.py & consume.py):
+  #   labels.json and carrier/receipt.json -> JSON object
+  #   carrier/licenses.json                -> non-empty JSON array
+  for _jf in labels.json carrier/receipt.json; do
     if ! is_json_object_file "${_dir}/${_jf}"; then
       echo "Verification failed (${_dir}): invalid JSON object in ${_jf}" >&2
       return 1
     fi
   done
+  if ! is_nonempty_json_array_file "${_dir}/carrier/licenses.json"; then
+    echo "Verification failed (${_dir}): carrier/licenses.json must be a non-empty JSON array" >&2
+    return 1
+  fi
 
   _actual_ref="$(tr -d '\r\n' < "${_dir}/matched-ref.txt")"
   if [ "$_actual_ref" != "$EXPECTED_REF" ]; then

@@ -32,8 +32,8 @@
     Optional GitHub username for GHCR login. When omitted, uses `gh api user --jq .login`.
 
 .PARAMETER HelperImage
-    Lightweight Linux image used to copy staged bytes into the named volume.
-    Default: alpine:3.20
+    Lightweight Linux image containing sh, sha256sum, and python3 for strict JSON verification.
+    Default: python:3.12-alpine
 
 .PARAMETER Repair
     Explicit maintenance-window switch allowing replacement of a corrupted existing entry
@@ -47,7 +47,7 @@ param(
     [string]$VolumeName = 'linux-docker_reachin-blender-carrier-cache',
     [string]$GhcrToken = '',
     [string]$GhcrUser = '',
-    [string]$HelperImage = 'alpine:3.20',
+    [string]$HelperImage = 'python:3.12-alpine',
     [switch]$Repair
 )
 

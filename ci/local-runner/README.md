@@ -54,7 +54,7 @@ flowchart TD
 
 - `pick_runner.py` 命中本机时，会在输出的 `runs-on` 中**强制保留**非空的 `--idle-label`（默认 `host-idle`），避免同池中“已暂停机器”接走任务。
 - **快照不是原子预留**：从 `pick-runner` 查 API 到目标 Job 实际被拾取之间，若本机突然摘除 `host-idle` 或离线，GitHub Actions **不会**自动把已排队的 Job 改派回云端。
-- **标签不是安全边界**：PR 标签与 Runner 标签仅作为调度选择器，真正的信任判断必须来自固定默认分支上的 `pick_runner.py`。
+- **标签不是安全边界**：PR 标签与 Runner 标签仅作为调度选择器。真正的安全与信任边界必须依赖 **GitHub 平台级保护机制**——例如将 `RUNNER_PROBE_TOKEN` 绑定到仅限默认分支部署的受保护 Environment，以及通过组织 Runner Group 的仓库 ACL 限制谁能接入本机 runner；工作流脚本本身仅作纵深防御。
 
 ### Fine-Grained PAT 配置（`RUNNER_PROBE_TOKEN`）
 

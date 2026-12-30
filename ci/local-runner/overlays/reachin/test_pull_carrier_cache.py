@@ -6,6 +6,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -167,8 +168,10 @@ class PullCarrierCacheTests(unittest.TestCase):
         ref: str = TEST_REF,
         labels: str = '{"ok":true}\n',
         receipt: str = '{"r":1}\n',
-        licenses: str = '{"l":1}\n',
+        licenses: str | None = None,
     ) -> str:
+        if licenses is None:
+            licenses = '[{"path":"license/GPL-license.txt","sha256":"' + ("a" * 64) + '"}]\n'
         (entry_dir / "carrier").mkdir(parents=True, exist_ok=True)
         (entry_dir / "matched-ref.txt").write_text(f"{ref}\n", encoding="utf-8")
         (entry_dir / "labels.json").write_text(labels, encoding="utf-8")
@@ -198,7 +201,10 @@ class PullCarrierCacheTests(unittest.TestCase):
                 expected_sha,
             ]
         )
-        return subprocess.run(cmd, capture_output=True, text=True, check=False)
+        env = os.environ.copy()
+        py_dir = _posix_path(Path(sys.executable).resolve().parent)
+        env["PATH"] = f"{py_dir}:{env.get('PATH', '')}"
+        return subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
 
     def test_publish_cache_entry_verifies_sha256_and_publishes_atomically(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -241,19 +247,27 @@ class PullCarrierCacheTests(unittest.TestCase):
             )
 
     def test_publish_cache_entry_rejects_bad_metadata_and_cleans_staging(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            cache_root = root / "cache"
-            cache_root.mkdir()
-            staging = cache_root / f".staging-{TEST_DIGEST}-badjson"
-            payload = b"valid-payload-bad-json"
-            expected_sha = self._write_entry(staging, payload=payload, labels="{not-valid-json")
+        cases = [
+            ("bad_labels_json", {"labels": "{not: valid json}"}, "invalid JSON object"),
+            ("receipt_not_object", {"receipt": "[]\n"}, "invalid JSON object"),
+            ("licenses_is_object", {"licenses": '{"l":1}\n'}, "non-empty JSON array"),
+            ("licenses_empty_array", {"licenses": "[]\n"}, "non-empty JSON array"),
+        ]
+        for label, overrides, expected_err in cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    cache_root = root / "cache"
+                    cache_root.mkdir()
+                    staging = cache_root / f".staging-{TEST_DIGEST}-{label}"
+                    payload = b"valid-payload-bad-json"
+                    expected_sha = self._write_entry(staging, payload=payload, **overrides)
 
-            proc = self._run_publish(cache_root, staging, expected_sha)
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("invalid JSON", proc.stderr)
-            self.assertFalse(staging.exists())
-            self.assertFalse((cache_root / TEST_DIGEST).exists())
+                    proc = self._run_publish(cache_root, staging, expected_sha)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(expected_err, proc.stderr)
+                    self.assertFalse(staging.exists())
+                    self.assertFalse((cache_root / TEST_DIGEST).exists())
 
     def test_publish_cache_entry_lock_blocks_concurrent_seeder(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
