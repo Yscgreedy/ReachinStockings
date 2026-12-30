@@ -16,7 +16,7 @@ ReachinStockings 用 Rust 生成针织袜类网格、织物与材质。Studio �
 
 ## 预览
 
-- **macOS**：安装 Rust 后，在项目根目录运行 `cargo run --locked --release -p reachin-studio`。
+- **macOS**：安装 Rust 后，在项目根目录运行 `cargo run --locked --release --manifest-path apps/reachin-studio/Cargo.toml`。
 - **Windows x64**：安装 Rust 的 MSVC 工具链和 Visual Studio C++ Build Tools（含 Windows SDK），并使用支持 Direct3D 12 的显卡和驱动。在仓库目录双击 `Launch-Studio.cmd`，或在 PowerShell 运行 `.\Launch-Studio.cmd`。它使用锁定依赖构建并启动 Release 版；若只想构建，运行 `.\Launch-Studio.cmd --build-only`。首次构建可能需要下载 Cargo 依赖。若预览不可用，仍可通过下方 CLI 导出，无需 GPU。
 
 选择 20D 薄袜，在「材质 → 外观」调整透肤和丝光。查看[材质面板与高光参数](docs/STUDIO.md)或[工业规格与预设](docs/INDUSTRIAL.md)。

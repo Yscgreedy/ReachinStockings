@@ -42,6 +42,7 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertFalse(result["cpu_gpu_cpu_tests"])
         self.assertFalse(result["win_any"])
         self.assertFalse(result["win_core"])
+        self.assertFalse(result["win_studio_rust"])
         self.assertFalse(result["win_wear"])
         self.assertFalse(result["win_device"])
         self.assertFalse(result["blender_native"])
@@ -54,7 +55,7 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertIs(result["full_run"], True)
         for lane in (
             "cpu_docs_samples", "cpu_python_qa", "cpu_rust", "cpu_gpu_cpu_tests",
-            "win_any", "win_core", "win_wear", "win_device", "blender_native",
+            "win_any", "win_core", "win_studio_rust", "win_wear", "win_device", "blender_native",
         ):
             self.assertIs(result[lane], True, lane)
 
@@ -115,10 +116,26 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertTrue(result["cpu_rust"])
         self.assertTrue(result["cpu_gpu_cpu_tests"])
         self.assertTrue(result["win_core"])
+        self.assertTrue(result["win_studio_rust"])
         self.assertTrue(result["win_wear"])
         self.assertTrue(result["win_device"])
         self.assertTrue(result["win_any"])
         self.assertTrue(result["blender_native"])
+
+    def test_all_six_studio_upstream_crates_trigger_win_studio_rust(self) -> None:
+        for path in (
+            "crates/reachin-core/src/lib.rs",
+            "crates/reachin-body/src/lib.rs",
+            "crates/reachin-geometry/src/lib.rs",
+            "crates/reachin-textile/src/lib.rs",
+            "crates/reachin-export/src/lib.rs",
+            "crates/reachin-gpu/src/lib.rs",
+        ):
+            with self.subTest(path=path):
+                result = clf.classify_paths([path])
+                self.assertFalse(result["full_run"], path)
+                self.assertTrue(result["win_studio_rust"], path)
+                self.assertTrue(result["win_any"], path)
 
     def test_cli_reports_cpu_rust_windows_replay_and_blender(self) -> None:
         result = clf.classify_paths(["crates/reachin-cli/src/main.rs"])
@@ -126,6 +143,7 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertTrue(result["cpu_rust"])
         self.assertFalse(result["cpu_gpu_cpu_tests"])
         self.assertTrue(result["win_core"])
+        self.assertFalse(result["win_studio_rust"])
         self.assertTrue(result["win_wear"])
         self.assertFalse(result["win_device"])
         self.assertTrue(result["blender_native"])
@@ -136,39 +154,81 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertTrue(result["cpu_rust"])
         self.assertFalse(result["cpu_gpu_cpu_tests"])
         self.assertTrue(result["win_core"])
+        self.assertFalse(result["win_studio_rust"])
         self.assertFalse(result["win_wear"])
         self.assertFalse(result["win_device"])
         self.assertTrue(result["blender_native"])
 
-    def test_export_reports_cpu_rust_windows_replay_and_blender(self) -> None:
+    def test_export_reports_cpu_rust_windows_studio_replay_and_blender(self) -> None:
         result = clf.classify_paths(["crates/reachin-export/src/lib.rs"])
         self.assertEqual(result["tier"], 2)
         self.assertTrue(result["cpu_rust"])
         self.assertFalse(result["cpu_gpu_cpu_tests"])
         self.assertTrue(result["win_core"])
+        self.assertTrue(result["win_studio_rust"])
         self.assertTrue(result["win_wear"])
         self.assertFalse(result["win_device"])
         self.assertTrue(result["blender_native"])
 
-    def test_gpu_reports_cpu_gpu_and_windows(self) -> None:
+    def test_gpu_reports_cpu_gpu_studio_wear_and_device_without_win_core(self) -> None:
         result = clf.classify_paths(["crates/reachin-gpu/src/renderer.rs"])
         self.assertEqual(result["tier"], 3)
+        self.assertTrue(result["cpu_python_qa"])
         self.assertTrue(result["cpu_rust"])
         self.assertTrue(result["cpu_gpu_cpu_tests"])
-        self.assertTrue(result["win_core"])
+        self.assertFalse(result["win_core"])
+        self.assertTrue(result["win_studio_rust"])
         self.assertTrue(result["win_wear"])
         self.assertTrue(result["win_device"])
+        self.assertTrue(result["win_any"])
         self.assertFalse(result["blender_native"])
 
-    def test_studio_reports_python_qa_windows_core_and_replay(self) -> None:
-        result = clf.classify_paths(["apps/reachin-studio/src/ui.rs"])
-        self.assertEqual(result["tier"], 3)
-        self.assertTrue(result["cpu_python_qa"])
+    def test_studio_rust_and_cargo_report_python_qa_studio_rust_and_replay(self) -> None:
+        for path in (
+            "apps/reachin-studio/src/ui.rs",
+            "apps/reachin-studio/src/controller/mod.rs",
+            "apps/reachin-studio/Cargo.toml",
+            "apps/reachin-studio/Cargo.lock",
+        ):
+            with self.subTest(path=path):
+                result = clf.classify_paths([path])
+                self.assertEqual(result["tier"], 2)
+                self.assertFalse(result["full_run"])
+                self.assertTrue(result["cpu_docs_samples"])
+                self.assertTrue(result["cpu_python_qa"])
+                self.assertFalse(result["cpu_rust"])
+                self.assertFalse(result["cpu_gpu_cpu_tests"])
+                self.assertFalse(result["win_core"])
+                self.assertTrue(result["win_studio_rust"])
+                self.assertTrue(result["win_wear"])
+                self.assertFalse(result["win_device"])
+                self.assertTrue(result["win_any"])
+                self.assertFalse(result["blender_native"])
+
+    def test_studio_unknown_paths_fall_back_to_full_run(self) -> None:
+        for path in (
+            "apps/reachin-studio/nsh.json",
+            "apps/reachin-studio/App.tsx",
+            "apps/reachin-studio/build.rs",
+            "apps/reachin-studio/README.md",
+        ):
+            with self.subTest(path=path):
+                self.assert_full(clf.classify_paths([path]), f"unknown-studio-path:{path}")
+
+    def test_launch_studio_cmd_triggers_only_win_studio_rust(self) -> None:
+        result = clf.classify_paths(["Launch-Studio.cmd"])
+        self.assertEqual(result["tier"], 1)
+        self.assertFalse(result["full_run"])
+        self.assertEqual(result["reason"], "launch-studio-cmd")
+        self.assertTrue(result["cpu_docs_samples"])
+        self.assertFalse(result["cpu_python_qa"])
         self.assertFalse(result["cpu_rust"])
         self.assertFalse(result["cpu_gpu_cpu_tests"])
-        self.assertTrue(result["win_core"])
-        self.assertTrue(result["win_wear"])
+        self.assertFalse(result["win_core"])
+        self.assertTrue(result["win_studio_rust"])
+        self.assertFalse(result["win_wear"])
         self.assertFalse(result["win_device"])
+        self.assertTrue(result["win_any"])
         self.assertFalse(result["blender_native"])
 
     def test_workflow_edits_report_all_lanes(self) -> None:
@@ -285,8 +345,10 @@ class CiChangeClassifierTests(unittest.TestCase):
                     "cpu_rust": "false",
                     "cpu_gpu_cpu_tests": "false",
                     "win_core": "false",
+                    "win_studio_rust": "false",
                     "win_wear": "false",
                     "win_device": "false",
+                    "win_any": "false",
                     "blender_native": "false",
                 },
             ),
@@ -294,16 +356,37 @@ class CiChangeClassifierTests(unittest.TestCase):
                 ["--event", "pull_request", "--paths", "apps/reachin-studio/src/ui.rs"],
                 {
                     "mode": "active",
-                    "tier": "3",
+                    "tier": "2",
                     "full_run": "false",
                     "reason": "app:studio",
                     "changed_count": "1",
                     "cpu_python_qa": "true",
                     "cpu_rust": "false",
                     "cpu_gpu_cpu_tests": "false",
-                    "win_core": "true",
+                    "win_core": "false",
+                    "win_studio_rust": "true",
                     "win_wear": "true",
                     "win_device": "false",
+                    "win_any": "true",
+                    "blender_native": "false",
+                },
+            ),
+            (
+                ["--event", "pull_request", "--paths", "Launch-Studio.cmd"],
+                {
+                    "mode": "active",
+                    "tier": "1",
+                    "full_run": "false",
+                    "reason": "launch-studio-cmd",
+                    "changed_count": "1",
+                    "cpu_python_qa": "false",
+                    "cpu_rust": "false",
+                    "cpu_gpu_cpu_tests": "false",
+                    "win_core": "false",
+                    "win_studio_rust": "true",
+                    "win_wear": "false",
+                    "win_device": "false",
+                    "win_any": "true",
                     "blender_native": "false",
                 },
             ),
@@ -319,8 +402,10 @@ class CiChangeClassifierTests(unittest.TestCase):
                     "cpu_rust": "false",
                     "cpu_gpu_cpu_tests": "false",
                     "win_core": "false",
+                    "win_studio_rust": "false",
                     "win_wear": "false",
                     "win_device": "false",
+                    "win_any": "false",
                     "blender_native": "true",
                 },
             ),
@@ -336,8 +421,10 @@ class CiChangeClassifierTests(unittest.TestCase):
                     "cpu_rust": "true",
                     "cpu_gpu_cpu_tests": "true",
                     "win_core": "true",
+                    "win_studio_rust": "true",
                     "win_wear": "true",
                     "win_device": "true",
+                    "win_any": "true",
                     "blender_native": "true",
                 },
             ),
@@ -353,8 +440,10 @@ class CiChangeClassifierTests(unittest.TestCase):
                     "cpu_rust": "true",
                     "cpu_gpu_cpu_tests": "true",
                     "win_core": "true",
+                    "win_studio_rust": "true",
                     "win_wear": "true",
                     "win_device": "true",
+                    "win_any": "true",
                     "blender_native": "true",
                 },
             ),
@@ -368,6 +457,7 @@ class CiChangeClassifierTests(unittest.TestCase):
                     "changed_count": "0",
                     "cpu_rust": "true",
                     "win_core": "true",
+                    "win_studio_rust": "true",
                     "win_device": "true",
                 },
             ),
@@ -381,6 +471,7 @@ class CiChangeClassifierTests(unittest.TestCase):
                     "changed_count": "0",
                     "cpu_rust": "true",
                     "win_core": "true",
+                    "win_studio_rust": "true",
                     "win_device": "true",
                 },
             ),
@@ -567,6 +658,8 @@ class WorkflowFanInScriptTests(unittest.TestCase):
             "REASON": "merge-group-full-run",
             "CORE_ENABLED": "true",
             "CORE_RESULT": "success",
+            "STUDIO_RUST_ENABLED": "true",
+            "STUDIO_RUST_RESULT": "success",
             "DEVICE_ENABLED": "true",
             "DEVICE_RESULT": "success",
             "WEAR_ENABLED": "true",
@@ -582,19 +675,93 @@ class WorkflowFanInScriptTests(unittest.TestCase):
             "REASON": "docs-only",
             "CORE_ENABLED": "false",
             "CORE_RESULT": "skipped",
+            "STUDIO_RUST_ENABLED": "false",
+            "STUDIO_RUST_RESULT": "skipped",
             "DEVICE_ENABLED": "false",
             "DEVICE_RESULT": "skipped",
             "WEAR_ENABLED": "false",
             "WEAR_RESULT": "skipped",
         }
         self.assertEqual(self._run_fanin(script, pr_skip).returncode, 0)
+        # Valid PR Studio-only slice (core and device skipped, studio-rust and wear pass)
+        pr_studio = {
+            **pr_skip,
+            "TIER": "2",
+            "REASON": "app:studio",
+            "STUDIO_RUST_ENABLED": "true",
+            "STUDIO_RUST_RESULT": "success",
+            "WEAR_ENABLED": "true",
+            "WEAR_RESULT": "success",
+        }
+        self.assertEqual(self._run_fanin(script, pr_studio).returncode, 0)
         # Invalid / contradictory cases must fail closed
         for label, overrides in (
             ("merge_group_contradictory_skip", {"DEVICE_ENABLED": "false", "DEVICE_RESULT": "skipped"}),
+            ("merge_group_studio_rust_skipped", {"STUDIO_RUST_ENABLED": "false", "STUDIO_RUST_RESULT": "skipped"}),
+            ("pr_studio_rust_required_but_failed", {**pr_studio, "STUDIO_RUST_RESULT": "failure"}),
+            ("pr_studio_rust_disabled_but_succeeded", {**pr_skip, "STUDIO_RUST_RESULT": "success"}),
             ("push_full_run_false", {"EVENT_NAME": "push", "FULL_RUN": "false"}),
             ("workflow_dispatch_full_run_false", {"EVENT_NAME": "workflow_dispatch", "FULL_RUN": "false"}),
             ("invalid_full_run_empty", {"FULL_RUN": ""}),
             ("classify_failed", {"CLASSIFY_RESULT": "failure"}),
+        ):
+            with self.subTest(case=label):
+                proc = self._run_fanin(script, {**base_full, **overrides})
+                self.assertNotEqual(proc.returncode, 0, f"{label} unexpectedly passed: {proc.stdout}")
+
+    def test_blender_addon_fanin_enforces_full_run_and_event_contracts(self) -> None:
+        script = _extract_fanin_script(".github/workflows/blender-native.yml", "addon")
+        base_full = {
+            "EVENT_NAME": "merge_group",
+            "CLASSIFY_RESULT": "success",
+            "FULL_RUN": "true",
+            "TIER": "3",
+            "REASON": "merge-group-full-run",
+            "BLENDER_ENABLED": "true",
+            "BUILD_RESULT": "success",
+            "RUST_RESULT": "success",
+            "NATIVE_RIG_RESULT": "success",
+            "OPTICS_LEGACY_RESULT": "success",
+            "SINGLE_LEG_SEAMS_RESULT": "success",
+            "CERTIFIED_STACK_CRAFT_RESULT": "success",
+        }
+        self.assertEqual(self._run_fanin(script, base_full).returncode, 0)
+        # Valid PR skip (e.g., docs-only or Studio-only)
+        pr_skip = {
+            **base_full,
+            "EVENT_NAME": "pull_request",
+            "FULL_RUN": "false",
+            "TIER": "2",
+            "REASON": "app:studio",
+            "BLENDER_ENABLED": "false",
+            "BUILD_RESULT": "skipped",
+            "RUST_RESULT": "skipped",
+            "NATIVE_RIG_RESULT": "skipped",
+            "OPTICS_LEGACY_RESULT": "skipped",
+            "SINGLE_LEG_SEAMS_RESULT": "skipped",
+            "CERTIFIED_STACK_CRAFT_RESULT": "skipped",
+        }
+        self.assertEqual(self._run_fanin(script, pr_skip).returncode, 0)
+        # Valid PR enabled run
+        pr_enabled = {
+            **base_full,
+            "EVENT_NAME": "pull_request",
+            "FULL_RUN": "false",
+            "TIER": "1",
+            "REASON": "blender-infra",
+        }
+        self.assertEqual(self._run_fanin(script, pr_enabled).returncode, 0)
+        # Invalid / contradictory cases must fail closed
+        for label, overrides in (
+            ("merge_group_contradictory_skip", {"BLENDER_ENABLED": "false", "BUILD_RESULT": "skipped"}),
+            ("push_full_run_false", {"EVENT_NAME": "push", "FULL_RUN": "false"}),
+            ("workflow_dispatch_full_run_false", {"EVENT_NAME": "workflow_dispatch", "FULL_RUN": "false"}),
+            ("invalid_full_run_empty", {"FULL_RUN": ""}),
+            ("classify_failed", {"CLASSIFY_RESULT": "failure"}),
+            ("missing_blender_enabled", {**pr_skip, "BLENDER_ENABLED": ""}),
+            ("enabled_shard_failed", {**pr_enabled, "NATIVE_RIG_RESULT": "failure"}),
+            ("enabled_shard_skipped", {**pr_enabled, "OPTICS_LEGACY_RESULT": "skipped"}),
+            ("disabled_shard_ran", {**pr_skip, "RUST_RESULT": "success"}),
         ):
             with self.subTest(case=label):
                 proc = self._run_fanin(script, {**base_full, **overrides})

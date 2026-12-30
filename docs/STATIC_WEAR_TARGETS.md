@@ -129,7 +129,7 @@ log=$(mktemp)
 REACHIN_KEEP_WEAR_FIXTURE=1 cargo test --locked -p reachin-cli --test single_leg_cli actual_400mm -- --nocapture >"$log" &&
 REACHIN_WEAR_LEFT="$(sed -n 's/^wear fixture Left //p' "$log")" \
 REACHIN_WEAR_RIGHT="$(sed -n 's/^wear fixture Right //p' "$log")" \
-cargo test --locked -p reachin-studio --bin reachin-studio \
+cargo test --locked --manifest-path apps/reachin-studio/Cargo.toml --bin reachin-studio \
   ui::wear::tests::studio_replays_both_cli_fixtures -- --exact --include-ignored
 cat "$log"
 ```

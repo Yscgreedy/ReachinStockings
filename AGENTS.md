@@ -11,7 +11,7 @@ Operational invariants for coding agents working on `Yscgreedy/ReachinStockings`
 
 ## Workspace & Boundary Invariants
 
-Nine-member Rust 2024 workspace (`Cargo.toml`), verified against `main` at `6bd637ccfbee07ea91bf6d418d71813f726695c4`:
+Eight-member root Rust 2024 workspace (`Cargo.toml`, with `exclude = ["apps/reachin-studio"]`) plus standalone `apps/reachin-studio` Cargo workspace (`apps/reachin-studio/Cargo.toml` + `apps/reachin-studio/Cargo.lock`):
 
 - `crates/reachin-core`: recipes, presets, industrial specs, knit/yarn models, product library, tension/strain, OpenPBR parameters, damage layers.
 - `crates/reachin-body`: mannequins, coordinate alignment, reference rig, body semantics.
@@ -21,7 +21,7 @@ Nine-member Rust 2024 workspace (`Cargo.toml`), verified against `main` at `6bd6
 - `crates/reachin-ffi`: versioned C ABI shared library (`include/reachin_ffi.h`, 37 exported functions) for Blender and Unreal Engine. Keep host SDK and GPU device types out of the ABI.
 - `crates/reachin-cli`: headless CLI (`docs/CLI_REFERENCE.md` lists all 19 dispatch commands).
 - `crates/reachin-gpu`: `wgpu` real-time renderer, WGSL shaders, optical parity diagnostics.
-- `apps/reachin-studio`: desktop preview studio (macOS and Windows x64).
+- `apps/reachin-studio` (standalone workspace): desktop preview studio (macOS and Windows x64), isolating `nsh-*` dependencies from root `Cargo.lock`.
 
 Core geometry uses right-handed Y-up coordinates in meters. Host adapters (`plugins/blender`, `plugins/unreal`) convert units, axes, winding, and tangent sign once at the boundary. See `docs/CLI_REFERENCE.md` and `tools/README.md` for CLI and script indexes.
 
@@ -36,6 +36,7 @@ Core geometry uses right-handed Y-up coordinates in meters. Host adapters (`plug
 | Modify GLB / PBR / static export | `crates/reachin-export/src/`, `docs/EXPORT.md` | `cargo test --locked -p reachin-export` + the Node validator invocation in `cpu-asset-checks.yml` on a generated package |
 | Change C ABI header or exports | `crates/reachin-ffi/include/reachin_ffi.h`, `crates/reachin-ffi/src/`, `docs/C_ABI.md` | C11 `-fsyntax-only` check + `cargo test --locked -p reachin-ffi` |
 | Add or update CLI subcommand | `crates/reachin-cli/src/main.rs`, `docs/CLI_REFERENCE.md` | `cargo test --locked -p reachin-cli` |
+| Edit Studio desktop app | `apps/reachin-studio/src/`, `docs/STUDIO.md` | `cargo test --locked --manifest-path apps/reachin-studio/Cargo.toml` |
 | Pattern assets / product library | `crates/reachin-cli/src/pattern_layers/`, `crates/reachin-cli/src/product_commands/`, `validation/pattern-layer-v1/README.md`, `docs/PRODUCT_LIBRARY.md` | `cargo test --locked -p reachin-cli --test all -- pattern_layers:: product_library_commands::` |
 | Wardrobe replay / cache | `crates/reachin-core/src/wardrobe_replay.rs`, `crates/reachin-geometry/src/bin/reachin-wardrobe.rs`, `validation/wardrobe-v1/README.md` | `cargo test --locked -p reachin-core --test all wardrobe_replay::` + `cargo test --locked -p reachin-geometry --test all -- wardrobe_cache:: wardrobe_cli::` |
 | Update docs or `tools/` scripts | `docs/README.md`, `tools/README.md`, `.github/workflows/` | `python3 tools/check_hosiery_samples.py` + `tools/check_openpbr_mapping_catalog.py` |
@@ -50,9 +51,11 @@ cargo test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reach
 cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo build --locked -p reachin-ffi
+cargo test --locked --manifest-path apps/reachin-studio/Cargo.toml
+cargo clippy --locked --manifest-path apps/reachin-studio/Cargo.toml --no-deps --all-targets -- -D warnings
 ```
 
-- **Windows Studio build check**: `.\Launch-Studio.cmd --build-only`
+- **Windows Studio build check**: `.\Launch-Studio.cmd --build-only` (invokes `cargo.exe build --locked --release --manifest-path apps\reachin-studio\Cargo.toml`)
 - **C ABI header syntax check (Linux/macOS)**: `cc -std=c11 -Wall -Wextra -Werror -x c -fsyntax-only -I crates/reachin-ffi/include crates/reachin-ffi/include/reachin_ffi.h`
 - **CPU-only environments**: run the 7-crate CPU test slice above plus `tools/check_openpbr_mapping_catalog.py` and relevant `python3 -m unittest` suites under `tools/`; record GPU, Windows, and Blender 5.3 checks as not run locally. Claim CI verification only after the relevant checks actually pass on the reviewed revision; distinguish synthetic or source-only diagnostics from host and measured-textile acceptance.
 
@@ -60,14 +63,14 @@ cargo build --locked -p reachin-ffi
 
 - `validation/source-address-v1/generic-neutral-address-map.json` (297.8 KiB) and `validation/chart-retained-lods-v1/interior-faces.json` (133.3 KiB): large frozen datasets; query with Python instead of loading whole.
 - `crates/reachin-body/assets/mannequins/*.obj` (192.8-202.7 KiB each): static CC0 mesh snapshots (`cc0_female_lower.obj`, `cc0_female_athletic_lower.obj`, `cc0_female_generic_lower.obj`).
-- `Cargo.lock` (75.3 KiB): generated lockfile; update only via Cargo commands and never read whole in diffs.
+- `Cargo.lock` and `apps/reachin-studio/Cargo.lock`: generated lockfiles; update only via Cargo commands and never read whole in diffs.
 - `crates/reachin-cli/tests/single_leg_cli.rs` (85.6 KiB) and legacy monoliths below: read targeted line ranges or symbols only.
 
 ## Generated & Frozen Red Lines
 
-- Do not hand-edit `Cargo.lock`; update it only via Cargo commands.
+- Do not hand-edit `Cargo.lock` or `apps/reachin-studio/Cargo.lock`; update them only via Cargo commands. Whenever root crate dependencies change, refresh `apps/reachin-studio/Cargo.lock` in sync via Cargo.
 - Do not weaken or overwrite frozen validation baselines under `validation/` or JSON schemas under `docs/schemas/` and `docs/reachin-stockings-material-v1.schema.json` without updating the matching contract tests and documentation.
-- Do not load `Cargo.lock` or binary assets via full-patch diffs.
+- Do not load `Cargo.lock`, `apps/reachin-studio/Cargo.lock`, or binary assets via full-patch diffs.
 
 ## File-Size Budget & Split-on-Touch Ratchet
 
@@ -92,6 +95,6 @@ Completed splits (not active debt): `crates/reachin-export/src/lib.rs` (875 line
 
 ## Active CI Gates
 
-- **Unconditional entry / active tiered skipping**: `.github/workflows/cpu-asset-checks.yml` (strict fan-in `asset-tests`), `.github/workflows/windows-checks.yml` (strict fan-in `windows-studio-and-exports`), and `.github/workflows/blender-native.yml` (full `addon` acceptance). `tools/ci_change_classifier.py --github-output` actively gates `cpu-asset-checks.yml` and `windows-checks.yml` lanes on `pull_request` (conservative full-run fallback on unknown/global/contract/non-doc `validation/` inputs), while `merge_group`, `push` (`main`), and `workflow_dispatch` always run full checks (`FULL_RUN=true`). See [CI tiered skipping and Merge Queue](docs/CI_TIERS.md).
+- **Unconditional entry / active tiered skipping**: `.github/workflows/cpu-asset-checks.yml` (strict fan-in `asset-tests`), `.github/workflows/windows-checks.yml` (strict fan-in `windows-studio-and-exports`), and `.github/workflows/blender-native.yml` (strict fan-in `addon`). `tools/ci_change_classifier.py --github-output` actively gates `cpu-asset-checks.yml`, `windows-checks.yml`, and `blender-native.yml` lanes on `pull_request` (conservative full-run fallback on unknown/global/contract/non-doc `validation/` inputs), while `merge_group`, `push` (`main`), and `workflow_dispatch` always run full checks (`FULL_RUN=true`). See [CI tiered skipping and Merge Queue](docs/CI_TIERS.md).
 - **Path-filtered on PR**: `calibration-design.yml`, `craft-regions.yml`, `decoupled-dynamics.yml`, `dynamic-offline-audit.yml`, `guarded-dynamics.yml`, `joint-lod.yml`, `publish-blender-carrier.yml`, `wrinkle-handoff.yml`.
 - **Scheduled and manual dispatch**: `check-blender-source-availability.yml` (weekly). `cpu-asset-checks.yml`, `windows-checks.yml`, `dynamic-offline-audit.yml` and `publish-blender-carrier.yml` also support `workflow_dispatch`; check each workflow's paths and event before interpreting its absence.

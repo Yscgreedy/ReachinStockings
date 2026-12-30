@@ -68,7 +68,7 @@ $env:REACHIN_REQUIRE_TEST_GPU="1"
 cargo test --locked --release -p reachin-gpu --lib footprint -- --nocapture --test-threads=1
 cargo test --locked --release -p reachin-gpu --lib bundle_tests -- --test-threads=1
 cargo test --locked --release -p reachin-gpu --lib filament_ -- --test-threads=1
-cargo check --locked --release -p reachin-studio
+cargo check --locked --release --manifest-path apps/reachin-studio/Cargo.toml
 ```
 
 The first two commands overlap. The original owner measurements below used
