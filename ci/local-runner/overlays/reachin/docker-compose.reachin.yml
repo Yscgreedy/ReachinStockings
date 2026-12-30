@@ -4,12 +4,21 @@
 #                  -f ci/local-runner/overlays/reachin/docker-compose.reachin.yml up -d --build
 
 services:
+  runner-base:
+    profiles: ["build-only"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${RUNNER_IMAGE:-hybrid-local-runner:ubuntu24.04}
+
   linux-runner:
     build:
       context: ../overlays/reachin
       dockerfile: Dockerfile.reachin
+      additional_contexts:
+        runner-base: service:runner-base
       args:
-        BASE_IMAGE: ${RUNNER_IMAGE:-hybrid-local-runner:ubuntu24.04}
+        BASE_IMAGE: runner-base
     image: ${REACHIN_RUNNER_IMAGE:-reachin-local-runner:ubuntu24.04}
     environment:
       REACHIN_BLENDER_CARRIER_CACHE_DIR: /cache/blender-carrier
