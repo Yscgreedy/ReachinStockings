@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Prepares and optionally registers a generic Windows GitHub Actions self-hosted runner
     with persistent Cargo caches, optional lld-link detection, and low-priority startup.
@@ -260,6 +260,80 @@ if ($Token) {
     Write-Host "[setup] To register later, run: .\setup-runner.ps1 -RepoUrl `"$RepoUrl`" -WorkDir `"$WorkDir`" -Token `"<TOKEN>`""
 }
 
+function Register-LogonTask {
+    param(
+        [string]$Name,
+        [string]$Execute,
+        [string]$Arguments,
+        [string]$WorkingDirectory
+    )
+    $CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    if (-not $CurrentUser) {
+        $CurrentUser = "$env:USERDOMAIN\$env:USERNAME"
+    }
+    $Action = New-ScheduledTaskAction -Execute $Execute -Argument $Arguments -WorkingDirectory $WorkingDirectory
+    $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
+    $Principal = New-ScheduledTaskPrincipal -UserId $CurrentUser -LogonType Interactive -RunLevel Limited
+    $Settings = New-ScheduledTaskSettingsSet `
+        -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries `
+        -StartWhenAvailable `
+        -RestartCount 3 `
+        -RestartInterval (New-TimeSpan -Minutes 1) `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -Priority 8
+    try {
+        Register-ScheduledTask -TaskName $Name -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal -Force -ErrorAction Stop | Out-Null
+        Write-Host "[setup] Registered Scheduled Task '$Name' (AtLogOn, user=$CurrentUser, low priority)."
+    } catch {
+        $errMsg = $_.Exception.Message
+        if ($errMsg -match '拒绝访问|Access is denied|0x80070005') {
+            $StartupDir = [Environment]::GetFolderPath('Startup')
+            $SafeName = ($Name -replace '[^A-Za-z0-9._-]', '-')
+            $LauncherPath = Join-Path -Path $StartupDir -ChildPath "$SafeName.cmd"
+            $CmdBody = @(
+                '@echo off'
+                "cd /d `"$WorkingDirectory`""
+                "start `"$Name`" /min /low `"$Execute`" $Arguments"
+            ) -join "`r`n"
+            Set-Content -LiteralPath $LauncherPath -Value $CmdBody -Encoding ASCII
+            Write-Warning "[setup] Task Scheduler denied access without elevation; wrote Startup-folder launcher instead: $LauncherPath"
+        } else {
+            throw
+        }
+    }
+}
+
+function Resolve-Python3Executable {
+    foreach ($cmdName in @('python.exe', 'python3.exe')) {
+        $cmd = Get-Command -Name $cmdName -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -ne $cmd -and $cmd.Source -and $cmd.Source -notlike '*\WindowsApps\*') {
+            return $cmd.Source
+        }
+    }
+    $pyLauncher = Get-Command -Name 'py.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $pyLauncher) {
+        $resolved = (& $pyLauncher.Source -3 -c "import sys; print(sys.executable)" 2>$null | Out-String).Trim()
+        if ($resolved -and (Test-Path -LiteralPath $resolved)) {
+            return $resolved
+        }
+    }
+    $candidates = @('C:\Python313\python.exe', 'C:\Python312\python.exe', 'C:\Python311\python.exe')
+    $localPrograms = Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Programs\Python'
+    if (Test-Path -LiteralPath $localPrograms) {
+        $found = Get-ChildItem -LiteralPath $localPrograms -Directory -Filter 'Python3*' -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path -Path $_.FullName -ChildPath 'python.exe' }
+        $candidates += $found
+    }
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) {
+            return $candidate
+        }
+    }
+    return ''
+}
+
 # 5. Windows Scheduled Task (enabled by default; pass -SkipStartupTask to opt out)
 if (-not $SkipStartupTask) {
     $StartScript = Join-Path -Path $PSScriptRoot -ChildPath 'start-runner.ps1'
@@ -269,18 +343,7 @@ if (-not $SkipStartupTask) {
     $PwshExe = (Get-Command -Name 'powershell.exe').Source
     $ActionArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File `"$StartScript`" -WorkDir `"$WorkDir`""
     if ($PSCmdlet.ShouldProcess($TaskName, 'Register AtLogOn Scheduled Task')) {
-        $Action = New-ScheduledTaskAction -Execute $PwshExe -Argument $ActionArgs -WorkingDirectory $RunnerDir
-        $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-        $Settings = New-ScheduledTaskSettingsSet `
-            -AllowStartIfOnBatteries `
-            -DontStopIfGoingOnBatteries `
-            -StartWhenAvailable `
-            -RestartCount 3 `
-            -RestartInterval (New-TimeSpan -Minutes 1) `
-            -ExecutionTimeLimit ([TimeSpan]::Zero) `
-            -Priority 8
-        Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Force | Out-Null
-        Write-Host "[setup] Registered Scheduled Task '$TaskName' (AtLogOn, low priority)."
+        Register-LogonTask -Name $TaskName -Execute $PwshExe -Arguments $ActionArgs -WorkingDirectory $RunnerDir
     }
 } else {
     Write-Host '[setup] Scheduled Task skipped (-SkipStartupTask was specified).'
@@ -290,9 +353,9 @@ if (-not $SkipStartupTask) {
 if ($InstallGovernorTask) {
     $GovScript = Join-Path -Path $PSScriptRoot -ChildPath '..\host_governor.py'
     $GovScript = (Resolve-Path -LiteralPath $GovScript).Path
-    $PyExe = (Get-Command -Name 'python.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+    $PyExe = Resolve-Python3Executable
     if (-not $PyExe) {
-        $PyExe = 'python.exe'
+        throw 'Could not locate a Python 3 executable for host_governor.py (install Python 3 or add it to PATH).'
     }
     $GovArgs = "`"$GovScript`" watch --repository `"$($RepoUrl -replace '^https://github\.com/', '')`""
     if ($GovernorConfigPath) {
@@ -300,18 +363,8 @@ if ($InstallGovernorTask) {
     }
     $GovTaskName = "LocalCIGovernor-$Slug"
     if ($PSCmdlet.ShouldProcess($GovTaskName, 'Register AtLogOn Host Load Governor Task')) {
-        $GovAction = New-ScheduledTaskAction -Execute $PyExe -Argument $GovArgs -WorkingDirectory (Split-Path -Parent $GovScript)
-        $GovTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-        $GovSettings = New-ScheduledTaskSettingsSet `
-            -AllowStartIfOnBatteries `
-            -DontStopIfGoingOnBatteries `
-            -StartWhenAvailable `
-            -RestartCount 3 `
-            -RestartInterval (New-TimeSpan -Minutes 1) `
-            -ExecutionTimeLimit ([TimeSpan]::Zero) `
-            -Priority 8
-        Register-ScheduledTask -TaskName $GovTaskName -Action $GovAction -Trigger $GovTrigger -Settings $GovSettings -Force | Out-Null
-        Write-Host "[setup] Registered Governor Scheduled Task '$GovTaskName' (expects RUNNER_GOVERNOR_TOKEN in user env)."
+        Register-LogonTask -Name $GovTaskName -Execute $PyExe -Arguments $GovArgs -WorkingDirectory (Split-Path -Parent $GovScript)
+        Write-Host "[setup] Governor configured with Python: $PyExe (expects RUNNER_GOVERNOR_TOKEN in user env)."
     }
 }
 
