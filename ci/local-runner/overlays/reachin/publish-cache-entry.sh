@@ -3,8 +3,8 @@
 #
 # Guarantees zero disruption for already-verified entries:
 #   - Acquires an exclusive same-volume lock directory before inspecting/publishing.
-#   - If <cache_root>/<digest_hex> already exists and passes full verification,
-#     removes staging and exits 0 (strict no-op; never renames or disturbs live entry).
+#   - An existing entry is a strict no-op only if verified and its metadata
+#     matches the fresh staging from the same immutable carrier digest.
 #   - If <cache_root>/<digest_hex> already exists and is corrupted, refuses live
 #     replacement unless --repair is explicitly passed (maintenance window).
 #   - For first-time publish, verifies staging completely before a single atomic
@@ -131,8 +131,19 @@ verify_entry() {
   return 0
 }
 
+metadata_matches_staging() {
+  # Staging comes from the digest-pinned image. Check the exact copied
+  # metadata, not just its JSON shape, before keeping an existing entry.
+  for _metadata in labels.json carrier/receipt.json carrier/licenses.json; do
+    if ! cmp -s "$DEST/$_metadata" "$STAGING_DIR/$_metadata"; then
+      echo "Verification failed (${DEST}): ${_metadata} differs from staged carrier" >&2
+      return 1
+    fi
+  done
+}
+
 if [ -e "$DEST" ]; then
-  if verify_entry "$DEST"; then
+  if verify_entry "$DEST" && metadata_matches_staging; then
     echo "Verified existing cache entry at ${DEST}; no-op."
     exit 0
   fi

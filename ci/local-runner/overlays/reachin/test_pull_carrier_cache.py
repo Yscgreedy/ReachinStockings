@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -16,6 +17,43 @@ PULL_SCRIPT = REPO_ROOT / "ci" / "blender" / "pull-carrier.sh"
 PUBLISH_SCRIPT = Path(__file__).resolve().parent / "publish-cache-entry.sh"
 TEST_DIGEST = "52303134c7928c0d7461762755df8a9db5e94a73b4873b33b9e006cafcbe80b5"
 TEST_REF = f"ghcr.io/yscgreedy/reachinstockings-blender-carrier@sha256:{TEST_DIGEST}"
+RELEASE_PATH = REPO_ROOT / "ci" / "blender" / "release-5.3.0-linux-x64.json"
+
+
+def _carrier_metadata(payload: bytes) -> tuple[str, str, str]:
+    """Use the pinned release's metadata schema with a synthetic tiny archive."""
+    release = json.loads(RELEASE_PATH.read_text(encoding="utf-8"))
+    sources = release["corresponding_source"]["receipt"]["sources"]
+    labels = {
+        "org.opencontainers.image.source": "https://github.com/Yscgreedy/ReachinStockings",
+        "org.opencontainers.image.documentation": (
+            "https://github.com/Yscgreedy/ReachinStockings/blob/main/ci/blender/README.md"
+        ),
+        "io.reachinstockings.blender.license-info": "https://www.blender.org/about/license/",
+    }
+    for kind, source in zip(("plain", "complete"), sources, strict=True):
+        for field in ("url", "sha256"):
+            labels[f"io.reachinstockings.blender.source.{kind}.{field}"] = source[field]
+    licenses = json.dumps([{"path": "license/COPYING", "sha256": "a" * 64}]) + "\n"
+    source_urls = ", ".join(source["url"] for source in sources)
+    receipt = {
+        "schema": 1,
+        "version": release["version"],
+        "archive": release["archive"],
+        "archive_url": release["archive_url"],
+        "archive_sha256": hashlib.sha256(payload).hexdigest(),
+        "archive_bytes": len(payload),
+        "checksum_url": release["checksum_url"],
+        "checksum_file_sha256": "b" * 64,
+        "version_output": f"Blender {release['version']}\n build hash: {sources[0]['tag_commit'][:12]}",
+        "licenses_sha256": hashlib.sha256(licenses.encode("utf-8")).hexdigest(),
+        "corresponding_source": release["corresponding_source"],
+        "source_access": (
+            f"Corresponding source: {source_urls}; see verified source manifest and bundled licenses. "
+            "Source access must remain equivalent and no-cost while distributing this carrier."
+        ),
+    }
+    return json.dumps(labels) + "\n", json.dumps(receipt) + "\n", licenses
 
 
 def _find_bash() -> str | None:
@@ -166,12 +204,14 @@ class PullCarrierCacheTests(unittest.TestCase):
         *,
         payload: bytes,
         ref: str = TEST_REF,
-        labels: str = '{"ok":true}\n',
-        receipt: str = '{"r":1}\n',
+        labels: str | None = None,
+        receipt: str | None = None,
         licenses: str | None = None,
     ) -> str:
-        if licenses is None:
-            licenses = '[{"path":"license/GPL-license.txt","sha256":"' + ("a" * 64) + '"}]\n'
+        expected_labels, expected_receipt, expected_licenses = _carrier_metadata(payload)
+        labels = expected_labels if labels is None else labels
+        receipt = expected_receipt if receipt is None else receipt
+        licenses = expected_licenses if licenses is None else licenses
         (entry_dir / "carrier").mkdir(parents=True, exist_ok=True)
         (entry_dir / "matched-ref.txt").write_text(f"{ref}\n", encoding="utf-8")
         (entry_dir / "labels.json").write_text(labels, encoding="utf-8")
@@ -233,14 +273,15 @@ class PullCarrierCacheTests(unittest.TestCase):
             good_sha = self._write_entry(dest, payload=good_payload)
             orig_stat = dest.stat()
 
-            staging = cache_root / f".staging-{TEST_DIGEST}-dup"
-            self._write_entry(staging, payload=b"different-staging-ignored", labels='{"ignored":true}\n')
-
-            proc = self._run_publish(cache_root, staging, good_sha)
-            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-            self.assertIn("no-op", proc.stdout)
-            self.assertFalse(staging.exists())
-            self.assertEqual(dest.stat().st_ino, orig_stat.st_ino)
+            for repair in (False, True):
+                with self.subTest(repair=repair):
+                    staging = cache_root / f".staging-{TEST_DIGEST}-dup"
+                    self._write_entry(staging, payload=good_payload)
+                    proc = self._run_publish(cache_root, staging, good_sha, repair=repair)
+                    self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+                    self.assertIn("no-op", proc.stdout)
+                    self.assertFalse(staging.exists())
+                    self.assertEqual(dest.stat().st_ino, orig_stat.st_ino)
             self.assertEqual(
                 (dest / "carrier" / "blender-5.3.0-linux-x64.tar.xz").read_bytes(),
                 good_payload,
@@ -314,6 +355,51 @@ class PullCarrierCacheTests(unittest.TestCase):
                 (dest / "carrier" / "blender-5.3.0-linux-x64.tar.xz").read_bytes(),
                 good_payload,
             )
+
+    def test_publish_cache_entry_detects_valid_json_metadata_drift(self) -> None:
+        cases = (
+            ("labels.json", "{}\n"),
+            ("carrier/receipt.json", "{}\n"),
+            ("carrier/licenses.json", '[{"path":"license/COPYING","sha256":"' + "f" * 64 + '"}]\n'),
+        )
+        for filename, altered in cases:
+            with self.subTest(filename=filename), tempfile.TemporaryDirectory() as tmp:
+                cache_root = Path(tmp) / "cache"
+                dest = cache_root / TEST_DIGEST
+                staging = cache_root / f".staging-{TEST_DIGEST}-metadata"
+                payload = b"correct-archive-with-altered-metadata"
+                good_sha = self._write_entry(dest, payload=payload)
+                original = (dest / filename).read_bytes()
+                (dest / filename).write_text(altered, encoding="utf-8")
+                original_inode = dest.stat().st_ino
+
+                self._write_entry(staging, payload=payload)
+                refused = self._run_publish(cache_root, staging, good_sha)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(f"{filename} differs from staged carrier", refused.stderr)
+                self.assertIn("--repair", refused.stderr)
+                self.assertFalse(staging.exists())
+                self.assertEqual(dest.stat().st_ino, original_inode)
+                self.assertEqual((dest / filename).read_text(encoding="utf-8"), altered)
+
+                self._write_entry(staging, payload=b"wrong replacement archive")
+                refused_repair = self._run_publish(cache_root, staging, good_sha, repair=True)
+                self.assertNotEqual(refused_repair.returncode, 0)
+                self.assertIn("staged replacement failed verification", refused_repair.stderr)
+                self.assertFalse(staging.exists())
+                self.assertEqual(dest.stat().st_ino, original_inode)
+                self.assertEqual((dest / filename).read_text(encoding="utf-8"), altered)
+
+                self._write_entry(staging, payload=payload)
+                repaired = self._run_publish(cache_root, staging, good_sha, repair=True)
+                self.assertEqual(repaired.returncode, 0, msg=repaired.stderr)
+                self.assertIn("Repaired verified cache entry", repaired.stdout)
+                self.assertFalse(staging.exists())
+                self.assertEqual((dest / filename).read_bytes(), original)
+                self.assertEqual(
+                    (dest / "carrier" / "blender-5.3.0-linux-x64.tar.xz").read_bytes(),
+                    payload,
+                )
 
     def test_unset_cache_dir_passes_through_to_docker_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
