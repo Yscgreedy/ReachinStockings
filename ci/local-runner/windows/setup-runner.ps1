@@ -47,6 +47,10 @@
 .PARAMETER GovernorConfigPath
     Optional path to governor JSON config file used with -InstallGovernorTask.
 
+.PARAMETER VisibleWindow
+    When set, launches the runner and governor in visible console windows instead of silent
+    background mode (default: silent via wscript.exe logging to <WorkDir>\logs\).
+
 .EXAMPLE
     .\setup-runner.ps1
     .\setup-runner.ps1 -Token "<REG_TOKEN>" -RunnerSha256 "<SHA256>"
@@ -64,7 +68,8 @@ param(
     [string]$Token = '',
     [switch]$SkipStartupTask,
     [switch]$InstallGovernorTask,
-    [string]$GovernorConfigPath = ''
+    [string]$GovernorConfigPath = '',
+    [switch]$VisibleWindow
 )
 
 Set-StrictMode -Version Latest
@@ -122,6 +127,7 @@ $RunnerWorkDir = Join-Path -Path $WorkDir -ChildPath 'work'
 $CargoHome = Join-Path -Path $WorkDir -ChildPath 'cargo-home'
 $TargetDir = Join-Path -Path $WorkDir -ChildPath 'target-win'
 $DownloadsDir = Join-Path -Path $WorkDir -ChildPath 'downloads'
+$LogsDir = Join-Path -Path $WorkDir -ChildPath 'logs'
 $ArchiveName = "actions-runner-win-x64-$RunnerVersion.zip"
 $ArchivePath = Join-Path -Path $DownloadsDir -ChildPath $ArchiveName
 $DownloadUrl = "https://github.com/actions/runner/releases/download/v$RunnerVersion/$ArchiveName"
@@ -132,7 +138,7 @@ Write-Host "[setup] RunnerName=$RunnerName"
 Write-Host "[setup] Labels=$Labels"
 
 # 1. Create persistent directories (warm Cargo cache + target dir)
-foreach ($dir in @($WorkDir, $RunnerDir, $RunnerWorkDir, $CargoHome, $TargetDir, $DownloadsDir)) {
+foreach ($dir in @($WorkDir, $RunnerDir, $RunnerWorkDir, $CargoHome, $TargetDir, $DownloadsDir, $LogsDir)) {
     if (-not (Test-Path -LiteralPath $dir)) {
         if ($PSCmdlet.ShouldProcess($dir, 'Create directory')) {
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
@@ -334,6 +340,22 @@ function Resolve-Python3Executable {
     return ''
 }
 
+function Write-HiddenLauncherVbs {
+    param(
+        [string]$VbsPath,
+        [string]$CommandLine,
+        [string]$LogPath
+    )
+    $FullCmd = "cmd.exe /d /c `"$CommandLine >> `"$LogPath`" 2>&1`""
+    $Escaped = $FullCmd.Replace('"', '""')
+    $VbsContent = @(
+        'Set sh = CreateObject("WScript.Shell")'
+        "rc = sh.Run(`"$Escaped`", 0, True)"
+        'WScript.Quit rc'
+    ) -join "`r`n"
+    Set-Content -LiteralPath $VbsPath -Value $VbsContent -Encoding ASCII
+}
+
 # 5. Windows Scheduled Task (enabled by default; pass -SkipStartupTask to opt out)
 if (-not $SkipStartupTask) {
     $StartScript = Join-Path -Path $PSScriptRoot -ChildPath 'start-runner.ps1'
@@ -341,9 +363,19 @@ if (-not $SkipStartupTask) {
         throw "Start script not found: $StartScript"
     }
     $PwshExe = (Get-Command -Name 'powershell.exe').Source
-    $ActionArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File `"$StartScript`" -WorkDir `"$WorkDir`""
+    $RunnerLog = Join-Path -Path $LogsDir -ChildPath 'runner.log'
     if ($PSCmdlet.ShouldProcess($TaskName, 'Register AtLogOn Scheduled Task')) {
-        Register-LogonTask -Name $TaskName -Execute $PwshExe -Arguments $ActionArgs -WorkingDirectory $RunnerDir
+        if ($VisibleWindow) {
+            $ActionArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$StartScript`" -WorkDir `"$WorkDir`""
+            Register-LogonTask -Name $TaskName -Execute $PwshExe -Arguments $ActionArgs -WorkingDirectory $RunnerDir
+        } else {
+            $WscriptExe = (Get-Command -Name 'wscript.exe').Source
+            $VbsPath = Join-Path -Path $WorkDir -ChildPath 'launch-runner.vbs'
+            $CmdLine = "`"$PwshExe`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$StartScript`" -WorkDir `"$WorkDir`""
+            Write-HiddenLauncherVbs -VbsPath $VbsPath -CommandLine $CmdLine -LogPath $RunnerLog
+            Register-LogonTask -Name $TaskName -Execute $WscriptExe -Arguments "//B //Nologo `"$VbsPath`"" -WorkingDirectory $RunnerDir
+            Write-Host "[setup] Runner runs silently (log: $RunnerLog)."
+        }
     }
 } else {
     Write-Host '[setup] Scheduled Task skipped (-SkipStartupTask was specified).'
@@ -362,8 +394,19 @@ if ($InstallGovernorTask) {
         $GovArgs += " --config `"$GovernorConfigPath`""
     }
     $GovTaskName = "LocalCIGovernor-$Slug"
+    $GovLog = Join-Path -Path $LogsDir -ChildPath 'governor.log'
+    $GovWorkDir = Split-Path -Parent $GovScript
     if ($PSCmdlet.ShouldProcess($GovTaskName, 'Register AtLogOn Host Load Governor Task')) {
-        Register-LogonTask -Name $GovTaskName -Execute $PyExe -Arguments $GovArgs -WorkingDirectory (Split-Path -Parent $GovScript)
+        if ($VisibleWindow) {
+            Register-LogonTask -Name $GovTaskName -Execute $PyExe -Arguments $GovArgs -WorkingDirectory $GovWorkDir
+        } else {
+            $WscriptExe = (Get-Command -Name 'wscript.exe').Source
+            $GovVbsPath = Join-Path -Path $WorkDir -ChildPath 'launch-governor.vbs'
+            $GovCmdLine = "set PYTHONUNBUFFERED=1 && `"$PyExe`" $GovArgs"
+            Write-HiddenLauncherVbs -VbsPath $GovVbsPath -CommandLine $GovCmdLine -LogPath $GovLog
+            Register-LogonTask -Name $GovTaskName -Execute $WscriptExe -Arguments "//B //Nologo `"$GovVbsPath`"" -WorkingDirectory $GovWorkDir
+            Write-Host "[setup] Governor runs silently (log: $GovLog)."
+        }
         Write-Host "[setup] Governor configured with Python: $PyExe (expects RUNNER_GOVERNOR_TOKEN in user env)."
     }
 }
