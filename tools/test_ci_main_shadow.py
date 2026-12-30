@@ -1,0 +1,269 @@
+"""Fail-closed and report-only unit tests; do not use real credentials or APIs."""
+
+import copy
+import unittest
+from unittest.mock import patch
+
+import ci_main_shadow as shadow
+
+BEFORE, AFTER, HEAD, MERGE, TREE, BLOB = (char * 40 for char in "abcdef")
+RUN, JOB, SUITE, PR = 123, 456, 789, 11
+WF = ".github/workflows/cpu-asset-checks.yml"
+CREATED, STARTED, ENDED, COMPLETED, MERGED = (
+    f"2026-12-30T01:{minute:02}:00Z" for minute in (0, 1, 2, 3, 4)
+)
+REPOSITORY = {
+    "id": shadow.REPO_ID, "full_name": shadow.REPOSITORY, "default_branch": "main",
+}
+WORKFLOW_JOBS = ["docs-and-samples", "python-qa", "asset-tests"]
+RUNS = f"actions/runs?head_sha={HEAD}&event=pull_request&per_page=100"
+JOBS = f"actions/runs/{RUN}/attempts/1/jobs?per_page=100"
+CHECKS = f"commits/{HEAD}/check-runs?filter=all&per_page=100"
+DIFF = f"compare/{BEFORE}...{AFTER}?per_page=100"
+ASSOCIATION = f"commits/{AFTER}/pulls?per_page=100"
+RULES = f"rulesets/{shadow.RULESET_ID}"
+
+
+def commit(sha, parents):
+    return {
+        "sha": sha, "parents": [{"sha": p} for p in parents], "tree": {"sha": TREE},
+        "verification": {"verified": True, "reason": "valid"},
+    }
+
+
+def step(number, name, conclusion="success"):
+    return {"status": "completed", "number": number, "name": name, "conclusion": conclusion}
+
+
+def log(sha=MERGE, pr=PR):
+    return (
+        f"[command]/usr/bin/git fetch origin +{sha}:refs/remotes/pull/{pr}/merge\n"
+        f"[command]/usr/bin/git checkout --progress --force refs/remotes/pull/{pr}/merge\n"
+        f"[command]/usr/bin/git log -1 --format=%H\n{sha}\n"
+    )
+
+
+def fixture():
+    jobs, checks = [], []
+    for offset, name in enumerate(WORKFLOW_JOBS):
+        jid = JOB + offset
+        steps = [step(1, "Set up job")]
+        if name not in shadow.GATES:
+            steps.append(step(2, shadow.CHECKOUT))
+        steps.extend(step(3 + n, witness) for n, witness in enumerate(shadow.WORK_WITNESSES.get(name, ())))
+        jobs.append({
+            "id": jid, "run_id": RUN, "run_attempt": 1, "head_sha": HEAD, "name": name,
+            "started_at": STARTED, "completed_at": ENDED, "runner_group_name": "GitHub Actions",
+            "labels": ["ubuntu-latest"], "status": "completed", "conclusion": "success", "steps": steps,
+        })
+        checks.append({
+            "id": jid, "name": name, "head_sha": HEAD, "app": {"id": shadow.ACTIONS_APP},
+            "check_suite": {"id": SUITE}, "status": "completed", "conclusion": "success",
+            "details_url": f"https://github.com/{shadow.REPOSITORY}/actions/runs/{RUN}/job/{jid}",
+            "completed_at": ENDED,
+        })
+    policy = {
+        "inputs": {},
+        "workflows": {WF: {"id": 55, "blob": BLOB, "pr_paths": [], "jobs": WORKFLOW_JOBS}},
+    }
+    event = {
+        "ref": "refs/heads/main", "repository": REPOSITORY, "forced": False, "deleted": False,
+        "created": False, "before": BEFORE, "after": AFTER,
+    }
+    data = {
+        f"git/commits/{AFTER}": commit(AFTER, [BEFORE]),
+        f"git/commits/{MERGE}": commit(MERGE, [BEFORE, HEAD]),
+        ASSOCIATION: [{"number": PR}],
+        f"pulls/{PR}": {
+            "number": PR, "merged": True, "state": "closed", "merge_commit_sha": AFTER,
+            "base": {"ref": "main", "sha": BEFORE, "repo": REPOSITORY},
+            "head": {"ref": "test", "sha": HEAD, "repo": REPOSITORY},
+            "user": {"id": shadow.OWNER_ID}, "created_at": CREATED, "merged_at": MERGED,
+            "changed_files": 1,
+        },
+        DIFF: {
+            "status": "ahead", "ahead_by": 1, "total_commits": 1,
+            "base_commit": {"sha": BEFORE}, "merge_base_commit": {"sha": BEFORE},
+            "commits": [{"sha": AFTER}],
+            "files": [{"status": "modified", "filename": "tools/compare_blender_studio.py"}],
+        },
+        RULES: {
+            "id": shadow.RULESET_ID, "source": shadow.REPOSITORY, "enforcement": "active",
+            "updated_at": CREATED, "bypass_actors": [],
+            "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+            "rules": [
+                {"type": name} for name in ("deletion", "non_fast_forward", "required_linear_history")
+            ] + [
+                {"type": "pull_request", "parameters": {"allowed_merge_methods": ["squash"]}},
+                {"type": "required_status_checks", "parameters": {
+                    "strict_required_status_checks_policy": True,
+                    "required_status_checks": [
+                        {"context": name, "integration_id": shadow.ACTIONS_APP} for name in sorted(shadow.GATES)
+                    ],
+                }},
+            ],
+        },
+        f"git/trees/{TREE}?recursive=1": {
+            "truncated": False, "tree": [{"path": WF, "mode": "100644", "sha": BLOB}],
+        },
+        RUNS: {"total_count": 1, "workflow_runs": [{
+            "id": RUN, "workflow_id": 55, "check_suite_id": SUITE, "path": WF,
+            "event": "pull_request", "status": "completed", "conclusion": "success",
+            "head_sha": HEAD, "head_branch": "test", "repository": REPOSITORY,
+            "head_repository": REPOSITORY, "run_attempt": 1, "created_at": CREATED,
+            "updated_at": COMPLETED, "pull_requests": [],
+        }]},
+        JOBS: {"total_count": len(jobs), "jobs": jobs},
+        CHECKS: {"total_count": len(checks), "check_runs": checks},
+    }
+    return policy, event, data
+
+
+class FakeGitHub:
+    def __init__(self, data):
+        self.data = data
+        self.logs = {JOB: log(), JOB + 1: log()}
+
+    def read(self, path):
+        return self.data[path]
+
+    def checkout_log(self, job, step_number):
+        assert step_number == 2
+        return self.logs[job]
+
+
+class ShadowTest(unittest.TestCase):
+    def setUp(self):
+        self.policy, self.event, self.data = copy.deepcopy(fixture())
+        self.api = FakeGitHub(self.data)
+
+    def assess(self):
+        return shadow.assess(self.api, "push", self.event, AFTER, self.policy)
+
+    def rejects(self, reason):
+        report = self.assess()
+        self.assertEqual(report, {
+            "mode": "shadow-only", "assessment": "keep-full", "reason": reason,
+        })
+
+    def test_exact_result_estimates_no_activation(self):
+        report = self.assess()
+        self.assertEqual(report["assessment"], "exact-pr-test-receipts")
+        self.assertEqual(report["test_merge"], MERGE)
+        self.assertEqual(report["candidate_pr_runner_seconds_proxy"], 60)
+        self.assertEqual([row["job"] for row in report["candidates"]], ["python-qa"])
+        self.assertNotIn("skip", report)
+        self.assertNotIn("github_output", report)
+
+    def test_direct_or_ambiguous_push_keeps_all(self):
+        self.data[ASSOCIATION] = []
+        self.rejects("ambiguous-associated-pr")
+        self.data[ASSOCIATION] = [{"number": PR}, {"number": PR + 1}]
+        self.rejects("ambiguous-associated-pr")
+
+    def test_multi_commit_push_keeps_all(self):
+        self.data[f"git/commits/{AFTER}"]["parents"] = [{"sha": HEAD}]
+        self.rejects("invalid-commit-provenance")
+
+    def test_changed_protection_keeps_all(self):
+        rule = self.data[RULES]["rules"][-1]["parameters"]
+        rule["strict_required_status_checks_policy"] = False
+        self.rejects("ruleset-check-set-changed")
+
+    def test_readonly_bypass_visibility_is_not_proof(self):
+        self.data[RULES].pop("bypass_actors")
+        self.assertEqual(self.assess()["bypass_list"], "not-visible-read-only")
+
+    def test_diff_workflow_changes_keeps_all(self):
+        self.data[DIFF]["files"][0]["filename"] = ".github/workflows/a.yml"
+        self.rejects("workflow-toolchain-or-cache-change")
+
+    def test_destructive_or_truncated_diff_keeps_all(self):
+        self.data[DIFF]["files"][0]["status"] = "renamed"
+        self.rejects("ambiguous-or-destructive-diff")
+        self.data[DIFF]["files"] = []
+        self.rejects("incomplete-change-list")
+
+    def test_workflow_blob_changed_keeps_all(self):
+        self.data[f"git/trees/{TREE}?recursive=1"]["tree"][0]["sha"] = BEFORE
+        self.rejects("unreviewed-workflow-or-classifier-revision")
+
+    def test_missing_specialty_run_keeps_all(self):
+        new = ".github/workflows/specialty.yml"
+        self.policy["workflows"][new] = {
+            "id": 99, "blob": BLOB, "jobs": ["specialty"], "pr_paths": ["tools/**"],
+        }
+        self.data[f"git/trees/{TREE}?recursive=1"]["tree"].append(
+            {"path": new, "mode": "100644", "sha": BLOB}
+        )
+        self.rejects("missing-ambiguous-or-unexpected-pr-workflow")
+
+    def test_job_skip_hidden_by_green_aggregate_keeps_all(self):
+        self.data[JOBS]["jobs"][1]["conclusion"] = "skipped"
+        self.data[CHECKS]["check_runs"][1]["conclusion"] = "skipped"
+        self.rejects("required-job-not-successful-hosted")
+
+    def test_wrong_check_app_keeps_all(self):
+        self.data[CHECKS]["check_runs"][2]["app"]["id"] = 42
+        self.rejects("job-check-provenance-mismatch")
+
+    def test_required_step_skip_keeps_all(self):
+        self.data[JOBS]["jobs"][1]["steps"][-1]["conclusion"] = "skipped"
+        self.rejects("unexpected-skipped-or-incomplete-step")
+
+    def test_incomplete_paging_keeps_all(self):
+        self.data[CHECKS]["total_count"] += 1
+        self.rejects("incomplete-api-page")
+
+    def test_rerun_and_late_run_keep_all(self):
+        run = self.data[RUNS]["workflow_runs"][0]
+        run["run_attempt"] = 2
+        self.rejects("untrusted-stale-or-retried-pr-run")
+        run["run_attempt"] = 1
+        run["updated_at"] = "2026-12-31T00:00:00Z"
+        self.rejects("untrusted-stale-or-retried-pr-run")
+
+    def test_wrong_checkout_and_different_merge_sha_keep_all(self):
+        self.api.logs[JOB + 1] = log(pr=99)
+        self.rejects("checkout-not-exact-pr-merge-ref")
+        self.api.logs[JOB + 1] = log(sha=HEAD)
+        self.rejects("jobs-tested-different-merge-commits")
+
+    def test_matching_commit_parents_but_wrong_tree_keeps_all(self):
+        self.data[f"git/commits/{MERGE}"]["tree"]["sha"] = BLOB
+        self.rejects("tested-tree-does-not-match-squash")
+
+    def test_ambiguous_checkout_output_keeps_all(self):
+        self.api.logs[JOB] += f"[command]/usr/bin/git log -1 --format=%H\n{MERGE}\n"
+        self.rejects("ambiguous-checkout-sha")
+
+    def test_missing_step_log_keeps_all(self):
+        self.api.logs.pop(JOB)
+        self.rejects("evidence-unavailable-or-invalid")
+
+    def test_credential_redirect_is_rejected_and_never_followed(self):
+        import email.message
+        import urllib.error
+        for host in ("evil.invalid", "blob.core.windows.net.evil.invalid", "user@abc.blob.core.windows.net"):
+            with self.subTest(host=host):
+                api = shadow.GitHub("test-only")
+                headers = email.message.Message()
+                headers["Location"] = f"https://{host}/hidden"
+                error = urllib.error.HTTPError("https://api.github.com/", 302, "", headers, None)
+                with patch.object(api, "_api", side_effect=error), patch.object(api, "_open") as follow:
+                    with self.assertRaisesRegex(shadow.KeepFull, "^unrecognized-log-storage$"):
+                        api.checkout_log(1, 2)
+                    follow.assert_not_called()
+
+    def test_storage_redirect_uses_no_auth_and_preserves_step(self):
+        import email.message
+        import urllib.error
+        api = shadow.GitHub("test-only")
+        headers = email.message.Message()
+        headers["Location"] = "https://abc.blob.core.windows.net/log"
+        error = urllib.error.HTTPError("https://api.github.com/", 302, "", headers, None)
+        with patch.object(api, "_api", side_effect=error) as request, patch.object(api, "_open") as follow:
+            follow.return_value.__enter__.return_value.read.return_value = log().encode()
+            self.assertEqual(api.checkout_log(456, 2), log())
+            request.assert_called_once_with("actions/jobs/456/steps/2/logs")
+            follow.assert_called_once_with(headers["Location"], auth=False)
