@@ -4,13 +4,15 @@ use nsh_core::prelude::*;
 use reachin_core::{
     ACCESSORY_KITS, AccessoryAnchor, AccessoryItem, AccessoryKind, AccessoryMaterial,
     AccessoryMaterialPreset, CharmShape, HardwareShape, ParentSocket, StrapProfile, SymmetryMode,
-    find_accessory_kit,
 };
+
+use crate::controller::accessories::accessory_kit_label;
+use crate::controller::charts::srgb_hex;
 
 use super::ui::{
     StudioCtx, action_button, bg_accent, bg_accent_soft, bg_card, bg_hover, bg_well, border_subtle,
-    card, card_title, seg_item, segmented_well, srgb_byte, studio_slider, subtle_label,
-    switch_row, text_muted, text_primary, text_secondary,
+    card, card_title, seg_item, segmented_well, studio_slider, subtle_label, switch_row,
+    text_muted, text_primary, text_secondary,
 };
 
 fn sym_label(s: SymmetryMode) -> &'static str {
@@ -78,16 +80,6 @@ fn mat_preset_label(p: AccessoryMaterialPreset) -> &'static str {
     }
 }
 
-fn kit_label(id: &str) -> &'static str {
-    match id {
-        "french_garter" => "法式吊袜带",
-        "tech_harness_chain" => "机能腿环链",
-        "lolita_frill_bow" => "洛丽塔花边结",
-        "ballet_lacing" => "芭蕾交叉系带",
-        _ => "配饰方案",
-    }
-}
-
 const ACC_COLORS: [(&str, [f32; 3]); 7] = [
     ("黑", [0.05, 0.045, 0.055]),
     ("白", [0.89, 0.87, 0.90]),
@@ -98,33 +90,12 @@ const ACC_COLORS: [(&str, [f32; 3]); 7] = [
     ("玫瑰金", [0.92, 0.62, 0.52]),
 ];
 
-fn next_accessory_id(items: &[AccessoryItem]) -> String {
-    let mut n = items.len() + 1;
-    loop {
-        let cand = format!("acc_{n}");
-        if !items.iter().any(|i| i.id == cand) {
-            return cand;
-        }
-        n += 1;
-    }
-}
-
 fn update_selected(
     ctx: &StudioCtx,
     sel_id: &str,
-    mut f: impl FnMut(&mut AccessoryItem) + 'static,
+    f: impl FnMut(&mut AccessoryItem) + 'static,
 ) {
-    let target = sel_id.to_string();
-    ctx.mutate(move |rc| {
-        if let Some(item) = rc.accessories.iter_mut().find(|a| a.id == target) {
-            f(item);
-        }
-    });
-}
-
-fn color_hex(linear: [f32; 3]) -> u32 {
-    let [r, g, b] = linear.map(srgb_byte);
-    u32::from_be_bytes([0, r, g, b])
+    ctx.update_accessory(sel_id, f);
 }
 
 /// Entry point for the 5th Inspector Tab (`配饰`).
@@ -136,6 +107,7 @@ pub(super) fn build_accessories_tab(
 
     // 1. Preset Decoupling & Standalone Accessory Kits
     let keep_sig = ctx.keep_accessories_on_preset;
+    let c_keep = ctx.clone();
     let c_load = ctx.clone();
     let c_save = ctx.clone();
     let c_clear = ctx.clone();
@@ -144,16 +116,10 @@ pub(super) fn build_accessories_tab(
         let c = ctx.clone();
         let id = info.id;
         kit_grid = kit_grid.child(action_button(
-            kit_label(id),
+            accessory_kit_label(id),
             || false,
             move || {
-                if let Some(kit) = find_accessory_kit(id) {
-                    let first = kit.accessories.first().map(|a| a.id.clone());
-                    c.mutate(move |rc| rc.accessories = kit.accessories.clone());
-                    c.select_accessory(first);
-                    c.export_status
-                        .set(format!("已应用配饰方案：{}", kit_label(id)));
-                }
+                c.apply_accessory_kit(id);
             },
         ));
     }
@@ -163,7 +129,7 @@ pub(super) fn build_accessories_tab(
             .child(switch_row(
                 "切换款式预设保留配饰",
                 move || keep_sig.get(),
-                move || keep_sig.set(!keep_sig.get()),
+                move || c_keep.set_keep_accessories_on_preset(!keep_sig.get()),
             ))
             .child(
                 view()
@@ -176,8 +142,7 @@ pub(super) fn build_accessories_tab(
                         c_save.save_accessory_kit_dialog();
                     }))
                     .child(action_button("清空", || false, move || {
-                        c_clear.mutate(|rc| rc.accessories.clear());
-                        c_clear.select_accessory(None);
+                        c_clear.clear_accessories();
                     })),
             )
             .child(subtle_label("快捷起步包（仅替换配饰，不改丝袜）"))
@@ -200,42 +165,7 @@ pub(super) fn build_accessories_tab(
     for (btn_label, make_kind, item_name) in palette {
         let c = ctx.clone();
         add_grid = add_grid.child(action_button(btn_label, || false, move || {
-            let new_id = next_accessory_id(&c.recipe.get().accessories);
-            let id_clone = new_id.clone();
-            let mut item = AccessoryItem::new(new_id, item_name, make_kind());
-            // Auto-attach a fresh ornament to the currently selected accessory when helpful.
-            if matches!(
-                item.kind,
-                AccessoryKind::BowRibbon { .. }
-                    | AccessoryKind::Hardware { .. }
-                    | AccessoryKind::Charm { .. }
-            ) && let Some(sel) = c.selected_accessory.get()
-                && c.recipe.get().accessories.iter().any(|a| a.id == sel)
-            {
-                let sock = match c
-                    .recipe
-                    .get()
-                    .accessories
-                    .iter()
-                    .find(|a| a.id == sel)
-                    .map(|a| &a.kind)
-                {
-                    Some(AccessoryKind::GarterBelt { .. }) => ParentSocket::ClipFront,
-                    Some(AccessoryKind::Hardware { .. }) | Some(AccessoryKind::BowRibbon { .. }) => {
-                        ParentSocket::Bottom
-                    }
-                    _ => ParentSocket::Front,
-                };
-                item.anchor = AccessoryAnchor::AttachTo {
-                    parent_id: sel,
-                    socket: sock,
-                    offset_s: 0.0,
-                    offset_theta_deg: 0.0,
-                    normal_offset: 0.002,
-                };
-            }
-            c.mutate(move |rc| rc.accessories.push(item.clone()));
-            c.select_accessory(Some(id_clone));
+            c.add_accessory(make_kind(), item_name);
             mat_slot_hardware.set(false);
         }));
     }
@@ -328,7 +258,7 @@ pub(super) fn build_accessories_tab(
                                         .w(px(9.0))
                                         .h(px(9.0))
                                         .rounded(px(4.5))
-                                        .bg(move || rgb(color_hex(item_sig.get().material.base_color)))
+                                        .bg(move || rgb(srgb_hex(item_sig.get().material.base_color)))
                                         .border(px(1.0))
                                         .border_color(border_subtle()),
                                 )
@@ -361,22 +291,12 @@ pub(super) fn build_accessories_tab(
                                     },
                                 ))
                                 .child(action_button("复", || false, move || {
-                                    let orig = item_sig.get();
-                                    let new_id = next_accessory_id(&c_dup.recipe.get().accessories);
-                                    let mut copy = orig;
-                                    copy.id = new_id.clone();
-                                    copy.name = format!("{} 副本", copy.name);
-                                    c_dup.mutate(move |rc| rc.accessories.push(copy.clone()));
-                                    c_dup.select_accessory(Some(new_id));
+                                    let id = item_sig.get().id;
+                                    c_dup.duplicate_accessory(&id);
                                 }))
                                 .child(action_button("删", || false, move || {
                                     let id = item_sig.get().id;
-                                    let id_cmp = id.clone();
-                                    c_del.mutate(move |rc| rc.accessories.retain(|a| a.id != id));
-                                    if c_del.selected_accessory.get().as_deref() == Some(id_cmp.as_str()) {
-                                        let fallback = c_del.recipe.get().accessories.first().map(|a| a.id.clone());
-                                        c_del.select_accessory(fallback);
-                                    }
+                                    c_del.delete_accessory(&id);
                                 })),
                         )
                 },
@@ -1138,7 +1058,7 @@ fn build_material_card(
     for (label, col) in ACC_COLORS {
         let c = ctx.clone();
         let s = sel_id.clone();
-        let hex = color_hex(col);
+        let hex = srgb_hex(col);
         swatch_row = swatch_row.child(
             view()
                 .flex_col()

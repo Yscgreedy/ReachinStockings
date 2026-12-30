@@ -1,0 +1,563 @@
+//! Pure-Rust body mannequin, HDRI, recipe persistence, render budget, and export
+//! controller methods on `StudioController` (zero NSH dependencies).
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use reachin_core::{
+    BodyInputOrientation, BodyInputUnits, BuiltinMannequin, ExportProfile, Recipe,
+    render_budget::RenderTriangleBudget,
+};
+use reachin_export::{
+    DisplayCamera, ExportReport, export_package_with_camera, validate_optics_v1_resolution,
+};
+
+use crate::body_input::{
+    BodyInputDraft, has_external_path, scan_local_mannequins, select_builtin, set_external_path,
+};
+use crate::export_budget;
+
+use super::StudioController;
+
+pub const EXPORT_RESOLUTIONS: [u32; 5] = [256, 512, 1024, 2048, 4096];
+
+pub fn optics_export_hint(profile: &ExportProfile) -> String {
+    if validate_optics_v1_resolution(profile).is_err() {
+        format!(
+            "当前分辨率 {} 超出 Optics V1 的 256–1024 范围。请手动选择 256、512、1024 或关闭 Optics V1；设置不会自动修改。",
+            profile.macro_resolution
+        )
+    } else if profile.optics_v1 {
+        "Optics V1（256–1024）新增线性遮挡贴图；Blender 自动接入，UE 需手动接线。GLB 保留静态透明度。"
+            .to_string()
+    } else {
+        "默认静态透明度。Optics V1 支持 256–1024，启用后可随视角变化遮挡。".to_string()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ExportJobRequest {
+    pub recipe: Recipe,
+    pub requested_budget: Option<RenderTriangleBudget>,
+    pub camera: DisplayCamera,
+}
+
+pub enum ExportFailure {
+    Package(String),
+    Task(String),
+}
+
+pub fn format_export_report(
+    requested_budget: Option<RenderTriangleBudget>,
+    report: &ExportReport,
+) -> Result<String, String> {
+    let mut message = format!(
+        "导出成功：{} 个文件（LOD0 {} tris）",
+        report.files.len(),
+        report.lod0_tris
+    );
+    match export_budget::checked_receipt_summary(
+        requested_budget,
+        report.lod0_tris,
+        report.render_triangle_budget,
+    ) {
+        Ok(Some(summary)) => {
+            message.push('\n');
+            message.push_str(&summary);
+        }
+        Ok(None) => {}
+        Err(err) => {
+            return Err(format!(
+                "资产已写出，但面数预算回执校验失败：{err}；请勿将其视为预算验收。"
+            ));
+        }
+    }
+    if let Some(warning) = report.topology_warnings.first() {
+        message.push_str(&format!(
+            "\n版型拓扑提示：{}（{} 项，完整记录见 manifest.json）",
+            warning,
+            report.topology_warnings.len()
+        ));
+    }
+    if let Some(warning) = report.tangent_warnings.first() {
+        message.push_str(&format!(
+            "\nGLB 切线提示：{}（{} 项，完整记录见 manifest.json）",
+            warning,
+            report.tangent_warnings.len()
+        ));
+    }
+    Ok(message)
+}
+
+impl StudioController {
+    // ── Body & Mannequin Selection ────────────────────────────────────────────
+
+    pub fn choose_builtin(&mut self, mannequin: BuiltinMannequin) {
+        let mut recipe = self.recipe.clone();
+        select_builtin(&mut recipe, mannequin);
+        self.set_loaded_recipe(recipe);
+        self.export_status = format!("已选择 {} 内置人台", mannequin.short_label());
+    }
+
+    pub fn stage_body_orientation(&mut self, orientation: Option<BodyInputOrientation>) {
+        if has_external_path(&self.recipe) {
+            self.body_input_draft = self.body_input_draft.choose_orientation(orientation);
+        }
+    }
+
+    pub fn stage_body_units(&mut self, units: BodyInputUnits) {
+        if has_external_path(&self.recipe) {
+            self.body_input_draft = self.body_input_draft.choose_units(units);
+        }
+    }
+
+    pub fn apply_body_input(&mut self) -> Result<(), String> {
+        let mut recipe = self.recipe.clone();
+        match self.body_input_draft.apply(&mut recipe) {
+            Ok(()) => {
+                self.set_loaded_recipe(recipe);
+                self.export_status = "坐标与单位已写入配方，载入结果见人台面板".to_owned();
+                Ok(())
+            }
+            Err(error) => {
+                self.export_status = error.to_owned();
+                Err(error.to_owned())
+            }
+        }
+    }
+
+    pub fn cancel_body_input_draft(&mut self) {
+        self.body_input_draft = BodyInputDraft::from_recipe(&self.recipe);
+    }
+
+    pub fn import_external_body(&mut self, path: &Path) {
+        let path_str = path.to_string_lossy().to_string();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("body")
+            .to_owned();
+        let mut recipe = self.recipe.clone();
+        let explicit = recipe.body_input.is_some();
+        set_external_path(&mut recipe, path_str);
+        self.set_loaded_recipe(recipe);
+        let note = if explicit {
+            "（保留配方指定的坐标与单位）"
+        } else {
+            ""
+        };
+        self.export_status = format!("已选外部人台：{name}{note}");
+    }
+
+    pub fn select_local_mannequin(&mut self, path: &Path) {
+        let path_str = path.to_string_lossy().to_string();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("body")
+            .to_owned();
+        let mut recipe = self.recipe.clone();
+        set_external_path(&mut recipe, path_str);
+        self.set_loaded_recipe(recipe);
+        self.export_status = format!("已切换本地人台：{name}");
+    }
+
+    pub fn refresh_local_mannequins(&mut self) -> &[PathBuf] {
+        self.local_mannequins = scan_local_mannequins();
+        &self.local_mannequins
+    }
+
+    pub fn zero_pose_joints(&mut self) {
+        self.mutate(|rc| {
+            rc.pose.knee_bend = 0.0;
+            rc.pose.hip_shift = 0.0;
+            rc.pose.heel_arch = 0.0;
+        });
+    }
+
+    // ── Local HDRI Environment Selection (with Supersession Token) ────────────
+
+    pub fn begin_hdri_load(&mut self) -> u64 {
+        let selection = self
+            .shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .begin_hdri_selection();
+        self.hdri_name = None;
+        self.export_status = "正在读取 HDRI（临时显示内置影棚）".to_owned();
+        self.waker.wake();
+        selection
+    }
+
+    pub fn finish_hdri_load(
+        &mut self,
+        selection: u64,
+        display_name: &str,
+        result: Result<reachin_gpu::ibl::ExternalHdri, String>,
+    ) -> bool {
+        let (image, error) = match result {
+            Ok(image) => (Some(image), None),
+            Err(err) => (None, Some(err)),
+        };
+        let accepted = self
+            .shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .finish_hdri_selection(selection, image);
+        if !accepted {
+            return false; // Newer selection or clear superseded this read.
+        }
+        if let Some(err) = error {
+            self.hdri_name = None;
+            self.export_status = format!("HDRI 加载失败，已恢复内置影棚：{err}");
+        } else {
+            self.hdri_name = Some(display_name.to_owned());
+            self.export_status = format!("已读取 HDRI，启用本地预览：{display_name}");
+        }
+        self.waker.wake();
+        true
+    }
+
+    pub fn clear_local_hdri(&mut self) {
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_hdri_selection();
+        self.hdri_name = None;
+        self.export_status = "已恢复内置影棚 IBL".to_owned();
+        self.waker.wake();
+    }
+
+    // ── Recipe JSON Load / Save ───────────────────────────────────────────────
+
+    pub fn load_recipe_json(&mut self, display_name: &str, content: &str) -> Result<(), String> {
+        match Recipe::from_json(content) {
+            Ok(r) => {
+                // Preserve a saved optical override independently of the previous design.
+                self.denier_linked = r
+                    .industrial
+                    .estimated_denier()
+                    .is_some_and(|d| (d - r.textile.denier).abs() < 1e-4);
+                self.set_loaded_recipe(r);
+                self.export_status = format!("已加载配方：{display_name}");
+                Ok(())
+            }
+            Err(err) => {
+                let msg = format!("配方格式错误：{err}");
+                self.export_status = msg.clone();
+                Err(msg)
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn load_recipe_from_path(&mut self, path: &Path) -> Result<(), String> {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("recipe")
+            .to_owned();
+        let content = std::fs::read_to_string(path).map_err(|err| {
+            let msg = format!("读取失败：{err}");
+            self.export_status = msg.clone();
+            msg
+        })?;
+        self.load_recipe_json(&name, &content)
+    }
+
+    #[allow(dead_code)]
+    pub fn save_recipe_to_path(&mut self, path: &Path) -> Result<(), String> {
+        let json = self.recipe.to_json_pretty().map_err(|e| {
+            let msg = format!("保存失败：{e}");
+            self.export_status = msg.clone();
+            msg
+        })?;
+        std::fs::write(path, json).map_err(|e| {
+            let msg = format!("保存失败：{e}");
+            self.export_status = msg.clone();
+            msg
+        })?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("recipe");
+        self.export_status = format!("已保存配方：{name}");
+        Ok(())
+    }
+
+    // ── Export-Only Render Triangle Budget & Asset Export ─────────────────────
+
+    pub fn set_render_budget_target(&mut self, target: String) {
+        self.render_budget_target = target;
+        self.render_budget_error = None;
+    }
+
+    pub fn set_render_budget(&mut self, budget: Option<RenderTriangleBudget>) -> bool {
+        if self.exporting {
+            self.render_budget_error =
+                Some("正在导出；请在当前资产包完成后修改预算。".to_owned());
+            return false;
+        }
+        let next = {
+            let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .set_export_render_triangle_budget(budget)
+                .then(|| guard.recipe.clone())
+        };
+        if let Some(next) = next {
+            self.recipe = next;
+        }
+        if matches!(budget, Some(RenderTriangleBudget::Custom { .. })) {
+            self.render_budget_target = export_budget::custom_target_text(budget);
+        }
+        self.render_budget_error = None;
+        true
+    }
+
+    pub fn apply_custom_render_budget(&mut self, target: &str) -> Result<(), String> {
+        match export_budget::parse_custom_target(target) {
+            Ok(budget) => {
+                if self.set_render_budget(Some(budget)) {
+                    Ok(())
+                } else {
+                    Err(self
+                        .render_budget_error
+                        .clone()
+                        .unwrap_or_else(|| "无法修改面数预算".to_owned()))
+                }
+            }
+            Err(err) => {
+                self.render_budget_error = Some(err.clone());
+                Err(err)
+            }
+        }
+    }
+
+    pub fn set_export_status(&mut self, status: String) {
+        self.export_status = status;
+    }
+
+    pub fn prepare_export(&mut self) -> Result<ExportJobRequest, String> {
+        if self.exporting {
+            return Err("正在导出中".to_owned());
+        }
+        if validate_optics_v1_resolution(&self.recipe.export).is_err() {
+            let msg = format!("导出失败：{}", optics_export_hint(&self.recipe.export));
+            self.export_status = msg.clone();
+            return Err(msg);
+        }
+        let camera = {
+            let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            DisplayCamera {
+                eye_m: guard.camera.eye_position().to_array(),
+                target_m: guard.camera.target.to_array(),
+            }
+        };
+        Ok(ExportJobRequest {
+            recipe: self.recipe.clone(),
+            requested_budget: self.recipe.export.render_triangle_budget,
+            camera,
+        })
+    }
+
+    pub fn begin_export(&mut self) {
+        self.exporting = true;
+        self.export_status = "正在导出 GLB + PBR 资产包…".to_owned();
+    }
+
+    pub fn finish_export(
+        &mut self,
+        requested_budget: Option<RenderTriangleBudget>,
+        result: Result<ExportReport, ExportFailure>,
+    ) {
+        self.exporting = false;
+        self.export_status = match result {
+            Ok(report) => match format_export_report(requested_budget, &report) {
+                Ok(msg) | Err(msg) => msg,
+            },
+            Err(ExportFailure::Package(err)) => format!("导出失败：{err}"),
+            Err(ExportFailure::Task(err)) => format!("任务失败：{err}"),
+        };
+    }
+
+    /// Spawn a framework-agnostic background thread to run an export package job.
+    #[allow(dead_code)]
+    pub fn start_export_in_thread(
+        controller: Arc<Mutex<StudioController>>,
+        folder: PathBuf,
+        on_done: impl FnOnce() + Send + 'static,
+    ) -> Result<(), String> {
+        let req = {
+            let mut guard = controller.lock().unwrap_or_else(|e| e.into_inner());
+            let req = guard.prepare_export()?;
+            guard.begin_export();
+            req
+        };
+        std::thread::spawn(move || {
+            let res = export_package_with_camera(&req.recipe, &folder, req.camera)
+                .map_err(|err| ExportFailure::Package(err.to_string()));
+            {
+                let mut guard = controller.lock().unwrap_or_else(|e| e.into_inner());
+                guard.finish_export(req.requested_budget, res);
+            }
+            on_done();
+        });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reachin_core::ExternalBodyInput;
+
+    #[test]
+    fn optics_export_hint_requires_explicit_resolution_choice() {
+        let mut profile = ExportProfile::default();
+        assert!(EXPORT_RESOLUTIONS.contains(&256));
+        assert!(optics_export_hint(&profile).contains("默认静态透明度"));
+        profile.macro_resolution = 4096;
+        profile.optics_v1 = true;
+        let unchanged = profile.clone();
+        let hint = optics_export_hint(&profile);
+        assert!(hint.contains("4096") && hint.contains("手动选择"));
+        assert_eq!(profile, unchanged);
+        profile.macro_resolution = 512;
+        assert!(optics_export_hint(&profile).contains("Blender"));
+        profile.macro_resolution = 2048;
+        profile.optics_v1 = false;
+        assert!(validate_optics_v1_resolution(&profile).is_ok());
+    }
+
+    #[test]
+    fn export_task_and_package_failures_keep_distinct_messages() {
+        let mut ctrl = StudioController::new_default();
+        ctrl.begin_export();
+        ctrl.finish_export(None, Err(ExportFailure::Task("cancelled".to_owned())));
+        assert!(!ctrl.exporting);
+        assert_eq!(ctrl.export_status, "任务失败：cancelled");
+        ctrl.begin_export();
+        ctrl.finish_export(None, Err(ExportFailure::Package("invalid mesh".to_owned())));
+        assert!(!ctrl.exporting);
+        assert_eq!(ctrl.export_status, "导出失败：invalid mesh");
+    }
+
+    #[test]
+    fn render_budget_does_not_bump_revision_and_blocks_during_export() {
+        let mut ctrl = StudioController::new_default();
+        let rev0 = ctrl.shared.lock().unwrap().recipe_revision;
+        assert!(ctrl.set_render_budget(Some(RenderTriangleBudget::Fourfold {})));
+        assert_eq!(ctrl.shared.lock().unwrap().recipe_revision, rev0);
+        assert_eq!(
+            ctrl.recipe.export.render_triangle_budget,
+            Some(RenderTriangleBudget::Fourfold {})
+        );
+
+        assert!(ctrl.apply_custom_render_budget("30000").is_ok());
+        assert_eq!(ctrl.render_budget_target, "30000");
+        assert!(ctrl.apply_custom_render_budget("0").is_err());
+        assert!(ctrl.render_budget_error.is_some());
+
+        // Block budget edits while export is active
+        ctrl.begin_export();
+        assert!(!ctrl.set_render_budget(None));
+        assert!(ctrl.render_budget_error.is_some());
+        assert!(ctrl.prepare_export().is_err());
+    }
+
+    #[test]
+    fn body_input_staging_apply_cancel_and_external_import_preserve_input() {
+        let mut ctrl = StudioController::new_default();
+        // Staging without external body is a no-op
+        ctrl.stage_body_orientation(Some(BodyInputOrientation::ZUpPositiveY));
+        assert_eq!(ctrl.body_input_draft, BodyInputDraft::default());
+
+        // Import external body, then stage orientation & units without mutating live recipe
+        ctrl.import_external_body(Path::new("quinn.glb"));
+        assert_eq!(ctrl.recipe.body_mesh_path.as_deref(), Some("quinn.glb"));
+        ctrl.stage_body_orientation(Some(BodyInputOrientation::ZUpPositiveY));
+        ctrl.stage_body_units(BodyInputUnits::Mm);
+        assert!(ctrl.recipe.body_input.is_none());
+        ctrl.apply_body_input().unwrap();
+        let expected = Some(ExternalBodyInput {
+            orientation: BodyInputOrientation::ZUpPositiveY,
+            units: BodyInputUnits::Mm,
+        });
+        assert_eq!(ctrl.recipe.body_input, expected);
+
+        // Re-importing another external body preserves existing explicit body_input
+        ctrl.import_external_body(Path::new("other.obj"));
+        assert_eq!(ctrl.recipe.body_input, expected);
+        assert!(ctrl.export_status.contains("保留配方指定的坐标与单位"));
+
+        // Cancel restores draft to live recipe
+        ctrl.stage_body_orientation(None);
+        assert_eq!(ctrl.body_input_draft.orientation, None);
+        ctrl.cancel_body_input_draft();
+        assert_eq!(
+            ctrl.body_input_draft.orientation,
+            Some(BodyInputOrientation::ZUpPositiveY)
+        );
+
+        // Choosing builtin clears external path and body_input
+        ctrl.choose_builtin(BuiltinMannequin::Cc0FemaleAthletic);
+        assert!(ctrl.recipe.body_mesh_path.is_none());
+        assert!(ctrl.recipe.body_input.is_none());
+    }
+
+    #[test]
+    fn hdri_supersession_discards_stale_completion() {
+        let mut ctrl = StudioController::new_default();
+        let token1 = ctrl.begin_hdri_load();
+        let token2 = ctrl.begin_hdri_load();
+        assert_ne!(token1, token2);
+        // Stale error for token1 must be ignored
+        let accepted_stale = ctrl.finish_hdri_load(token1, "old.hdr", Err("stale".into()));
+        assert!(!accepted_stale);
+        // Clearing supersedes token2 as well
+        ctrl.clear_local_hdri();
+        let accepted_after_clear =
+            ctrl.finish_hdri_load(token2, "new.hdr", Err("after clear".into()));
+        assert!(!accepted_after_clear);
+        assert_eq!(ctrl.export_status, "已恢复内置影棚 IBL");
+    }
+
+    #[test]
+    fn recipe_json_load_restores_denier_linked_policy() {
+        let mut ctrl = StudioController::new_default();
+        let mut manual = ctrl.recipe.clone();
+        manual.textile.denier = 99.0;
+        let json = manual.to_json_pretty().unwrap();
+        ctrl.load_recipe_json("manual.rsk.json", &json).unwrap();
+        assert!(!ctrl.denier_linked);
+        assert_eq!(ctrl.recipe.textile.denier, 99.0);
+
+        let mut linked = ctrl.recipe.clone();
+        linked.sync_denier_from_industrial();
+        let json2 = linked.to_json_pretty().unwrap();
+        ctrl.load_recipe_json("linked.rsk.json", &json2).unwrap();
+        assert!(ctrl.denier_linked);
+
+        // Save and reload via filesystem path
+        let path = std::env::temp_dir().join(format!("reachin_recipe_{}.json", std::process::id()));
+        ctrl.save_recipe_to_path(&path).unwrap();
+        let saved = ctrl.recipe.clone();
+        ctrl.set_manual_denier(120.0);
+        assert!(!ctrl.denier_linked);
+        ctrl.load_recipe_from_path(&path).unwrap();
+        assert_eq!(ctrl.recipe, saved);
+        assert!(ctrl.denier_linked);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn prepare_export_rejects_invalid_optics_v1_resolution() {
+        let mut ctrl = StudioController::new_default();
+        ctrl.mutate(|rc| {
+            rc.export.optics_v1 = true;
+            rc.export.macro_resolution = 4096;
+        });
+        assert!(ctrl.prepare_export().is_err());
+        assert!(ctrl.export_status.contains("导出失败"));
+    }
+}
