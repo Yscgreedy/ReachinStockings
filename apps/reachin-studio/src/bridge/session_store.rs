@@ -1,5 +1,4 @@
-//! Host-owned `SessionStore` and `StudioViewportAdapter` preserving live GPU
-//! and controller state across TSX HMR module reloads (ADR-001 Sec 4.4).
+//! Rust-host session reuse and per-viewport GPU adapter bindings.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,7 +30,7 @@ struct SessionRuntime {
 }
 
 /// Cloneable handle to a host-owned Studio session. Dropping a JS `StudioBridge`
-/// wrapper during HMR garbage collection does not evict the backing `SessionEntry`.
+/// wrapper does not evict the backing `SessionEntry`.
 #[derive(Clone)]
 pub struct SessionHandle {
     pub id: u32,
@@ -162,9 +161,9 @@ fn lookup_runtime(id: u32) -> Option<SessionRuntime> {
         .lookup_runtime(id)
 }
 
-/// `GpuRenderer` bound dynamically to a host-owned `SessionStore` entry via the
-/// `"sessionId"` prop. Re-receiving the same `sessionId` across HMR reloads is a
-/// strict no-op, preserving the live `StockingRenderer` and its GPU resources.
+/// Owns the renderer for one mounted viewport and binds it to a host session
+/// via `sessionId`. A new viewport mount needs a new renderer even if it reuses
+/// the same session.
 pub struct StudioViewportAdapter {
     bound_id: Option<u32>,
     inner: Option<NshStockingAdapter>,
@@ -184,8 +183,7 @@ impl StudioViewportAdapter {
         self.bound_id
     }
 
-    /// Bind this viewport adapter to `id`. When already bound to `id`, this is a
-    /// strict no-op so `StockingRenderer` is never torn down across HMR reloads.
+    /// Bind to `id`; repeating the same ID on this adapter is a no-op.
     pub fn bind_session(&mut self, id: u32) {
         if self.bound_id == Some(id) {
             return;

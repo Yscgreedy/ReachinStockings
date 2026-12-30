@@ -42,8 +42,8 @@ enum WearBridgeCommand {
 
 /// Host-backed handle to a persistent ReachinStockings Studio session.
 ///
-/// Re-attaching with the same `sessionKey` after a TSX HMR reload reuses the
-/// existing `StudioController`, `SharedViewportState`, and live `StockingRenderer`.
+/// In the same Rust host, re-attaching with the same `sessionKey` reuses
+/// its controller and viewport state. The mounted viewport owns its renderer.
 #[class]
 pub struct StudioBridge {
     handle: SessionHandle,
@@ -95,7 +95,7 @@ impl StudioBridge {
         self.handle.attach_count()
     }
 
-    /// Number of times a `StockingRenderer` adapter was constructed for this session.
+    /// Number of renderer adapter constructions for this session, not GPU preparations.
     #[getter]
     pub fn renderer_create_count(&self) -> u64 {
         self.handle.renderer_create_count()

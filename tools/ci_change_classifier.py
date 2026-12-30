@@ -338,6 +338,8 @@ def classify_paths(
             if _is_studio_pure_ui(p):
                 cpu_python_qa = True
                 studio_ui = True
+                # The headless TSX bootstrap does not yet replay actual Wear packages.
+                win_wear = True
                 tier = max(tier, 1)
                 reasons.add("app:studio-ui")
                 continue

@@ -56,14 +56,18 @@ fn native_module_generates_complete_typescript_declarations() {
 }
 
 #[test]
-fn session_store_preserves_state_and_renderer_across_hmr_reattach() {
-    let key = "hmr-invariant-rust-test";
+fn session_store_preserves_state_across_bridge_reattach_and_counts_adapter_binds() {
+    let key = "bridge-reattach-rust-test";
     StudioBridge::reset_session(key.to_owned());
 
     let first = StudioBridge::attach_or_create(key.to_owned());
     let id1 = first.session_id();
     assert_eq!(first.attach_count(), 1);
     assert_eq!(first.renderer_create_count(), 0);
+    let initial = first.snapshot().expect("default snapshot serializes");
+    assert!(initial["recipe"]["export"].get("optics_v1").is_none());
+    assert!(initial["recipe"]["export"].get("render_triangle_budget").is_none());
+    assert!(initial["recipe"].get("accessories").is_none());
 
     let rev0 = first.recipe_revision();
     let cam0 = first.camera_revision();
@@ -79,8 +83,7 @@ fn session_store_preserves_state_and_renderer_across_hmr_reattach() {
     assert_eq!(adapter.bound_session_id(), Some(id1));
     assert_eq!(first.renderer_create_count(), 1);
 
-    // Simulate HMR teardown of the old JS StudioBridge handle and re-evaluation
-    // of top-level `StudioBridge.attachOrCreate(key)`.
+    // Dropping the handle does not evict the Rust-host session.
     drop(first);
     let second = StudioBridge::attach_or_create(key.to_owned());
     let id2 = second.session_id();
@@ -95,12 +98,18 @@ fn session_store_preserves_state_and_renderer_across_hmr_reattach() {
         .expect("numeric denier in snapshot");
     assert!((denier - 80.0).abs() < 1e-4);
 
-    // Re-delivering the unchanged sessionId prop after HMR must NOT recreate the renderer.
-    let id2_json = serde_json::json!(id2);
-    adapter.set_prop("sessionId", Some(&id2_json));
+    adapter.set_prop("sessionId", Some(&id_json));
     assert_eq!(second.renderer_create_count(), 1);
 
-    // Cleanup test key
+    // A second viewport reuses controller state but constructs its own adapter.
+    drop(adapter);
+    let mut replacement = StudioViewportAdapter::new();
+    replacement.set_prop("sessionId", Some(&id_json));
+    assert_eq!(replacement.bound_session_id(), Some(id1));
+    assert_eq!(second.renderer_create_count(), 2);
+    assert_eq!(second.recipe_revision(), rev0 + 1);
+    assert_eq!(second.camera_revision(), cam0 + 1);
+
     drop(second);
     StudioBridge::reset_session(key.to_owned());
 }

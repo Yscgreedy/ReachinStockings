@@ -119,10 +119,22 @@ jobs:
     needs: classify
     if: needs.classify.outputs.studio_ui == 'true'
     runs-on: windows-latest
-    timeout-minutes: 25
+    # Cold check and headless build use different Cargo profiles.
+    timeout-minutes: 40
     env:
       NSH_VERSION: "0.11.1"
       NSH_CLI_SHA256: "1FD76C6694523373CDCC0E7FDC9C9C18D3E8D4E8BD88E7C925D0A51134435BE6"
+      # NSH 0.11.1 writes generated describe and QuickJS build units into the
+      # Studio target directory, not .nsh/rust/target.
+      NSH_RUST_CACHE_PATHS: |
+        apps/reachin-studio/.nsh/rust/Cargo.lock
+        apps/reachin-studio/target/describe/.fingerprint
+        apps/reachin-studio/target/describe/build
+        apps/reachin-studio/target/describe/deps
+        apps/reachin-studio/target/debug/.fingerprint
+        apps/reachin-studio/target/debug/build
+        apps/reachin-studio/target/debug/deps
+        ~/.cargo/registry
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
@@ -132,6 +144,11 @@ jobs:
         run: |
           $tscDir = Join-Path $env:LOCALAPPDATA 'nsh\typescript-7.0.2-win32-x64'
           Add-Content -Path $env:GITHUB_OUTPUT -Value "tsc_dir=$tscDir"
+          $rustVersion = rustc -vV
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $compiler = @($rustVersion | Select-String '^commit-hash: ([0-9a-f]{40})$')
+          if ($compiler.Count -ne 1) { throw "Could not identify the Cargo toolchain" }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "rustc_commit=$($compiler[0].Matches[0].Groups[1].Value)"
       - name: Cache pinned nsh 0.11.1 CLI
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -159,20 +176,21 @@ jobs:
             }
           }
           Add-Content -Path $env:GITHUB_PATH -Value $bin
+      - name: Restore NSH Rust build cache
+        id: nsh-rust-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.NSH_RUST_CACHE_PATHS }}
+          key: >-
+            windows-studio-ui-rust-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.NSH_CLI_SHA256 }}-${{ steps.nsh-paths.outputs.rustc_commit }}-${{ env.CARGO_PROFILE_DEV_OPT_LEVEL }}-${{ env.CARGO_PROFILE_DEV_DEBUG }}-${{ env.CARGO_INCREMENTAL }}-${{ hashFiles('Cargo.toml', '.cargo/config.toml', 'crates/**/Cargo.toml', 'apps/reachin-studio/Cargo.toml', 'apps/reachin-studio/Cargo.lock', 'apps/reachin-studio/nsh.json') }}
+      # Seed only cold NSH builds from the legacy lane; that cache does not
+      # include NSH's generated runner dependencies.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.nsh-rust-cache.outputs.cache-hit != 'true'
         with:
           workspaces: "apps/reachin-studio -> target"
           shared-key: windows-studio-rust-opt1-v1
           save-if: false
-      - name: Cache NSH generated Rust workspace
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            apps/reachin-studio/.nsh/rust
-            !apps/reachin-studio/.nsh/rust/target
-          key: nsh-rust-windows-0.11.1-${{ hashFiles('apps/reachin-studio/Cargo.lock', 'apps/reachin-studio/nsh.json') }}
-          restore-keys: |
-            nsh-rust-windows-0.11.1-
       - name: Cache NSH Go TypeScript 7.0.2 compiler
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -203,25 +221,46 @@ jobs:
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-          $receipt = Join-Path $env:RUNNER_TEMP 'nsh-test-receipt.log'
-          $prevEap = $ErrorActionPreference
-          $ErrorActionPreference = 'Continue'
-          nsh test apps/reachin-studio 2>&1 | Tee-Object -FilePath $receipt
+          # NSH 0.11.1 keeps build progress on stderr and emits one versioned
+          # JSON receipt on stdout, including the Cargo and QuickJS results.
+          $output = & nsh test apps/reachin-studio --reporter json
           $exitCode = $LASTEXITCODE
-          $ErrorActionPreference = $prevEap
-          if ($exitCode -ne 0) { exit $exitCode }
-          $raw = Get-Content -Raw -LiteralPath $receipt
-          $clean = [regex]::Replace($raw, '\x1b\[[0-9;]*[A-Za-z]', '')
-          foreach ($pattern in @(
-            '(?m)^\s*\u2713\s+.*bridge_declarations\.rs\s+.*native_module_generates_complete_typescript_declarations\b',
-            '(?m)^\s*\u2713\s+.*bridge_declarations\.rs\s+.*session_store_preserves_state_and_renderer_across_hmr_reattach\b',
-            '(?m)^\s*\u2713\s+.*App\.test\.tsx\b',
-            '(?m)^\s*\u2713\s+\d+\s+tests:\s+[1-9]\d*\s+passed,\s+0\s+failed\b'
-          )) {
-            if (-not [regex]::IsMatch($clean, $pattern)) {
-              throw "Required nsh test receipt pattern did not match: $pattern"
+          if ($exitCode -ne 0) {
+            Write-Host ($output -join [Environment]::NewLine)
+            exit $exitCode
+          }
+          $report = ConvertFrom-Json -InputObject ($output -join [Environment]::NewLine)
+          if ($report.version -ne 1 -or $report.ok -ne $true -or
+              $report.summary.passed -lt 1 -or $report.summary.failed -ne 0) {
+            throw "Expected a successful NSH test receipt (version 1)"
+          }
+          $required = @{
+            'bridge_declarations.rs' = @(
+              'native_module_generates_complete_typescript_declarations',
+              'session_store_preserves_state_across_bridge_reattach_and_counts_adapter_binds'
+            )
+            'App.test.tsx' = @(
+              'renders Studio controls and preserves state when another bridge wrapper attaches',
+              'camera drag binding clears the selected preset only for accepted orbit or pan'
+            )
+          }
+          foreach ($file in $required.Keys) {
+            $files = @($report.files | Where-Object { [IO.Path]::GetFileName($_.file) -ceq $file })
+            foreach ($test in $required[$file]) {
+              $results = @($files.tests | Where-Object { $_.name -ceq $test })
+              if ($results.Count -ne 1 -or $results[0].status -cne 'passed') {
+                throw "Required NSH test did not pass exactly once: $file / $test"
+              }
+              Write-Host "NSH passed: $file / $test"
             }
           }
+          Write-Host "NSH summary: $($report.summary.passed) passed, $($report.summary.failed) failed, $($report.summary.skipped) skipped"
+      - name: Save NSH Rust build cache from successful main checks
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nsh-rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.NSH_RUST_CACHE_PATHS }}
+          key: ${{ steps.nsh-rust-cache.outputs.cache-primary-key }}
 
   # The two standalone replay targets resolve different dependency features
   # from the workspace suite. Keep both exact feature sets on a parallel runner.

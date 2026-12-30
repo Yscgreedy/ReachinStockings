@@ -15,7 +15,7 @@ import type {
   SyncStatsResult,
   ViewportStats,
 } from "./ui/src/types";
-import { ReachinViewport } from "./ui/src/viewport";
+import { applyCameraDrag, ReachinViewport } from "./ui/src/viewport";
 
 const SESSION_KEY = "studio-main";
 const CAMERA_PRESETS: ReadonlyArray<{ index: number; label: string }> = [
@@ -28,7 +28,7 @@ const CAMERA_PRESETS: ReadonlyArray<{ index: number; label: string }> = [
 ];
 const QUICK_DENIERS = [15, 20, 40, 80, 120] as const;
 
-// Re-attaches to the host-owned SessionStore on HMR reload without recreating StockingRenderer.
+// A new JS wrapper reuses the controller in the same Rust host.
 const bridge = StudioBridge.attachOrCreate(SESSION_KEY);
 
 function ActionButton(props: {
@@ -39,6 +39,7 @@ function ActionButton(props: {
   return (
     <BaseButton
       onPress={props.onPress}
+      selected={props.active ?? false}
       style={{
         paddingHorizontal: 10,
         paddingVertical: 6,
@@ -59,6 +60,7 @@ function ActionButton(props: {
 function App() {
   const initialSnap = bridge.snapshot() as StudioSnapshot;
   const snapshot = signal<StudioSnapshot>(initialSnap);
+  const activeCamera = signal(initialSnap.active_camera);
   const recipeRev = signal(bridge.recipeRevision);
   const cameraRev = signal(bridge.cameraRevision);
   const lastStats = signal<ViewportStats | null>(null);
@@ -73,10 +75,15 @@ function App() {
     cameraRev.set(bridge.cameraRevision);
   };
 
+  const setSnapshot = (next: StudioSnapshot) => {
+    snapshot.set(next);
+    activeCamera.set(next.active_camera);
+  };
+
   const pullSyncStats = () => {
     const res = bridge.syncStats() as SyncStatsResult;
     if (res.changed) {
-      snapshot.set(res.snapshot);
+      setSnapshot(res.snapshot);
     }
     syncRevisions();
   };
@@ -95,7 +102,7 @@ function App() {
   setTimeout(pullSyncStats, 250);
 
   const refreshSnapshot = () => {
-    snapshot.set(bridge.snapshot() as StudioSnapshot);
+    setSnapshot(bridge.snapshot() as StudioSnapshot);
     syncRevisions();
     scheduleStatsSync();
   };
@@ -112,17 +119,15 @@ function App() {
   };
 
   const handleMouseMove = (e: MouseEvent) => {
-    if (!dragging && e.pressedButton === null) return;
+    if (!dragging && e.pressedButton == null) return;
     const dx = e.position.x - lastX;
     const dy = e.position.y - lastY;
     lastX = e.position.x;
     lastY = e.position.y;
-    if (e.modifiers.shift) {
-      bridge.panVertical(dx, dy);
-    } else {
-      bridge.orbit(dx, dy);
+    const pan = e.modifiers.shift === true;
+    if (applyCameraDrag(bridge, pan, dx, dy, () => activeCamera.set(null))) {
+      syncRevisions();
     }
-    syncRevisions();
   };
 
   const stopDrag = () => {
@@ -136,7 +141,6 @@ function App() {
   };
 
   const denier = () => Math.round(snapshot().recipe.textile.denier);
-  const activeCamera = () => snapshot().active_camera;
   const hudStatus = () => {
     const live = lastStats();
     if (live) {

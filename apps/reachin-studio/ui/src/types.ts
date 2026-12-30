@@ -120,12 +120,12 @@ export interface RecipeSnapshot {
   };
   export: {
     macro_resolution: number;
-    optics_v1: boolean;
-    render_triangle_budget: unknown;
+    optics_v1?: boolean;
+    render_triangle_budget?: unknown;
     [key: string]: unknown;
   };
   industrial: Record<string, unknown>;
-  accessories: Array<Record<string, unknown>>;
+  accessories?: Array<Record<string, unknown>>;
   [key: string]: unknown;
 }
 

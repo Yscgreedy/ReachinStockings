@@ -189,7 +189,7 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertTrue(result["win_any"])
         self.assertFalse(result["blender_native"])
 
-    def test_studio_pure_tsx_ui_allowlist_triggers_only_studio_ui_and_python_qa(self) -> None:
+    def test_studio_pure_tsx_ui_allowlist_keeps_studio_ui_python_qa_and_wear(self) -> None:
         for path in (
             "apps/reachin-studio/App.tsx",
             "apps/reachin-studio/App.test.tsx",
@@ -214,7 +214,7 @@ class CiChangeClassifierTests(unittest.TestCase):
                 self.assertFalse(result["win_core"])
                 self.assertFalse(result["win_studio_rust"])
                 self.assertTrue(result["studio_ui"])
-                self.assertFalse(result["win_wear"])
+                self.assertTrue(result["win_wear"])
                 self.assertFalse(result["win_device"])
                 self.assertTrue(result["win_any"])
                 self.assertFalse(result["blender_native"])
@@ -409,7 +409,7 @@ class CiChangeClassifierTests(unittest.TestCase):
                     "win_core": "false",
                     "win_studio_rust": "false",
                     "studio_ui": "true",
-                    "win_wear": "false",
+                    "win_wear": "true",
                     "win_device": "false",
                     "win_any": "true",
                     "blender_native": "false",
@@ -752,13 +752,15 @@ class WorkflowFanInScriptTests(unittest.TestCase):
             "WEAR_RESULT": "skipped",
         }
         self.assertEqual(self._run_fanin(script, pr_skip).returncode, 0)
-        # Valid PR pure Studio UI slice (only studio-ui-checks runs)
+        # Valid PR pure Studio UI slice (Studio UI and actual Wear replay run)
         pr_studio_ui = {
             **pr_skip,
             "TIER": "1",
             "REASON": "app:studio-ui",
             "STUDIO_UI_ENABLED": "true",
             "STUDIO_UI_RESULT": "success",
+            "WEAR_ENABLED": "true",
+            "WEAR_RESULT": "success",
         }
         self.assertEqual(self._run_fanin(script, pr_studio_ui).returncode, 0)
         # Valid PR Studio Rust slice (core and device skipped, studio-rust, studio-ui, and wear pass)
@@ -782,6 +784,7 @@ class WorkflowFanInScriptTests(unittest.TestCase):
             ("pr_studio_rust_required_but_failed", {**pr_studio, "STUDIO_RUST_RESULT": "failure"}),
             ("pr_studio_rust_disabled_but_succeeded", {**pr_skip, "STUDIO_RUST_RESULT": "success"}),
             ("pr_studio_ui_required_but_failed", {**pr_studio_ui, "STUDIO_UI_RESULT": "failure"}),
+            ("pr_studio_ui_wear_required_but_skipped", {**pr_studio_ui, "WEAR_RESULT": "skipped"}),
             ("pr_studio_ui_disabled_but_succeeded", {**pr_skip, "STUDIO_UI_RESULT": "success"}),
             ("push_full_run_false", {"EVENT_NAME": "push", "FULL_RUN": "false"}),
             ("workflow_dispatch_full_run_false", {"EVENT_NAME": "workflow_dispatch", "FULL_RUN": "false"}),

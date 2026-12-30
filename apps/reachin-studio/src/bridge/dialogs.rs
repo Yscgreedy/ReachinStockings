@@ -354,16 +354,15 @@ pub(super) async fn open_export_folder(handle: SessionHandle) -> Result<JsonValu
             let camera = req.camera;
             let res =
                 blocking(move || export_package_with_camera(&recipe, &folder, camera)).await;
-            let ok = matches!(&res, Ok(Ok(_)));
             let formatted = match res {
                 Ok(Ok(report)) => Ok(report),
                 Ok(Err(err)) => Err(ExportFailure::Package(err.to_string())),
                 Err(err) => Err(ExportFailure::Task(format!("{err:?}"))),
             };
-            {
+            let ok = {
                 let mut ctrl = handle.controller.lock().unwrap_or_else(|e| e.into_inner());
-                ctrl.finish_export(req.requested_budget, formatted);
-            }
+                ctrl.finish_export(req.requested_budget, formatted)
+            };
             Ok(serde_json::json!({
                 "cancelled": false,
                 "ok": ok,

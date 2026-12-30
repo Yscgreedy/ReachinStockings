@@ -1,5 +1,18 @@
 import { gpuView } from "nsh";
+import type { StudioBridge } from "reachin/studio";
 import type { ViewportStats } from "./types";
+
+export function applyCameraDrag(
+  bridge: Pick<StudioBridge, "orbit" | "panVertical">,
+  pan: boolean,
+  dx: number,
+  dy: number,
+  clearSelectedPreset: () => void,
+): boolean {
+  const accepted = pan ? bridge.panVertical(dx, dy) : bridge.orbit(dx, dy);
+  if (accepted) clearSelectedPreset();
+  return accepted;
+}
 
 export interface ReachinViewportProps {
   /** Stable host session ID registered in `SessionStore`. */
