@@ -24,6 +24,7 @@ services:
         runner-base: service:runner-base
       args:
         BASE_IMAGE: runner-base
+        NODE_DIST_URL: ${NODE_DIST_URL:-}
         PIP_INDEX_URL: ${PIP_INDEX_URL:-}
         NPM_REGISTRY: ${NPM_REGISTRY:-}
     image: ${REACHIN_RUNNER_IMAGE:-reachin-local-runner:ubuntu24.04}

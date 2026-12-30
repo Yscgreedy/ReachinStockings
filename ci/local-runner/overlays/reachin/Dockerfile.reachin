@@ -7,15 +7,19 @@ FROM ${BASE_IMAGE}
 USER root
 
 ARG GLTF_VALIDATOR_VERSION=2.0.0-dev.3.10
+ARG NODE_VERSION=22.14.0
+ARG NODE_DIST_URL=https://nodejs.org/dist
+ARG NODE_SHA256_X64=69b09dba5c8dcb05c4e4273a4340db1005abeafe3927efda2bc5b249e80437ec
+ARG NODE_SHA256_ARM64=08bfbf538bad0e8cbb0269f0173cca28d705874a67a22f60b57d99dc99e30050
 ARG PIP_INDEX_URL=""
 ARG NPM_REGISTRY=""
 ENV REACHIN_QA_VENV=/opt/reachin-qa-venv \
     REACHIN_BLENDER_CARRIER_CACHE_DIR=/cache/blender-carrier \
     PATH="/opt/reachin-qa-venv/bin:${PATH}"
 
-# Headless Blender runtime libraries, SSL dev headers, and Node/npm for gltf-validator
-RUN apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update \
-    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
+# Headless Blender runtime libraries and SSL dev headers
+RUN apt-get -o Acquire::Retries=5 -o Acquire::http::Pipeline-Depth=0 -o Acquire::http::Timeout=30 update \
+    && apt-get -o Acquire::Retries=5 -o Acquire::http::Pipeline-Depth=0 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
         libegl1 \
         libgl1 \
         libice6 \
@@ -27,9 +31,21 @@ RUN apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update \
         libxkbcommon-dev \
         libxrender-dev \
         libxxf86vm-dev \
-        nodejs \
-        npm \
     && rm -rf /var/lib/apt/lists/*
+
+# Install pinned Node.js LTS tarball (avoids ~250 small Ubuntu node-* deb packages)
+RUN case "$(uname -m)" in \
+        x86_64|amd64) NODE_ARCH=x64; NODE_SHA256="${NODE_SHA256_X64}" ;; \
+        arm64|aarch64) NODE_ARCH=arm64; NODE_SHA256="${NODE_SHA256_ARM64}" ;; \
+        *) echo "Unsupported architecture for Node.js: $(uname -m)" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL --retry 3 --retry-delay 2 -o /tmp/node.tar.xz \
+        "${NODE_DIST_URL%/}/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" \
+    && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
+    && rm -f /tmp/node.tar.xz \
+    && node -v \
+    && npm -v
 
 # Pre-install pinned gltf-validator for GLB delivery checks
 RUN if [ -n "${NPM_REGISTRY}" ]; then \
