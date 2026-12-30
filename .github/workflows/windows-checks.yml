@@ -162,8 +162,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: "apps/reachin-studio -> target"
-          shared-key: windows-studio-ui-cargo-opt1-v1
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          shared-key: windows-studio-rust-opt1-v1
+          save-if: false
       - name: Cache NSH generated Rust workspace
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -202,10 +202,26 @@ jobs:
       - name: Run NSH Rust and QuickJS TSX headless tests
         shell: pwsh
         run: |
-          nsh test apps/reachin-studio
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Verify bridge declarations and SessionStore HMR invariant
-        run: cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path apps/reachin-studio/Cargo.toml --test bridge_declarations
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $receipt = Join-Path $env:RUNNER_TEMP 'nsh-test-receipt.log'
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          nsh test apps/reachin-studio 2>&1 | Tee-Object -FilePath $receipt
+          $exitCode = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+          if ($exitCode -ne 0) { exit $exitCode }
+          $raw = Get-Content -Raw -LiteralPath $receipt
+          $clean = [regex]::Replace($raw, '\x1b\[[0-9;]*[A-Za-z]', '')
+          foreach ($pattern in @(
+            '(?m)^\s*\u2713\s+.*bridge_declarations\.rs\s+.*native_module_generates_complete_typescript_declarations\b',
+            '(?m)^\s*\u2713\s+.*bridge_declarations\.rs\s+.*session_store_preserves_state_and_renderer_across_hmr_reattach\b',
+            '(?m)^\s*\u2713\s+.*App\.test\.tsx\b',
+            '(?m)^\s*\u2713\s+\d+\s+tests:\s+[1-9]\d*\s+passed,\s+0\s+failed\b'
+          )) {
+            if (-not [regex]::IsMatch($clean, $pattern)) {
+              throw "Required nsh test receipt pattern did not match: $pattern"
+            }
+          }
 
   # The two standalone replay targets resolve different dependency features
   # from the workspace suite. Keep both exact feature sets on a parallel runner.
