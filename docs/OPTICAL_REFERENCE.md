@@ -1,6 +1,6 @@
 # CPU 光学参考与扫角向量
 
-[任务 #62](https://github.com/Yscgreedy/ReachinStockings/issues/62) · [采样接口](../crates/reachin-textile/src/optics.rs) · [扫角程序](../crates/reachin-textile/examples/optical_reference.rs) · [独立数值测试](../crates/reachin-textile/tests/optics.rs)
+[任务 #62](https://github.com/Yscgreedy/ReachinStockings/issues/62) · [采样接口](../crates/reachin-textile/src/optics.rs) · [扫角程序](../crates/reachin-textile/examples/optical_reference.rs) · [独立数值测试](../crates/reachin-textile/tests/all/optics.rs)
 
 ## 复现
 

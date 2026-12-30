@@ -2,7 +2,7 @@
 
 [组织图](../crates/reachin-core/src/knit_structure.rs) ·
 [几何与降采样](../crates/reachin-core/src/knit_structure/swatch.rs) ·
-[回归样例](../crates/reachin-core/tests/knit_structure.rs) ·
+[回归样例](../crates/reachin-core/tests/all/knit_structure.rs) ·
 [材料账本](YARN_MASS_LEDGER.md)
 
 [产品分区编译器](PRODUCT_ZONES.md) 按每针弧长复用样片，将替换区、添层和裁切分别计量。

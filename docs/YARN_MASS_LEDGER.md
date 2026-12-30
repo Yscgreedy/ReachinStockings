@@ -1,7 +1,7 @@
 # 分用纱质量账本（#202，独立材料参考）
 
 [接口](../crates/reachin-core/src/mass_ledger.rs) ·
-[Rust 集成测试](../crates/reachin-core/tests/mass_ledger.rs) ·
+[Rust 集成测试](../crates/reachin-core/tests/all/mass_ledger.rs) ·
 [独立数值 oracle](../tools/check_yarn_mass_ledger.py) ·
 [纱支制式](INDUSTRIAL.md) · [产品和类型化用纱](../validation/product-v1/README.md)
 

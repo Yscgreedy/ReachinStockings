@@ -1,7 +1,7 @@
 # 双件有序叠穿光学 CPU 参考（#204）
 
 [接口](../crates/reachin-textile/src/optics/ordered_wear.rs) ·
-[实际 Rust 测试](../crates/reachin-textile/tests/ordered_wear_optics.rs) ·
+[实际 Rust 测试](../crates/reachin-textile/tests/all/ordered_wear_optics.rs) ·
 [独立数值 oracle](../tools/check_ordered_wear_optics.py) ·
 [#62 单件参考](OPTICAL_REFERENCE.md)
 

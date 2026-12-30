@@ -1,7 +1,7 @@
 # 局部分区应变和未分配材料账本（#218，独立契约）
 
 [接口](../crates/reachin-core/src/regional_strain.rs) ·
-[集成测试](../crates/reachin-core/tests/regional_strain.rs) ·
+[集成测试](../crates/reachin-core/tests/all/regional_strain.rs) ·
 [独立数值 oracle](../tools/check_regional_strain.py) ·
 [#199 固定尺码表](../validation/sizing-v1/chart.json) ·
 [#202 材料账本](YARN_MASS_LEDGER.md)

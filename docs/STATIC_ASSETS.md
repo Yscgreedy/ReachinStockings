@@ -1,6 +1,6 @@
 # Rust 静态资产接口
 
-[实现](../crates/reachin-export/src/static_assets.rs) · [无文件测试](../crates/reachin-export/tests/static_assets.rs) · [资产契约 V1](../validation/asset-v1/README.md)
+[实现](../crates/reachin-export/src/static_assets.rs) · [无文件测试](../crates/reachin-export/tests/all/static_assets.rs) · [资产契约 V1](../validation/asset-v1/README.md)
 
 `reachin_export::generate_static_assets` 在当前进程内完成绑定姿势的生成和烘焙。只需 Rust CPU 依赖，不启动 Studio，不读取人体文件，也不编码 GLB 或 PNG。此接口返回 Rust 所有权类型，跨语言生命周期由后续 [#63](https://github.com/Yscgreedy/ReachinStockings/issues/63) 处理。
 

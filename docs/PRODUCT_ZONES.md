@@ -1,7 +1,7 @@
 # 产品分区与材料计量 V1（#203）
 
 [编译接口](../crates/reachin-core/src/product_compiler/zones.rs) ·
-[三尺码与共享裁片测试](../crates/reachin-core/tests/product_zones.rs) ·
+[三尺码与共享裁片测试](../crates/reachin-core/tests/all/product_zones.rs) ·
 [针织样片](KNIT_STRUCTURE.md) · [工艺覆盖与方向](CRAFT_REGIONS_V1.md)
 
 ## 使用方式

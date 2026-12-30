@@ -1,6 +1,6 @@
 # 织物压缩与 LOD0 厚度包络（#249、#250）
 
-[材料模型](../crates/reachin-core/src/thickness.rs) · [几何交接](../crates/reachin-geometry/src/envelope.rs) · [样片测试](../crates/reachin-core/tests/thickness.rs) · [人体测试](../crates/reachin-geometry/src/envelope/tests.rs)
+[材料模型](../crates/reachin-core/src/thickness.rs) · [几何交接](../crates/reachin-geometry/src/envelope.rs) · [样片测试](../crates/reachin-core/tests/all/thickness.rs) · [人体测试](../crates/reachin-geometry/src/envelope/tests.rs)
 
 ## 固定材料域
 

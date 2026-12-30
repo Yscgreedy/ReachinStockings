@@ -2,7 +2,7 @@
 
 [局部图表](../crates/reachin-core/src/stitch_chart/patch.rs) ·
 [蒙皮与保留面](../crates/reachin-geometry/src/stitch_tracking.rs) ·
-[实际网格回归](../crates/reachin-geometry/tests/stitch_tracking.rs)
+[实际网格回归](../crates/reachin-geometry/tests/all/stitch_tracking.rs)
 
 ## 材料归属
 

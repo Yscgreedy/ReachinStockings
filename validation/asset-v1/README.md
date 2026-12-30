@@ -51,7 +51,7 @@ uv run tools/test_asset_contract.py
 
 ## #97: selected-body tangent precision regression
 
-`crates/reachin-export/tests/tangent_precision.rs` reconstructs the neutral
+`crates/reachin-export/tests/all/tangent_precision.rs` reconstructs the neutral
 selected meshes from the bundled CC0 mannequin OBJs and the frozen face
 diagonal choices used by the input fixtures. It includes the f32 centimetre
 round trip of an Unreal Engine 5.9 source mesh, but requires neither Unreal nor
