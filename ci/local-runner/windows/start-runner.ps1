@@ -16,9 +16,8 @@
 .PARAMETER DisableLld
     Disable automatic lld-link detection even when LLVM's lld-link.exe is on PATH.
 
-.PARAMETER EnableIncremental
-    Set CARGO_INCREMENTAL=1 for faster local iteration. Note: workflow-level env vars
-    (e.g. CARGO_INCREMENTAL: "0") still take precedence inside job steps.
+.PARAMETER DisableIncremental
+    Keep CARGO_INCREMENTAL unset (or overridden to 0) instead of enabling warm local incremental builds.
 
 .EXAMPLE
     .\start-runner.ps1
@@ -30,7 +29,7 @@ param(
     [ValidateRange(1, 32)]
     [int]$BuildJobs = 20,
     [switch]$DisableLld,
-    [switch]$EnableIncremental
+    [switch]$DisableIncremental
 )
 
 Set-StrictMode -Version Latest
@@ -56,7 +55,7 @@ foreach ($dir in @($CargoHome, $TargetDir)) {
 $env:CARGO_HOME = $CargoHome
 $env:CARGO_TARGET_DIR = $TargetDir
 $env:CARGO_BUILD_JOBS = [string]$BuildJobs
-if ($EnableIncremental) {
+if (-not $DisableIncremental) {
     $env:CARGO_INCREMENTAL = '1'
 }
 
@@ -81,6 +80,7 @@ try {
 Write-Host "[start] CARGO_HOME=$env:CARGO_HOME"
 Write-Host "[start] CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR"
 Write-Host "[start] CARGO_BUILD_JOBS=$env:CARGO_BUILD_JOBS"
+Write-Host "[start] CARGO_INCREMENTAL=$($env:CARGO_INCREMENTAL)"
 Write-Host "[start] Launching runner from $RunnerDir ..."
 
 Push-Location -LiteralPath $RunnerDir

@@ -23,8 +23,9 @@ ENV LANG=C.UTF-8 \
     RUSTUP_HOME=/opt/rustup \
     CARGO_TARGET_DIR=/cache/target-linux \
     CARGO_BUILD_JOBS=20 \
+    CARGO_INCREMENTAL=1 \
     REACHIN_QA_VENV=/opt/reachin-qa-venv \
-    REACHIN_BLENDER_CARRIER_CACHE=/cache/blender-carrier \
+    REACHIN_BLENDER_CARRIER_CACHE_DIR=/cache/blender-carrier \
     PATH="/opt/reachin-qa-venv/bin:/opt/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:/cache/cargo-home/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # System build toolchain, mold linker, Python, Node/npm, and headless Blender runtime libs

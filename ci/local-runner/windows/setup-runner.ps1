@@ -9,7 +9,8 @@
     requested, and optionally registers the runner and/or an on-logon Scheduled Task.
 
     Safe by default: this script does NOT register a live runner unless -Token is explicitly
-    provided, and does NOT create a Scheduled Task unless -InstallStartupTask is passed.
+    provided. On-logon Scheduled Task installation is enabled by default (pass -SkipStartupTask
+    to opt out).
 
 .PARAMETER WorkDir
     Root directory for the runner, Cargo cache, and warm target dir. Default: D:\reachin-ci-runner
@@ -32,13 +33,14 @@
 .PARAMETER Token
     Short-lived GitHub Actions runner registration token. If omitted, config.cmd is skipped.
 
-.PARAMETER InstallStartupTask
-    When set, registers a Windows Scheduled Task (AtLogOn, BelowNormal priority) to invoke
-    start-runner.ps1 automatically. Requires user confirmation via this explicit switch.
+.PARAMETER SkipStartupTask
+    When set, skips registering the Windows Scheduled Task (AtLogOn, low priority) that
+    invokes start-runner.ps1 automatically on logon.
 
 .EXAMPLE
     .\setup-runner.ps1 -WorkDir D:\reachin-ci-runner
-    .\setup-runner.ps1 -Token "<REG_TOKEN>" -RunnerSha256 "<SHA256>" -InstallStartupTask
+    .\setup-runner.ps1 -Token "<REG_TOKEN>" -RunnerSha256 "<SHA256>"
+    .\setup-runner.ps1 -Token "<REG_TOKEN>" -SkipStartupTask
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -49,7 +51,7 @@ param(
     [string]$RunnerVersion = '2.323.0',
     [string]$RunnerSha256 = '',
     [string]$Token = '',
-    [switch]$InstallStartupTask
+    [switch]$SkipStartupTask
 )
 
 Set-StrictMode -Version Latest
@@ -143,8 +145,8 @@ if ($Token) {
     Write-Host "[setup] To register later, run: .\setup-runner.ps1 -WorkDir `"$WorkDir`" -Token `"<TOKEN>`""
 }
 
-# 5. Optional Windows Scheduled Task (auto-start on logon, NOT auto-installed by default)
-if ($InstallStartupTask) {
+# 5. Windows Scheduled Task (enabled by default; pass -SkipStartupTask to opt out)
+if (-not $SkipStartupTask) {
     $StartScript = Join-Path -Path $PSScriptRoot -ChildPath 'start-runner.ps1'
     if (-not (Test-Path -LiteralPath $StartScript)) {
         throw "Start script not found: $StartScript"
@@ -167,7 +169,7 @@ if ($InstallStartupTask) {
         Write-Host "[setup] Registered Scheduled Task '$TaskName' (AtLogOn, low priority)."
     }
 } else {
-    Write-Host '[setup] Scheduled Task not installed (pass -InstallStartupTask to enable on-logon auto-start).'
+    Write-Host '[setup] Scheduled Task skipped (-SkipStartupTask was specified).'
 }
 
 Write-Host '[setup] Done. Next step: review settings and start with .\start-runner.ps1'

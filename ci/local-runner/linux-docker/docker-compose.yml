@@ -21,12 +21,13 @@ services:
       CARGO_HOME: /cache/cargo-home
       CARGO_TARGET_DIR: /cache/target-linux
       CARGO_BUILD_JOBS: "20"
-      REACHIN_BLENDER_CARRIER_CACHE: /cache/blender-carrier
+      CARGO_INCREMENTAL: "1"
+      REACHIN_BLENDER_CARRIER_CACHE_DIR: /cache/blender-carrier
       RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
     volumes:
       - reachin-cargo-home:/cache/cargo-home
       - reachin-target-linux:/cache/target-linux
-      - reachin-blender-carrier-cache:/cache/blender-carrier
+      - reachin-blender-carrier-cache:/cache/blender-carrier:ro
       - reachin-runner-work:/work
     stop_grace_period: 30s
 

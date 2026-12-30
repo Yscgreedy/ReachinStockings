@@ -62,12 +62,12 @@ flowchart TD
 
 ## Windows 本机 Runner 部署（Ryzen 9 7945HX / 32 GB / RTX 4060）
 
-脚本位于 [windows/setup-runner.ps1](windows/setup-runner.ps1) 与 [windows/start-runner.ps1](windows/start-runner.ps1)，默认工作目录为 `D:\reachin-ci-runner`（持久化 `cargo-home` 与 `target-win` 热缓存，`CARGO_BUILD_JOBS=20`，进程优先级 `BelowNormal`，自动检测 `lld-link.exe`）。
+脚本位于 [windows/setup-runner.ps1](windows/setup-runner.ps1) 与 [windows/start-runner.ps1](windows/start-runner.ps1)，默认工作目录为 `D:\reachin-ci-runner`（持久化 `cargo-home` 与 `target-win` 热缓存，`CARGO_BUILD_JOBS=20`，`CARGO_INCREMENTAL=1`，进程优先级 `BelowNormal`，自动检测 `lld-link.exe`）。
 
 标签：`self-hosted,windows,x64,local-7945hx,rtx4060`
 
 ```powershell
-# 1. 仅准备目录并下载官方 runner（不注册、不创建计划任务）
+# 1. 准备目录、下载官方 runner，并默认注册低优先级登录自启计划任务（不注册 GitHub Runner）
 .\ci\local-runner\windows\setup-runner.ps1 -WorkDir D:\reachin-ci-runner
 
 # 2. 获取 GitHub 临时注册 Token 后注册（建议同时传 -RunnerSha256 校验哈希）
@@ -76,12 +76,10 @@ flowchart TD
   -Token "<SHORT_LIVED_REGISTRATION_TOKEN>" `
   -RunnerSha256 "<OFFICIAL_ARCHIVE_SHA256>"
 
-# 3.（可选）注册登录自启计划任务（低优先级，需显式传开关）
-.\ci\local-runner\windows\setup-runner.ps1 `
-  -WorkDir D:\reachin-ci-runner `
-  -InstallStartupTask
+# 如不想自动安装登录自启计划任务，可显式传 -SkipStartupTask：
+# .\ci\local-runner\windows\setup-runner.ps1 -WorkDir D:\reachin-ci-runner -Token "<TOKEN>" -SkipStartupTask
 
-# 4. 手动启动 Runner（热缓存 + CARGO_BUILD_JOBS=20 + BelowNormal）
+# 3. 手动启动 Runner（热缓存 + CARGO_BUILD_JOBS=20 + CARGO_INCREMENTAL=1 + BelowNormal）
 .\ci\local-runner\windows\start-runner.ps1 -WorkDir D:\reachin-ci-runner
 ```
 
@@ -89,20 +87,23 @@ flowchart TD
 
 配置位于 [linux-docker/Dockerfile](linux-docker/Dockerfile) 与 [linux-docker/docker-compose.yml](linux-docker/docker-compose.yml)。
 
-- 预装工具链：Rust `stable`（minimal）、`mold` 链接器、Python QA venv（`numpy==2.3.5`、`OpenEXR==3.5.5`、`jsonschema>=4.20,<5`、`Pillow>=10,<13`）、Node.js + `gltf-validator@2.0.0-dev.3.10`、`git`/`curl`/`zstd`/`build-essential` 与无头 Blender 依赖库。
+- 预装工具链：Rust `stable`（minimal）、`mold` 链接器、`CARGO_INCREMENTAL=1`、Python QA venv（`numpy==2.3.5`、`OpenEXR==3.5.5`、`jsonschema>=4.20,<5`、`Pillow>=10,<13`）、Node.js + `gltf-validator@2.0.0-dev.3.10`、`git`/`curl`/`zstd`/`build-essential` 与无头 Blender 依赖库。
 - 资源上限：`cpus: "20"`、`mem_limit: 16g`（适配 WSL2 24C / 20 GB 分配，为桌面和宿主留出余量）。
-- 持久化命名卷：`reachin-cargo-home`、`reachin-target-linux`、`reachin-blender-carrier-cache`、`reachin-runner-work`。
-- **Blender 5.3 合规说明**：镜像内**不预烤** Blender 二进制，仍严格通过 [ci/blender/README.md](../blender/README.md) 的受校验归档载体流程安装与校验；可选的 `/cache/blender-carrier` 缓存卷可在保持 GPLv3/来源校验完整的前提下加快二次解压速度。
+- 持久化命名卷：`reachin-cargo-home`、`reachin-target-linux`、`reachin-blender-carrier-cache`（容器内以 **`:ro` 只读**挂载）、`reachin-runner-work`。
+- **Blender 5.3 合规与零重复拉取缓存**：镜像内**不预烤** Blender 二进制，且 Runner 容器不挂载 Docker socket；宿主机只需执行一次 [linux-docker/seed-blender-cache.ps1](linux-docker/seed-blender-cache.ps1) 将锁定摘要的 carrier 写入命名卷。容器内 `ci/blender/pull-carrier.sh` 在 `REACHIN_BLENDER_CARRIER_CACHE_DIR=/cache/blender-carrier` 命中时直接复用缓存（未命中或校验不符均 fail-closed），下游 `ci/blender/consume.py install` 仍执行 100% SHA-256、体积、OCI 标签、receipt 与许可证校验。
 - 标签：`self-hosted,linux,x64,local-7945hx`
 
 ```powershell
+# 1. 在宿主机一次性填充 Blender 5.3 carrier 本地只读缓存卷（使用 gh auth token + 宿主机 Docker）
+.\ci\local-runner\linux-docker\seed-blender-cache.ps1
+
 cd ci\local-runner\linux-docker
 
-# 1. 验证 compose 配置并构建镜像
+# 2. 验证 compose 配置并构建镜像
 docker compose config
 docker compose build
 
-# 2. 使用临时注册 Token 启动（不要把 token 提交进仓库）
+# 3. 使用临时注册 Token 启动（不要把 token 提交进仓库）
 $env:RUNNER_TOKEN = "<SHORT_LIVED_REGISTRATION_TOKEN>"
 docker compose up -d
 docker compose logs -f
@@ -142,6 +143,8 @@ jobs:
     outputs:
       win_runs_on: ${{ steps.pick.outputs.win_runs_on }}
       linux_runs_on: ${{ steps.pick.outputs.linux_runs_on }}
+      use_local_win: ${{ steps.pick.outputs.use_local_win }}
+      use_local_linux: ${{ steps.pick.outputs.use_local_linux }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -163,19 +166,21 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 ```
 
-然后将目标 Job 的 `runs-on` 改为：
+然后将目标 Job 的 `runs-on` 与 `CARGO_INCREMENTAL` 改为：
 
-- **`cpu-asset-checks.yml`**：`docs-and-samples`、`python-qa`、`rust-core-and-export`、`gpu-cpu-controls` 增加 `needs: [pick-runner]` 与 `runs-on: ${{ fromJSON(needs.pick-runner.outputs.linux_runs_on) }}`（最终聚合门禁 `asset-tests` 保持 `ubuntu-latest`）。
-- **`windows-checks.yml`**：`windows-core-and-existing-gates`、`windows-static-wear-replay`、`windows-required-device-bundle` 增加 `needs: [pick-runner]` 与 `runs-on: ${{ fromJSON(needs.pick-runner.outputs.win_runs_on) }}`（最终聚合门禁 `windows-studio-and-exports` 保持 `ubuntu-latest`）。
-- **`blender-native.yml`**：`addon`（以及 PR #401/#402 拆分后的分片 Job）增加 `needs: [pick-runner]` 与 `runs-on: ${{ fromJSON(needs.pick-runner.outputs.linux_runs_on) }}`。
+- **`cpu-asset-checks.yml`**：`docs-and-samples`、`python-qa`、`rust-core-and-export`、`gpu-cpu-controls` 增加 `needs: [pick-runner]`、`runs-on: ${{ fromJSON(needs.pick-runner.outputs.linux_runs_on) }}`，并在 Job `env:` 中设置 `CARGO_INCREMENTAL: ${{ needs.pick-runner.outputs.use_local_linux == 'true' && '1' || '0' }}`（最终聚合门禁 `asset-tests` 保持 `ubuntu-latest`）。
+- **`windows-checks.yml`**：`windows-core-and-existing-gates`、`windows-static-wear-replay`、`windows-required-device-bundle` 增加 `needs: [pick-runner]`、`runs-on: ${{ fromJSON(needs.pick-runner.outputs.win_runs_on) }}`，并在 Job `env:` 中设置 `CARGO_INCREMENTAL: ${{ needs.pick-runner.outputs.use_local_win == 'true' && '1' || '0' }}`（最终聚合门禁 `windows-studio-and-exports` 保持 `ubuntu-latest`）。
+- **`blender-native.yml`**：`addon`（以及 PR #401/#402 拆分后的分片 Job）增加 `needs: [pick-runner]`、`runs-on: ${{ fromJSON(needs.pick-runner.outputs.linux_runs_on) }}`，并在 Job `env:` 中设置 `CARGO_INCREMENTAL: ${{ needs.pick-runner.outputs.use_local_linux == 'true' && '1' || '0' }}`。
 
 > [!TIP]
 > 在本机 Runner 跑 `windows-required-device-bundle` 时，建议先确认 RTX 4060 的 Vulkan/DX12 驱动正常；如需隔离，也可把 `local-7945hx` 拆分为 `local-7945hx-cpu` 与 `rtx4060` 两套标签。
 
-## 待你确认的关键设计选项
+## 已确认的设计决策
 
-1. **触发模式**：默认采用“受信 actor 自动走本机”（`require_label` 留空），还是启用 `local-ci` 标签显式触发？
-2. **忙碌策略**：默认 `idle_only`（本机忙碌时新任务自动回退云端不排队），是否符合预期，还是倾向 `allow_busy`（串行排队等本机）？
-3. **本机增量编译**：主工作流里设置了 `CARGO_INCREMENTAL: "0"`，它会在 job step 层级覆盖 Runner 环境变量。是否希望后续在走本机时允许 `CARGO_INCREMENTAL=1`？
-4. **Windows 自启**：是否需要在注册 Runner 时一并启用登录自启计划任务（`-InstallStartupTask`），还是保持手动运行 `start-runner.ps1`？
-5. **Blender 5.3 容器缓存**：当前方案在容器里保留了受校验 carrier 缓存卷路径 `/cache/blender-carrier`，后续是否需要更新 `ci/blender/pull-carrier.sh` 以复用该目录中已验证的 carrier（无网/少拉取）？
+| # | 决策项 | 已确认方案 |
+| :--- | :--- | :--- |
+| 1 | 触发模式 | 自动路由受信白名单 actor（`Yscgreedy`）的同仓 PR / `main` push / `merge_group` / `workflow_dispatch`，无需 `local-ci` 标签 |
+| 2 | 忙碌策略 | `idle_only`：本机离线或忙碌时立即回退云端，不排队 |
+| 3 | 增量编译 | 本机 Runner 默认开启 `CARGO_INCREMENTAL=1`；云端保持 `"0"`（主工作流接线模板使用动态表达式切换） |
+| 4 | Windows 自启 | `setup-runner.ps1` 默认注册低优先级登录自启计划任务（可传 `-SkipStartupTask` 关闭）；Docker 保持 `restart: unless-stopped` |
+| 5 | Blender 5.3 缓存 | `ci/blender/pull-carrier.sh` 支持 opt-in `REACHIN_BLENDER_CARRIER_CACHE_DIR`（未设置时云端行为零变化）；容器以 `:ro` 挂载由宿主机 `seed-blender-cache.ps1` 一次性填充的命名卷，下游 `consume.py install` 校验保持完整 |
