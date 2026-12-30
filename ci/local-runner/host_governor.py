@@ -25,7 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -839,6 +839,23 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _apply_watch_overrides(
+    config: GovernorConfig,
+    *,
+    repository: str = "",
+    scope: str = "",
+    org: str = "",
+) -> GovernorConfig:
+    overrides: dict[str, Any] = {}
+    if repository:
+        overrides["repository"] = repository
+    if scope:
+        overrides["scope"] = scope
+    if org:
+        overrides["org"] = org
+    return replace(config, **overrides) if overrides else config
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -862,15 +879,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     # watch mode
-    overrides: dict[str, Any] = {}
-    if args.repository:
-        overrides["repository"] = args.repository
-    if args.scope:
-        overrides["scope"] = args.scope
-    if args.org:
-        overrides["org"] = args.org
-    if overrides:
-        config = GovernorConfig(**{**asdict(config), **overrides})
+    config = _apply_watch_overrides(
+        config,
+        repository=args.repository,
+        scope=args.scope,
+        org=args.org,
+    )
 
     token = os.environ.get("RUNNER_GOVERNOR_TOKEN", "")
     state = GovernorState()

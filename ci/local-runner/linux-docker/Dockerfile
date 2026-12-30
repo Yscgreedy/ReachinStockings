@@ -64,7 +64,7 @@ RUN groupadd --gid "${RUNNER_GID}" runner \
 
 # Download GitHub Actions runner binary (official release archive)
 WORKDIR /actions-runner
-RUN curl -fsSL -o actions-runner.tar.gz \
+RUN curl -fsSL --retry 3 --retry-delay 2 -o actions-runner.tar.gz \
         "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-linux-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz" \
     && if [ -n "${RUNNER_SHA256}" ]; then echo "${RUNNER_SHA256}  actions-runner.tar.gz" | sha256sum -c -; fi \
     && tar -xzf actions-runner.tar.gz \
@@ -78,7 +78,7 @@ USER runner
 RUN if [ "${INSTALL_RUST}" = "1" ]; then \
         if [ -n "${RUSTUP_DIST_SERVER}" ]; then export RUSTUP_DIST_SERVER="${RUSTUP_DIST_SERVER}"; fi \
         && if [ -n "${RUSTUP_UPDATE_ROOT}" ]; then export RUSTUP_UPDATE_ROOT="${RUSTUP_UPDATE_ROOT}"; fi \
-        && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        && curl --proto '=https' --tlsv1.2 -sSf --retry 3 --retry-delay 2 https://sh.rustup.rs \
             | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable \
         && rustc --version \
         && cargo --version \

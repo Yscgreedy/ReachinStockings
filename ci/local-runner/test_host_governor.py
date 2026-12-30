@@ -240,6 +240,21 @@ class HostGovernorTests(unittest.TestCase):
             self.assertEqual(cfg.cpu_power_w.busy, 60.0)
             self.assertEqual(cfg.cpu_power_w.recover, 42.0)
 
+    def test_apply_watch_overrides_preserves_threshold_objects(self) -> None:
+        base = hg.GovernorConfig()
+        cfg = hg._apply_watch_overrides(
+            base,
+            repository="acme/demo-repo",
+            scope="repo",
+            org="",
+        )
+        self.assertEqual(cfg.repository, "acme/demo-repo")
+        self.assertEqual(cfg.scope, "repo")
+        self.assertIsInstance(cfg.vram_used_mib, hg.Threshold)
+        self.assertIsInstance(cfg.cpu_power_w, hg.Threshold)
+        ev = hg.evaluate_sample(_idle_sample(), cfg)
+        self.assertFalse(ev.sample_busy)
+
 
 if __name__ == "__main__":
     unittest.main()
