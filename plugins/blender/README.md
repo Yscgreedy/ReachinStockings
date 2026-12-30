@@ -267,6 +267,62 @@ blender --background --factory-startup --python-exit-code 1 \
 
 安装包的 **Native Rig Attachment** 入口从特定 Standard CC0 中立体上的原始 Armature、Shape Keys 和显式左右声明，生成带生产材质的独立 LOD0 袜体。需要相匹配的 core、精确中立开趾配方和本地绑定 manifest。旧静态生成与 GLB 导入不受影响。输入格式、支持范围及回归说明见 [骨架传递文档](../../docs/RIG_TRANSFER.md#blender-53-安装版原生绑定222部分)。
 
+### 用已保存的人体标记附着（#210）
+
+在 **Native Rig Attachment** 中选择 **Session Left** 或 **Session Right**，分别指定
+**Saved Body Session** 和 **Session Binding Manifest**。此入口只支持原位置、无染色、
+精确 Standard 中立体和普通开趾 LOD0。继续使用原有 Mesh + Armature 选择、精确配方和
+绑定校验。标记用于核对作者声明的部位、侧别与绑定来源；不会根据标记自动改版、移动骨骼或推断解剖。
+
+1. 安装带匹配核心库的插件 ZIP。用 `cargo build --locked --release -p reachin-body --bin reachin-body-session`
+   构建可信程序，在插件偏好设置 **Trusted Body Session CLI** 中填写该程序的本机绝对路径。
+   会话与 .blend 都不能指定可执行文件。
+2. 按[会话说明](../../validation/body-semantic-v1/README.md)用原始
+   `crates/reachin-body/assets/mannequins/cc0_female_lower.obj` 和独立的 `host.json`
+   保存校正。要求原始文件字节、米、Y 向上、+Z 朝前、零原点，左右各八个显式作者顶点。
+   `host.json` 中的网格和中立姿态身份须来自选定源体，Mesh 数据块的
+   `rs_semantic_revision` 须与重放后的修订一致。不要用示例的虚构身份替代实际记录。
+3. 用已有普通绑定清单的 `rig` 生成新的会话绑定清单。示例假设四个输入文件在同一目录。
+   只从可信本地目录读取普通文件，源 OBJ、宿主 JSON 和绑定清单各限 1 MiB，会话限 8 MiB。
+   `body` 和 `host` 只接受绑定清单同目录的文件名，禁止符号链接。会话变更后须重新核对其摘要。
+
+```python
+import hashlib, json
+from pathlib import Path
+
+rig = json.loads(Path("binding.json").read_bytes())["rig"]
+manifest = dict(schema="reachin-blender-session-bind.v1", rig=rig,
+                body="cc0_female_lower.obj", host="host.json",
+                session_sha256=hashlib.sha256(Path("session.json").read_bytes()).hexdigest())
+Path("session-bind.json").write_text(json.dumps(manifest), encoding="utf-8")
+```
+
+对应的脚本操作为 `bpy.ops.reachin.attach_session_stocking(side="LEFT", filepath="/absolute/session.json", binding_path="/absolute/session-bind.json")`。
+重放失败或源体不匹配时不生成袜体。成功后选中新袜体可查看源坐标、修订和逐侧校正 ID。
+`reachin_body_session` 自定义属性保存重放后的文档、校正历史、导入坐标与摘要。
+分享 .blend 前请检查这些作者信息。保存后离线重开读取的是保存时的快照，不启动 CLI 或自动更新。
+重新绑定需要再次提供输入。原有 **Attach**、**Dyed** 和刚体放置清单继续走原入口。
+
+安装版复验使用仓库的合成 Armature，左膝和右足尖各一次显式修订。下例在仓库根目录运行，
+需要 Blender 5.3、Linux 共享库与同版本的会话程序。第二个进程在原会话移走后冷重开。
+
+```sh
+set -eu
+cargo build --locked -j 3 -p reachin-body --bin reachin-body-session
+cargo build --locked -j 3 -p reachin-ffi
+cargo build --locked -j 3 -p reachin-geometry --example blender_native_stockings
+bin="$PWD/target/debug"
+work="$(mktemp -d)"
+export BLENDER_USER_RESOURCES="$work/home" BLENDER_USER_SCRIPTS="$work/home/scripts" BLENDER_USER_CONFIG="$work/home/config"
+mkdir -p "$BLENDER_USER_SCRIPTS" "$BLENDER_USER_CONFIG"
+for phase in create cold; do
+  blender --background --factory-startup --threads 2 --python-exit-code 1 \
+    --python plugins/blender/test_body_session_addon.py -- \
+    "$bin/examples/blender_native_stockings" "$work/check" "$bin/libreachin_ffi.so" \
+    "$bin/reachin-body-session" "$phase"
+done
+```
+
 ## 原生骨骼 + 保留染色 + 可选针织方向（#191/#159/#222 的局部连接）
 
 在 Blender 5.3 中选择原生 Standard 中立参考 Mesh 与其 Armature，使用

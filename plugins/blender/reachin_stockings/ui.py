@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import bpy
 
+from .body_session import draw_session
 from .color_space import working_space_id
 
 
@@ -108,6 +109,10 @@ class VIEW3D_PT_reachin_stockings(bpy.types.Panel):
         for side in ("LEFT", "RIGHT"):
             op = row.operator("reachin.attach_native_stocking", text=f"Attach {side.title()}")
             op.side, op.dyed = side, False
+        row = attachment.row(align=True)
+        for side in ("LEFT", "RIGHT"):
+            row.operator("reachin.attach_session_stocking", text=f"Session {side.title()}").side = side
+        draw_session(attachment, context.active_object)
         attachment.prop(settings, "micro_knit_axis", text="Knit axis (Cycles for dyed)")
         attachment.label(text="Retained dye · product manifest (no recipe override)")
         row = attachment.row(align=True)

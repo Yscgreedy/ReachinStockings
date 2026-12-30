@@ -73,6 +73,13 @@ def set_syncing(value: bool) -> None:
 class ReachinAddonPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
+    body_session_cli: StringProperty(
+        name="Trusted Body Session CLI",
+        description="Absolute path to the trusted reachin-body-session executable",
+        subtype="FILE_PATH",
+        default="",
+    )
+
     snapshot_cli: StringProperty(
         name="Trusted Product Library CLI",
         description="Absolute path to the trusted reachin-cli executable used by Generate Frozen Product",
@@ -91,6 +98,7 @@ class ReachinAddonPreferences(bpy.types.AddonPreferences):
         layout = self.layout
         layout.prop(self, "library_path")
         layout.prop(self, "snapshot_cli")
+        layout.prop(self, "body_session_cli")
 
 
 class ReachinObjectLink(bpy.types.PropertyGroup):

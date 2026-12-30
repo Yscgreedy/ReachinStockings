@@ -293,6 +293,46 @@ class REACHIN_OT_attach_native_stocking(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class REACHIN_OT_attach_session_stocking(bpy.types.Operator):
+    bl_idname = "reachin.attach_session_stocking"
+    bl_label = "Attach from Body Session"
+    bl_description = "Replay authored Standard markers and attach one plain open-toe stocking"
+    bl_options = {"UNDO"}
+
+    filepath: StringProperty(name="Saved Body Session", subtype="FILE_PATH", options={"SKIP_SAVE"})
+    binding_path: StringProperty(name="Session Binding Manifest", subtype="FILE_PATH", options={"SKIP_SAVE"})
+    side: EnumProperty(name="Leg", items=(("UNSET", "Select leg", ""),
+                                         ("LEFT", "Left", ""), ("RIGHT", "Right", "")),
+                       options={"SKIP_SAVE"}, default="UNSET")
+
+    @classmethod
+    def poll(cls, context):
+        return REACHIN_OT_attach_native_stocking.poll(context)
+
+    def invoke(self, context, _event):
+        return context.window_manager.invoke_props_dialog(self, width=520)
+
+    def draw(self, _context):
+        self.layout.prop(self, "side")
+        self.layout.prop(self, "filepath")
+        self.layout.prop(self, "binding_path")
+
+    def execute(self, context):
+        try:
+            from .native_attachment import attach
+            settings = context.scene.reachin_stockings
+            if not settings.use_exact_recipe_json or not settings.recipe_json:
+                raise ValueError("Load an exact neutral open-toe recipe before attaching")
+            lib, _, _ = abi.load_library(_configured_lib_path(context))
+            obj = attach(context, lib, settings.recipe_json, self.binding_path, self.side.lower(),
+                         session_path=self.filepath)
+        except Exception as exc:
+            self.report({"ERROR"}, f"Session attachment failed: {exc}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Attached {obj.name} using saved markers")
+        return {"FINISHED"}
+
+
 class REACHIN_OT_generate_stocking(bpy.types.Operator):
     bl_idname = "reachin.generate_stocking"
     bl_label = "Generate / Rebuild Stocking"
@@ -579,5 +619,6 @@ CLASSES = (
     REACHIN_OT_generate_snapshot,
     REACHIN_OT_import_single_leg_package,
     REACHIN_OT_attach_native_stocking,
+    REACHIN_OT_attach_session_stocking,
     REACHIN_OT_generate_independent_bilateral,
 )
