@@ -1,0 +1,112 @@
+name: Local runner probe (dry-run)
+
+on:
+  workflow_dispatch:
+    inputs:
+      busy_policy:
+        description: Behavior when an online matching local runner is busy
+        required: false
+        default: idle_only
+        type: choice
+        options:
+          - idle_only
+          - allow_busy
+      require_label:
+        description: Optional PR label required for opt-in mode (leave empty for auto-route)
+        required: false
+        default: ""
+        type: string
+      simulated_event:
+        description: Simulated event name for dry-run gate verification
+        required: false
+        default: workflow_dispatch
+        type: choice
+        options:
+          - workflow_dispatch
+          - pull_request
+          - push
+          - merge_group
+      simulated_head_repo:
+        description: Simulated PR head repo (use another owner to test fork rejection)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      win_runs_on: ${{ steps.pick.outputs.win_runs_on }}
+      linux_runs_on: ${{ steps.pick.outputs.linux_runs_on }}
+      use_local_win: ${{ steps.pick.outputs.use_local_win }}
+      use_local_linux: ${{ steps.pick.outputs.use_local_linux }}
+      reason: ${{ steps.pick.outputs.reason }}
+    steps:
+      # Always check out the trusted default branch — never execute dispatch-ref code
+      # with runner-probe credentials.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Run local-runner unit tests
+        run: python3 -m unittest discover -s ci/local-runner -p 'test_*.py' -v
+
+      - name: Refuse probe credentials on non-default branch
+        if: github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CURRENT_REF: ${{ github.ref }}
+        run: |
+          echo "::error::RUNNER_PROBE_TOKEN is restricted to the default branch (${DEFAULT_BRANCH}); current ref is ${CURRENT_REF}."
+          exit 1
+
+      - name: Probe local self-hosted runner availability (dry-run)
+        id: pick
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          RUNNER_PROBE_TOKEN: ${{ secrets.RUNNER_PROBE_TOKEN }}
+          LOCAL_RUNNER_ALLOWLIST: ${{ vars.LOCAL_RUNNER_ALLOWLIST }}
+          LOCAL_RUNNER_TRUST_MODE: ${{ vars.LOCAL_RUNNER_TRUST_MODE || 'owner_or_allowlist' }}
+          LOCAL_WIN_LABELS: ${{ vars.LOCAL_WIN_LABELS || 'self-hosted,windows,local-ci' }}
+          LOCAL_LINUX_LABELS: ${{ vars.LOCAL_LINUX_LABELS || 'self-hosted,linux,local-ci' }}
+          LOCAL_RUNNER_IDLE_LABEL: ${{ vars.LOCAL_RUNNER_IDLE_LABEL || 'host-idle' }}
+          LOCAL_RUNNER_SCOPE: ${{ vars.LOCAL_RUNNER_SCOPE || 'repo' }}
+          LOCAL_RUNNER_ORG: ${{ vars.LOCAL_RUNNER_ORG }}
+          LOCAL_RUNNER_ORG_GROUP_ID: ${{ vars.LOCAL_RUNNER_ORG_GROUP_ID }}
+          EVENT_NAME: ${{ inputs.simulated_event }}
+          HEAD_REPO: ${{ inputs.simulated_head_repo }}
+          BUSY_POLICY: ${{ inputs.busy_policy }}
+          REQUIRE_LABEL: ${{ inputs.require_label }}
+        run: |
+          set -euo pipefail
+          python3 ci/local-runner/pick_runner.py \
+            --event-name "$EVENT_NAME" \
+            --repository "$GITHUB_REPOSITORY" \
+            --head-repo "$HEAD_REPO" \
+            --actor "$GITHUB_ACTOR" \
+            --ref "$GITHUB_REF" \
+            --busy-policy "$BUSY_POLICY" \
+            --require-label "$REQUIRE_LABEL" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Summarize routing decision
+        env:
+          WIN_RUNS_ON: ${{ steps.pick.outputs.win_runs_on }}
+          LINUX_RUNS_ON: ${{ steps.pick.outputs.linux_runs_on }}
+          USE_LOCAL_WIN: ${{ steps.pick.outputs.use_local_win }}
+          USE_LOCAL_LINUX: ${{ steps.pick.outputs.use_local_linux }}
+          REASON: ${{ steps.pick.outputs.reason }}
+        run: |
+          {
+            echo "### Local Runner Probe (Dry-Run)"
+            echo "- \`win_runs_on\`: \`${WIN_RUNS_ON}\`"
+            echo "- \`linux_runs_on\`: \`${LINUX_RUNS_ON}\`"
+            echo "- \`use_local_win\`: \`${USE_LOCAL_WIN}\`"
+            echo "- \`use_local_linux\`: \`${USE_LOCAL_LINUX}\`"
+            echo "- \`reason\`: \`${REASON}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

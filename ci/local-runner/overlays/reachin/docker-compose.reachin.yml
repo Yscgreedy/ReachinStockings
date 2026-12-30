@@ -1,0 +1,24 @@
+# Compose overlay for ReachinStockings-specific tools & read-only Blender 5.3 carrier cache.
+# Two-stage build (compatible with all Docker Compose v2+ versions):
+#   docker compose -f ci/local-runner/linux-docker/docker-compose.yml build
+#   docker compose -f ci/local-runner/linux-docker/docker-compose.yml \
+#                  -f ci/local-runner/overlays/reachin/docker-compose.reachin.yml up -d --build
+
+services:
+  linux-runner:
+    build:
+      context: ../overlays/reachin
+      dockerfile: Dockerfile.reachin
+      args:
+        BASE_IMAGE: ${RUNNER_IMAGE:-hybrid-local-runner:ubuntu24.04}
+        NODE_DIST_URL: ${NODE_DIST_URL:-https://nodejs.org/dist}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
+    image: ${REACHIN_RUNNER_IMAGE:-reachin-local-runner:ubuntu24.04}
+    environment:
+      REACHIN_BLENDER_CARRIER_CACHE_DIR: /cache/blender-carrier
+    volumes:
+      - reachin-blender-carrier-cache:/cache/blender-carrier:ro
+
+volumes:
+  reachin-blender-carrier-cache:
