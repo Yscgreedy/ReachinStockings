@@ -67,7 +67,7 @@
 - [标准光学样片](OPTICAL_COUPON_BASELINE.md) · [掠射角透射样片](GRAZING.md) · [双参考视觉回归](DUAL_REFERENCE_BASELINE.md)
 - [皮肤与袜体的直接光对照](SKIN_COUPLING.md) · [双件有序叠穿光学](ORDERED_WEAR_OPTICS.md) · [单丝微闪合成样片](FILAMENT_GLINT.md)
 - [包覆纱单丝方向](YARN_DIRECTIONS.md) · [单丝离线可见性](YARN_VISIBILITY.md) · [纱线组分光学](LAYER_OPTICS.md)
-- [分层单丝散射实验](BUNDLE_SCATTERING.md) · [分层散射的像素过滤](BUNDLE_FOOTPRINT.md) · [主高光与微结构](HIGHLIGHTS.md)
+- [分层单丝散射实验](BUNDLE_SCATTERING.md) · [分层散射的像素过滤](BUNDLE_FOOTPRINT.md) · [主高光与微结构](HIGHLIGHTS.md) · [湿态数据契约、光学与力学参考](WETNESS.md)
 
 ### 接口与验证
 

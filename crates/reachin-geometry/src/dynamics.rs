@@ -2246,19 +2246,28 @@ mod tests {
     }
 
     pub(super) fn test_fixture(region: DynamicRegion) -> (StockingAssetSet, Skeleton, Recipe) {
-        let mut recipe = find_preset("sheer_20d_black").unwrap();
-        let mut spec =
-            IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
-        spec.dynamics = Some(DynamicConfig {
-            enabled: true,
-            region,
-            ..DynamicConfig::default()
-        });
-        recipe.industrial = spec;
-        let body = reachin_body::BodySource::BUNDLED_DEFAULT.load().unwrap();
-        let skeleton = body.skeleton().clone();
-        let assets = crate::generate_stocking_assets_for_body(&recipe, body.as_ref());
-        (assets, skeleton, recipe)
+        use std::sync::OnceLock;
+        static KNEE: OnceLock<(StockingAssetSet, Skeleton, Recipe)> = OnceLock::new();
+        static ANKLE: OnceLock<(StockingAssetSet, Skeleton, Recipe)> = OnceLock::new();
+        let build = || {
+            let mut recipe = find_preset("sheer_20d_black").unwrap();
+            let mut spec =
+                IndustrialSpec::parse(include_str!("../../../docs/tension-v1.json")).unwrap();
+            spec.dynamics = Some(DynamicConfig {
+                enabled: true,
+                region,
+                ..DynamicConfig::default()
+            });
+            recipe.industrial = spec;
+            let body = reachin_body::BodySource::BUNDLED_DEFAULT.load().unwrap();
+            let skeleton = body.skeleton().clone();
+            let assets = crate::generate_stocking_assets_for_body(&recipe, body.as_ref());
+            (assets, skeleton, recipe)
+        };
+        match region {
+            DynamicRegion::Knee => KNEE.get_or_init(build).clone(),
+            DynamicRegion::Ankle => ANKLE.get_or_init(build).clone(),
+        }
     }
 
     #[test]

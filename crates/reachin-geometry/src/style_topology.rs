@@ -574,9 +574,25 @@ mod tests {
         );
     }
 
+    fn cached_bundled_body(
+        mannequin: reachin_core::BuiltinMannequin,
+    ) -> &'static dyn reachin_body::BodyProfile {
+        use std::sync::OnceLock;
+        static DEFAULT: OnceLock<reachin_body::SharedBodyProfile> = OnceLock::new();
+        static ATHLETIC: OnceLock<reachin_body::SharedBodyProfile> = OnceLock::new();
+        static GENERIC: OnceLock<reachin_body::SharedBodyProfile> = OnceLock::new();
+        let slot = match mannequin {
+            reachin_core::BuiltinMannequin::Cc0FemaleStandard => &DEFAULT,
+            reachin_core::BuiltinMannequin::Cc0FemaleAthletic => &ATHLETIC,
+            reachin_core::BuiltinMannequin::Cc0FemaleGeneric => &GENERIC,
+        };
+        slot.get_or_init(|| BodySource::Bundled(mannequin).load().unwrap())
+            .as_ref()
+    }
+
     #[test]
     fn actual_bundled_body_discriminates_styles_and_waist_opening() {
-        let body = BodySource::BUNDLED_DEFAULT.load().unwrap();
+        let body = cached_bundled_body(reachin_core::BuiltinMannequin::Cc0FemaleStandard);
         let mut recipe = Recipe::default();
         for (cut, hi, expected_match, expected_pieces, expected_upper) in [
             (CutType::ThighHigh, 0.62, true, 2, 2),
@@ -592,7 +608,7 @@ mod tests {
             recipe.silhouette.s_end = hi;
             for strength in [0.0, 0.35, 0.58, 1.0] {
                 recipe.silhouette.thigh_squish = strength;
-                let assets = crate::generate_stocking_assets_for_body(&recipe, body.as_ref());
+                let assets = crate::generate_stocking_assets_for_body(&recipe, body);
                 for mesh in [&assets.lod0, &assets.lod1, &assets.lod2] {
                     let status = inspect_style_topology(mesh, &recipe.silhouette);
                     assert_eq!(
@@ -613,12 +629,12 @@ mod tests {
 
     #[test]
     fn fresh_bundled_presets_and_default_match_their_label_at_every_lod() {
-        let body = BodySource::BUNDLED_DEFAULT.load().unwrap();
+        let body = cached_bundled_body(reachin_core::BuiltinMannequin::Cc0FemaleStandard);
         let recipes = std::iter::once(Recipe::default())
             .chain(PRESETS.map(|preset| find_preset(preset.id).unwrap()));
         for recipe in recipes {
             assert_eq!(BodySource::from_recipe(&recipe), Ok(BodySource::BUNDLED_DEFAULT));
-            let assets = crate::generate_stocking_assets_for_body(&recipe, body.as_ref());
+            let assets = crate::generate_stocking_assets_for_body(&recipe, body);
             let expected = if recipe.silhouette.cut_type == CutType::Pantyhose {
                 1
             } else {
@@ -641,13 +657,13 @@ mod tests {
     #[test]
     fn all_builtin_cc0_mannequins_match_style_topology_for_all_cuts() {
         for mannequin in reachin_core::BuiltinMannequin::ALL {
-            let body = BodySource::Bundled(mannequin).load().unwrap();
+            let body = cached_bundled_body(mannequin);
             for cut in CutType::ALL {
                 let mut recipe = Recipe::default();
                 recipe.pose.mannequin = mannequin;
                 recipe.silhouette.cut_type = cut;
                 recipe.silhouette.s_end = recipe.default_s_end_for_cut(cut);
-                let assets = crate::generate_stocking_assets_for_body(&recipe, body.as_ref());
+                let assets = crate::generate_stocking_assets_for_body(&recipe, body);
                 let expected_pieces = if cut == CutType::Pantyhose { 1 } else { 2 };
                 for mesh in [&assets.lod0, &assets.lod1, &assets.lod2] {
                     let status = inspect_style_topology(mesh, &recipe.silhouette);
