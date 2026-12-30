@@ -139,7 +139,7 @@ jobs:
       # own Cargo crate in dev. Never publish these as a headless cache.
       NSH_CACHE_PROFILE: typecheck
       NSH_RUST_CACHE_PATHS: |
-        apps/reachin-studio/.nsh/rust/Cargo.lock
+        apps/reachin-studio/.nsh/rust-describe/Cargo.lock
         apps/reachin-studio/target/describe/.fingerprint
         apps/reachin-studio/target/describe/build
         apps/reachin-studio/target/describe/deps
@@ -201,7 +201,7 @@ jobs:
         with:
           path: ${{ env.NSH_RUST_CACHE_PATHS }}
           key: >-
-            windows-studio-ui-${{ env.NSH_CACHE_PROFILE }}-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.NSH_CLI_SHA256 }}-${{ steps.nsh-paths.outputs.rustc_commit }}-${{ env.CARGO_PROFILE_DEV_OPT_LEVEL }}-${{ env.CARGO_PROFILE_DEV_DEBUG }}-${{ env.CARGO_INCREMENTAL }}-${{ hashFiles('Cargo.toml', '.cargo/config.toml', 'crates/**/Cargo.toml', 'apps/reachin-studio/Cargo.toml', 'apps/reachin-studio/Cargo.lock', 'apps/reachin-studio/nsh.json') }}
+            windows-studio-ui-${{ env.NSH_CACHE_PROFILE }}-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.NSH_CLI_SHA256 }}-${{ steps.nsh-paths.outputs.rustc_commit }}-${{ env.CARGO_PROFILE_DEV_OPT_LEVEL }}-${{ env.CARGO_PROFILE_DEV_DEBUG }}-${{ env.CARGO_INCREMENTAL }}-${{ hashFiles('Cargo.toml', '.cargo/config.toml', 'crates/**/Cargo.toml', 'apps/reachin-studio/Cargo.toml', 'apps/reachin-studio/Cargo.lock', 'apps/reachin-studio/nsh.json') }}
       # Seed only cold NSH builds from the legacy lane; that cache does not
       # include NSH's generated runner dependencies.
       - &nsh-rust-cache-seed
@@ -269,7 +269,7 @@ jobs:
       NSH_VERSION: *nsh-version
       NSH_CLI_SHA256: *nsh-cli-sha
       # Both the native describer and app-linked test runner use dev here.
-      NSH_CACHE_PROFILE: headless
+      NSH_CACHE_PROFILE: headless-deps-o0
       NSH_RUST_CACHE_PATHS: |
         apps/reachin-studio/.nsh/rust/Cargo.lock
         apps/reachin-studio/target/debug/.fingerprint
@@ -279,6 +279,69 @@ jobs:
     steps:
       - *nsh-checkout
       - *nsh-toolchain
+      - name: Use a checked cold-build profile for native NSH dependencies
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          # NSH's generated profile.dev.package."*" sets O3 and line tables.
+          # The workflow's profile.dev variables cannot override that table.
+          # Leave NSH's named overrides (including QuickJS) and assertions alone.
+          $cargoDir = Join-Path $env:GITHUB_WORKSPACE '.cargo'
+          $config = Join-Path $cargoDir 'config.toml'
+          if ((Test-Path -LiteralPath $config) -or
+              (Test-Path -LiteralPath (Join-Path $cargoDir 'config'))) {
+            throw 'Existing checkout Cargo config: explicitly merge the NSH CI profile first'
+          }
+          New-Item -ItemType Directory -Force -Path $cargoDir | Out-Null
+          @'
+          [profile.dev.package."*"]
+          opt-level = 0
+          debug = 0
+          '@ | Set-Content -LiteralPath $config -Encoding utf8
+
+          # Prove the Cargo config wins over the generated shape from the
+          # same cwd as NSH; nothing is written to the project's build cache.
+          $probe = Join-Path $env:RUNNER_TEMP 'nsh-cold-profile-probe'
+          foreach ($dir in @('src', 'cold/src', 'named/src')) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $probe $dir) | Out-Null
+          }
+          @'
+          [package]
+          name = "nsh-cold-profile-probe"
+          version = "0.0.0"
+          edition = "2024"
+          [workspace]
+          resolver = "3"
+          exclude = ["cold", "named"]
+          [dependencies]
+          nsh-ci-cold-dep = { path = "cold" }
+          nsh-ci-named-dep = { path = "named" }
+          [profile.dev.package."*"]
+          opt-level = 3
+          debug = "line-tables-only"
+          [profile.dev.package.nsh-ci-named-dep]
+          opt-level = 3
+          '@ | Set-Content -LiteralPath (Join-Path $probe 'Cargo.toml') -Encoding utf8
+          'fn main() { nsh_ci_cold_dep::probe(); nsh_ci_named_dep::probe(); }' |
+            Set-Content -LiteralPath (Join-Path $probe 'src/main.rs') -Encoding utf8
+          foreach ($dep in @('cold', 'named')) {
+            @("[package]", "name = `"nsh-ci-$dep-dep`"", 'version = "0.0.0"', 'edition = "2024"') |
+              Set-Content -LiteralPath (Join-Path $probe "$dep/Cargo.toml") -Encoding utf8
+            'pub fn probe() {}' | Set-Content -LiteralPath (Join-Path $probe "$dep/src/lib.rs") -Encoding utf8
+          }
+          $argv = @('build', '--offline', '-vv', '--manifest-path', (Join-Path $probe 'Cargo.toml'),
+                    '--target-dir', (Join-Path $probe 'target'))
+          $trace = @(& cargo +stable-x86_64-pc-windows-msvc @argv 2>&1)
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) { $trace | Out-Host; exit $exitCode }
+          $cold = @($trace | Select-String -Pattern '--crate-name nsh_ci_cold_dep\s')
+          $named = @($trace | Select-String -Pattern '--crate-name nsh_ci_named_dep\s')
+          if ($cold.Count -ne 1 -or $cold[0].Line -match '-C\s+(opt-level=(?!0\b)\S+|debuginfo=(?!0\b)\S+)' -or
+              $named.Count -ne 1 -or $named[0].Line -notmatch '-C\s+opt-level=3\b') {
+            $trace | Out-Host
+            throw 'Unexpected Cargo dependency profile; refusing an expensive NSH build'
+          }
+          Write-Host 'Verified Cargo wildcard dependency opt-level=0/debug=0; named opt-level=3 remains.'
       - *nsh-cache-paths
       - *nsh-cli-cache
       - *nsh-cli-install
