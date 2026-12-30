@@ -6,11 +6,11 @@
 
 | 字段 | 内容 |
 | --- | --- |
-| 状态 | 已提议 / 作者本地原型实测完成（Option A）；Phase 2/3 实施以 `#399`/`#406` 合入并通过全量 CI 为前置条件 |
-| 关联 Issue / PR | `#399`（开放中；对应升级 PR `#406`，`nsh-* 0.11.0 -> 0.11.1` 待合入）、`#400`（开放中；Studio UI 架构解耦与重构） |
-| 主线参考基线 | `main` @ `6704a17`（当前主线仍处于 `nsh 0.11.0`） |
+| 状态 | 已提议 / 作者本地原型实测完成（Option A）；Phase 2/3 的依赖升级前置已由 `#406` 合入满足，`#399` 实机 D3D12 视口验收仍开放 |
+| 关联 Issue / PR | `#399`（开放中；`nsh-* 0.11.0 -> 0.11.1` 的升级 PR `#406` 已合入，真实 NSH 视口连续交互验收待补）、`#400`（开放中；Studio UI 架构解耦与重构） |
+| 主线参考基线 | 历史源码审计基线 `main` @ `6704a17`（当时锁定 `nsh 0.11.0`）；依赖升级后 `main` @ `c9fcbeb9` 锁定 `nsh 0.11.1` |
 | 本地实测环境 | 作者本地 Windows MSVC（`rustc 1.100.1`、`clippy 0.1.100`）、`nsh 0.11.1 (9b9260c)`、`NVIDIA GeForce RTX 4060 Laptop GPU (Dx12)` |
-| 验收边界说明 | 本文档为纯文档决策边界修订（Tier-0 `docs-only`），不关闭 `#399` 或 `#400`。第 3、4 节中的 D3D12 源码审计与 Option A Spike 指标均为**作者本地 Windows MSVC + RTX 4060 Dx12 实测报告**，不等同于 GitHub Actions CI 复现夹具或跨主机长期压测验收；独立可复现性需由后续最小可运行夹具与 CI 回执补齐 |
+| 验收边界说明 | 本文档为纯文档决策边界修订（Tier-0 `docs-only`），不关闭 `#399` 或 `#400`。第 3 节的 D3D12 源码计数是静态估算，第 3、4 节的本地运行记录均为**作者本地 Windows MSVC + RTX 4060 Dx12 实测报告**，不等同于 GitHub Actions CI 复现夹具或跨主机长期压测验收；独立可复现性需由后续最小可运行夹具与 CI 回执补齐 |
 
 > [!NOTE]
 > Phase 1 的 Option A 验证原型（本地临时分支 `spike/studio-nsh-tsx-400`）不推送至远端仓库且在验证后清理。本文档保留作者本地实测报告、说明性结构示意与诚实权衡，供 Phase 2/3 规划评审，不依赖未推送分支链接。
@@ -28,7 +28,7 @@
 
 - `crates/reachin-gpu` 保持零 NSH 依赖（纯 `wgpu 30`），不引入任何 UI 框架、JS 运行时或宿主 SDK 类型。
 - `crates/reachin-export` 保持零 `wgpu` 依赖；`crates/reachin-ffi` 保持宿主对象与 GPU 设备类型隔离。
-- **前置门禁**：当前 `main`（`6704a17`）仍锁定 `nsh 0.11.0`，`#399` 对应的 `nsh 0.11.1` 升级（PR `#406`）尚未合入主线。**Phase 2/3 的任何工程落地均以 `#399`/`#406` 正式合入 `main` 且全量 CI 门禁通过为显式前提**。
+- **前置门禁**：历史基线 `main`（`6704a17`）锁定 `nsh 0.11.0`；依赖升级 PR `#406` 已合入 `main`（`c9fcbeb9`），使 Phase 2/3 的 `nsh 0.11.1` 依赖前置具备。`#399` 尚未关闭，真实 NSH D3D12 视口连续缩放、高频交互切换与 `device-loss` 稳定性仍为 Phase 2/3 的实机验收条件，不以合入升级或 CI 全绿替代。
 
 ### 3.2 Windows D3D12 绑定槽位硬上限（`#399` 静态源码估算与验收边界）
 
@@ -47,17 +47,17 @@
 > **事实边界与持续验收条件**：
 > 1. `54 + 3N` 仅是**单个 `StockingRenderer` 的静态稳态估算**，**不是**整个 D3D12 设备的全局峰值（未计入 NSH UI/HUD 渲染器自身分配、多视口并发或帧队列中尚未回收的在途 GPU 资源）。
 > 2. 占 `65,536` 上限的占比随非空配饰批次数 `N` 线性增长：仅当 `N <= 3` 时低于 `0.1%`（`N = 3` 为 `63 / 65,536 ≈ 0.096%`），`N = 4` 时即达 `66 / 65,536 ≈ 0.101%`；当 `mesh_key` 覆盖的轮廓、接触或配饰几何变化触发重建时，会释放并重建全部非空配饰批次的 `BindGroup`。
-> 3. 静态源码计数**不等同于**设备级峰值证明：持续窗口缩放（连续 resize）、高频交互切换（含几何/配饰重建）、设备级峰值分配观测以及 `device-loss` 稳定性，仍作为 `#399`/`#406` 及后续 Studio 迭代的持续验收条件，而非已完成终验的静态结论。
+> 3. 静态源码计数**不等同于**设备级峰值证明：持续窗口缩放（连续 resize）、高频交互切换（含几何/配饰重建）、设备级峰值分配观测以及 `device-loss` 稳定性，仍作为未结 `#399` 及后续 Studio 迭代的持续验收条件，而非已完成终验的静态结论。
 
 作者本地 Windows MSVC + `NVIDIA GeForce RTX 4060 Laptop GPU (Dx12)` 实跑记录（`nsh-* 0.11.1` 分支）：
 - `cargo test --locked -p reachin-studio`：`27 passed; 0 failed; 1 ignored`（`ui::wear::tests::studio_replays_both_cli_fixtures`，需 400 mm 夹具包）。
 - `.\Launch-Studio.cmd --build-only`（Release 构建）：通过（`3m 16s`）。
 - `cargo clippy --locked -p reachin-studio --no-deps --all-targets -- -D warnings`：`0` 警告。
-- `WGPU_BACKEND=dx12 REACHIN_REQUIRE_TEST_GPU=1` 下 `reachin-gpu`：`renderer::filament_tests::filament_frame_times`（`1/1` 通过）与 `renderer::tests:: -- --test-threads=1`（`29/29` 通过；多线程并发建设备曾出现卡顿，`--test-threads=1` 稳定通过）。
+- `WGPU_BACKEND=dx12 REACHIN_REQUIRE_TEST_GPU=1` 下 `reachin-gpu`：`renderer::filament_tests::filament_frame_times`（`1/1` 通过）与 `renderer::tests:: -- --test-threads=1`（`29/29` 通过；多线程并发建设备曾出现卡顿，`--test-threads=1` 稳定通过）。 两项测试各自申请独立 `wgpu` 设备（`renderer.rs:3121–3137`、`renderer/filament_tests.rs:264–287` 的 `DeviceDescriptor ..Default::default()`），不覆盖 `viewport.rs:192–223` 实际由 NSH `GpuContext` / `GpuFrame` 提供的 `65,536` 上限设备。`#399` 仍需在真实挂载 Studio 视口记录 Dx12 适配器、实际设备限制及反复材质参数、几何/配饰切换、窗口缩放后的正常出帧与无 device lost。
 
 ### 3.3 行为不变量、体积预算与 CI Fail-Closed 底线
 
-1. **穿着回放与工业测试零回归**：`windows-static-wear-replay`（`studio_replays_both_cli_fixtures`）必须在无 NSH `Runtime` 的纯 Rust 控制器路径下保持通过；保留 `apps/reachin-studio/src/ui/industrial_panel/tests.rs` 全部 4 项测试，并在退役 `ui.rs` 前将 `ui.rs:3842-3867` 的 2 项测试（`optics_export_hint_requires_explicit_resolution_choice`、`editor_preserves_all_srgb_channel_values`）迁入纯 Rust 模块。
+1. **穿着回放与工业测试零回归**：保留 `windows-static-wear-replay`（精确测试名 `ui::wear::tests::studio_replays_both_cli_fixtures`）的 NSH `Runtime` / 真实 `Panel` 动作与信号路径：旧测试在 `Runtime` 内直接创建 `Panel`、写入输入 `Signal`、调用 `Panel::run` / `refresh` 并读取输出信号，验证双腿 400 mm 夹具及 CLI 报告字节一致性（不挂载 `Panel::view`，亦不运行实际 GUI 事件循环）；另增或组合无 NSH 的纯 Rust `WearController` 回放测试。仅在等价 TSX 绑定层回归已覆盖同样输入、动作、输出与 CLI 字节并真实进入门禁后，方可替换旧面板测试。保留 `apps/reachin-studio/src/ui/industrial_panel/tests.rs` 全部 4 项测试，并在退役 `ui.rs` 前将 `ui.rs:3842-3867` 的 2 项测试（`optics_export_hint_requires_explicit_resolution_choice`、`editor_preserves_all_srgb_channel_values`）迁入纯 Rust 模块。
 2. **`StudioCtx` 22 个状态字段与副作用不变量**：控制器必须完整承接 `apply_preset`（保留当前人台、按 `keep_accessories_on_preset` 决定配饰选中状态、重置 `denier_linked = true`）、`set_loaded_recipe`（原子更新视口并复位 `active_preset` / `body_input_draft` / `industrial_draft` / `render_budget_target` / `render_budget_error`）、10 项 `deferred_slider`（`relaxed_circumference_mm`、`relaxed_length_mm` 与 8 项 `response[0..8]` 拖动暂存/松手提交）、`BundlePreview::from_env()`、`set_denier_linked(true)` 立即调用 `sync_denier_from_industrial()`、`toggle_static_contact()`、`last_top_color`（初值 `[0.22, 0.055, 0.085]`）/`last_pattern_color`（初值 `[0.12, 0.10, 0.11]`）开关恢复，以及配饰套装打开/应用后的选中与 `export_status` 回写。
 3. **文件体积预算与 Split-on-Touch**：严格执行 `AGENTS.md`（新非生成源文件 `400–800` 行，硬上限 `1,500` 行 / `60 KiB`，测试文件上限 `1,800` 行；改动遗留巨石前先提取内聚子模块）。
 4. **CI Fail-Closed**：`merge_group`、`push`（`main`）与 `workflow_dispatch` 始终 `FULL_RUN=true`；任何未显式列入白名单的路径必须保守回退全量运行。
@@ -259,7 +259,7 @@ nsh package apps/reachin-studio --target windows -o apps/reachin-studio/.nsh/out
 
 ### 5.1 采纳方案与四层解耦结构
 
-在 `#399`/`#406` 合入主线的前提下，采纳 **Option A（NSH `0.11.1` Native TSX + QuickJS Hybrid）** 作为目标演进方向，将 Studio 拆分为四层单向依赖架构：
+依赖升级 PR `#406` 已合入主线（`c9fcbeb9`）；`#399` 实机视口验收仍须补齐。在此前提下，采纳 **Option A（NSH `0.11.1` Native TSX + QuickJS Hybrid）** 作为目标演进方向，将 Studio 拆分为四层单向依赖架构：
 
 ```mermaid
 flowchart TD
@@ -274,7 +274,7 @@ flowchart TD
 | 层次 | 路径 | 职责与硬边界 |
 | --- | --- | --- |
 | **渲染核心层** | `crates/reachin-gpu` | 纯 `wgpu 30` 渲染与光学诊断；零 NSH 依赖；持续满足 D3D12 绑定上限与交互/缩放稳定性验收 |
-| **纯 Rust 控制器层** | `apps/reachin-studio/src/controller/*` | 零 NSH 依赖；封装 `StudioCtx` 全部 22 个状态字段、`WearController`（`windows-static-wear-replay`）、10 项延迟滑块草稿、配方/人台/配饰/导出逻辑及截面与张力曲线 DTO |
+| **纯 Rust 控制器层** | `apps/reachin-studio/src/controller/*` | 零 NSH 依赖；封装 `StudioCtx` 全部 22 个状态字段、`WearController`（纯 Rust 回放独立于 `Panel` 动作/信号层 `windows-static-wear-replay`）、10 项延迟滑块草稿、配方/人台/配饰/导出逻辑及截面与张力曲线 DTO |
 | **薄原生桥接层** | `apps/reachin-studio/src/bridge/mod.rs` + `viewport.rs` | `#[native_module]`/`#[class]` 导出类型安全接口；基于稳定 `sessionKey` 的宿主 `SessionStore` 满足 HMR 不变量；桥接 7 项原生文件/目录对话框；主通道经 `GpuFrame::emit("stats")` 回推，辅以 TSX 侧幂等回退同步（挂载后 `250 ms` + 变更后 `80 ms` 防抖，仅差异变化时更新快照） |
 | **TSX 表现层** | `apps/reachin-studio/ui/` + `App.tsx` | 模块化桌面面板、视口手势绑定、半透明 HUD 与 2D Canvas 截面/张力曲线；零 Node.js / npm 依赖 |
 
@@ -306,15 +306,15 @@ flowchart TD
 | 阶段 | `tools/ci_change_classifier.py` 增量规则（Fail-Closed） | 工作流、Manifest 与缓存改造 |
 | --- | --- | --- |
 | **PR 2.2**<br>（Workspace 拆离 + Rust/Blender CI 解耦） | 仅新增 `win_studio_rust`（**暂不引入 `studio_ui`**），更新 `win_any` 派生式纳入 `win_studio_rust`：<br>• `apps/reachin-studio/src/**`、`apps/reachin-studio/Cargo.toml`、`apps/reachin-studio/Cargo.lock` → `tier=2`，`win_studio_rust=True`、`win_wear=True`、`cpu_docs_samples=True`、`win_any=True`（`win_core=win_device=blender_native=False`；`cpu_python_qa` 仅在实证无消费后方可关闭）<br>• `Launch-Studio.cmd` → `tier=1`，`win_studio_rust=True`、`cpu_docs_samples=True`、`win_any=True`<br>• 上游传递闭包 `crates/reachin-{core,body,geometry,textile,export,gpu}/` 与 `GLOBAL_FULL_RUN_EXACT` → 均保持 `win_studio_rust=True`（其中 `reachin-gpu` 保留 `cpu_python_qa`/`cpu_rust`/`cpu_gpu_cpu_tests`/`win_wear`/`win_device` 直到另有闭包证明，仅将 Studio 构建从 `win_core` 迁至 `win_studio_rust`）<br>• `apps/reachin-studio/` 其余未分类路径 → 保守回退 `_full_run(...)` | • `windows-checks.yml` 新增 `windows-studio-rust` job（显式 `--manifest-path apps/reachin-studio/Cargo.toml` 执行构建/测试与 `Launch-Studio.cmd --help`）并纳入 `windows-studio-and-exports` 严格校验<br>• `windows-static-wear-replay` 显式改用 `--manifest-path apps/reachin-studio/Cargo.toml`；`windows-core-and-existing-gates` 保留完整 7-crate 核心（`reachin-core`、`body`、`geometry`、`textile`、`export`、`ffi`、`cli`；第 8 个根 crate `reachin-gpu` 继续由 `windows-required-device-bundle` 覆盖）、Windows FFI DLL Python ABI 与 CLI/Unicode 导出门禁<br>• 升级 `Swatinem/rust-cache` `shared-key`（`windows-checks-opt1-v2`、`windows-static-wear-replay-opt1-v2`、`windows-studio-rust-opt1-v1`）<br>• `blender-native.yml` 新增 `classify` job，全部 6 个下游 job 以 `needs: [classify, ...]` 受 `blender_native == 'true'` 门控；`addon` 强制校验 `BLENDER_ENABLED` 与 `FULL_RUN` |
-| **PR 3.0**<br>（Option A TSX 脚手架与 UI Lane 原子落地） | 随 `ui/`、`App.tsx` 与 `nsh.json` 原子新增 `studio_ui`（零 `package.json`/Node.js 白名单），并纳入 `win_any`：<br>• 纯 UI 白名单：`apps/reachin-studio/ui/src/**/*.{tsx,ts,css,svg}`、`apps/reachin-studio/ui/tests/**/*.{tsx,ts}`、`apps/reachin-studio/App.tsx`、`apps/reachin-studio/App.test.tsx`、`apps/reachin-studio/tsconfig.json` → `tier=1`，`studio_ui=True`、`cpu_docs_samples=True`、`win_any=True`（跳过核心 Rust、`win_wear`、`win_device` 与 Blender；`cpu_python_qa` 仅在闭包实证后关闭）<br>• `apps/reachin-studio/nsh.json` → `tier=2`，`win_studio_rust=True`、`studio_ui=True`、`win_wear=True`<br>• Studio Rust/Cargo、全部 6 个上游传递 crate 及全局失效项 → 同步置 `studio_ui=True`<br>• `apps/reachin-studio/` 其余任意路径 → `_full_run(...)` | • `windows-checks.yml` 新增 `studio-ui-checks` job 并接入 `windows-studio-and-exports` 汇总门禁（同步扩展 `test_ci_change_classifier.py`）<br>• 锁定预编译 `nsh 0.11.1`（SHA256 校验，匹配 `nsh-core = "0.11.1"`）<br>• 缓存 `.nsh/rust` + Studio `target/` + NSH 工具缓存（Go `tsc 7.0.2`），运行 `nsh check` 与 `nsh test` 并产出独立 CI 回执 |
+| **PR 3.0**<br>（Option A TSX 脚手架与 UI Lane 原子落地） | 随 `ui/`、`App.tsx` 与 `nsh.json` 原子新增 `studio_ui`（零 `package.json`/Node.js 白名单），并纳入 `win_any`：<br>• 纯 UI 白名单：`apps/reachin-studio/ui/src/**/*.{tsx,ts,css,svg}`、`apps/reachin-studio/ui/tests/**/*.{tsx,ts}`、`apps/reachin-studio/App.tsx`、`apps/reachin-studio/App.test.tsx`、`apps/reachin-studio/tsconfig.json` → `tier=1`，`studio_ui=True`、`cpu_docs_samples=True`、`win_any=True`（跳过核心 Rust、`win_device` 与 Blender；仅在 TSX 绑定层等价回放门禁实际覆盖第 3.3 节契约后，方可对纯 UI 白名单跳过独立 `win_wear` lane；`cpu_python_qa` 仅在闭包实证后关闭）<br>• `apps/reachin-studio/nsh.json` → `tier=2`，`win_studio_rust=True`、`studio_ui=True`、`win_wear=True`<br>• Studio Rust/Cargo、全部 6 个上游传递 crate 及全局失效项 → 同步置 `studio_ui=True`<br>• `apps/reachin-studio/` 其余任意路径 → `_full_run(...)` | • `windows-checks.yml` 新增 `studio-ui-checks` job 并接入 `windows-studio-and-exports` 汇总门禁（同步扩展 `test_ci_change_classifier.py`）<br>• 锁定预编译 `nsh 0.11.1`（SHA256 校验，匹配 `nsh-core = "0.11.1"`）<br>• 缓存 `.nsh/rust` + Studio `target/` + NSH 工具缓存（Go `tsc 7.0.2`），运行 `nsh check` 与 `nsh test` 并产出独立 CI 回执 |
 
 ## 6. 分阶段迁移路线与验收门禁
 
 | 阶段 | PR 切片 | 核心交付与必过验收门禁 |
 | --- | --- | --- |
-| **Phase 1** | **PR 1.1（`#399` / `#406`）** | 升级 `nsh-*` 至 `0.11.1`（`main` 当前仍为 `0.11.0`），合入主线并跑通全量 CI 门禁；持续跟踪 D3D12 连续缩放/高频切换/峰值分配与 `device-loss` 验收（Phase 2/3 硬前置条件） |
+| **Phase 1** | **PR 1.1（`#399` / `#406`）** | `#406` 已升级 `nsh-*` 至 `0.11.1` 并合入 `main`（`c9fcbeb9`）；`#399` 仍开放，真实挂载 NSH D3D12 视口连续缩放/高频切换/峰值分配与 `device-loss` 验收待补（Phase 2/3 实机验收条件） |
 | **Phase 1** | **PR 1.2（本 ADR，`#407`）** | 冻结 `ADR-001` 并更新 `docs/README.md` 与 `docs/STUDIO.md` 索引；`ci_change_classifier.py` 确认 `tier: 0`（`docs-only`）；样本与 OpenPBR 映射脚本通过（不关闭 `#399`/`#400`） |
-| **Phase 2** | **PR 2.1（纯 Rust 控制器抽离）** | 从 `ui.rs` 提取零 NSH 的 `StudioController` 与 `WearController`（覆盖 22 个状态字段、10 项延迟滑块、统计快照 DTO）；`windows-static-wear-replay`（`studio_replays_both_cli_fixtures`）零 `Runtime` 保持原路径通过；4 项 `industrial_panel` 测试 + 新增纯 Rust 控制器单测全部通过 |
-| **Phase 2** | **PR 2.2（Workspace 拆离 + CI 解耦）** | 在 `#399`/`#406` 合入后剥离独立 `apps/reachin-studio` Cargo Workspace 与 `Cargo.lock`（完整迁入根继承元数据与依赖）；迁移 `Launch-Studio.cmd`、`AGENTS.md`、Windows CI `--manifest-path` 及 5 处文档命令（`README.md:19`、`docs/STATIC_WEAR_TARGETS.md:132`、`docs/INDUSTRIAL.md:8`、`docs/BUNDLE_SCATTERING.md:141`、`docs/BUNDLE_FOOTPRINT.md:71`）；落地覆盖上游传递闭包的 `win_studio_rust` 与 `blender-native.yml` `classify` 门禁 |
+| **Phase 2** | **PR 2.1（纯 Rust 控制器抽离）** | 从 `ui.rs` 提取零 NSH 的 `StudioController` 与 `WearController`（覆盖 22 个状态字段、10 项延迟滑块、统计快照 DTO）；保留 `windows-static-wear-replay` 原精确路径的 `Runtime` / `Panel` 双腿 400 mm 输入、动作、输出信号与 CLI 字节验证，新增独立或组合纯控制器回放；4 项 `industrial_panel` 测试 + 新增纯 Rust 控制器单测全部通过 |
+| **Phase 2** | **PR 2.2（Workspace 拆离 + CI 解耦）** | 依赖升级 `#406` 已合入；保持未结 `#399` 的实机验收要求，剥离独立 `apps/reachin-studio` Cargo Workspace 与 `Cargo.lock`（完整迁入根继承元数据与依赖）；迁移 `Launch-Studio.cmd`、`AGENTS.md`、Windows CI `--manifest-path` 及 5 处文档命令（`README.md:19`、`docs/STATIC_WEAR_TARGETS.md:132`、`docs/INDUSTRIAL.md:8`、`docs/BUNDLE_SCATTERING.md:141`、`docs/BUNDLE_FOOTPRINT.md:71`）；落地覆盖上游传递闭包的 `win_studio_rust` 与 `blender-native.yml` `classify` 门禁 |
 | **Phase 3** | **PR 3.0（Option A TSX 脚手架）** | 原子落地最小可复现夹具与脚手架（`nsh.json`、`tsconfig.json`、`App.tsx`、`App.test.tsx`、`bridge/mod.rs` 稳定 `sessionKey` HMR 保活与 7 项原生对话框）、`Launch-Studio.cmd --dev` 双模式及 `studio-ui-checks` CI lane；实测 `nsh check`、`nsh test`、D3D12 视口与 `windows-studio-and-exports` 全绿 |
-| **Phase 3** | **PR 3.1+（按 Tab 渐进迁移与退役）** | 按标签页分批迁移款式、材质、配饰、人台、导出面板及 2D Canvas 截面/张力曲线；将 `ui.rs:3842-3867` 剩余 2 项单测迁入纯 Rust 模块；全部功能对等验收后退役 `ui.rs` 与旧 Rust UI 模块 |
+| **Phase 3** | **PR 3.1+（按 Tab 渐进迁移与退役）** | 按标签页分批迁移款式、材质、配饰、人台、导出面板及 2D Canvas 截面/张力曲线；将 `ui.rs:3842-3867` 剩余 2 项单测迁入纯 Rust 模块；等价 TSX 控件绑定层回归已覆盖双腿 400 mm 输入、动作、输出与 CLI 字节且全部功能对等验收后退役 `ui.rs` 与旧 Rust UI 模块 |
