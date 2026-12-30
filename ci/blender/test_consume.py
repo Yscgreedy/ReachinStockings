@@ -176,7 +176,8 @@ esac
         self.assertEqual(consume.installation_route('pull_request',repo,repo,'refs/pull/1/merge'),'ghcr')
         self.assertEqual(consume.installation_route('pull_request','external/ReachinStockings',repo,'refs/pull/1/merge'),'official-fork')
         self.assertEqual(consume.installation_route('push','',repo,'refs/heads/main'),'ghcr')
-        for event,head,base,ref in (('pull_request','',repo,'refs/pull/1/merge'),('push','',repo,'refs/heads/feature'),('workflow_dispatch','',repo,'refs/heads/main'),('pull_request',repo,'','refs/pull/1/merge')):
+        self.assertEqual(consume.installation_route('merge_group','',repo,'refs/heads/gh-readonly-queue/main/pr-1-abc'),'ghcr')
+        for event,head,base,ref in (('pull_request','',repo,'refs/pull/1/merge'),('push','',repo,'refs/heads/feature'),('merge_group','',repo,'refs/heads/gh-readonly-queue/dev/pr-1-abc'),('workflow_dispatch','',repo,'refs/heads/main'),('pull_request',repo,'','refs/pull/1/merge')):
             with self.assertRaises(ValueError):consume.installation_route(event,head,base,ref)
 
     def test_selected_route_requires_one_matching_success(self):
@@ -204,30 +205,39 @@ esac
             prepare.assert_not_called()
             self.assertFalse((self.root/'bad-fork').exists())
 
+    def _assert_carrier_steps(self, body, step_prefix, route_token):
+        steps=body.split(step_prefix)
+        route=next(s for s in steps if s.startswith('Preselect Blender installation route'))
+        resolve=next(s for s in steps if s.startswith('Validate immutable Blender carrier lock'))
+        pull=next(s for s in steps if s.startswith('Pull exact private GHCR carrier'))
+        verify=next(s for s in steps if s.startswith('Verify carrier archive, provenance'))
+        official=next(s for s in steps if s.startswith('Install pinned official Blender 5.3 for preselected external fork PR'))
+        gate=next(s for s in steps if s.startswith('Require exactly the preselected verified Blender installation'))
+        self.assertIn('consume.py route',route);self.assertIn(route_token,route)
+        self.assertLess(steps.index(route),steps.index(pull))
+        self.assertLess(steps.index(pull),steps.index(gate))
+        for step in (resolve,pull,verify):self.assertIn("if: steps.blender-route.outputs.route == 'ghcr'",step)
+        self.assertIn("if: steps.blender-route.outputs.route == 'official-fork'",official)
+        self.assertIn('consume.py official-install',official)
+        self.assertIn('GHCR_TOKEN:',pull)
+        for step in (route,resolve,verify,official,gate):self.assertNotIn('GHCR_TOKEN',step)
+        self.assertNotIn('failure()',official);self.assertNotIn('always()',official)
+        self.assertNotIn('continue-on-error',body)
+        self.assertIn('consume.py selected-root',gate)
+        self.assertIn('steps.ghcr-install.outputs.installed',gate)
+        self.assertIn('steps.official-install.outputs.installed',gate)
+
     def test_workflow_routes_are_mutually_exclusive_and_never_fallback(self):
         repo=Path(consume.__file__).resolve().parents[2]
-        for name in ('blender-native.yml','wrinkle-handoff.yml'):
-            body=(repo/'.github/workflows'/name).read_text(encoding='utf-8')
-            steps=body.split('      - name: ')
-            route=next(s for s in steps if s.startswith('Preselect Blender installation route'))
-            resolve=next(s for s in steps if s.startswith('Validate immutable Blender carrier lock'))
-            pull=next(s for s in steps if s.startswith('Pull exact private GHCR carrier'))
-            verify=next(s for s in steps if s.startswith('Verify carrier archive, provenance'))
-            official=next(s for s in steps if s.startswith('Install pinned official Blender 5.3 for preselected external fork PR'))
-            gate=next(s for s in steps if s.startswith('Require exactly the preselected verified Blender installation'))
-            self.assertIn('consume.py route',route);self.assertIn('github.event.pull_request.head.repo.full_name',route)
-            self.assertLess(steps.index(route),steps.index(pull))
-            self.assertLess(steps.index(pull),steps.index(gate))
-            for step in (resolve,pull,verify):self.assertIn("if: steps.blender-route.outputs.route == 'ghcr'",step)
-            self.assertIn("if: steps.blender-route.outputs.route == 'official-fork'",official)
-            self.assertIn('consume.py official-install',official)
-            self.assertIn('GHCR_TOKEN:',pull)
-            for step in (route,resolve,verify,official,gate):self.assertNotIn('GHCR_TOKEN',step)
-            self.assertNotIn('failure()',official);self.assertNotIn('always()',official)
-            self.assertNotIn('continue-on-error',body)
-            self.assertIn('consume.py selected-root',gate)
-            self.assertIn('steps.ghcr-install.outputs.installed',gate)
-            self.assertIn('steps.official-install.outputs.installed',gate)
+        action_body=(repo/'.github/actions/install-blender-carrier/action.yml').read_text(encoding='utf-8')
+        self._assert_carrier_steps(action_body,'    - name: ','inputs.head_repo')
+        native_body=(repo/'.github/workflows/blender-native.yml').read_text(encoding='utf-8')
+        self.assertNotIn('continue-on-error',native_body)
+        self.assertIn('uses: ./.github/actions/install-blender-carrier',native_body)
+        self.assertEqual(native_body.count('head_repo: ${{ github.event.pull_request.head.repo.full_name }}'),4)
+        self.assertEqual(native_body.count('uses: ./.github/actions/install-blender-carrier'),4)
+        wrinkle_body=(repo/'.github/workflows/wrinkle-handoff.yml').read_text(encoding='utf-8')
+        self._assert_carrier_steps(wrinkle_body,'      - name: ','github.event.pull_request.head.repo.full_name')
 
 
 if __name__=='__main__':unittest.main()
