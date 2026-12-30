@@ -3,13 +3,15 @@
 #
 # Optional build args:
 #   INSTALL_RUST=1   Install Rust stable (minimal) + mold linker (default: 1)
-#   RUNNER_VERSION   GitHub Actions runner version (default: 2.323.0)
+#   RUNNER_VERSION   GitHub Actions runner version (default: 2.339.1)
+#   RUNNER_SHA256    Expected SHA-256 for the runner tarball (set "" to skip when overriding version)
 #   RUNNER_UID/GID   Non-root runner UID/GID (default: 1001)
 
 FROM ubuntu:24.04
 
 ARG DEBIAN_FRONTEND=noninteractive
-ARG RUNNER_VERSION=2.323.0
+ARG RUNNER_VERSION=2.339.1
+ARG RUNNER_SHA256=54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f
 ARG RUNNER_ARCH=x64
 ARG RUNNER_UID=1001
 ARG RUNNER_GID=1001
@@ -53,6 +55,7 @@ RUN groupadd --gid "${RUNNER_GID}" runner \
 WORKDIR /actions-runner
 RUN curl -fsSL -o actions-runner.tar.gz \
         "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-linux-${RUNNER_ARCH}-${RUNNER_VERSION}.tar.gz" \
+    && if [ -n "${RUNNER_SHA256}" ]; then echo "${RUNNER_SHA256}  actions-runner.tar.gz" | sha256sum -c -; fi \
     && tar -xzf actions-runner.tar.gz \
     && rm -f actions-runner.tar.gz \
     && ./bin/installdependencies.sh \

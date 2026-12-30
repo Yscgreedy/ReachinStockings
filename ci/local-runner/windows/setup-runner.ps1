@@ -29,7 +29,7 @@
     Windows Scheduled Task name for AtLogOn auto-start. Default: LocalCIRunner-$RunnerName
 
 .PARAMETER RunnerVersion
-    GitHub Actions runner release version to download. Default: 2.323.0
+    GitHub Actions runner release version to download. Default: 2.339.1
 
 .PARAMETER RunnerSha256
     Optional expected SHA-256 hash for the downloaded runner zip (recommended for pinning).
@@ -59,7 +59,7 @@ param(
     [string]$RunnerName = '',
     [string]$Labels = 'self-hosted,windows,x64,local-ci',
     [string]$TaskName = '',
-    [string]$RunnerVersion = '2.323.0',
+    [string]$RunnerVersion = '2.339.1',
     [string]$RunnerSha256 = '',
     [string]$Token = '',
     [switch]$SkipStartupTask,
@@ -149,9 +149,22 @@ if ($null -ne $lldLink) {
     Write-Host '[setup] lld-link not found on PATH; default MSVC link.exe will be used.'
 }
 
-# 3. Download and extract GitHub Actions runner binary if not yet present
+# 3. Download and extract GitHub Actions runner binary if missing or outdated
 $ConfigCmd = Join-Path -Path $RunnerDir -ChildPath 'config.cmd'
-if (-not (Test-Path -LiteralPath $ConfigCmd)) {
+$VersionMarker = Join-Path -Path $RunnerDir -ChildPath '.runner-version'
+$InstalledVersion = if (Test-Path -LiteralPath $VersionMarker) {
+    (Get-Content -LiteralPath $VersionMarker -Raw).Trim()
+} else {
+    ''
+}
+$NeedsExtract = (-not (Test-Path -LiteralPath $ConfigCmd)) -or ($InstalledVersion -ne $RunnerVersion)
+
+$EffectiveSha256 = $RunnerSha256.Trim().ToLowerInvariant()
+if (-not $EffectiveSha256 -and $RunnerVersion -eq '2.339.1') {
+    $EffectiveSha256 = 'f9db00513c1fd98332b2a58c3a4ddc9598074e90f729f465c71a3057048ec54d'
+}
+
+if ($NeedsExtract) {
     if (-not (Test-Path -LiteralPath $ArchivePath)) {
         if ($PSCmdlet.ShouldProcess($DownloadUrl, "Download runner archive to $ArchivePath")) {
             Write-Host "[setup] Downloading $DownloadUrl ..."
@@ -160,23 +173,30 @@ if (-not (Test-Path -LiteralPath $ConfigCmd)) {
         }
     }
 
-    if ($RunnerSha256 -and (Test-Path -LiteralPath $ArchivePath)) {
+    if ($EffectiveSha256 -and (Test-Path -LiteralPath $ArchivePath)) {
         $ActualHash = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-        $ExpectedHash = $RunnerSha256.Trim().ToLowerInvariant()
-        if ($ActualHash -ne $ExpectedHash) {
-            throw "Runner archive SHA-256 mismatch: expected=$ExpectedHash actual=$ActualHash"
+        if ($ActualHash -ne $EffectiveSha256) {
+            throw "Runner archive SHA-256 mismatch: expected=$EffectiveSha256 actual=$ActualHash"
         }
         Write-Host "[setup] Verified SHA-256: $ActualHash"
-    } elseif (-not $RunnerSha256) {
+    } elseif (-not $EffectiveSha256) {
         Write-Warning '[setup] No -RunnerSha256 supplied; verify the archive hash before registering.'
     }
 
-    if ((Test-Path -LiteralPath $ArchivePath) -and $PSCmdlet.ShouldProcess($RunnerDir, 'Extract runner archive')) {
+    if ((Test-Path -LiteralPath $ArchivePath) -and $PSCmdlet.ShouldProcess($RunnerDir, "Extract runner $RunnerVersion archive")) {
+        if (Test-Path -LiteralPath $ConfigCmd) {
+            Write-Host "[setup] Replacing runner version '$InstalledVersion' with '$RunnerVersion' in $RunnerDir ..."
+            $KeepNames = @('.runner', '.credentials', '.credentials_rsaparams')
+            Get-ChildItem -LiteralPath $RunnerDir -Force | Where-Object { $KeepNames -notcontains $_.Name } | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Recurse -Force
+            }
+        }
         Write-Host "[setup] Extracting $ArchivePath -> $RunnerDir ..."
         Expand-Archive -LiteralPath $ArchivePath -DestinationPath $RunnerDir -Force
+        Set-Content -LiteralPath $VersionMarker -Value $RunnerVersion -NoNewline -Encoding ASCII
     }
 } else {
-    Write-Host "[setup] Runner binaries already exist at $RunnerDir"
+    Write-Host "[setup] Runner $RunnerVersion already exists at $RunnerDir"
 }
 
 # 4. Configure (register) runner ONLY when -Token is explicitly provided
