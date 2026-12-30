@@ -3,7 +3,7 @@
 本目录提供一套**100% 通用、零硬编码**的混合 CI Runner 方案，可直接复制到任意 GitHub 仓库或组织使用；`ReachinStockings` 专属的工具链与 Blender 5.3 缓存配置已拆分为独立叠加层 [`overlays/reachin/`](overlays/reachin/)。
 
 > [!NOTE]
-> 当前分支仅提供脚本、配置与 `workflow_dispatch` 试运行探测工作流（[`local-runner-probe.yml`](../../.github/workflows/local-runner-probe.yml)），**尚未改动** `cpu-asset-checks.yml`、`windows-checks.yml`、`blender-native.yml`，也**尚未**向 GitHub 注册或启动任何实时 Runner。
+> 公开仓库的三条主 CI 仍仅使用 GitHub 托管 Runner。[探测工作流](../../.github/workflows/local-runner-probe.yml)仅生成路由判定，不启动本机任务；注册、实际路由及真机验收不由本工具包自动执行。
 
 ---
 
@@ -103,6 +103,8 @@ python ci\local-runner\host_governor.py watch --repository "<owner>/<repo>" --ru
 
 ### 通用部署步骤
 
+先确认接入的是独立私有 CI 仓库，或已用平台访问规则限制到受信工作流和引用的组织 Runner Group。不要把常驻个人开发机直接注册到个人公开仓库；环境 Secret 保护和调度标签都不限制其他工作流请求同一台 Runner。
+
 **Windows 本机：**
 
 ```powershell
@@ -153,57 +155,11 @@ docker compose `
   up -d --build
 ```
 
-### 接入三大主工作流的模板（待 PR #401 与 #402 合入后）
+### ReachinStockings Windows 首轮验收（#398）
 
-```yaml
-jobs:
-  pick-runner:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      win_runs_on: ${{ steps.pick.outputs.win_runs_on }}
-      linux_runs_on: ${{ steps.pick.outputs.linux_runs_on }}
-      use_local_win: ${{ steps.pick.outputs.use_local_win }}
-      use_local_linux: ${{ steps.pick.outputs.use_local_linux }}
-    steps:
-      # Always check out the trusted default branch for routing decisions —
-      # NEVER execute pick_runner.py from an untrusted candidate PR checkout.
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-      - id: pick
-        env:
-          RUNNER_PROBE_TOKEN: ${{ secrets.RUNNER_PROBE_TOKEN }}
-          LOCAL_RUNNER_ALLOWLIST: ${{ vars.LOCAL_RUNNER_ALLOWLIST }}
-          LOCAL_RUNNER_TRUST_MODE: ${{ vars.LOCAL_RUNNER_TRUST_MODE || 'owner_or_allowlist' }}
-          LOCAL_RUNNER_ORG_GROUP_ID: ${{ vars.LOCAL_RUNNER_ORG_GROUP_ID }}
-          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-        run: |
-          python3 ci/local-runner/pick_runner.py \
-            --event-name "$GITHUB_EVENT_NAME" \
-            --repository "$GITHUB_REPOSITORY" \
-            --head-repo "$PR_HEAD_REPO" \
-            --actor "$GITHUB_ACTOR" \
-            --ref "$GITHUB_REF" \
-            --labels-json "$PR_LABELS_JSON" \
-            --github-output "$GITHUB_OUTPUT"
-```
+公开仓库的 [Windows checks](../../.github/workflows/windows-checks.yml) 继续运行三条并行的托管测试和原聚合门禁。先复用 **windows-required-device-bundle** 一条路线验收物理 GPU；不迁移 Core 或 400 mm replay，也不让 Fork、任意 PR 引用或 Merge Queue 调度本机。
 
-将目标 Job 的 `runs-on` 与 `CARGO_INCREMENTAL` 替换为动态表达式：
-- Linux Job（`cpu-asset-checks.yml`、`blender-native.yml`）：`runs-on: ${{ fromJSON(needs.pick-runner.outputs.linux_runs_on) }}`，`CARGO_INCREMENTAL: ${{ needs.pick-runner.outputs.use_local_linux == 'true' && '1' || '0' }}`。
-- Windows Job（`windows-checks.yml`）：`runs-on: ${{ fromJSON(needs.pick-runner.outputs.win_runs_on) }}`，`CARGO_INCREMENTAL: ${{ needs.pick-runner.outputs.use_local_win == 'true' && '1' || '0' }}`。
-- 聚合门禁 Job（`asset-tests`、`windows-studio-and-exports`）保持 `ubuntu-latest`。
-
-## 已确认的设计决策
-
-| # | 决策项 | 已确认方案 |
-| :--- | :--- | :--- |
-| 1 | 触发模式 | 自动路由受信 actor（默认 `owner_or_allowlist`，零硬编码）的同仓 PR / `main` push / `merge_group` / `workflow_dispatch`，无需 `local-ci` 标签 |
-| 2 | 忙碌策略 | `idle_only`：本机离线或忙碌时立即回退云端，不排队 |
-| 3 | 增量编译 | 本机 Runner 默认开启 `CARGO_INCREMENTAL=1`；云端保持 `"0"`（通过工作流动态表达式切换） |
-| 4 | Windows 自启 | `setup-runner.ps1` 默认注册低优先级登录自启计划任务（可传 `-SkipStartupTask` 关闭）；Docker 保持 `restart: unless-stopped` |
-| 5 | Blender 5.3 缓存 | 拆入 `overlays/reachin/`；`ci/blender/pull-carrier.sh` 支持 opt-in `REACHIN_BLENDER_CARRIER_CACHE_DIR`（未设置时云端行为零变化），容器以 `:ro` 挂载宿主机填充的命名卷 |
+- **先确认隔离，再启动验收。** 私有控制仓库固定受信工作流与操作者，或使用经确认限制到指定工作流及引用的组织 Runner Group。公开仓库的分支、标签、环境 Secret 或脚本判定不替代这层执行隔离。不将 Governor 凭据传给构建任务。
+- **输入取受信 main，而非候选 PR。** 在控制端从 GitHub 解析已验收的公开仓库 `main` 提交，审核后以不可变的完整 SHA 检出；拒绝用户提供的任意 URL 或 refs，不在本机运行候选 PR 的脚本。控制端工作流与待测代码分开信任，不在测试目录留写权限认证。
+- **复用设备路线完整步骤。** 沿用原路线的工具链、预编译、13 个 bundle 名称及运行收据、CPU/GPU 绑定、静态图表、光学及接触门禁。复杂的 PowerShell 检查主体已抽到 [required-device-gates.ps1](../windows/required-device-gates.ps1)，供托管任务和后续独立验收复用。其 GPU 环境变量和超时仍由调用的步骤设置；独立验收不得替代公开仓库的聚合检查。
+- **先验收回退，再谈加速。** 空闲/繁忙/离线分别记录路由与任务的实际 Runner；闭环需要正向真机 GPU 证明，不把 WARP 软件仿真或路由 dry-run 当作真机结果。路由只反映查询瞬间，选中后失联可能留在队列，须取消并改用托管路线重跑，不承诺自动改派。用同一完整 SHA 比较托管与实机耗时，尚无 2–3 分钟保证。

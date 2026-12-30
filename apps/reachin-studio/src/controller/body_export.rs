@@ -42,6 +42,11 @@ pub struct ExportJobRequest {
     pub camera: DisplayCamera,
 }
 
+pub enum ExportFailure {
+    Package(String),
+    Task(String),
+}
+
 pub fn format_export_report(
     requested_budget: Option<RenderTriangleBudget>,
     report: &ExportReport,
@@ -92,20 +97,17 @@ impl StudioController {
         select_builtin(&mut recipe, mannequin);
         self.set_loaded_recipe(recipe);
         self.export_status = format!("已选择 {} 内置人台", mannequin.short_label());
-        self.bump_revision();
     }
 
     pub fn stage_body_orientation(&mut self, orientation: Option<BodyInputOrientation>) {
         if has_external_path(&self.recipe) {
             self.body_input_draft = self.body_input_draft.choose_orientation(orientation);
-            self.bump_revision();
         }
     }
 
     pub fn stage_body_units(&mut self, units: BodyInputUnits) {
         if has_external_path(&self.recipe) {
             self.body_input_draft = self.body_input_draft.choose_units(units);
-            self.bump_revision();
         }
     }
 
@@ -115,12 +117,10 @@ impl StudioController {
             Ok(()) => {
                 self.set_loaded_recipe(recipe);
                 self.export_status = "坐标与单位已写入配方，载入结果见人台面板".to_owned();
-                self.bump_revision();
                 Ok(())
             }
             Err(error) => {
                 self.export_status = error.to_owned();
-                self.bump_revision();
                 Err(error.to_owned())
             }
         }
@@ -128,7 +128,6 @@ impl StudioController {
 
     pub fn cancel_body_input_draft(&mut self) {
         self.body_input_draft = BodyInputDraft::from_recipe(&self.recipe);
-        self.bump_revision();
     }
 
     pub fn import_external_body(&mut self, path: &Path) {
@@ -148,7 +147,6 @@ impl StudioController {
             ""
         };
         self.export_status = format!("已选外部人台：{name}{note}");
-        self.bump_revision();
     }
 
     pub fn select_local_mannequin(&mut self, path: &Path) {
@@ -162,12 +160,10 @@ impl StudioController {
         set_external_path(&mut recipe, path_str);
         self.set_loaded_recipe(recipe);
         self.export_status = format!("已切换本地人台：{name}");
-        self.bump_revision();
     }
 
     pub fn refresh_local_mannequins(&mut self) -> &[PathBuf] {
         self.local_mannequins = scan_local_mannequins();
-        self.bump_revision();
         &self.local_mannequins
     }
 
@@ -189,7 +185,6 @@ impl StudioController {
             .begin_hdri_selection();
         self.hdri_name = None;
         self.export_status = "正在读取 HDRI（临时显示内置影棚）".to_owned();
-        self.bump_revision();
         self.waker.wake();
         selection
     }
@@ -219,7 +214,6 @@ impl StudioController {
             self.hdri_name = Some(display_name.to_owned());
             self.export_status = format!("已读取 HDRI，启用本地预览：{display_name}");
         }
-        self.bump_revision();
         self.waker.wake();
         true
     }
@@ -231,7 +225,6 @@ impl StudioController {
             .clear_hdri_selection();
         self.hdri_name = None;
         self.export_status = "已恢复内置影棚 IBL".to_owned();
-        self.bump_revision();
         self.waker.wake();
     }
 
@@ -247,13 +240,11 @@ impl StudioController {
                     .is_some_and(|d| (d - r.textile.denier).abs() < 1e-4);
                 self.set_loaded_recipe(r);
                 self.export_status = format!("已加载配方：{display_name}");
-                self.bump_revision();
                 Ok(())
             }
             Err(err) => {
                 let msg = format!("配方格式错误：{err}");
                 self.export_status = msg.clone();
-                self.bump_revision();
                 Err(msg)
             }
         }
@@ -269,7 +260,6 @@ impl StudioController {
         let content = std::fs::read_to_string(path).map_err(|err| {
             let msg = format!("读取失败：{err}");
             self.export_status = msg.clone();
-            self.bump_revision();
             msg
         })?;
         self.load_recipe_json(&name, &content)
@@ -280,13 +270,11 @@ impl StudioController {
         let json = self.recipe.to_json_pretty().map_err(|e| {
             let msg = format!("保存失败：{e}");
             self.export_status = msg.clone();
-            self.bump_revision();
             msg
         })?;
         std::fs::write(path, json).map_err(|e| {
             let msg = format!("保存失败：{e}");
             self.export_status = msg.clone();
-            self.bump_revision();
             msg
         })?;
         let name = path
@@ -294,7 +282,6 @@ impl StudioController {
             .and_then(|n| n.to_str())
             .unwrap_or("recipe");
         self.export_status = format!("已保存配方：{name}");
-        self.bump_revision();
         Ok(())
     }
 
@@ -303,14 +290,12 @@ impl StudioController {
     pub fn set_render_budget_target(&mut self, target: String) {
         self.render_budget_target = target;
         self.render_budget_error = None;
-        self.bump_revision();
     }
 
     pub fn set_render_budget(&mut self, budget: Option<RenderTriangleBudget>) -> bool {
         if self.exporting {
             self.render_budget_error =
                 Some("正在导出；请在当前资产包完成后修改预算。".to_owned());
-            self.bump_revision();
             return false;
         }
         let next = {
@@ -326,7 +311,6 @@ impl StudioController {
             self.render_budget_target = export_budget::custom_target_text(budget);
         }
         self.render_budget_error = None;
-        self.bump_revision();
         true
     }
 
@@ -344,7 +328,6 @@ impl StudioController {
             }
             Err(err) => {
                 self.render_budget_error = Some(err.clone());
-                self.bump_revision();
                 Err(err)
             }
         }
@@ -352,7 +335,6 @@ impl StudioController {
 
     pub fn set_export_status(&mut self, status: String) {
         self.export_status = status;
-        self.bump_revision();
     }
 
     pub fn prepare_export(&mut self) -> Result<ExportJobRequest, String> {
@@ -362,7 +344,6 @@ impl StudioController {
         if validate_optics_v1_resolution(&self.recipe.export).is_err() {
             let msg = format!("导出失败：{}", optics_export_hint(&self.recipe.export));
             self.export_status = msg.clone();
-            self.bump_revision();
             return Err(msg);
         }
         let camera = {
@@ -382,22 +363,21 @@ impl StudioController {
     pub fn begin_export(&mut self) {
         self.exporting = true;
         self.export_status = "正在导出 GLB + PBR 资产包…".to_owned();
-        self.bump_revision();
     }
 
     pub fn finish_export(
         &mut self,
         requested_budget: Option<RenderTriangleBudget>,
-        result: Result<ExportReport, String>,
+        result: Result<ExportReport, ExportFailure>,
     ) {
         self.exporting = false;
         self.export_status = match result {
             Ok(report) => match format_export_report(requested_budget, &report) {
                 Ok(msg) | Err(msg) => msg,
             },
-            Err(err) => format!("导出失败：{err}"),
+            Err(ExportFailure::Package(err)) => format!("导出失败：{err}"),
+            Err(ExportFailure::Task(err)) => format!("任务失败：{err}"),
         };
-        self.bump_revision();
     }
 
     /// Spawn a framework-agnostic background thread to run an export package job.
@@ -415,7 +395,7 @@ impl StudioController {
         };
         std::thread::spawn(move || {
             let res = export_package_with_camera(&req.recipe, &folder, req.camera)
-                .map_err(|e| e.to_string());
+                .map_err(|err| ExportFailure::Package(err.to_string()));
             {
                 let mut guard = controller.lock().unwrap_or_else(|e| e.into_inner());
                 guard.finish_export(req.requested_budget, res);
@@ -447,6 +427,19 @@ mod tests {
         profile.macro_resolution = 2048;
         profile.optics_v1 = false;
         assert!(validate_optics_v1_resolution(&profile).is_ok());
+    }
+
+    #[test]
+    fn export_task_and_package_failures_keep_distinct_messages() {
+        let mut ctrl = StudioController::new_default();
+        ctrl.begin_export();
+        ctrl.finish_export(None, Err(ExportFailure::Task("cancelled".to_owned())));
+        assert!(!ctrl.exporting);
+        assert_eq!(ctrl.export_status, "任务失败：cancelled");
+        ctrl.begin_export();
+        ctrl.finish_export(None, Err(ExportFailure::Package("invalid mesh".to_owned())));
+        assert!(!ctrl.exporting);
+        assert_eq!(ctrl.export_status, "导出失败：invalid mesh");
     }
 
     #[test]

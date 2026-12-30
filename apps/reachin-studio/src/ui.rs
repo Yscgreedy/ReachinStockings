@@ -23,7 +23,7 @@ use crate::body_input::{BodyInputDraft, external_selected, has_external_path};
 use crate::controller::{
     BundlePreview, CAMERA_VIEWPOINTS, OpenPbrOverrideField, StudioController, ViewportWaker,
     YARN_CLOSEUP_CAMERA_INDEX,
-    body_export::{EXPORT_RESOLUTIONS, optics_export_hint},
+    body_export::{EXPORT_RESOLUTIONS, ExportFailure, optics_export_hint},
     charts::{OpenPbrSnapshot, color_close, linear_channel, srgb_byte},
     range_fraction,
 };
@@ -395,6 +395,24 @@ impl StudioCtx {
         out
     }
 
+    fn drag_camera(&self, dx: f32, dy: f32, pan: bool) {
+        let active_camera = {
+            let mut ctrl = self.ctrl.borrow_mut();
+            if pan {
+                ctrl.pan_vertical(dx, dy);
+            } else {
+                ctrl.orbit(dx, dy);
+            }
+            ctrl.active_camera
+        };
+        sync_sig(self.active_camera, &active_camera);
+    }
+
+    fn refresh_local_mannequins(&self) {
+        let paths = self.ctrl.borrow_mut().refresh_local_mannequins().to_vec();
+        self.local_mannequins.set(paths);
+    }
+
     fn schedule_stats_refresh(&self) {
         let this = self.clone();
         spawn(async move {
@@ -764,8 +782,8 @@ impl StudioCtx {
                         .await;
                     let formatted = match res {
                         Ok(Ok(report)) => Ok(report),
-                        Ok(Err(err)) => Err(err.to_string()),
-                        Err(err) => Err(format!("任务失败：{err:?}")),
+                        Ok(Err(err)) => Err(ExportFailure::Package(err.to_string())),
+                        Err(err) => Err(ExportFailure::Task(format!("{err:?}"))),
                     };
                     c.exec(|ctrl| ctrl.finish_export(req.requested_budget, formatted));
                 }
@@ -2512,6 +2530,7 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
     let body_mesh_pending = ctx.body_mesh_pending;
     let external_controls = ctx.clone();
     let external_recipe = ctx.recipe;
+    ctx.refresh_local_mannequins();
     let local_files = ctx.local_mannequins;
     let c_refresh_local = ctx.clone();
     let c_local = ctx.clone();
@@ -2569,9 +2588,7 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
                             .justify_between()
                             .child(subtle_label("本地快速切换 (local_mannequins/)"))
                             .child(action_button("刷新", || false, move || {
-                                c_refresh_local.exec(|ctrl| {
-                                    ctrl.refresh_local_mannequins();
-                                });
+                                c_refresh_local.refresh_local_mannequins();
                             })),
                     )
                     .child(dynamic(move || {
@@ -3323,7 +3340,7 @@ pub fn StudioApp() -> impl IntoElement {
                                                     {
                                                         break;
                                                     }
-                                                    c.exec(|ctrl| ctrl.step_turntable(0.014));
+                                                    c.ctrl.borrow_mut().step_turntable(0.014);
                                                 }
                                             });
                                         }
@@ -3380,15 +3397,7 @@ pub fn StudioApp() -> impl IntoElement {
                                 let dx = nx - lx;
                                 let dy = ny - ly;
                                 last_pos.set((nx, ny));
-                                if e.modifiers.shift {
-                                    vp_ctx_move.exec(|ctrl| {
-                                        ctrl.pan_vertical(dx, dy);
-                                    });
-                                } else {
-                                    vp_ctx_move.exec(|ctrl| {
-                                        ctrl.orbit(dx, dy);
-                                    });
-                                }
+                                vp_ctx_move.drag_camera(dx, dy, e.modifiers.shift);
                             }
                         })
                         .on_mouse_up(move |_: &MouseEvent| dragging.set(false))
@@ -3398,7 +3407,7 @@ pub fn StudioApp() -> impl IntoElement {
                                 WheelDelta::Points(p) => p.y.0,
                                 WheelDelta::Lines(p) => p.y * 18.0,
                             };
-                            vp_ctx_wheel.exec(|ctrl| ctrl.zoom(dy));
+                            vp_ctx_wheel.ctrl.borrow_mut().zoom(dy);
                         })
                         .child({
                             let stats_ctx = ctx.clone();

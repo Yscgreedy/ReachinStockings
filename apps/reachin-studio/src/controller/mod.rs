@@ -22,7 +22,7 @@ use reachin_gpu::renderer::BundleStatus;
 use reachin_gpu::{SharedViewportState, ViewportState};
 use serde::{Deserialize, Serialize};
 
-use crate::body_input::{BodyInputDraft, scan_local_mannequins};
+use crate::body_input::BodyInputDraft;
 use crate::export_budget;
 use crate::industrial::Draft;
 
@@ -200,10 +200,10 @@ pub struct LocalMannequinEntry {
     pub path: String,
 }
 
+/// A point-in-time read model, not a versioned change stream.
 #[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StudioSnapshot {
-    pub revision: u64,
     pub recipe: Recipe,
     pub active_preset: Option<String>,
     pub active_camera: Option<usize>,
@@ -278,7 +278,6 @@ pub struct StudioController {
     pub(crate) last_top_color: [f32; 3],
     pub(crate) last_pattern_color: [f32; 3],
     pub(crate) local_mannequins: Vec<PathBuf>,
-    pub(crate) revision: u64,
 }
 
 impl StudioController {
@@ -331,8 +330,7 @@ impl StudioController {
             render_budget_error: None,
             last_top_color,
             last_pattern_color,
-            local_mannequins: scan_local_mannequins(),
-            revision: 0,
+            local_mannequins: Vec::new(),
         }
     }
 
@@ -371,10 +369,6 @@ impl StudioController {
         &mut self.wear
     }
 
-    pub fn bump_revision(&mut self) {
-        self.revision = self.revision.wrapping_add(1);
-    }
-
     #[allow(dead_code)]
     pub fn snapshot(&self) -> StudioSnapshot {
         let local_mannequins = self
@@ -390,7 +384,6 @@ impl StudioController {
             })
             .collect();
         StudioSnapshot {
-            revision: self.revision,
             recipe: self.recipe.clone(),
             active_preset: self.active_preset.clone(),
             active_camera: self.active_camera,
@@ -430,7 +423,6 @@ impl StudioController {
         next.status = None;
         *self.bundle.lock().unwrap_or_else(|e| e.into_inner()) = next;
         self.bundle_ui = next;
-        self.bump_revision();
         self.waker.wake();
     }
 
@@ -480,9 +472,6 @@ impl StudioController {
         self.body_mesh_error = body_mesh_error;
         self.stats_compact = next_compact;
         self.stats_detail = next_detail;
-        if changed {
-            self.bump_revision();
-        }
         changed
     }
 
@@ -492,7 +481,6 @@ impl StudioController {
         self.recipe = next;
         self.sync_stats();
         self.active_preset = None;
-        self.bump_revision();
         self.waker.wake();
         &self.recipe
     }
@@ -514,7 +502,6 @@ impl StudioController {
         if let Some(c) = self.recipe.textile.pattern_color {
             self.last_pattern_color = c;
         }
-        self.bump_revision();
         self.waker.wake();
         &self.recipe
     }
@@ -662,7 +649,6 @@ impl StudioController {
                 guard.camera_revision = guard.camera_revision.wrapping_add(1);
             }
             self.active_camera = Some(idx);
-            self.bump_revision();
             self.waker.wake();
         } else if idx == YARN_CLOSEUP_CAMERA_INDEX {
             {
@@ -673,7 +659,6 @@ impl StudioController {
                 guard.camera_revision = guard.camera_revision.wrapping_add(1);
             }
             self.active_camera = Some(YARN_CLOSEUP_CAMERA_INDEX);
-            self.bump_revision();
             self.waker.wake();
         }
     }
@@ -684,7 +669,6 @@ impl StudioController {
             .unwrap_or_else(|e| e.into_inner())
             .reset_camera();
         self.active_camera = Some(1);
-        self.bump_revision();
         self.waker.wake();
     }
 

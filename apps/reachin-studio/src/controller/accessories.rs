@@ -33,7 +33,6 @@ pub fn next_accessory_id(items: &[AccessoryItem]) -> String {
 impl StudioController {
     pub fn set_keep_accessories_on_preset(&mut self, keep: bool) {
         self.keep_accessories_on_preset = keep;
-        self.bump_revision();
     }
 
     pub fn select_accessory(&mut self, id: Option<String>) {
@@ -42,7 +41,6 @@ impl StudioController {
             let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             guard.set_selected_accessory(id);
         }
-        self.bump_revision();
         self.waker.wake();
     }
 
@@ -55,7 +53,6 @@ impl StudioController {
         self.mutate(move |rc| rc.accessories = accessories.clone());
         self.select_accessory(first);
         self.export_status = format!("已应用配饰方案：{}", accessory_kit_label(id));
-        self.bump_revision();
         true
     }
 
@@ -150,13 +147,11 @@ impl StudioController {
                 self.mutate(move |rc| rc.accessories = accessories.clone());
                 self.select_accessory(first);
                 self.export_status = format!("已加载配饰方案：{display_name}");
-                self.bump_revision();
                 Ok(())
             }
             Err(err) => {
                 let msg = format!("配饰方案格式错误：{err}");
                 self.export_status = msg.clone();
-                self.bump_revision();
                 Err(msg)
             }
         }
@@ -172,7 +167,6 @@ impl StudioController {
         let content = std::fs::read_to_string(path).map_err(|err| {
             let msg = format!("读取失败：{err}");
             self.export_status = msg.clone();
-            self.bump_revision();
             msg
         })?;
         self.load_accessory_kit_json(&name, &content)
@@ -184,18 +178,15 @@ impl StudioController {
         let json = kit.to_json_pretty().map_err(|e| {
             let msg = format!("保存失败：{e}");
             self.export_status = msg.clone();
-            self.bump_revision();
             msg
         })?;
         std::fs::write(path, json).map_err(|e| {
             let msg = format!("保存失败：{e}");
             self.export_status = msg.clone();
-            self.bump_revision();
             msg
         })?;
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("kit");
         self.export_status = format!("已保存配饰方案：{name}");
-        self.bump_revision();
         Ok(())
     }
 }

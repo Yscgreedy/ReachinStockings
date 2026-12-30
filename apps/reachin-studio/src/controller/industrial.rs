@@ -18,7 +18,6 @@ impl StudioController {
     /// deferred sliders while dragging: `fabric[0..2]` + `response[0..8]`).
     pub fn stage_industrial_draft(&mut self, draft: Draft) {
         self.industrial_draft = draft;
-        self.bump_revision();
     }
 
     /// Store `draft` and, if valid, commit it to the live `Recipe` & GPU viewport.
@@ -124,8 +123,6 @@ impl StudioController {
         self.denier_linked = linked;
         if linked {
             self.mutate(|rc| rc.sync_denier_from_industrial());
-        } else {
-            self.bump_revision();
         }
     }
 
