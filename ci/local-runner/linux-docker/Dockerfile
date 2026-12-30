@@ -139,6 +139,6 @@ fi
 
 exec ./run.sh
 EOF
-RUN chmod +x /actions-runner/entrypoint.sh
+RUN sed -i 's/\r$//' /actions-runner/entrypoint.sh && chmod +x /actions-runner/entrypoint.sh
 
 ENTRYPOINT ["/actions-runner/entrypoint.sh"]
