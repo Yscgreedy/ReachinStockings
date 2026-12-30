@@ -59,19 +59,6 @@ if ($Ref -notmatch '^ghcr\.io/yscgreedy/reachinstockings-blender-carrier@sha256:
     throw "Ref failed strict allowlist regex: $Ref"
 }
 
-if (-not $GhcrToken) {
-    $GhcrToken = (& gh auth token 2>$null | Out-String).Trim()
-    if (-not $GhcrToken) {
-        throw 'Could not obtain GHCR token via `gh auth token`. Pass -GhcrToken or sign in with `gh auth login`.'
-    }
-}
-if (-not $GhcrUser) {
-    $GhcrUser = (& gh api user --jq '.login' 2>$null | Out-String).Trim()
-    if (-not $GhcrUser) {
-        $GhcrUser = 'x-access-token'
-    }
-}
-
 Write-Host "[seed] Target ref: $Ref"
 Write-Host "[seed] Target Docker volume: $VolumeName -> /$DigestHex/"
 
@@ -80,34 +67,58 @@ if ($LASTEXITCODE -ne 0) {
     throw "Failed to create/ensure Docker volume $VolumeName"
 }
 
-$TempRoot = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("reachin-blender-seed-" + [Guid]::NewGuid().ToString('N'))
+$BaseTemp = if ($env:LOCALAPPDATA) { Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Temp' } else { [System.IO.Path]::GetTempPath() }
+if (-not (Test-Path -LiteralPath $BaseTemp)) {
+    New-Item -ItemType Directory -Path $BaseTemp -Force | Out-Null
+}
+$TempRoot = Join-Path -Path $BaseTemp -ChildPath ("reachin-blender-seed-" + [Guid]::NewGuid().ToString('N'))
 $DockerConfigDir = Join-Path -Path $TempRoot -ChildPath 'docker-config'
 $StageDir = Join-Path -Path $TempRoot -ChildPath 'stage'
-$CarrierDir = Join-Path -Path $StageDir -ChildPath 'carrier'
-New-Item -ItemType Directory -Path $DockerConfigDir, $CarrierDir -Force | Out-Null
+New-Item -ItemType Directory -Path $DockerConfigDir, $StageDir -Force | Out-Null
 
 $OldDockerConfig = $env:DOCKER_CONFIG
 $PullCid = ''
 $CopyCid = ''
 
 try {
-    $env:DOCKER_CONFIG = $DockerConfigDir
-    $GhcrToken | docker login ghcr.io -u $GhcrUser --password-stdin | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw 'docker login ghcr.io failed'
-    }
-    $GhcrToken = ''
+    # Skip GHCR login/pull when the exact immutable digest is already present locally
+    $ExistingDigests = @(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' $Ref 2>$null)
+    $AlreadyLocal = ($LASTEXITCODE -eq 0) -and (@($ExistingDigests | Where-Object { $_.Trim() -eq $Ref }).Count -eq 1)
 
-    docker pull --platform linux/amd64 $Ref
-    if ($LASTEXITCODE -ne 0) {
-        throw "docker pull failed for $Ref"
-    }
+    if ($AlreadyLocal) {
+        Write-Host '[seed] Exact immutable image already present locally; skipping docker pull.'
+    } else {
+        if (-not $GhcrToken) {
+            $GhcrToken = (& gh auth token 2>$null | Out-String).Trim()
+            if (-not $GhcrToken) {
+                throw 'Could not obtain GHCR token via `gh auth token`. Pass -GhcrToken or sign in with `gh auth login`.'
+            }
+        }
+        if (-not $GhcrUser) {
+            $GhcrUser = (& gh api user --jq '.login' 2>$null | Out-String).Trim()
+            if (-not $GhcrUser) {
+                $GhcrUser = 'x-access-token'
+            }
+        }
 
-    docker logout ghcr.io *> $null
-    if (Test-Path -LiteralPath $DockerConfigDir) {
-        Remove-Item -LiteralPath $DockerConfigDir -Recurse -Force
+        $env:DOCKER_CONFIG = $DockerConfigDir
+        $GhcrToken | docker login ghcr.io -u $GhcrUser --password-stdin | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw 'docker login ghcr.io failed'
+        }
+        $GhcrToken = ''
+
+        docker pull --platform linux/amd64 $Ref
+        if ($LASTEXITCODE -ne 0) {
+            throw "docker pull failed for $Ref"
+        }
+
+        docker logout ghcr.io *> $null
+        if (Test-Path -LiteralPath $DockerConfigDir) {
+            Remove-Item -LiteralPath $DockerConfigDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        $env:DOCKER_CONFIG = $OldDockerConfig
     }
-    $env:DOCKER_CONFIG = $OldDockerConfig
 
     $RepoDigests = @(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' $Ref)
     $Matched = @($RepoDigests | Where-Object { $_.Trim() -eq $Ref })
@@ -122,20 +133,17 @@ try {
     }
     [System.IO.File]::WriteAllText((Join-Path -Path $StageDir -ChildPath 'labels.json'), "$LabelsJson`n", [System.Text.UTF8Encoding]::new($false))
 
+    docker image inspect $HelperImage *> $null
+    if ($LASTEXITCODE -ne 0) {
+        docker pull $HelperImage | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to pull helper image $HelperImage"
+        }
+    }
+
     $PullCid = (docker create $Ref /never-run).Trim()
     if ($LASTEXITCODE -ne 0 -or -not $PullCid) {
         throw "docker create failed for $Ref"
-    }
-    docker cp "${PullCid}:/carrier/." $CarrierDir
-    if ($LASTEXITCODE -ne 0) {
-        throw 'docker cp /carrier/. failed'
-    }
-    docker rm $PullCid | Out-Null
-    $PullCid = ''
-
-    docker pull $HelperImage | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to pull helper image $HelperImage"
     }
     $CopyCid = (docker create -v "${VolumeName}:/cache" $HelperImage /bin/sh -c "mkdir -p /cache/$DigestHex/carrier && rm -rf /cache/$DigestHex/carrier/*").Trim()
     if ($LASTEXITCODE -ne 0 -or -not $CopyCid) {
@@ -145,16 +153,29 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw 'Failed to prepare cache entry directory inside volume'
     }
+
+    # Copy tiny metadata files from user-owned temp dir
     docker cp "$StageDir/." "${CopyCid}:/cache/$DigestHex/"
     if ($LASTEXITCODE -ne 0) {
-        throw 'Failed to copy staged carrier files into volume'
+        throw 'Failed to copy metadata files into volume'
     }
+
+    # Stream /carrier/. directly container-to-container via cmd.exe binary pipe
+    # (avoids Windows NTFS ACL issues on C:\WINDOWS\TEMP and avoids PowerShell text-pipe corruption)
+    Write-Host '[seed] Streaming /carrier/. directly into Docker volume ...'
+    & cmd.exe /d /c "docker cp ${PullCid}:/carrier/. - | docker cp - ${CopyCid}:/cache/$DigestHex/carrier"
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Failed to stream /carrier/. into volume'
+    }
+
+    docker rm $PullCid | Out-Null
+    $PullCid = ''
     docker rm $CopyCid | Out-Null
     $CopyCid = ''
 
-    docker run --rm -v "${VolumeName}:/cache" $HelperImage /bin/sh -c "chmod -R a+rX /cache/$DigestHex && ls -la /cache/$DigestHex"
+    docker run --rm -v "${VolumeName}:/cache" $HelperImage /bin/sh -c "chmod -R a+rX /cache/$DigestHex && test -f /cache/$DigestHex/matched-ref.txt && test -f /cache/$DigestHex/labels.json && test -f /cache/$DigestHex/carrier/receipt.json && test -f /cache/$DigestHex/carrier/licenses.json && ls -la /cache/$DigestHex /cache/$DigestHex/carrier"
     if ($LASTEXITCODE -ne 0) {
-        throw 'Failed to verify permissions on seeded cache entry'
+        throw 'Failed to verify permissions/files on seeded cache entry'
     }
 
     Write-Host "[seed] Successfully seeded $VolumeName/$DigestHex/"
@@ -165,10 +186,10 @@ try {
     if (Test-Path -LiteralPath $DockerConfigDir) {
         $env:DOCKER_CONFIG = $DockerConfigDir
         docker logout ghcr.io *> $null
-        Remove-Item -LiteralPath $DockerConfigDir -Recurse -Force
+        Remove-Item -LiteralPath $DockerConfigDir -Recurse -Force -ErrorAction SilentlyContinue
     }
     $env:DOCKER_CONFIG = $OldDockerConfig
     if (Test-Path -LiteralPath $TempRoot) {
-        Remove-Item -LiteralPath $TempRoot -Recurse -Force
+        Remove-Item -LiteralPath $TempRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
