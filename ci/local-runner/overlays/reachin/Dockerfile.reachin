@@ -7,12 +7,15 @@ FROM ${BASE_IMAGE}
 USER root
 
 ARG GLTF_VALIDATOR_VERSION=2.0.0-dev.3.10
+ARG PIP_INDEX_URL=""
+ARG NPM_REGISTRY=""
 ENV REACHIN_QA_VENV=/opt/reachin-qa-venv \
     REACHIN_BLENDER_CARRIER_CACHE_DIR=/cache/blender-carrier \
     PATH="/opt/reachin-qa-venv/bin:${PATH}"
 
 # Headless Blender runtime libraries, SSL dev headers, and Node/npm for gltf-validator
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update \
+    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
         libegl1 \
         libgl1 \
         libice6 \
@@ -29,14 +32,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Pre-install pinned gltf-validator for GLB delivery checks
-RUN npm install --global --ignore-scripts --no-audit --no-fund \
-        "gltf-validator@${GLTF_VALIDATOR_VERSION}"
+RUN if [ -n "${NPM_REGISTRY}" ]; then \
+        npm install --global --ignore-scripts --no-audit --no-fund \
+            --registry="${NPM_REGISTRY}" \
+            "gltf-validator@${GLTF_VALIDATOR_VERSION}"; \
+    else \
+        npm install --global --ignore-scripts --no-audit --no-fund \
+            "gltf-validator@${GLTF_VALIDATOR_VERSION}"; \
+    fi
 
 # Pre-install Python QA virtualenv matching cpu-asset-checks.yml
 RUN mkdir -p "${REACHIN_QA_VENV}" /cache/blender-carrier \
     && python3 -m venv "${REACHIN_QA_VENV}" \
-    && "${REACHIN_QA_VENV}/bin/pip" install --no-cache-dir --upgrade pip \
-    && "${REACHIN_QA_VENV}/bin/pip" install --no-cache-dir \
+    && if [ -n "${PIP_INDEX_URL}" ]; then \
+        PIP_ARGS="-i ${PIP_INDEX_URL}"; \
+    else \
+        PIP_ARGS=""; \
+    fi \
+    && "${REACHIN_QA_VENV}/bin/pip" install --no-cache-dir ${PIP_ARGS} --upgrade pip \
+    && "${REACHIN_QA_VENV}/bin/pip" install --no-cache-dir ${PIP_ARGS} \
         'numpy==2.3.5' \
         'OpenEXR==3.5.5' \
         'jsonschema>=4.20,<5' \

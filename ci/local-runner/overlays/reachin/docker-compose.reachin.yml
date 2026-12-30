@@ -9,6 +9,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        APT_MIRROR: ${APT_MIRROR:-}
+        RUSTUP_DIST_SERVER: ${RUSTUP_DIST_SERVER:-}
+        RUSTUP_UPDATE_ROOT: ${RUSTUP_UPDATE_ROOT:-}
     image: ${RUNNER_IMAGE:-hybrid-local-runner:ubuntu24.04}
 
   linux-runner:
@@ -19,6 +23,8 @@ services:
         runner-base: service:runner-base
       args:
         BASE_IMAGE: runner-base
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
     image: ${REACHIN_RUNNER_IMAGE:-reachin-local-runner:ubuntu24.04}
     environment:
       REACHIN_BLENDER_CARRIER_CACHE_DIR: /cache/blender-carrier

@@ -16,6 +16,9 @@ ARG RUNNER_ARCH=x64
 ARG RUNNER_UID=1001
 ARG RUNNER_GID=1001
 ARG INSTALL_RUST=1
+ARG APT_MIRROR=""
+ARG RUSTUP_DIST_SERVER=""
+ARG RUSTUP_UPDATE_ROOT=""
 
 ENV LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
@@ -27,7 +30,15 @@ ENV LANG=C.UTF-8 \
     PATH="/opt/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:/cache/cargo-home/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # Base toolchain, Python, curl, git, zstd, mold (generic CI essentials)
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN if [ -n "${APT_MIRROR}" ]; then \
+        for f in /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list; do \
+            if [ -f "$f" ]; then \
+                sed -i -E "s|https?://(archive|security)\\.ubuntu\\.com/ubuntu|https://${APT_MIRROR}/ubuntu|g" "$f"; \
+            fi; \
+        done; \
+    fi \
+    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update \
+    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y --no-install-recommends \
         build-essential \
         ca-certificates \
         clang \
@@ -65,7 +76,9 @@ RUN curl -fsSL -o actions-runner.tar.gz \
 # Optionally install Rust stable (minimal) as the unprivileged runner user
 USER runner
 RUN if [ "${INSTALL_RUST}" = "1" ]; then \
-        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        if [ -n "${RUSTUP_DIST_SERVER}" ]; then export RUSTUP_DIST_SERVER="${RUSTUP_DIST_SERVER}"; fi \
+        && if [ -n "${RUSTUP_UPDATE_ROOT}" ]; then export RUSTUP_UPDATE_ROOT="${RUSTUP_UPDATE_ROOT}"; fi \
+        && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable \
         && rustc --version \
         && cargo --version \

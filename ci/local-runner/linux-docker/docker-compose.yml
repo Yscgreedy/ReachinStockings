@@ -3,6 +3,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        APT_MIRROR: ${APT_MIRROR:-}
+        RUSTUP_DIST_SERVER: ${RUSTUP_DIST_SERVER:-}
+        RUSTUP_UPDATE_ROOT: ${RUSTUP_UPDATE_ROOT:-}
     image: ${RUNNER_IMAGE:-hybrid-local-runner:ubuntu24.04}
     container_name: ${RUNNER_CONTAINER_NAME:-linux-local-runner}
     restart: unless-stopped
