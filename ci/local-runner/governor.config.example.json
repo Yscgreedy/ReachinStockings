@@ -1,0 +1,21 @@
+{
+  "poll_seconds": 15,
+  "busy_samples": 2,
+  "idle_samples": 4,
+  "reconcile_seconds": 600,
+  "idle_label": "host-idle",
+  "match_label": "local-ci",
+  "runner_names": [],
+  "scope": "repo",
+  "repository": "",
+  "org": "",
+  "require_ac_power": true,
+  "busy_processes": [],
+  "vram_used_mib": { "busy": 4096, "recover": 3400, "direction": "high" },
+  "gpu_temp_c":    { "busy": 68,   "recover": 58,   "direction": "high" },
+  "gpu_power_w":   { "busy": 35,   "recover": 20,   "direction": "high" },
+  "cpu_power_w":   { "busy": 50,   "recover": 38,   "direction": "high" },
+  "cpu_temp_c":    { "busy": 82,   "recover": 72,   "direction": "high" },
+  "cpu_util_pct":  { "busy": 55,   "recover": 35,   "direction": "high" },
+  "free_ram_gb":   { "busy": 6.0,  "recover": 8.0,  "direction": "low"  }
+}

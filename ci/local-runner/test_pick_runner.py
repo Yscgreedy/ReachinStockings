@@ -59,13 +59,13 @@ WIN_RUNNER_ONLINE = _runner(
     name="win-devbox",
     status="online",
     busy=False,
-    labels=["self-hosted", "windows", "x64", "local-ci"],
+    labels=["self-hosted", "windows", "x64", "local-ci", "host-idle"],
 )
 LINUX_RUNNER_ONLINE = _runner(
     name="linux-devbox",
     status="online",
     busy=False,
-    labels=["self-hosted", "linux", "x64", "local-ci"],
+    labels=["self-hosted", "linux", "x64", "local-ci", "host-idle"],
 )
 
 
@@ -316,7 +316,7 @@ class PickRunnerTests(unittest.TestCase):
             name="win-devbox",
             status="online",
             busy=True,
-            labels=["self-hosted", "windows", "x64", "local-ci"],
+            labels=["self-hosted", "windows", "x64", "local-ci", "host-idle"],
         )
         d_idle = pr.route_runners(
             _make_config(busy_policy="idle_only"),
@@ -331,6 +331,27 @@ class PickRunnerTests(unittest.TestCase):
         )
         self.assertTrue(d_busy.use_local_win)
         self.assertEqual(d_busy.win_reason, "online_busy_allowed")
+
+    def test_host_idle_label_required_by_default_and_disableable(self) -> None:
+        win_host_busy = _runner(
+            name="win-devbox",
+            status="online",
+            busy=False,
+            labels=["self-hosted", "windows", "x64", "local-ci"],
+        )
+        d_busy = pr.route_runners(
+            _make_config(idle_label="host-idle"),
+            fetcher=lambda *a, **k: ([win_host_busy, LINUX_RUNNER_ONLINE], "ok"),
+        )
+        self.assertFalse(d_busy.use_local_win)
+        self.assertEqual(d_busy.win_reason, "host_busy")
+        self.assertTrue(d_busy.use_local_linux)
+
+        d_disabled = pr.route_runners(
+            _make_config(idle_label=""),
+            fetcher=lambda *a, **k: ([win_host_busy, LINUX_RUNNER_ONLINE], "ok"),
+        )
+        self.assertTrue(d_disabled.use_local_win)
 
     def test_label_gated_mode(self) -> None:
         cfg_missing = _make_config(require_label="local-ci", pr_labels=("ci", "docs"))

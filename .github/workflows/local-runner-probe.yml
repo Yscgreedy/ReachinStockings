@@ -61,6 +61,7 @@ jobs:
           LOCAL_RUNNER_TRUST_MODE: ${{ vars.LOCAL_RUNNER_TRUST_MODE || 'owner_or_allowlist' }}
           LOCAL_WIN_LABELS: ${{ vars.LOCAL_WIN_LABELS || 'self-hosted,windows,local-ci' }}
           LOCAL_LINUX_LABELS: ${{ vars.LOCAL_LINUX_LABELS || 'self-hosted,linux,local-ci' }}
+          LOCAL_RUNNER_IDLE_LABEL: ${{ vars.LOCAL_RUNNER_IDLE_LABEL || 'host-idle' }}
           LOCAL_RUNNER_SCOPE: ${{ vars.LOCAL_RUNNER_SCOPE || 'repo' }}
           LOCAL_RUNNER_ORG: ${{ vars.LOCAL_RUNNER_ORG }}
           EVENT_NAME: ${{ inputs.simulated_event }}

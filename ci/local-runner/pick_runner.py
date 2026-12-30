@@ -36,6 +36,7 @@ DEFAULT_CLOUD_WIN = ("windows-latest",)
 DEFAULT_CLOUD_LINUX = ("ubuntu-24.04",)
 DEFAULT_LOCAL_WIN_LABELS = ("self-hosted", "windows", "local-ci")
 DEFAULT_LOCAL_LINUX_LABELS = ("self-hosted", "linux", "local-ci")
+DEFAULT_IDLE_LABEL = "host-idle"
 DEFAULT_API_BASE = "https://api.github.com"
 DEFAULT_TIMEOUT_SECONDS = 5.0
 DEFAULT_BUSY_POLICY = "idle_only"
@@ -64,6 +65,7 @@ class RouterConfig:
     cloud_linux: tuple[str, ...] = DEFAULT_CLOUD_LINUX
     local_win_labels: tuple[str, ...] = DEFAULT_LOCAL_WIN_LABELS
     local_linux_labels: tuple[str, ...] = DEFAULT_LOCAL_LINUX_LABELS
+    idle_label: str = DEFAULT_IDLE_LABEL
     busy_policy: str = DEFAULT_BUSY_POLICY
     token: str = ""
     api_base: str = DEFAULT_API_BASE
@@ -358,6 +360,7 @@ def select_target(
     required_labels: tuple[str, ...],
     *,
     busy_policy: str = DEFAULT_BUSY_POLICY,
+    idle_label: str = "",
 ) -> tuple[bool, str]:
     """Return (use_local, reason) for a single runner target."""
     if not required_labels:
@@ -371,6 +374,13 @@ def select_target(
     online = [r for r in matching if str(r.get("status", "")).lower() == "online"]
     if not online:
         return False, "offline"
+
+    want_idle = idle_label.strip().lower()
+    if want_idle:
+        host_idle_runners = [r for r in online if want_idle in _runner_label_set(r)]
+        if not host_idle_runners:
+            return False, "host_busy"
+        online = host_idle_runners
 
     idle = [r for r in online if r.get("busy") is False]
     if idle:
@@ -407,10 +417,16 @@ def route_runners(
         return _cloud_decision(config, fetch_reason, gate_passed=True)
 
     use_win, win_reason = select_target(
-        runners, config.local_win_labels, busy_policy=config.busy_policy
+        runners,
+        config.local_win_labels,
+        busy_policy=config.busy_policy,
+        idle_label=config.idle_label,
     )
     use_linux, linux_reason = select_target(
-        runners, config.local_linux_labels, busy_policy=config.busy_policy
+        runners,
+        config.local_linux_labels,
+        busy_policy=config.busy_policy,
+        idle_label=config.idle_label,
     )
 
     win_runs_on = config.local_win_labels if use_win else config.cloud_win
@@ -532,6 +548,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Required labels for local Linux runner.",
     )
     parser.add_argument(
+        "--idle-label",
+        default=os.environ.get("LOCAL_RUNNER_IDLE_LABEL", DEFAULT_IDLE_LABEL),
+        help="Dynamic label managed by host_governor.py (empty string disables check).",
+    )
+    parser.add_argument(
         "--busy-policy",
         choices=("idle_only", "allow_busy"),
         default=os.environ.get("LOCAL_RUNNER_BUSY_POLICY", DEFAULT_BUSY_POLICY),
@@ -577,6 +598,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         cloud_linux=_parse_csv(args.cloud_linux) or DEFAULT_CLOUD_LINUX,
         local_win_labels=_parse_csv(args.local_win_labels) or DEFAULT_LOCAL_WIN_LABELS,
         local_linux_labels=_parse_csv(args.local_linux_labels) or DEFAULT_LOCAL_LINUX_LABELS,
+        idle_label=args.idle_label.strip(),
         busy_policy=args.busy_policy,
         token=os.environ.get("RUNNER_PROBE_TOKEN", ""),
         api_base=args.api_base,

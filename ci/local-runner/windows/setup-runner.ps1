@@ -40,6 +40,13 @@
 .PARAMETER SkipStartupTask
     When set, skips registering the Windows Scheduled Task (AtLogOn, low priority).
 
+.PARAMETER InstallGovernorTask
+    When set, registers an optional AtLogOn Scheduled Task running host_governor.py watch
+    (requires RUNNER_GOVERNOR_TOKEN set in user environment).
+
+.PARAMETER GovernorConfigPath
+    Optional path to governor JSON config file used with -InstallGovernorTask.
+
 .EXAMPLE
     .\setup-runner.ps1
     .\setup-runner.ps1 -Token "<REG_TOKEN>" -RunnerSha256 "<SHA256>"
@@ -55,7 +62,9 @@ param(
     [string]$RunnerVersion = '2.323.0',
     [string]$RunnerSha256 = '',
     [string]$Token = '',
-    [switch]$SkipStartupTask
+    [switch]$SkipStartupTask,
+    [switch]$InstallGovernorTask,
+    [string]$GovernorConfigPath = ''
 )
 
 Set-StrictMode -Version Latest
@@ -225,6 +234,35 @@ if (-not $SkipStartupTask) {
     }
 } else {
     Write-Host '[setup] Scheduled Task skipped (-SkipStartupTask was specified).'
+}
+
+# 6. Optional Host Load Governor Scheduled Task (opt-in via -InstallGovernorTask)
+if ($InstallGovernorTask) {
+    $GovScript = Join-Path -Path $PSScriptRoot -ChildPath '..\host_governor.py'
+    $GovScript = (Resolve-Path -LiteralPath $GovScript).Path
+    $PyExe = (Get-Command -Name 'python.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+    if (-not $PyExe) {
+        $PyExe = 'python.exe'
+    }
+    $GovArgs = "`"$GovScript`" watch --repository `"$($RepoUrl -replace '^https://github\.com/', '')`""
+    if ($GovernorConfigPath) {
+        $GovArgs += " --config `"$GovernorConfigPath`""
+    }
+    $GovTaskName = "LocalCIGovernor-$Slug"
+    if ($PSCmdlet.ShouldProcess($GovTaskName, 'Register AtLogOn Host Load Governor Task')) {
+        $GovAction = New-ScheduledTaskAction -Execute $PyExe -Argument $GovArgs -WorkingDirectory (Split-Path -Parent $GovScript)
+        $GovTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+        $GovSettings = New-ScheduledTaskSettingsSet `
+            -AllowStartIfOnBatteries `
+            -DontStopIfGoingOnBatteries `
+            -StartWhenAvailable `
+            -RestartCount 3 `
+            -RestartInterval (New-TimeSpan -Minutes 1) `
+            -ExecutionTimeLimit ([TimeSpan]::Zero) `
+            -Priority 8
+        Register-ScheduledTask -TaskName $GovTaskName -Action $GovAction -Trigger $GovTrigger -Settings $GovSettings -Force | Out-Null
+        Write-Host "[setup] Registered Governor Scheduled Task '$GovTaskName' (expects RUNNER_GOVERNOR_TOKEN in user env)."
+    }
 }
 
 Write-Host '[setup] Done. Next step: review settings and start with .\start-runner.ps1'

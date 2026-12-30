@@ -56,6 +56,44 @@ flowchart TD
 3. 写入仓库（或组织）Secret：`RUNNER_PROBE_TOKEN`。
 4. （可选）仓库 Variables：`LOCAL_RUNNER_TRUST_MODE`、`LOCAL_RUNNER_ALLOWLIST`、`LOCAL_WIN_LABELS`、`LOCAL_LINUX_LABELS`、`LOCAL_RUNNER_SCOPE`、`LOCAL_RUNNER_ORG`。
 
+### Host Load Governor（动态 `host-idle` 标签，本机繁忙自动让路云端）
+
+[`host_governor.py`](host_governor.py)（纯标准库，跨 Windows/Linux）在宿主机后台采集 CPU 功耗/占用/温度、GPU 温度/功耗/显存、可用内存、AC 供电状态与手动暂停文件，通过**滞回（hysteresis）+ 连续采样防抖（debounce）**动态管理匹配 Runner 的 `host-idle` 标签：
+
+- 本机空闲（连续 `idle_samples=4` 次达标）→ 给所有匹配的 Windows / Linux Runner **加上** `host-idle` 标签。
+- 本机繁忙（连续 `busy_samples=2` 次触发；或手动暂停 / 电池供电 / 显存超阈值立即触发）→ **移除** `host-idle` 标签，`pick_runner.py` 返回 `host_busy` 并立刻回退云端。
+- Governor 进程优雅退出（`SIGINT`/`SIGTERM`）时自动移除 `host-idle`（fail-closed）。
+- 单一 Governor 可同时管控同一台机器上的 Windows 与 Linux Docker 两个 Runner，防止双端争抢。
+
+**权限隔离（重要）：**
+- GitHub Actions 里的 `RUNNER_PROBE_TOKEN` **保持只读**（`Administration: Read-only`）。
+- 本机 Governor 使用独立的环境变量 `RUNNER_GOVERNOR_TOKEN`（**仅保存在本机，切勿上传到 Actions Secrets**）：
+  - Repo 级：Fine-grained PAT → `Administration: Read and write`
+  - Org 级：Fine-grained PAT → `Self-hosted runners: Read and write`
+
+```powershell
+# 1. 实时探测本机传感器与判定（不调用 GitHub API）
+python ci\local-runner\host_governor.py probe
+
+# 2. 手动暂停 2 小时（打游戏/渲染时立即让 CI 走云端，到期自动恢复）
+python ci\local-runner\host_governor.py pause --duration 2h --reason "gaming"
+
+# 3. 提前恢复 / 查看状态
+python ci\local-runner\host_governor.py resume
+python ci\local-runner\host_governor.py status
+
+# 4. 前台干跑观察（不调 API，打印预期标签操作）
+python ci\local-runner\host_governor.py watch --dry-run
+
+# 5. 正式运行（也可通过 setup-runner.ps1 -InstallGovernorTask 注册登录自启）
+$env:RUNNER_GOVERNOR_TOKEN = "<LOCAL_ONLY_PAT>"
+python ci\local-runner\host_governor.py watch --config ci\local-runner\governor.config.example.json
+```
+
+**高 TDP 笔记本阈值调优建议：**
+- 复制 `governor.config.example.json` 按机型微调（Windows 无原生 ACPI/CPU 温度传感器时，`cpu_temp_c` 自动优雅降级为 `null` 并跳过；安装 LibreHardwareMonitor 可启用温度监控）。
+- 若待机后台常驻显存较高，可适当放宽 `vram_used_mib.busy` / `recover`；若希望插电即满速跑 CI，可按实际待机功耗上调 `cpu_power_w`（例如 `50W -> 65W`）。
+
 ### 通用部署步骤
 
 **Windows 本机：**
