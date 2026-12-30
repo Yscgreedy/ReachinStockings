@@ -21,6 +21,9 @@
 .PARAMETER DisableIncremental
     Disable CARGO_INCREMENTAL=1 default for local warm builds.
 
+.PARAMETER IsolateCargoHome
+    Ignore any host CARGO_HOME environment variable and isolate cargo cache under <WorkDir>\cargo-home.
+
 .EXAMPLE
     .\start-runner.ps1
     .\start-runner.ps1 -WorkDir D:\ci-runners\demo-repo -BuildJobs 12
@@ -31,7 +34,8 @@ param(
     [ValidateRange(0, 256)]
     [int]$BuildJobs = 0,
     [switch]$DisableLld,
-    [switch]$DisableIncremental
+    [switch]$DisableIncremental,
+    [switch]$IsolateCargoHome
 )
 
 Set-StrictMode -Version Latest
@@ -58,24 +62,66 @@ if ($BuildJobs -le 0) {
 
 $RunnerDir = Join-Path -Path $WorkDir -ChildPath 'runner'
 $RunCmd = Join-Path -Path $RunnerDir -ChildPath 'run.cmd'
-$CargoHome = Join-Path -Path $WorkDir -ChildPath 'cargo-home'
+$FallbackCargoHome = Join-Path -Path $WorkDir -ChildPath 'cargo-home'
 $TargetDir = Join-Path -Path $WorkDir -ChildPath 'target-win'
 
 if (-not (Test-Path -LiteralPath $RunCmd)) {
     throw "Runner not found at '$RunCmd'. Run setup-runner.ps1 first."
 }
 
-foreach ($dir in @($CargoHome, $TargetDir)) {
-    if (-not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+$ResolvedCargoHome = $FallbackCargoHome
+if (-not $IsolateCargoHome) {
+    $hostCargoHome = $env:CARGO_HOME
+    if ([string]::IsNullOrWhiteSpace($hostCargoHome)) {
+        $hostCargoHome = [Environment]::GetEnvironmentVariable('CARGO_HOME', 'User')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($hostCargoHome)) {
+        $ResolvedCargoHome = $hostCargoHome
+    }
+    if ([string]::IsNullOrWhiteSpace($env:RUSTUP_HOME)) {
+        $hostRustupHome = [Environment]::GetEnvironmentVariable('RUSTUP_HOME', 'User')
+        if (-not [string]::IsNullOrWhiteSpace($hostRustupHome)) {
+            $env:RUSTUP_HOME = $hostRustupHome
+        }
     }
 }
 
-$env:CARGO_HOME = $CargoHome
-$env:CARGO_TARGET_DIR = $TargetDir
+if (-not (Test-Path -LiteralPath $ResolvedCargoHome)) {
+    New-Item -ItemType Directory -Path $ResolvedCargoHome -Force | Out-Null
+}
+$env:CARGO_HOME = $ResolvedCargoHome
+
+$cargoBinDir = Join-Path -Path $ResolvedCargoHome -ChildPath 'bin'
+if (Test-Path -LiteralPath $cargoBinDir) {
+    $pathParts = @($env:PATH -split ';' | Where-Object { $_ })
+    if ($pathParts -notcontains $cargoBinDir) {
+        $env:PATH = "$cargoBinDir;$env:PATH"
+    }
+}
+
 $env:CARGO_BUILD_JOBS = [string]$BuildJobs
 if (-not $DisableIncremental) {
     $env:CARGO_INCREMENTAL = '1'
+}
+
+$isHuacnleeCargo = $false
+$cargoCmd = Get-Command -Name 'cargo.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($null -ne $cargoCmd) {
+    $cargoVersionOut = (& $cargoCmd.Source -V 2>&1 | Out-String)
+    if ($cargoVersionOut -match 'huacnlee/cargo') {
+        $isHuacnleeCargo = $true
+    }
+}
+
+if ($isHuacnleeCargo) {
+    Remove-Item -Path 'Env:\CARGO_TARGET_DIR' -ErrorAction SilentlyContinue
+    $env:CARGO_FORK_AUTO_UPDATE = '0'
+    Write-Host "[start] Detected huacnlee/cargo; leaving CARGO_TARGET_DIR unset (shared targets under $env:CARGO_HOME\targets)."
+} else {
+    if (-not (Test-Path -LiteralPath $TargetDir)) {
+        New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
+    }
+    $env:CARGO_TARGET_DIR = $TargetDir
 }
 
 if (-not $DisableLld) {
@@ -96,7 +142,8 @@ try {
 
 Write-Host "[start] WorkDir=$WorkDir"
 Write-Host "[start] CARGO_HOME=$env:CARGO_HOME"
-Write-Host "[start] CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR"
+Write-Host "[start] RUSTUP_HOME=$($env:RUSTUP_HOME)"
+Write-Host "[start] CARGO_TARGET_DIR=$(if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { '<unset: huacnlee/cargo>' })"
 Write-Host "[start] CARGO_BUILD_JOBS=$env:CARGO_BUILD_JOBS"
 Write-Host "[start] CARGO_INCREMENTAL=$($env:CARGO_INCREMENTAL)"
 Write-Host "[start] Launching runner from $RunnerDir ..."

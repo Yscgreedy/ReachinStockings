@@ -13,6 +13,7 @@ services:
         APT_MIRROR: ${APT_MIRROR:-}
         RUSTUP_DIST_SERVER: ${RUSTUP_DIST_SERVER:-}
         RUSTUP_UPDATE_ROOT: ${RUSTUP_UPDATE_ROOT:-}
+        CARGO_FORK: ${CARGO_FORK:-}
     image: ${RUNNER_IMAGE:-hybrid-local-runner:ubuntu24.04}
 
   linux-runner:

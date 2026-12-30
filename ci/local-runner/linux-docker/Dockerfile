@@ -16,6 +16,9 @@ ARG RUNNER_ARCH=x64
 ARG RUNNER_UID=1001
 ARG RUNNER_GID=1001
 ARG INSTALL_RUST=1
+ARG CARGO_FORK=""
+ARG HUACNLEE_CARGO_VERSION=0.103.0-6
+ARG HUACNLEE_CARGO_SHA256=f372e8a1bc0b8d2839c3c3f43684de81d153ee3c33952767cb12abe127fe06ec
 ARG APT_MIRROR=""
 ARG RUSTUP_DIST_SERVER=""
 ARG RUSTUP_UPDATE_ROOT=""
@@ -25,9 +28,8 @@ ENV LANG=C.UTF-8 \
     TZ=UTC \
     CARGO_HOME=/cache/cargo-home \
     RUSTUP_HOME=/opt/rustup \
-    CARGO_TARGET_DIR=/cache/target-linux \
     CARGO_INCREMENTAL=1 \
-    PATH="/opt/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:/cache/cargo-home/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    PATH="/opt/cargo-fork/bin:/opt/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:/cache/cargo-home/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # Base toolchain, Python, curl, git, zstd, mold (generic CI essentials)
 RUN if [ -n "${APT_MIRROR}" ]; then \
@@ -85,6 +87,27 @@ RUN if [ "${INSTALL_RUST}" = "1" ]; then \
         && mold --version; \
     fi
 
+# Optionally install huacnlee/cargo fork into /opt/cargo-fork/bin (kept separate so rustup layer stays cached)
+USER root
+RUN mkdir -p /opt/cargo-fork/bin && chown -R runner:runner /opt/cargo-fork
+USER runner
+RUN if [ "${INSTALL_RUST}" = "1" ] && [ "${CARGO_FORK}" = "huacnlee" ]; then \
+        case "$(uname -m)" in \
+            x86_64|amd64) FORK_ARCH=x86_64 ;; \
+            arm64|aarch64) FORK_ARCH=aarch64 ;; \
+            *) echo "Unsupported architecture for huacnlee/cargo: $(uname -m)" >&2; exit 1 ;; \
+        esac \
+        && curl -fsSL --retry 3 --retry-delay 2 -o /tmp/huacnlee-cargo.tar.gz \
+            "https://github.com/huacnlee/cargo/releases/download/v${HUACNLEE_CARGO_VERSION}/cargo-${HUACNLEE_CARGO_VERSION}-${FORK_ARCH}-unknown-linux-gnu.tar.gz" \
+        && if [ "${FORK_ARCH}" = "x86_64" ] && [ -n "${HUACNLEE_CARGO_SHA256}" ]; then \
+            echo "${HUACNLEE_CARGO_SHA256}  /tmp/huacnlee-cargo.tar.gz" | sha256sum -c -; \
+        fi \
+        && tar -xzf /tmp/huacnlee-cargo.tar.gz -C /opt/cargo-fork/bin cargo \
+        && chmod +x /opt/cargo-fork/bin/cargo \
+        && rm -f /tmp/huacnlee-cargo.tar.gz \
+        && cargo -V; \
+    fi
+
 ENV RUSTFLAGS="-C link-arg=-fuse-ld=mold"
 
 # Entrypoint: registers on first start using RUNNER_URL + RUNNER_TOKEN from .env
@@ -107,6 +130,11 @@ if [[ ! -f .runner ]]; then
     --name "${RUNNER_NAME:-linux-local-runner}" \
     --labels "${RUNNER_LABELS:-self-hosted,linux,x64,local-ci}" \
     --work /work
+fi
+
+if [[ -z "${CARGO_TARGET_DIR:-}" ]] || (command -v cargo >/dev/null 2>&1 && cargo -V 2>&1 | grep -qi 'huacnlee/cargo'); then
+  unset CARGO_TARGET_DIR
+  export CARGO_FORK_AUTO_UPDATE=0
 fi
 
 exec ./run.sh
