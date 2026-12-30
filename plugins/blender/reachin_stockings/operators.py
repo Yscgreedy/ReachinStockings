@@ -325,7 +325,7 @@ class REACHIN_OT_attach_session_stocking(bpy.types.Operator):
                 raise ValueError("Load an exact neutral open-toe recipe before attaching")
             lib, _, _ = abi.load_library(_configured_lib_path(context))
             obj = attach(context, lib, settings.recipe_json, self.binding_path, self.side.lower(),
-                         session_path=self.filepath)
+                         knit_axis=settings.micro_knit_axis, session_path=self.filepath)
         except Exception as exc:
             self.report({"ERROR"}, f"Session attachment failed: {exc}")
             return {"CANCELLED"}

@@ -1,4 +1,5 @@
 """Installed ZIP session regression. Run create and cold in separate disposable Blender 5.3 processes."""
+from array import array
 from copy import deepcopy
 import hashlib
 import json
@@ -71,6 +72,44 @@ def operation(side, session="session.json", binding="binding.json"):
         side=side, filepath=str(OUT / session), binding_path=str(OUT / binding))
 
 
+def check_axis(obj, enabled):
+    """Read the installed material and recover the ABI's top-down RGBA bytes."""
+    material, = obj.data.materials
+    nodes = material.node_tree.nodes
+    cap = json.loads(material["reachin_optics_capabilities"])
+    bsdf, = [node for node in nodes if node.type == "BSDF_PRINCIPLED"]
+    tangent, = bsdf.inputs["Tangent"].links
+    axes = [node for node in nodes if node.label == "Knit axis (Non-Color)"]
+    if not enabled:
+        assert not axes and cap["tangent_mode"] == "uv_tangent_anisotropic"
+        assert tangent.from_node.type == "TANGENT" and tangent.from_node.uv_map == "UVMap"
+        return None
+    axis, = axes
+    micro, = [node for node in nodes if node.label == "MicroDetail_Normal (Non-Color)"]
+    anisotropy, = bsdf.inputs["Anisotropic"].links
+    assert cap["tangent_mode"] == "micro_knit_axis"
+    assert tangent.from_node.label == "Knit axis in world"
+    assert anisotropy.from_node.label == "Knit anisotropy"
+    axis_uv, = axis.inputs["Vector"].links
+    micro_uv, = micro.inputs["Vector"].links
+    assert axis_uv.from_socket == micro_uv.from_socket
+    assert any(link.to_node.label == "Decode double angle" for link in axis.outputs["Color"].links)
+
+    image = axis.image
+    assert image.packed_file is not None and image.colorspace_settings.is_data
+    width, height = image.size
+    assert width > 0 and height > 0
+    pixels = array("f", [0.0]) * (width * height * 4)
+    image.pixels.foreach_get(pixels)
+    stride = width * 4
+    top_down = bytes(round(255 * value)
+                     for y in reversed(range(height))
+                     for value in pixels[y * stride:(y + 1) * stride])
+    return dict(width=width, height=height,
+                abi_rgba8_sha256=hashlib.sha256(top_down).hexdigest(),
+                packed_sha256=hashlib.sha256(image.packed_file.data).hexdigest())
+
+
 def verify():
     from reachin_stockings.body_session import draw_session
 
@@ -87,6 +126,7 @@ def verify():
     objects = {o["reachin_attachment_side"]: o for o in bpy.context.scene.objects
                if "reachin_body_session" in o}
     assert set(objects) == {"left", "right"} and len(bpy.data.armatures) == 1
+    axis_receipts = {}
     for side, obj in objects.items():
         labels = Labels()
         draw_session(labels, obj)
@@ -107,6 +147,12 @@ def verify():
             errors.append(min(math.dist(v.co, (x, -z, y)) for v in body.data.vertices))
         assert len(errors) == 16 and max(errors) <= 1e-5
         print("SESSION_READBACK", PHASE, side, len(obj.data.vertices), max(errors), flush=True)
+        axis_receipts[side] = check_axis(obj, enabled=side == "right")
+        print("SESSION_AXIS", PHASE, side,
+              "off" if axis_receipts[side] is None else "on",
+              "none" if axis_receipts[side] is None else axis_receipts[side]["packed_sha256"],
+              flush=True)
+    return axis_receipts
 
 
 def create():
@@ -118,7 +164,8 @@ def create():
     from reachin_stockings import abi, body_session
     installed = Path(body_session.__file__).resolve().parent
     assert installed.is_relative_to(Path(bpy.utils.user_resource("SCRIPTS")).resolve())
-    assert sha(installed / "body_session.py") == sha(HERE / "reachin_stockings/body_session.py")
+    for module in ("body_session.py", "operators.py"):
+        assert sha(installed / module) == sha(HERE / "reachin_stockings" / module)
     lib, path, _ = abi.load_library()
     assert path.is_relative_to(installed) and sha(path) == sha(LIB)
     prefs = bpy.context.preferences.addons["reachin_stockings"].preferences
@@ -228,13 +275,33 @@ def create():
         captured.append(side)
         return original(library, text, probe, side)
 
-    with patch.object(abi, "generate_native_attachment", audit):
-        for side in ("LEFT", "RIGHT"):
-            assert operation(side) == {"FINISHED"}
+    real_texture = abi.StaticAssetsHandle.texture_u8
+    axis_sources = []
+
+    def audit_texture(handle, kind):
+        result = real_texture(handle, kind)
+        if kind == abi.REACHIN_TEXTURE_MICRO_KNIT_AXIS:
+            assert result is not None and result["channels"] == 4
+            axis_sources.append(dict(width=result["width"], height=result["height"],
+                                     abi_rgba8_sha256=hashlib.sha256(result["bytes"]).hexdigest()))
+        return result
+
+    settings = bpy.context.scene.reachin_stockings
+    assert not settings.micro_knit_axis
+    bpy.context.scene.render.engine = "CYCLES"
+    with patch.object(abi, "generate_native_attachment", audit), patch.object(
+        abi.StaticAssetsHandle, "texture_u8", audit_texture
+    ):
+        assert operation("LEFT") == {"FINISHED"} and not axis_sources
+        settings.micro_knit_axis = True
+        assert operation("RIGHT") == {"FINISHED"} and len(axis_sources) == 1
     assert captured == ["left", "right"]
     assert source_snapshot(body, arm) == before and lib.reachin_live_handle_count() == count
     reject("already exists")
-    verify()
+    axis_receipts = verify()
+    assert axis_receipts["left"] is None
+    assert {key: axis_receipts["right"][key] for key in axis_sources[0]} == axis_sources[0]
+    write("expected-axis.json", axis_receipts)
     assert bpy.ops.wm.save_as_mainfile(filepath=str(OUT / "session.blend")) == {"FINISHED"}
     (OUT / "session.json").rename(OUT / "offline.json")
 
@@ -244,7 +311,7 @@ def cold():
     assert bpy.ops.preferences.addon_enable(module="reachin_stockings") == {"FINISHED"}
     with patch.object(subprocess, "run", side_effect=AssertionError("unexpected process on reopen")):
         assert bpy.ops.wm.open_mainfile(filepath=str(OUT / "session.blend")) == {"FINISHED"}
-        verify()
+        assert verify() == json.loads((OUT / "expected-axis.json").read_bytes())
 
 
 if __name__ == "__main__":
