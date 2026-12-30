@@ -1,0 +1,37 @@
+services:
+  reachin-linux-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: reachin-local-runner:ubuntu24.04
+    container_name: reachin-linux-runner
+    restart: unless-stopped
+    user: "1001:1001"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cpus: "20"
+    mem_limit: 16g
+    environment:
+      RUNNER_URL: ${RUNNER_URL:-https://github.com/Yscgreedy/ReachinStockings}
+      RUNNER_TOKEN: ${RUNNER_TOKEN:-}
+      RUNNER_NAME: ${RUNNER_NAME:-linux-7945hx-docker}
+      RUNNER_LABELS: ${RUNNER_LABELS:-self-hosted,linux,x64,local-7945hx}
+      CARGO_HOME: /cache/cargo-home
+      CARGO_TARGET_DIR: /cache/target-linux
+      CARGO_BUILD_JOBS: "20"
+      REACHIN_BLENDER_CARRIER_CACHE: /cache/blender-carrier
+      RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+    volumes:
+      - reachin-cargo-home:/cache/cargo-home
+      - reachin-target-linux:/cache/target-linux
+      - reachin-blender-carrier-cache:/cache/blender-carrier
+      - reachin-runner-work:/work
+    stop_grace_period: 30s
+
+volumes:
+  reachin-cargo-home:
+  reachin-target-linux:
+  reachin-blender-carrier-cache:
+  reachin-runner-work:
