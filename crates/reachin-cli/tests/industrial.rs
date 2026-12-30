@@ -240,27 +240,47 @@ fn all_presets_export_and_replay_with_unified_industrial_model() {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     };
 
-    let fresh = root.join("fresh");
-    check(export(&["export", "--preset", "sheer_20d_black", "--resolution", "256"], &fresh));
-    let fresh_recipe = saved(&fresh);
-    assert!(fresh_recipe.industrial.tension.as_ref().is_some_and(|t| t.contact));
-    assert!(reachin_core::strain::Reference::from_recipe(&fresh_recipe).is_some());
-
-    let fresh_replay = root.join("fresh-replay");
-    check(export(&["export", "--recipe", fresh.join("recipe.rsk.json").to_str().unwrap()], &fresh_replay));
-    assert_eq!(files(&fresh), files(&fresh_replay));
-
-    let spec = root.join("explicit-spec.json");
-    fs::write(&spec, include_str!("../../../docs/industrial-v1.json")).unwrap();
-    let override_dir = root.join("explicit-override");
-    check(export(&["export", "--recipe", fresh.join("recipe.rsk.json").to_str().unwrap(), "--industrial", spec.to_str().unwrap()], &override_dir));
-    assert_eq!(
-        saved(&override_dir).industrial,
-        IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap()
-    );
-
     let batch = root.join("all");
-    check(export(&["export-all", "--resolution", "256"], &batch));
+    let (fresh_recipe, ()) = std::thread::scope(|scope| {
+        let batch_handle = scope.spawn(|| {
+            check(export(&["export-all", "--resolution", "256"], &batch));
+        });
+        let fresh = root.join("fresh");
+        check(export(
+            &["export", "--preset", "sheer_20d_black", "--resolution", "256"],
+            &fresh,
+        ));
+        let fresh_recipe = saved(&fresh);
+        assert!(fresh_recipe.industrial.tension.as_ref().is_some_and(|t| t.contact));
+        assert!(reachin_core::strain::Reference::from_recipe(&fresh_recipe).is_some());
+
+        let fresh_replay = root.join("fresh-replay");
+        check(export(
+            &["export", "--recipe", fresh.join("recipe.rsk.json").to_str().unwrap()],
+            &fresh_replay,
+        ));
+        assert_eq!(files(&fresh), files(&fresh_replay));
+
+        let spec = root.join("explicit-spec.json");
+        fs::write(&spec, include_str!("../../../docs/industrial-v1.json")).unwrap();
+        let override_dir = root.join("explicit-override");
+        check(export(
+            &[
+                "export",
+                "--recipe",
+                fresh.join("recipe.rsk.json").to_str().unwrap(),
+                "--industrial",
+                spec.to_str().unwrap(),
+            ],
+            &override_dir,
+        ));
+        assert_eq!(
+            saved(&override_dir).industrial,
+            IndustrialSpec::parse(include_str!("../../../docs/industrial-v1.json")).unwrap()
+        );
+        (fresh_recipe, batch_handle.join().unwrap())
+    });
+    let _ = fresh_recipe;
     for preset in reachin_core::PRESETS {
         let r = saved(&batch.join(preset.id));
         assert!(
