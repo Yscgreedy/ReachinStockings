@@ -758,7 +758,7 @@ jobs:
         run: |
           set -euo pipefail
           export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-single-leg-damage-home"
-          mkdir -p "$RUNNER_USER_RESOURCES"
+          mkdir -p "$BLENDER_USER_RESOURCES"
           receipt="$RUNNER_TEMP/blender-single-leg-damage.log"
           blender --background --factory-startup --threads 2 --python-exit-code 1 \
             --python tools/check_blender53_single_leg_damage.py -- --cli target/release/reachin-cli \
