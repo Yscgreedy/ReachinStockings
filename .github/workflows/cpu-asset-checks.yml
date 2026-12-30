@@ -348,7 +348,9 @@ jobs:
       - name: Require enabled CPU jobs to succeed and allow skips only when disabled
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
           DOCS_RESULT: ${{ needs['docs-and-samples'].result }}
+          FULL_RUN: ${{ needs['docs-and-samples'].outputs.full_run }}
           TIER: ${{ needs['docs-and-samples'].outputs.tier }}
           REASON: ${{ needs['docs-and-samples'].outputs.reason }}
           PYTHON_ENABLED: ${{ needs['docs-and-samples'].outputs.cpu_python_qa }}
@@ -360,7 +362,7 @@ jobs:
           GPU_CPU_RESULT: ${{ needs['gpu-cpu-controls'].result }}
         run: |
           set -euo pipefail
-          printf 'tier=%s reason=%s\n' "$TIER" "$REASON"
+          printf 'event=%s full_run=%s tier=%s reason=%s\n' "$EVENT_NAME" "$FULL_RUN" "$TIER" "$REASON"
           printf 'docs=%s python=%s(enabled=%s) rust=%s(enabled=%s) rust-release=%s(enabled=%s) gpu-cpu=%s(enabled=%s)\n' \
             "$DOCS_RESULT" \
             "$PYTHON_RESULT" "$PYTHON_ENABLED" \
@@ -371,9 +373,26 @@ jobs:
             echo 'docs-and-samples must succeed.'
             exit 1
           fi
+          if [[ "$FULL_RUN" != "true" && "$FULL_RUN" != "false" ]]; then
+            echo "ERROR: FULL_RUN has missing or invalid value '$FULL_RUN'."
+            exit 1
+          fi
+          case "$EVENT_NAME" in
+            merge_group|push|workflow_dispatch)
+              if [[ "$FULL_RUN" != "true" ]]; then
+                echo "ERROR: event '$EVENT_NAME' requires FULL_RUN=true, got '$FULL_RUN'."
+                exit 1
+              fi
+              ;;
+          esac
           check_lane() {
             local name="$1" enabled="$2" result="$3"
-            if [[ "$enabled" == "true" ]]; then
+            if [[ "$FULL_RUN" == "true" ]]; then
+              if [[ "$enabled" != "true" || "$result" != "success" ]]; then
+                echo "ERROR: $name must have enabled=true and result=success when FULL_RUN=true (got enabled='$enabled', result='$result')."
+                return 1
+              fi
+            elif [[ "$enabled" == "true" ]]; then
               if [[ "$result" != "success" ]]; then
                 echo "ERROR: $name was required (enabled=true) but finished with '$result'."
                 return 1

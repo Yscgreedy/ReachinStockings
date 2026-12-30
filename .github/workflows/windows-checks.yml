@@ -241,7 +241,9 @@ jobs:
       - name: Require enabled Windows jobs to succeed and allow skips only when disabled
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
           CLASSIFY_RESULT: ${{ needs['classify'].result }}
+          FULL_RUN: ${{ needs['classify'].outputs.full_run }}
           TIER: ${{ needs['classify'].outputs.tier }}
           REASON: ${{ needs['classify'].outputs.reason }}
           CORE_ENABLED: ${{ needs['classify'].outputs.win_core }}
@@ -252,7 +254,7 @@ jobs:
           WEAR_RESULT: ${{ needs['windows-static-wear-replay'].result }}
         run: |
           set -euo pipefail
-          printf 'tier=%s reason=%s\n' "$TIER" "$REASON"
+          printf 'event=%s full_run=%s tier=%s reason=%s\n' "$EVENT_NAME" "$FULL_RUN" "$TIER" "$REASON"
           printf 'classify=%s core=%s(enabled=%s) device=%s(enabled=%s) wear=%s(enabled=%s)\n' \
             "$CLASSIFY_RESULT" \
             "$CORE_RESULT" "$CORE_ENABLED" \
@@ -262,9 +264,26 @@ jobs:
             echo 'classify must succeed.'
             exit 1
           fi
+          if [[ "$FULL_RUN" != "true" && "$FULL_RUN" != "false" ]]; then
+            echo "ERROR: FULL_RUN has missing or invalid value '$FULL_RUN'."
+            exit 1
+          fi
+          case "$EVENT_NAME" in
+            merge_group|push|workflow_dispatch)
+              if [[ "$FULL_RUN" != "true" ]]; then
+                echo "ERROR: event '$EVENT_NAME' requires FULL_RUN=true, got '$FULL_RUN'."
+                exit 1
+              fi
+              ;;
+          esac
           check_lane() {
             local name="$1" enabled="$2" result="$3"
-            if [[ "$enabled" == "true" ]]; then
+            if [[ "$FULL_RUN" == "true" ]]; then
+              if [[ "$enabled" != "true" || "$result" != "success" ]]; then
+                echo "ERROR: $name must have enabled=true and result=success when FULL_RUN=true (got enabled='$enabled', result='$result')."
+                return 1
+              fi
+            elif [[ "$enabled" == "true" ]]; then
               if [[ "$result" != "success" ]]; then
                 echo "ERROR: $name was required (enabled=true) but finished with '$result'."
                 return 1

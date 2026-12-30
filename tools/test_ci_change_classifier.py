@@ -6,9 +6,12 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -431,6 +434,137 @@ class CiChangeClassifierTests(unittest.TestCase):
         payload = json.dumps(clf.classify_paths(["README.md"]))
         parsed = json.loads(payload)
         self.assertEqual(parsed["tier"], 0)
+
+
+def _find_bash() -> str | None:
+    if os.name == "nt":
+        git_bash = Path(r"C:\Program Files\Git\bin\bash.exe")
+        if git_bash.exists():
+            return str(git_bash)
+    return shutil.which("bash")
+
+
+def _extract_fanin_script(workflow_rel: str, job_name: str) -> str:
+    repo_root = Path(__file__).resolve().parent.parent
+    text = (repo_root / workflow_rel).read_text(encoding="utf-8")
+    marker = f"  {job_name}:\n"
+    start = text.index(marker)
+    block = text[start:]
+    run_marker = "        run: |\n"
+    run_start = block.index(run_marker) + len(run_marker)
+    lines: list[str] = []
+    for line in block[run_start:].splitlines():
+        if line and not line.startswith("          "):
+            break
+        lines.append(line)
+    script = textwrap.dedent("\n".join(lines)).strip() + "\n"
+    if "FULL_RUN" not in script or "check_lane" not in script:
+        raise AssertionError(f"Failed to extract fan-in script for {workflow_rel}:{job_name}")
+    return script
+
+
+class WorkflowFanInScriptTests(unittest.TestCase):
+    def _run_fanin(self, script: str, env_vars: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        bash = _find_bash()
+        if not bash:
+            self.skipTest("bash not available")
+        env = {**os.environ, **env_vars}
+        return subprocess.run(
+            [bash, "-c", script],
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+
+    def test_cpu_asset_tests_fanin_enforces_full_run_and_event_contracts(self) -> None:
+        script = _extract_fanin_script(".github/workflows/cpu-asset-checks.yml", "asset-tests")
+        base_full = {
+            "EVENT_NAME": "merge_group",
+            "DOCS_RESULT": "success",
+            "FULL_RUN": "true",
+            "TIER": "3",
+            "REASON": "merge-group-full-run",
+            "PYTHON_ENABLED": "true",
+            "PYTHON_RESULT": "success",
+            "RUST_ENABLED": "true",
+            "RUST_RESULT": "success",
+            "RUST_RELEASE_RESULT": "success",
+            "GPU_CPU_ENABLED": "true",
+            "GPU_CPU_RESULT": "success",
+        }
+        self.assertEqual(self._run_fanin(script, base_full).returncode, 0)
+        # Valid PR docs-only skip
+        pr_skip = {
+            **base_full,
+            "EVENT_NAME": "pull_request",
+            "FULL_RUN": "false",
+            "TIER": "0",
+            "REASON": "docs-only",
+            "PYTHON_ENABLED": "false",
+            "PYTHON_RESULT": "skipped",
+            "RUST_ENABLED": "false",
+            "RUST_RESULT": "skipped",
+            "RUST_RELEASE_RESULT": "skipped",
+            "GPU_CPU_ENABLED": "false",
+            "GPU_CPU_RESULT": "skipped",
+        }
+        self.assertEqual(self._run_fanin(script, pr_skip).returncode, 0)
+        # Invalid / contradictory cases must fail closed
+        for label, overrides in (
+            ("merge_group_contradictory_skip", {"PYTHON_ENABLED": "false", "PYTHON_RESULT": "skipped"}),
+            ("push_full_run_false", {"EVENT_NAME": "push", "FULL_RUN": "false"}),
+            ("workflow_dispatch_full_run_false", {"EVENT_NAME": "workflow_dispatch", "FULL_RUN": "false"}),
+            ("invalid_full_run_empty", {"FULL_RUN": ""}),
+            ("docs_failed", {"DOCS_RESULT": "failure"}),
+        ):
+            with self.subTest(case=label):
+                proc = self._run_fanin(script, {**base_full, **overrides})
+                self.assertNotEqual(proc.returncode, 0, f"{label} unexpectedly passed: {proc.stdout}")
+
+    def test_windows_fanin_enforces_full_run_and_event_contracts(self) -> None:
+        script = _extract_fanin_script(".github/workflows/windows-checks.yml", "windows-studio-and-exports")
+        base_full = {
+            "EVENT_NAME": "merge_group",
+            "CLASSIFY_RESULT": "success",
+            "FULL_RUN": "true",
+            "TIER": "3",
+            "REASON": "merge-group-full-run",
+            "CORE_ENABLED": "true",
+            "CORE_RESULT": "success",
+            "DEVICE_ENABLED": "true",
+            "DEVICE_RESULT": "success",
+            "WEAR_ENABLED": "true",
+            "WEAR_RESULT": "success",
+        }
+        self.assertEqual(self._run_fanin(script, base_full).returncode, 0)
+        # Valid PR docs-only skip
+        pr_skip = {
+            **base_full,
+            "EVENT_NAME": "pull_request",
+            "FULL_RUN": "false",
+            "TIER": "0",
+            "REASON": "docs-only",
+            "CORE_ENABLED": "false",
+            "CORE_RESULT": "skipped",
+            "DEVICE_ENABLED": "false",
+            "DEVICE_RESULT": "skipped",
+            "WEAR_ENABLED": "false",
+            "WEAR_RESULT": "skipped",
+        }
+        self.assertEqual(self._run_fanin(script, pr_skip).returncode, 0)
+        # Invalid / contradictory cases must fail closed
+        for label, overrides in (
+            ("merge_group_contradictory_skip", {"DEVICE_ENABLED": "false", "DEVICE_RESULT": "skipped"}),
+            ("push_full_run_false", {"EVENT_NAME": "push", "FULL_RUN": "false"}),
+            ("workflow_dispatch_full_run_false", {"EVENT_NAME": "workflow_dispatch", "FULL_RUN": "false"}),
+            ("invalid_full_run_empty", {"FULL_RUN": ""}),
+            ("classify_failed", {"CLASSIFY_RESULT": "failure"}),
+        ):
+            with self.subTest(case=label):
+                proc = self._run_fanin(script, {**base_full, **overrides})
+                self.assertNotEqual(proc.returncode, 0, f"{label} unexpectedly passed: {proc.stdout}")
 
 
 if __name__ == "__main__":

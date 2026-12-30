@@ -53,6 +53,9 @@ CPU 的 pip/npm 缓存仅复用下载，仍重新创建虚拟环境并执行所�
 4. 勾选 **Require merge queue**（GitHub 自动以 `merge_group` 事件触发完整回归；合并前将运行全量 8 crate Windows 测试、Debug/Release CPU 检查与全部必需设备检查）。
 5. 保存规则。
 
+> [!IMPORTANT]
+> 在对 `main` 正式强制启用 Merge Queue 前，还需为 6 个专用工作流（`calibration-design.yml`、`guarded-dynamics.yml`、`decoupled-dynamics.yml`、`wrinkle-handoff.yml`、`joint-lod.yml`、`craft-regions.yml`）补齐 `merge_group` 覆盖（尤其是 `craft-regions.yml`，当前仅在 `pull_request` 触发、不在 `push` 触发）。
+
 ## 本地复查
 
 ```sh
