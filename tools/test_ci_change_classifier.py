@@ -186,11 +186,21 @@ class CiChangeClassifierTests(unittest.TestCase):
             "docs/reachin-stockings-material-v1.schema.json",
             "docs/tension-v1.json",
         ):
-            result = clf.classify_paths([p])
-            self.assertGreaterEqual(result["tier"], 1, p)
-            self.assertTrue(result["cpu_rust"], p)
-            self.assertTrue(result["win_any"], p)
-            self.assertTrue(result["blender_native"], p)
+            with self.subTest(path=p):
+                result = clf.classify_paths([p])
+                self.assert_full(result, f"schema-or-contract:{p}")
+                self.assertIs(result["cpu_gpu_cpu_tests"], True, p)
+
+    def test_validation_non_doc_inputs_trigger_full_run(self) -> None:
+        for p in (
+            "validation/asset-v1/black.rsk.json",
+            "validation/asset-v1/expected.json",
+            "validation/hosiery-v1/manifest.json",
+        ):
+            with self.subTest(path=p):
+                result = clf.classify_paths([p])
+                self.assert_full(result, f"validation-input:{p}")
+                self.assertIs(result["cpu_gpu_cpu_tests"], True, p)
 
     def test_unknown_path_and_cargo_lock_force_full_run(self) -> None:
         for p in ("Cargo.toml", "Cargo.lock", "scripts/mystery.sh", "crates/new-crate/src/lib.rs"):
@@ -226,7 +236,11 @@ class CiChangeClassifierTests(unittest.TestCase):
             (["--paths", "docs/README.md"], 0, "docs-only"),
             (["--event", "workflow_dispatch"], 3, "forced-full-run"),
             (["--event", "unknown"], 3, "unrecognized-event"),
-            (["--event", "push"], 3, "missing-or-invalid-base-sha"),
+            (["--event", "merge_group"], 3, "merge-group-full-run"),
+            (["--event", "merge_group", "--paths", "docs/README.md"], 3, "merge-group-full-run"),
+            (["--event", "push"], 3, "push-full-run"),
+            (["--event", "push", "--paths", "docs/README.md"], 3, "push-full-run"),
+            (["--event", "pull_request"], 3, "missing-or-invalid-base-sha"),
         ):
             with self.subTest(args=args):
                 out = io.StringIO()
@@ -236,6 +250,121 @@ class CiChangeClassifierTests(unittest.TestCase):
                 self.assertEqual(data["mode"], "report-only")
                 self.assertEqual(data["tier"], tier)
                 self.assertEqual(data["reason"], reason)
+
+    def test_github_output_active_mode_for_pr_tiers_and_fallbacks(self) -> None:
+        cases = (
+            (
+                ["--event", "pull_request", "--paths", "docs/CI_TIERS.md"],
+                {
+                    "mode": "active",
+                    "tier": "0",
+                    "full_run": "false",
+                    "reason": "docs-only",
+                    "changed_count": "1",
+                    "cpu_python_qa": "false",
+                    "cpu_rust": "false",
+                    "cpu_gpu_cpu_tests": "false",
+                    "win_core": "false",
+                    "win_wear": "false",
+                    "win_device": "false",
+                    "blender_native": "false",
+                },
+            ),
+            (
+                ["--event", "pull_request", "--paths", "apps/reachin-studio/src/ui.rs"],
+                {
+                    "mode": "active",
+                    "tier": "3",
+                    "full_run": "false",
+                    "reason": "app:studio",
+                    "changed_count": "1",
+                    "cpu_python_qa": "true",
+                    "cpu_rust": "false",
+                    "cpu_gpu_cpu_tests": "false",
+                    "win_core": "true",
+                    "win_wear": "true",
+                    "win_device": "false",
+                    "blender_native": "false",
+                },
+            ),
+            (
+                ["--event", "pull_request", "--paths", "plugins/blender/test_native_source.py"],
+                {
+                    "mode": "active",
+                    "tier": "1",
+                    "full_run": "false",
+                    "reason": "blender-infra",
+                    "changed_count": "1",
+                    "cpu_python_qa": "true",
+                    "cpu_rust": "false",
+                    "cpu_gpu_cpu_tests": "false",
+                    "win_core": "false",
+                    "win_wear": "false",
+                    "win_device": "false",
+                    "blender_native": "true",
+                },
+            ),
+            (
+                ["--event", "pull_request", "--base", clf.ZERO_SHA, "--head", "a" * 40, "--pr-head", "b" * 40],
+                {
+                    "mode": "active",
+                    "tier": "3",
+                    "full_run": "true",
+                    "reason": "missing-or-invalid-base-sha",
+                    "changed_count": "0",
+                    "cpu_python_qa": "true",
+                    "cpu_rust": "true",
+                    "cpu_gpu_cpu_tests": "true",
+                    "win_core": "true",
+                    "win_wear": "true",
+                    "win_device": "true",
+                    "blender_native": "true",
+                },
+            ),
+            (
+                ["--event", "merge_group", "--paths", "docs/CI_TIERS.md"],
+                {
+                    "mode": "active",
+                    "tier": "3",
+                    "full_run": "true",
+                    "reason": "merge-group-full-run",
+                    "changed_count": "0",
+                    "cpu_rust": "true",
+                    "win_core": "true",
+                    "win_device": "true",
+                },
+            ),
+            (
+                ["--event", "push", "--paths", "docs/CI_TIERS.md"],
+                {
+                    "mode": "active",
+                    "tier": "3",
+                    "full_run": "true",
+                    "reason": "push-full-run",
+                    "changed_count": "0",
+                    "cpu_rust": "true",
+                    "win_core": "true",
+                    "win_device": "true",
+                },
+            ),
+        )
+        for args, expected in cases:
+            with self.subTest(args=args), tempfile.TemporaryDirectory() as tmp:
+                output_file = Path(tmp) / "github_output"
+                output_file.write_text("existing=1\n", encoding="utf-8")
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(clf.main([*args, "--github-output", str(output_file)]), 0)
+                data = json.loads(out.getvalue())
+                self.assertEqual(data["mode"], "active")
+                kv = dict(
+                    line.split("=", 1)
+                    for line in output_file.read_text(encoding="utf-8").splitlines()
+                    if line
+                )
+                self.assertEqual(kv["existing"], "1")
+                for key, value in expected.items():
+                    self.assertEqual(kv[key], value, f"{key} mismatch for {args}")
 
     def test_git_sha_arguments_checked_before_diff(self) -> None:
         good = "a" * 40

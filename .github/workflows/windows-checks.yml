@@ -2,6 +2,7 @@ name: Windows checks
 
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
@@ -19,9 +20,44 @@ env:
   CARGO_PROFILE_DEV_OPT_LEVEL: "1"
 
 jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      win_core: ${{ steps.classify.outputs.win_core }}
+      win_wear: ${{ steps.classify.outputs.win_wear }}
+      win_device: ${{ steps.classify.outputs.win_device }}
+      full_run: ${{ steps.classify.outputs.full_run }}
+      tier: ${{ steps.classify.outputs.tier }}
+      reason: ${{ steps.classify.outputs.reason }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - name: Classify change tier and select Windows jobs
+        id: classify
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          MERGE_OR_PUSH_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python3 tools/ci_change_classifier.py \
+            --event "$EVENT_NAME" \
+            --base "$BASE_SHA" \
+            --head "$MERGE_OR_PUSH_SHA" \
+            --pr-head "$PR_HEAD_SHA" \
+            --github-output "$GITHUB_OUTPUT"
+
   # Keep the workspace tests and Studio/FFI export checks on one runner so
   # they share their build artifacts; rendering runs on the device runner.
   windows-core-and-existing-gates:
+    needs: classify
+    if: needs.classify.outputs.win_core == 'true'
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -30,7 +66,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: windows-checks-opt1-v1
-      - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli -p reachin-studio
+      - name: Run full 8-crate Windows test suite
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli -p reachin-studio
       - run: cargo +stable-x86_64-pc-windows-msvc build --locked -p reachin-studio -p reachin-cli -p reachin-ffi
       - run: python crates/reachin-ffi/clients/python_client.py --lib target\debug\reachin_ffi.dll
       - name: Execute additive multi-item Python client against the Windows DLL
@@ -59,6 +96,8 @@ jobs:
   # The two standalone replay targets resolve different dependency features
   # from the workspace suite. Keep both exact feature sets on a parallel runner.
   windows-static-wear-replay:
+    needs: classify
+    if: needs.classify.outputs.win_wear == 'true'
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -99,6 +138,8 @@ jobs:
   # Reuse the device runner's GPU build and separate cache for the render
   # and contact checks, in parallel with the core/Studio/export runner.
   windows-required-device-bundle:
+    needs: classify
+    if: needs.classify.outputs.win_device == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -188,31 +229,57 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib contact_debug_and_fallback -- --nocapture
 
-  # Keep the pre-existing check context, but require all three actual suites.
+  # Keep the pre-existing check context, and validate every Windows lane against its classifier output.
   windows-studio-and-exports:
     name: windows-studio-and-exports
-    needs: [windows-core-and-existing-gates, windows-required-device-bundle, windows-static-wear-replay]
+    needs: [classify, windows-core-and-existing-gates, windows-required-device-bundle, windows-static-wear-replay]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Require success of all three Windows jobs
+      - name: Require enabled Windows jobs to succeed and allow skips only when disabled
         shell: bash
         env:
+          CLASSIFY_RESULT: ${{ needs['classify'].result }}
+          TIER: ${{ needs['classify'].outputs.tier }}
+          REASON: ${{ needs['classify'].outputs.reason }}
+          CORE_ENABLED: ${{ needs['classify'].outputs.win_core }}
           CORE_RESULT: ${{ needs['windows-core-and-existing-gates'].result }}
+          DEVICE_ENABLED: ${{ needs['classify'].outputs.win_device }}
           DEVICE_RESULT: ${{ needs['windows-required-device-bundle'].result }}
+          WEAR_ENABLED: ${{ needs['classify'].outputs.win_wear }}
           WEAR_RESULT: ${{ needs['windows-static-wear-replay'].result }}
         run: |
           set -euo pipefail
-          core="${CORE_RESULT:-missing}"
-          device="${DEVICE_RESULT:-missing}"
-          wear="${WEAR_RESULT:-missing}"
-          printf 'Windows core: %s\n' "$core"
-          printf 'Windows required device: %s\n' "$device"
-          printf 'Windows static wear replay: %s\n' "$wear"
-          if [[ "$core" != success || "$device" != success || "$wear" != success ]]; then
-            echo 'All three actual Windows jobs must succeed.'
+          printf 'tier=%s reason=%s\n' "$TIER" "$REASON"
+          printf 'classify=%s core=%s(enabled=%s) device=%s(enabled=%s) wear=%s(enabled=%s)\n' \
+            "$CLASSIFY_RESULT" \
+            "$CORE_RESULT" "$CORE_ENABLED" \
+            "$DEVICE_RESULT" "$DEVICE_ENABLED" \
+            "$WEAR_RESULT" "$WEAR_ENABLED"
+          if [[ "$CLASSIFY_RESULT" != success ]]; then
+            echo 'classify must succeed.'
             exit 1
           fi
-          echo 'All three actual Windows jobs succeeded.'
+          check_lane() {
+            local name="$1" enabled="$2" result="$3"
+            if [[ "$enabled" == "true" ]]; then
+              if [[ "$result" != "success" ]]; then
+                echo "ERROR: $name was required (enabled=true) but finished with '$result'."
+                return 1
+              fi
+            elif [[ "$enabled" == "false" ]]; then
+              if [[ "$result" != "skipped" ]]; then
+                echo "ERROR: $name was disabled (enabled=false) but finished with '$result'."
+                return 1
+              fi
+            else
+              echo "ERROR: $name has missing or invalid enabled output '$enabled'."
+              return 1
+            fi
+          }
+          check_lane windows-core-and-existing-gates "$CORE_ENABLED" "$CORE_RESULT"
+          check_lane windows-required-device-bundle "$DEVICE_ENABLED" "$DEVICE_RESULT"
+          check_lane windows-static-wear-replay "$WEAR_ENABLED" "$WEAR_RESULT"
+          echo 'All required Windows jobs succeeded.'
