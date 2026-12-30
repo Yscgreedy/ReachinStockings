@@ -1,28 +1,32 @@
 <#
 .SYNOPSIS
-    Prepares and optionally registers a local Windows GitHub Actions self-hosted runner
-    for Yscgreedy/ReachinStockings (tuned for Ryzen 9 7945HX, 32 GB RAM, RTX 4060, D: drive).
+    Prepares and optionally registers a generic Windows GitHub Actions self-hosted runner
+    with persistent Cargo caches, optional lld-link detection, and low-priority startup.
 
 .DESCRIPTION
-    Creates persistent workspace directories on D:\reachin-ci-runner (warm Cargo cache and
-    target directory), downloads the official GitHub Actions Windows x64 runner archive when
-    requested, and optionally registers the runner and/or an on-logon Scheduled Task.
+    Repo-agnostic setup script with zero hardcoded usernames, repository names, or hardware
+    constants. Auto-detects -RepoUrl from `git remote get-url origin` when omitted, chooses
+    a sensible default -WorkDir on D:\ci-runners\<slug> (or $env:LOCALAPPDATA\ci-runners\<slug>),
+    and enables an AtLogOn low-priority Scheduled Task by default (pass -SkipStartupTask to
+    opt out).
 
-    Safe by default: this script does NOT register a live runner unless -Token is explicitly
-    provided. On-logon Scheduled Task installation is enabled by default (pass -SkipStartupTask
-    to opt out).
-
-.PARAMETER WorkDir
-    Root directory for the runner, Cargo cache, and warm target dir. Default: D:\reachin-ci-runner
+    Does NOT register a live GitHub runner unless -Token is explicitly supplied.
 
 .PARAMETER RepoUrl
-    GitHub repository URL. Default: https://github.com/Yscgreedy/ReachinStockings
+    GitHub repository or organization URL. When omitted, auto-detected from git remote `origin`.
+
+.PARAMETER WorkDir
+    Root directory for runner, Cargo cache, and warm target dir.
+    Default: D:\ci-runners\<slug> if D:\ exists, else $env:LOCALAPPDATA\ci-runners\<slug>.
 
 .PARAMETER RunnerName
-    Name shown in GitHub Actions -> Runners. Default: win-7945hx-local
+    Name shown in GitHub Actions -> Runners. Default: win-$env:COMPUTERNAME-<slug>
 
 .PARAMETER Labels
-    Comma-separated runner labels. Default: self-hosted,windows,x64,local-7945hx,rtx4060
+    Comma-separated runner labels. Default: self-hosted,windows,x64,local-ci
+
+.PARAMETER TaskName
+    Windows Scheduled Task name for AtLogOn auto-start. Default: LocalCIRunner-$RunnerName
 
 .PARAMETER RunnerVersion
     GitHub Actions runner release version to download. Default: 2.323.0
@@ -34,20 +38,20 @@
     Short-lived GitHub Actions runner registration token. If omitted, config.cmd is skipped.
 
 .PARAMETER SkipStartupTask
-    When set, skips registering the Windows Scheduled Task (AtLogOn, low priority) that
-    invokes start-runner.ps1 automatically on logon.
+    When set, skips registering the Windows Scheduled Task (AtLogOn, low priority).
 
 .EXAMPLE
-    .\setup-runner.ps1 -WorkDir D:\reachin-ci-runner
+    .\setup-runner.ps1
     .\setup-runner.ps1 -Token "<REG_TOKEN>" -RunnerSha256 "<SHA256>"
-    .\setup-runner.ps1 -Token "<REG_TOKEN>" -SkipStartupTask
+    .\setup-runner.ps1 -RepoUrl https://github.com/acme/demo-repo -Token "<REG_TOKEN>" -SkipStartupTask
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    [string]$WorkDir = 'D:\reachin-ci-runner',
-    [string]$RepoUrl = 'https://github.com/Yscgreedy/ReachinStockings',
-    [string]$RunnerName = 'win-7945hx-local',
-    [string]$Labels = 'self-hosted,windows,x64,local-7945hx,rtx4060',
+    [string]$RepoUrl = '',
+    [string]$WorkDir = '',
+    [string]$RunnerName = '',
+    [string]$Labels = 'self-hosted,windows,x64,local-ci',
+    [string]$TaskName = '',
     [string]$RunnerVersion = '2.323.0',
     [string]$RunnerSha256 = '',
     [string]$Token = '',
@@ -56,6 +60,53 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+function Resolve-RepoUrlFromGit {
+    $raw = (& git remote get-url origin 2>$null | Out-String).Trim()
+    if (-not $raw) {
+        return ''
+    }
+    if ($raw -match '^git@github\.com:([^/]+/[^/]+?)(?:\.git)?$') {
+        return "https://github.com/$($Matches[1])"
+    }
+    if ($raw -match '^ssh://git@github\.com/([^/]+/[^/]+?)(?:\.git)?$') {
+        return "https://github.com/$($Matches[1])"
+    }
+    if ($raw -match '^https://github\.com/([^/]+/[^/]+?)(?:\.git)?$') {
+        return "https://github.com/$($Matches[1])"
+    }
+    return $raw -replace '\.git$', ''
+}
+
+function Get-RepoSlug([string]$Url) {
+    $trimmed = $Url.TrimEnd('/')
+    if ($trimmed -match '/([^/]+)$') {
+        return ($Matches[1].ToLowerInvariant() -replace '[^a-z0-9._-]', '-')
+    }
+    return 'default-repo'
+}
+
+if (-not $RepoUrl) {
+    $RepoUrl = Resolve-RepoUrlFromGit
+}
+if (-not $RepoUrl) {
+    throw 'Could not determine -RepoUrl from `git remote get-url origin`. Pass -RepoUrl explicitly.'
+}
+
+$Slug = Get-RepoSlug $RepoUrl
+if (-not $WorkDir) {
+    if (Test-Path -LiteralPath 'D:\') {
+        $WorkDir = Join-Path -Path 'D:\ci-runners' -ChildPath $Slug
+    } else {
+        $WorkDir = Join-Path -Path $env:LOCALAPPDATA -ChildPath "ci-runners\$Slug"
+    }
+}
+if (-not $RunnerName) {
+    $RunnerName = "win-$($env:COMPUTERNAME.ToLowerInvariant())-$Slug"
+}
+if (-not $TaskName) {
+    $TaskName = "LocalCIRunner-$RunnerName"
+}
 
 $RunnerDir = Join-Path -Path $WorkDir -ChildPath 'runner'
 $RunnerWorkDir = Join-Path -Path $WorkDir -ChildPath 'work'
@@ -66,7 +117,12 @@ $ArchiveName = "actions-runner-win-x64-$RunnerVersion.zip"
 $ArchivePath = Join-Path -Path $DownloadsDir -ChildPath $ArchiveName
 $DownloadUrl = "https://github.com/actions/runner/releases/download/v$RunnerVersion/$ArchiveName"
 
-# 1. Create persistent directories (warm Cargo cache + target dir on D:)
+Write-Host "[setup] RepoUrl=$RepoUrl"
+Write-Host "[setup] WorkDir=$WorkDir"
+Write-Host "[setup] RunnerName=$RunnerName"
+Write-Host "[setup] Labels=$Labels"
+
+# 1. Create persistent directories (warm Cargo cache + target dir)
 foreach ($dir in @($WorkDir, $RunnerDir, $RunnerWorkDir, $CargoHome, $TargetDir, $DownloadsDir)) {
     if (-not (Test-Path -LiteralPath $dir)) {
         if ($PSCmdlet.ShouldProcess($dir, 'Create directory')) {
@@ -81,7 +137,7 @@ $lldLink = Get-Command -Name 'lld-link.exe' -ErrorAction SilentlyContinue
 if ($null -ne $lldLink) {
     Write-Host "[setup] Detected lld-link: $($lldLink.Source)"
 } else {
-    Write-Host '[setup] lld-link not found on PATH; default MSVC link.exe will be used (install LLVM to enable faster links).'
+    Write-Host '[setup] lld-link not found on PATH; default MSVC link.exe will be used.'
 }
 
 # 3. Download and extract GitHub Actions runner binary if not yet present
@@ -142,7 +198,7 @@ if ($Token) {
     }
 } else {
     Write-Host '[setup] -Token not provided; skipping runner registration.'
-    Write-Host "[setup] To register later, run: .\setup-runner.ps1 -WorkDir `"$WorkDir`" -Token `"<TOKEN>`""
+    Write-Host "[setup] To register later, run: .\setup-runner.ps1 -RepoUrl `"$RepoUrl`" -WorkDir `"$WorkDir`" -Token `"<TOKEN>`""
 }
 
 # 5. Windows Scheduled Task (enabled by default; pass -SkipStartupTask to opt out)
@@ -151,7 +207,6 @@ if (-not $SkipStartupTask) {
     if (-not (Test-Path -LiteralPath $StartScript)) {
         throw "Start script not found: $StartScript"
     }
-    $TaskName = "ReachinCI-Runner-$RunnerName"
     $PwshExe = (Get-Command -Name 'powershell.exe').Source
     $ActionArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File `"$StartScript`" -WorkDir `"$WorkDir`""
     if ($PSCmdlet.ShouldProcess($TaskName, 'Register AtLogOn Scheduled Task')) {

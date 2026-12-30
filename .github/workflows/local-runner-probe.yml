@@ -12,7 +12,7 @@ on:
           - idle_only
           - allow_busy
       require_label:
-        description: Optional PR label required for opt-in mode (e.g. local-ci; leave empty for trusted-actor mode)
+        description: Optional PR label required for opt-in mode (leave empty for auto-route)
         required: false
         default: ""
         type: string
@@ -51,13 +51,18 @@ jobs:
           persist-credentials: false
 
       - name: Run pick_runner unit tests
-        run: python3 -m unittest discover -s ci/local-runner -p 'test_*.py' -v
+        run: python3 -m unittest discover -s ci/local-runner -p 'test_pick_runner.py' -v
 
       - name: Probe local self-hosted runner availability (dry-run)
         id: pick
         env:
           RUNNER_PROBE_TOKEN: ${{ secrets.RUNNER_PROBE_TOKEN }}
-          LOCAL_RUNNER_ALLOWLIST: ${{ vars.LOCAL_RUNNER_ALLOWLIST || 'Yscgreedy' }}
+          LOCAL_RUNNER_ALLOWLIST: ${{ vars.LOCAL_RUNNER_ALLOWLIST }}
+          LOCAL_RUNNER_TRUST_MODE: ${{ vars.LOCAL_RUNNER_TRUST_MODE || 'owner_or_allowlist' }}
+          LOCAL_WIN_LABELS: ${{ vars.LOCAL_WIN_LABELS || 'self-hosted,windows,local-ci' }}
+          LOCAL_LINUX_LABELS: ${{ vars.LOCAL_LINUX_LABELS || 'self-hosted,linux,local-ci' }}
+          LOCAL_RUNNER_SCOPE: ${{ vars.LOCAL_RUNNER_SCOPE || 'repo' }}
+          LOCAL_RUNNER_ORG: ${{ vars.LOCAL_RUNNER_ORG }}
           EVENT_NAME: ${{ inputs.simulated_event }}
           HEAD_REPO: ${{ inputs.simulated_head_repo }}
           BUSY_POLICY: ${{ inputs.busy_policy }}

@@ -5,11 +5,11 @@
     mounting the Docker socket or re-pulling from GHCR on every job.
 
 .DESCRIPTION
-    Runs ONCE on the Windows host using host Docker Desktop and `gh auth token` (or an
-    explicit -GhcrToken). Reads ci/blender/carrier.lock.json, pulls the exact pinned
-    sha256 manifest digest using a freshly allocated temporary DOCKER_CONFIG, copies
-    matched-ref.txt, labels.json, and carrier/ into <VolumeName>/<digest>/, and cleans
-    up temporary auth credentials and containers immediately.
+    ReachinStockings overlay helper. Runs ONCE on the Windows host using host Docker Desktop
+    and `gh auth token` (or an explicit -GhcrToken). Reads ci/blender/carrier.lock.json,
+    pulls the exact pinned sha256 manifest digest using a temporary DOCKER_CONFIG, copies
+    matched-ref.txt, labels.json, and carrier/ into <VolumeName>/<digest>/, and cleans up
+    temporary auth credentials and containers immediately.
 
     Downstream `ci/blender/consume.py install` inside the runner still executes 100%
     of SHA-256, archive size, OCI labels, receipt, license inventory, and version checks.
@@ -30,14 +30,10 @@
 .PARAMETER HelperImage
     Lightweight Linux image used to copy staged bytes into the named volume.
     Default: alpine:3.20
-
-.EXAMPLE
-    .\ci\local-runner\linux-docker\seed-blender-cache.ps1
-    .\ci\local-runner\linux-docker\seed-blender-cache.ps1 -VolumeName linux-docker_reachin-blender-carrier-cache
 #>
 [CmdletBinding()]
 param(
-    [string]$LockPath = (Join-Path -Path $PSScriptRoot -ChildPath '..\..\blender\carrier.lock.json'),
+    [string]$LockPath = (Join-Path -Path $PSScriptRoot -ChildPath '..\..\..\blender\carrier.lock.json'),
     [string]$VolumeName = 'linux-docker_reachin-blender-carrier-cache',
     [string]$GhcrToken = '',
     [string]$GhcrUser = '',
@@ -79,7 +75,6 @@ if (-not $GhcrUser) {
 Write-Host "[seed] Target ref: $Ref"
 Write-Host "[seed] Target Docker volume: $VolumeName -> /$DigestHex/"
 
-# Ensure Docker volume exists
 docker volume create $VolumeName | Out-Null
 if ($LASTEXITCODE -ne 0) {
     throw "Failed to create/ensure Docker volume $VolumeName"
@@ -96,7 +91,6 @@ $PullCid = ''
 $CopyCid = ''
 
 try {
-    # 1. Pull exact locked digest with isolated temporary Docker config
     $env:DOCKER_CONFIG = $DockerConfigDir
     $GhcrToken | docker login ghcr.io -u $GhcrUser --password-stdin | Out-Null
     if ($LASTEXITCODE -ne 0) {
@@ -115,7 +109,6 @@ try {
     }
     $env:DOCKER_CONFIG = $OldDockerConfig
 
-    # 2. Read matched-ref.txt, labels.json, and /carrier/. from a stopped container
     $RepoDigests = @(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' $Ref)
     $Matched = @($RepoDigests | Where-Object { $_.Trim() -eq $Ref })
     if ($Matched.Count -ne 1) {
@@ -140,7 +133,6 @@ try {
     docker rm $PullCid | Out-Null
     $PullCid = ''
 
-    # 3. Copy staged files into Docker named volume at /<digest>/ (readable by UID 1001)
     docker pull $HelperImage | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to pull helper image $HelperImage"

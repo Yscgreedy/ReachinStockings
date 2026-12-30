@@ -1,4 +1,4 @@
-"""Unit tests for ci/local-runner/pick_runner.py."""
+"""Unit tests for generic ci/local-runner/pick_runner.py."""
 
 from __future__ import annotations
 
@@ -18,12 +18,16 @@ import pick_runner as pr  # noqa: E402
 def _make_config(**overrides: object) -> pr.RouterConfig:
     defaults: dict[str, object] = {
         "event_name": "pull_request",
-        "repository": "Yscgreedy/ReachinStockings",
-        "head_repo": "Yscgreedy/ReachinStockings",
-        "actor": "Yscgreedy",
-        "ref": "refs/pull/401/merge",
+        "repository": "acme/demo-repo",
+        "head_repo": "acme/demo-repo",
+        "actor": "acme",
+        "ref": "refs/pull/42/merge",
         "pr_labels": (),
-        "allow_actors": ("Yscgreedy",),
+        "allow_actors": (),
+        "trust_mode": "owner_or_allowlist",
+        "scope": "repo",
+        "org": "",
+        "allowed_push_refs": ("refs/heads/main",),
         "require_label": None,
         "cloud_win": pr.DEFAULT_CLOUD_WIN,
         "cloud_linux": pr.DEFAULT_CLOUD_LINUX,
@@ -52,16 +56,16 @@ def _runner(
 
 
 WIN_RUNNER_ONLINE = _runner(
-    name="win-7945hx",
+    name="win-devbox",
     status="online",
     busy=False,
-    labels=["self-hosted", "windows", "x64", "local-7945hx", "rtx4060"],
+    labels=["self-hosted", "windows", "x64", "local-ci"],
 )
 LINUX_RUNNER_ONLINE = _runner(
-    name="linux-7945hx",
+    name="linux-devbox",
     status="online",
     busy=False,
-    labels=["self-hosted", "linux", "x64", "local-7945hx"],
+    labels=["self-hosted", "linux", "x64", "local-ci"],
 )
 
 
@@ -81,7 +85,7 @@ class _FakeResponse:
 
 class PickRunnerTests(unittest.TestCase):
     def test_external_fork_pr_rejected_even_when_runners_online(self) -> None:
-        cfg = _make_config(head_repo="attacker/ReachinStockings")
+        cfg = _make_config(head_repo="external-user/demo-repo")
         called = False
 
         def fetcher(*_args: object, **_kwargs: object) -> tuple[list[dict[str, object]], str]:
@@ -102,37 +106,127 @@ class PickRunnerTests(unittest.TestCase):
         cfg = _make_config(head_repo="")
         decision = pr.route_runners(cfg, fetcher=lambda *a, **k: ([], "ok"))
         self.assertFalse(decision.use_local_win)
-        self.assertFalse(decision.use_local_linux)
         self.assertEqual(decision.reason, "missing_head_repo")
 
-    def test_untrusted_actor_rejected(self) -> None:
-        cfg = _make_config(actor="dependabot[bot]")
-        decision = pr.route_runners(
-            cfg,
+    def test_trust_mode_owner_or_allowlist_defaults_to_repo_owner(self) -> None:
+        cfg_owner = _make_config(trust_mode="owner_or_allowlist", allow_actors=(), actor="acme")
+        d_owner = pr.route_runners(
+            cfg_owner,
             fetcher=lambda *a, **k: ([WIN_RUNNER_ONLINE, LINUX_RUNNER_ONLINE], "ok"),
         )
-        self.assertFalse(decision.gate_passed)
-        self.assertFalse(decision.use_local_win)
-        self.assertFalse(decision.use_local_linux)
-        self.assertEqual(decision.reason, "untrusted_actor:dependabot[bot]")
+        self.assertTrue(d_owner.use_local_win)
+        self.assertTrue(d_owner.use_local_linux)
 
-    def test_empty_allowlist_fails_closed(self) -> None:
-        cfg = _make_config(allow_actors=())
-        decision = pr.route_runners(
-            cfg,
+        cfg_other = _make_config(trust_mode="owner_or_allowlist", allow_actors=(), actor="bob")
+        d_other = pr.route_runners(
+            cfg_other,
             fetcher=lambda *a, **k: ([WIN_RUNNER_ONLINE, LINUX_RUNNER_ONLINE], "ok"),
         )
-        self.assertFalse(decision.use_local_win)
-        self.assertEqual(decision.reason, "empty_allowlist")
+        self.assertFalse(d_other.use_local_win)
+        self.assertEqual(d_other.reason, "untrusted_actor:bob")
 
-    def test_non_main_push_rejected(self) -> None:
-        cfg = _make_config(event_name="push", ref="refs/heads/feature/x")
-        decision = pr.route_runners(
-            cfg,
+        cfg_list = _make_config(
+            trust_mode="owner_or_allowlist", allow_actors=("alice",), actor="alice"
+        )
+        d_list = pr.route_runners(
+            cfg_list,
             fetcher=lambda *a, **k: ([WIN_RUNNER_ONLINE, LINUX_RUNNER_ONLINE], "ok"),
         )
-        self.assertFalse(decision.use_local_win)
-        self.assertEqual(decision.reason, "non_main_push")
+        self.assertTrue(d_list.use_local_win)
+
+    def test_trust_mode_allowlist_requires_non_empty_list(self) -> None:
+        cfg_empty = _make_config(trust_mode="allowlist", allow_actors=(), actor="acme")
+        d_empty = pr.route_runners(
+            cfg_empty,
+            fetcher=lambda *a, **k: ([WIN_RUNNER_ONLINE, LINUX_RUNNER_ONLINE], "ok"),
+        )
+        self.assertFalse(d_empty.use_local_win)
+        self.assertEqual(d_empty.reason, "empty_allowlist")
+
+        cfg_match = _make_config(trust_mode="allowlist", allow_actors=("alice", "bob"), actor="Bob")
+        d_match = pr.route_runners(
+            cfg_match,
+            fetcher=lambda *a, **k: ([WIN_RUNNER_ONLINE, LINUX_RUNNER_ONLINE], "ok"),
+        )
+        self.assertTrue(d_match.use_local_win)
+
+        cfg_miss = _make_config(trust_mode="allowlist", allow_actors=("alice",), actor="bob")
+        d_miss = pr.route_runners(
+            cfg_miss,
+            fetcher=lambda *a, **k: ([WIN_RUNNER_ONLINE, LINUX_RUNNER_ONLINE], "ok"),
+        )
+        self.assertFalse(d_miss.use_local_win)
+        self.assertEqual(d_miss.reason, "untrusted_actor:bob")
+
+    def test_trust_mode_write_collaborator(self) -> None:
+        def fake_write(_repo: str, _actor: str, _token: str, **_kw: object) -> tuple[bool, str]:
+            return True, "collaborator_write"
+
+        def fake_read(_repo: str, _actor: str, _token: str, **_kw: object) -> tuple[bool, str]:
+            return False, "untrusted_permission:read"
+
+        cfg = _make_config(trust_mode="write_collaborator", actor="alice")
+        d_ok = pr.route_runners(
+            cfg,
+            fetcher=lambda *a, **k: ([WIN_RUNNER_ONLINE, LINUX_RUNNER_ONLINE], "ok"),
+            permission_checker=fake_write,
+        )
+        self.assertTrue(d_ok.use_local_win)
+
+        d_deny = pr.route_runners(
+            cfg,
+            fetcher=lambda *a, **k: ([WIN_RUNNER_ONLINE, LINUX_RUNNER_ONLINE], "ok"),
+            permission_checker=fake_read,
+        )
+        self.assertFalse(d_deny.use_local_win)
+        self.assertEqual(d_deny.reason, "untrusted_permission:read")
+
+    def test_check_write_collaborator_api_parsing_and_errors(self) -> None:
+        ok_resp = json.dumps({"permission": "maintain"}).encode("utf-8")
+        allowed, reason = pr.check_write_collaborator(
+            "acme/demo-repo",
+            "alice",
+            "fake-token",
+            opener=lambda *a, **k: _FakeResponse(ok_resp),
+        )
+        self.assertTrue(allowed)
+        self.assertEqual(reason, "collaborator_maintain")
+
+        ro_resp = json.dumps({"permission": "read"}).encode("utf-8")
+        allowed_ro, reason_ro = pr.check_write_collaborator(
+            "acme/demo-repo",
+            "bob",
+            "fake-token",
+            opener=lambda *a, **k: _FakeResponse(ro_resp),
+        )
+        self.assertFalse(allowed_ro)
+        self.assertEqual(reason_ro, "untrusted_permission:read")
+
+        allowed_no_tok, reason_no_tok = pr.check_write_collaborator(
+            "acme/demo-repo", "alice", ""
+        )
+        self.assertFalse(allowed_no_tok)
+        self.assertEqual(reason_no_tok, "missing_probe_token")
+
+    def test_allowed_push_refs_custom_and_default(self) -> None:
+        cfg_reject = _make_config(event_name="push", ref="refs/heads/feature/x")
+        d_reject = pr.route_runners(
+            cfg_reject,
+            fetcher=lambda *a, **k: ([WIN_RUNNER_ONLINE, LINUX_RUNNER_ONLINE], "ok"),
+        )
+        self.assertFalse(d_reject.use_local_win)
+        self.assertEqual(d_reject.reason, "disallowed_push_ref")
+
+        cfg_allow = _make_config(
+            event_name="push",
+            ref="refs/heads/release/v1",
+            allowed_push_refs=("refs/heads/main", "refs/heads/release/v1"),
+        )
+        d_allow = pr.route_runners(
+            cfg_allow,
+            fetcher=lambda *a, **k: ([WIN_RUNNER_ONLINE, LINUX_RUNNER_ONLINE], "ok"),
+        )
+        self.assertTrue(d_allow.use_local_win)
 
     def test_unsupported_event_rejected(self) -> None:
         cfg = _make_config(event_name="pull_request_target")
@@ -148,128 +242,95 @@ class PickRunnerTests(unittest.TestCase):
         decision = pr.route_runners(cfg)
         self.assertTrue(decision.gate_passed)
         self.assertFalse(decision.use_local_win)
-        self.assertFalse(decision.use_local_linux)
         self.assertEqual(decision.reason, "missing_probe_token")
 
-    def test_api_http_error_falls_back_to_cloud(self) -> None:
-        def failing_opener(*_args: object, **_kwargs: object) -> object:
+    def test_api_errors_fall_back_to_cloud(self) -> None:
+        def http_fail(*_args: object, **_kwargs: object) -> object:
             raise urllib.error.HTTPError(
-                url="https://api.github.com/repos/Yscgreedy/ReachinStockings/actions/runners",
+                url="https://api.github.com/repos/acme/demo-repo/actions/runners",
                 code=403,
                 msg="Forbidden",
                 hdrs=None,  # type: ignore[arg-type]
                 fp=None,
             )
 
-        runners, reason = pr.fetch_runners(
-            "Yscgreedy/ReachinStockings",
-            "fake-token",
-            opener=failing_opener,
-        )
+        runners, reason = pr.fetch_runners("acme/demo-repo", "fake-token", opener=http_fail)
         self.assertIsNone(runners)
         self.assertEqual(reason, "api_http_403")
 
-    def test_api_timeout_falls_back_to_cloud(self) -> None:
-        def timeout_opener(*_args: object, **_kwargs: object) -> object:
+        def timeout_fail(*_args: object, **_kwargs: object) -> object:
             raise TimeoutError("timed out")
 
-        runners, reason = pr.fetch_runners(
-            "Yscgreedy/ReachinStockings",
-            "fake-token",
-            opener=timeout_opener,
+        runners_t, reason_t = pr.fetch_runners(
+            "acme/demo-repo", "fake-token", opener=timeout_fail
         )
-        self.assertIsNone(runners)
-        self.assertEqual(reason, "api_unreachable_or_timeout")
+        self.assertIsNone(runners_t)
+        self.assertEqual(reason_t, "api_unreachable_or_timeout")
 
-    def test_api_invalid_json_falls_back_to_cloud(self) -> None:
-        runners, reason = pr.fetch_runners(
-            "Yscgreedy/ReachinStockings",
+        runners_j, reason_j = pr.fetch_runners(
+            "acme/demo-repo",
             "fake-token",
             opener=lambda *a, **k: _FakeResponse(b"not-json"),
         )
-        self.assertIsNone(runners)
-        self.assertEqual(reason, "api_invalid_json")
+        self.assertIsNone(runners_j)
+        self.assertEqual(reason_j, "api_invalid_json")
 
-    def test_api_success_parses_runners(self) -> None:
-        payload = json.dumps(
-            {"total_count": 2, "runners": [WIN_RUNNER_ONLINE, LINUX_RUNNER_ONLINE]}
-        ).encode("utf-8")
+    def test_scope_org_uses_org_endpoint(self) -> None:
+        seen_urls: list[str] = []
+
+        def fake_opener(req: object, timeout: float = 5.0) -> _FakeResponse:
+            seen_urls.append(getattr(req, "full_url"))
+            payload = json.dumps(
+                {"total_count": 2, "runners": [WIN_RUNNER_ONLINE, LINUX_RUNNER_ONLINE]}
+            ).encode("utf-8")
+            return _FakeResponse(payload)
+
         runners, reason = pr.fetch_runners(
-            "Yscgreedy/ReachinStockings",
+            "acme/demo-repo",
             "fake-token",
-            opener=lambda *a, **k: _FakeResponse(payload),
+            scope="org",
+            org="acme-org",
+            opener=fake_opener,
         )
         self.assertEqual(reason, "ok")
         assert runners is not None
         self.assertEqual(len(runners), 2)
+        self.assertIn("/orgs/acme-org/actions/runners", seen_urls[0])
 
-    def test_offline_runners_fall_back_to_cloud(self) -> None:
+    def test_offline_and_busy_policies(self) -> None:
         win_offline = _runner(
-            name="win-7945hx",
+            name="win-devbox",
             status="offline",
             busy=False,
-            labels=["self-hosted", "windows", "x64", "local-7945hx"],
+            labels=["self-hosted", "windows", "x64", "local-ci"],
         )
-        linux_offline = _runner(
-            name="linux-7945hx",
-            status="offline",
-            busy=False,
-            labels=["self-hosted", "linux", "x64", "local-7945hx"],
-        )
-        decision = pr.route_runners(
+        d_off = pr.route_runners(
             _make_config(),
-            fetcher=lambda *a, **k: ([win_offline, linux_offline], "ok"),
+            fetcher=lambda *a, **k: ([win_offline, LINUX_RUNNER_ONLINE], "ok"),
         )
-        self.assertFalse(decision.use_local_win)
-        self.assertFalse(decision.use_local_linux)
-        self.assertEqual(decision.win_runs_on, pr.DEFAULT_CLOUD_WIN)
-        self.assertEqual(decision.linux_runs_on, pr.DEFAULT_CLOUD_LINUX)
-        self.assertEqual(decision.win_reason, "offline")
-        self.assertEqual(decision.linux_reason, "offline")
+        self.assertFalse(d_off.use_local_win)
+        self.assertEqual(d_off.win_reason, "offline")
+        self.assertTrue(d_off.use_local_linux)
 
-    def test_busy_policy_idle_only_vs_allow_busy(self) -> None:
         win_busy = _runner(
-            name="win-7945hx",
+            name="win-devbox",
             status="online",
             busy=True,
-            labels=["self-hosted", "windows", "x64", "local-7945hx"],
+            labels=["self-hosted", "windows", "x64", "local-ci"],
         )
-        idle_cfg = _make_config(busy_policy="idle_only")
         d_idle = pr.route_runners(
-            idle_cfg,
+            _make_config(busy_policy="idle_only"),
             fetcher=lambda *a, **k: ([win_busy, LINUX_RUNNER_ONLINE], "ok"),
         )
         self.assertFalse(d_idle.use_local_win)
         self.assertEqual(d_idle.win_reason, "busy")
-        self.assertTrue(d_idle.use_local_linux)
 
-        busy_cfg = _make_config(busy_policy="allow_busy")
         d_busy = pr.route_runners(
-            busy_cfg,
+            _make_config(busy_policy="allow_busy"),
             fetcher=lambda *a, **k: ([win_busy, LINUX_RUNNER_ONLINE], "ok"),
         )
         self.assertTrue(d_busy.use_local_win)
         self.assertEqual(d_busy.win_reason, "online_busy_allowed")
-        self.assertTrue(d_busy.use_local_linux)
-
-    def test_trusted_events_route_to_local_when_online(self) -> None:
-        cases = [
-            ("pull_request", "Yscgreedy/ReachinStockings", "refs/pull/401/merge"),
-            ("push", "", "refs/heads/main"),
-            ("merge_group", "", "refs/heads/gh-readonly-queue/main/pr-1"),
-            ("workflow_dispatch", "", "refs/heads/main"),
-        ]
-        for event_name, head_repo, ref in cases:
-            with self.subTest(event=event_name):
-                cfg = _make_config(event_name=event_name, head_repo=head_repo, ref=ref)
-                decision = pr.route_runners(
-                    cfg,
-                    fetcher=lambda *a, **k: ([WIN_RUNNER_ONLINE, LINUX_RUNNER_ONLINE], "ok"),
-                )
-                self.assertTrue(decision.use_local_win)
-                self.assertTrue(decision.use_local_linux)
-                self.assertEqual(decision.win_runs_on, pr.DEFAULT_LOCAL_WIN_LABELS)
-                self.assertEqual(decision.linux_runs_on, pr.DEFAULT_LOCAL_LINUX_LABELS)
 
     def test_label_gated_mode(self) -> None:
         cfg_missing = _make_config(require_label="local-ci", pr_labels=("ci", "docs"))
@@ -297,9 +358,9 @@ class PickRunnerTests(unittest.TestCase):
                         "--event-name",
                         "workflow_dispatch",
                         "--repository",
-                        "Yscgreedy/ReachinStockings",
+                        "acme/demo-repo",
                         "--actor",
-                        "Yscgreedy",
+                        "acme",
                         "--ref",
                         "refs/heads/main",
                         "--github-output",

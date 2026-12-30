@@ -1,39 +1,60 @@
 <#
 .SYNOPSIS
-    Starts the local Windows GitHub Actions self-hosted runner with warm Cargo caches,
-    bounded CPU parallelism, and BelowNormal process priority.
+    Starts a generic Windows GitHub Actions self-hosted runner with warm Cargo caches,
+    auto-sized CPU parallelism, incremental compilation, and BelowNormal priority.
 
 .DESCRIPTION
-    Tuned for AMD Ryzen 9 7945HX (16C/32T), 32 GB RAM, NVIDIA RTX 4060 Laptop GPU,
-    and persistent storage on D:\reachin-ci-runner.
+    Repo-agnostic launcher with zero hardcoded repository names or hardware constants.
+    When -BuildJobs is omitted (0), defaults to floor(NUMBER_OF_PROCESSORS * 0.65) with
+    a minimum of 1 so desktop responsiveness remains smooth during CI builds.
 
 .PARAMETER WorkDir
-    Root directory created by setup-runner.ps1. Default: D:\reachin-ci-runner
+    Root directory created by setup-runner.ps1. When omitted, auto-derived from git remote
+    origin under D:\ci-runners\<slug> (or $env:LOCALAPPDATA\ci-runners\<slug>).
 
 .PARAMETER BuildJobs
-    CARGO_BUILD_JOBS cap so desktop responsiveness stays smooth during CI builds. Default: 20
+    CARGO_BUILD_JOBS cap (0 = auto-detect ~65% of logical CPUs).
 
 .PARAMETER DisableLld
     Disable automatic lld-link detection even when LLVM's lld-link.exe is on PATH.
 
 .PARAMETER DisableIncremental
-    Keep CARGO_INCREMENTAL unset (or overridden to 0) instead of enabling warm local incremental builds.
+    Disable CARGO_INCREMENTAL=1 default for local warm builds.
 
 .EXAMPLE
     .\start-runner.ps1
-    .\start-runner.ps1 -WorkDir D:\reachin-ci-runner -BuildJobs 16
+    .\start-runner.ps1 -WorkDir D:\ci-runners\demo-repo -BuildJobs 12
 #>
 [CmdletBinding()]
 param(
-    [string]$WorkDir = 'D:\reachin-ci-runner',
-    [ValidateRange(1, 32)]
-    [int]$BuildJobs = 20,
+    [string]$WorkDir = '',
+    [ValidateRange(0, 256)]
+    [int]$BuildJobs = 0,
     [switch]$DisableLld,
     [switch]$DisableIncremental
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if (-not $WorkDir) {
+    $origin = (& git remote get-url origin 2>$null | Out-String).Trim()
+    $slug = 'default-repo'
+    if ($origin -match '/([^/]+?)(?:\.git)?$') {
+        $slug = ($Matches[1].ToLowerInvariant() -replace '[^a-z0-9._-]', '-')
+    }
+    if (Test-Path -LiteralPath 'D:\') {
+        $WorkDir = Join-Path -Path 'D:\ci-runners' -ChildPath $slug
+    } else {
+        $WorkDir = Join-Path -Path $env:LOCALAPPDATA -ChildPath "ci-runners\$slug"
+    }
+}
+
+if ($BuildJobs -le 0) {
+    $cpuCount = [int]($env:NUMBER_OF_PROCESSORS)
+    if ($cpuCount -le 0) { $cpuCount = 4 }
+    $BuildJobs = [math]::Max(1, [int][math]::Floor($cpuCount * 0.65))
+}
 
 $RunnerDir = Join-Path -Path $WorkDir -ChildPath 'runner'
 $RunCmd = Join-Path -Path $RunnerDir -ChildPath 'run.cmd'
@@ -44,14 +65,12 @@ if (-not (Test-Path -LiteralPath $RunCmd)) {
     throw "Runner not found at '$RunCmd'. Run setup-runner.ps1 first."
 }
 
-# Ensure persistent cache directories exist
 foreach ($dir in @($CargoHome, $TargetDir)) {
     if (-not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
     }
 }
 
-# Export warm Cargo environment to the runner and all spawned job processes
 $env:CARGO_HOME = $CargoHome
 $env:CARGO_TARGET_DIR = $TargetDir
 $env:CARGO_BUILD_JOBS = [string]$BuildJobs
@@ -59,7 +78,6 @@ if (-not $DisableIncremental) {
     $env:CARGO_INCREMENTAL = '1'
 }
 
-# Auto-detect lld-link for faster MSVC linking (unless disabled)
 if (-not $DisableLld) {
     $lldLink = Get-Command -Name 'lld-link.exe' -ErrorAction SilentlyContinue
     if ($null -ne $lldLink) {
@@ -68,7 +86,6 @@ if (-not $DisableLld) {
     }
 }
 
-# Keep desktop responsive while CI compiles Rust crates
 try {
     $currentProc = [System.Diagnostics.Process]::GetCurrentProcess()
     $currentProc.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal
@@ -77,6 +94,7 @@ try {
     Write-Warning "[start] Could not lower process priority: $($_.Exception.Message)"
 }
 
+Write-Host "[start] WorkDir=$WorkDir"
 Write-Host "[start] CARGO_HOME=$env:CARGO_HOME"
 Write-Host "[start] CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR"
 Write-Host "[start] CARGO_BUILD_JOBS=$env:CARGO_BUILD_JOBS"

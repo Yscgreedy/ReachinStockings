@@ -9,7 +9,7 @@ if [[ -n "${REACHIN_BLENDER_CARRIER_CACHE_DIR:-}" ]]; then
   cache_entry="${REACHIN_BLENDER_CARRIER_CACHE_DIR%/}/${digest}"
   if [[ -f "$cache_entry/matched-ref.txt" || -f "$cache_entry/labels.json" || -d "$cache_entry/carrier" ]]; then
     if [[ ! -f "$cache_entry/matched-ref.txt" || ! -f "$cache_entry/labels.json" || ! -d "$cache_entry/carrier" ]]; then
-      echo "Incomplete Blender carrier cache entry at $cache_entry; re-seed with ci/local-runner/linux-docker/seed-blender-cache.ps1." >&2
+      echo "Incomplete Blender carrier cache entry at $cache_entry; re-seed with ci/local-runner/overlays/reachin/seed-blender-cache.ps1." >&2
       exit 1
     fi
     if [[ "$(wc -l < "$cache_entry/matched-ref.txt")" -ne 1 ]] || ! grep -Fxq "$ref" "$cache_entry/matched-ref.txt"; then
@@ -26,7 +26,7 @@ if [[ -n "${REACHIN_BLENDER_CARRIER_CACHE_DIR:-}" ]]; then
   fi
   if ! command -v docker >/dev/null 2>&1; then
     echo "Blender carrier cache miss for $digest at $cache_entry and docker is unavailable." >&2
-    echo "Run ci/local-runner/linux-docker/seed-blender-cache.ps1 on the host to populate the cache volume." >&2
+    echo "Run ci/local-runner/overlays/reachin/seed-blender-cache.ps1 on the host to populate the cache volume." >&2
     exit 1
   fi
 fi

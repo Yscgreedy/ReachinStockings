@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[4]
 PULL_SCRIPT = REPO_ROOT / "ci" / "blender" / "pull-carrier.sh"
 TEST_DIGEST = "52303134c7928c0d7461762755df8a9db5e94a73b4873b33b9e006cafcbe80b5"
 TEST_REF = f"ghcr.io/yscgreedy/reachinstockings-blender-carrier@sha256:{TEST_DIGEST}"
@@ -26,7 +26,6 @@ def _find_bash() -> str | None:
 
 
 def _posix_path(path: Path) -> str:
-    """Convert Windows path to Git Bash POSIX path when needed."""
     text = str(path.resolve()).replace("\\", "/")
     if len(text) >= 2 and text[1] == ":":
         return f"/{text[0].lower()}{text[2:]}"
@@ -71,7 +70,6 @@ class PullCarrierCacheTests(unittest.TestCase):
             (entry / "carrier" / "payload.bin").write_bytes(b"blender-archive-bytes")
             out_dir = root / "out"
 
-            # Put empty PATH so any accidental call to `docker` would fail.
             proc = self._run_pull(
                 out_dir,
                 env_overrides={
@@ -116,7 +114,6 @@ class PullCarrierCacheTests(unittest.TestCase):
             entry = cache_dir / TEST_DIGEST
             entry.mkdir(parents=True)
             (entry / "matched-ref.txt").write_text(f"{TEST_REF}\n", encoding="utf-8")
-            # Missing labels.json and carrier/
             out_dir = root / "out"
 
             proc = self._run_pull(
@@ -135,7 +132,6 @@ class PullCarrierCacheTests(unittest.TestCase):
             cache_dir.mkdir(parents=True)
             out_dir = root / "out"
 
-            # Restrict PATH to core utilities only so `command -v docker` fails.
             fake_bin = root / "empty-bin"
             fake_bin.mkdir()
             proc = self._run_pull(
@@ -145,7 +141,6 @@ class PullCarrierCacheTests(unittest.TestCase):
                     "PATH": f"{_posix_path(fake_bin)}:/usr/bin:/bin",
                 },
             )
-            # Only assert exact message if docker is genuinely absent from /usr/bin:/bin
             if shutil.which("docker", path="/usr/bin:/bin") is None:
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn("seed-blender-cache.ps1", proc.stderr)
@@ -196,7 +191,7 @@ esac
                 env_overrides={
                     "REACHIN_BLENDER_CARRIER_CACHE_DIR": None,
                     "GHCR_TOKEN": "fake-token",
-                    "GITHUB_ACTOR": "Yscgreedy",
+                    "GITHUB_ACTOR": "alice",
                     "RUNNER_TEMP": _posix_path(runner_temp),
                     "PATH": f"{_posix_path(fake_bin)}:/usr/bin:/bin",
                 },

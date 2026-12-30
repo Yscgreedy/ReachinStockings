@@ -1,137 +1,113 @@
-# 混合 Self-Hosted Runner（开机走本机、关机自动回退云端）
+# 通用混合 Self-Hosted Runner（开机走本机、关机自动回退云端）
 
-本目录实现了 Issue #398 的“本机优先、云端兜底”混合 CI Runner 方案，面向 `Yscgreedy/ReachinStockings`（**公开仓库**）设计，默认 fail-closed（任何异常、未授权事件或离线状态均安全回退到 GitHub 托管云端 Runner）。
+本目录提供一套**100% 通用、零硬编码**的混合 CI Runner 方案，可直接复制到任意 GitHub 仓库或组织使用；`ReachinStockings` 专属的工具链与 Blender 5.3 缓存配置已拆分为独立叠加层 [`overlays/reachin/`](overlays/reachin/)。
 
 > [!NOTE]
-> 当前分支仅提供脚本、配置与 `workflow_dispatch` 试运行探测工作流（`local-runner-probe.yml`），**尚未改动** `cpu-asset-checks.yml`、`windows-checks.yml`、`blender-native.yml`，也**尚未**向 GitHub 注册或启动任何实时 Runner。待你本地审阅并确认方案后，再按文末步骤接线。
+> 当前分支仅提供脚本、配置与 `workflow_dispatch` 试运行探测工作流（[`local-runner-probe.yml`](../../.github/workflows/local-runner-probe.yml)），**尚未改动** `cpu-asset-checks.yml`、`windows-checks.yml`、`blender-native.yml`，也**尚未**向 GitHub 注册或启动任何实时 Runner。
 
-## 架构与回退流程
+---
+
+## 第一部分：通用即插即用套路（任意 GitHub 仓库可复用）
+
+### 架构与回退流程
 
 ```mermaid
 flowchart TD
-    A["GitHub 事件触发 (PR / main push / merge_group / dispatch)"] --> B["pick-runner 前置轻量 Job (ubuntu-latest, ~5s)"]
+    A["GitHub 事件触发 (PR / push / merge_group / dispatch)"] --> B["pick-runner 前置轻量 Job (ubuntu-latest, ~5s)"]
     B --> C{"安全门禁通过?"}
-    C -- "否 (外部 Fork PR / 非 main push / 未受信 actor / 缺少可选 label)" --> F["回退云端: windows-latest / ubuntu-24.04"]
+    C -- "否 (外部 Fork PR / 非允许 push ref / 未受信 actor / 缺可选 label)" --> F["回退云端: windows-latest / ubuntu-24.04"]
     C -- "是" --> D{"RUNNER_PROBE_TOKEN 可用且 API 正常?"}
     D -- "否 (未配置 / 超时 / HTTP 错误 / JSON 异常)" --> F
     D -- "是" --> E{"存在 online 且满足 busy 策略的匹配 Runner?"}
-    E -- "是" --> L["路由本机: self-hosted + local-7945hx"]
+    E -- "是" --> L["路由本机: self-hosted + local-ci"]
     E -- "否 (关机 / 离线 / 忙碌)" --> F
 ```
 
-- 路由器：[pick_runner.py](pick_runner.py)（纯 Python 3 标准库，无第三方依赖）。
-- 单元测试：[test_pick_runner.py](test_pick_runner.py)。
-- 探测工作流：[local-runner-probe.yml](../../.github/workflows/local-runner-probe.yml)（仅 `workflow_dispatch`）。
+核心文件（**零硬编码**用户名、仓库名或硬件型号，可直接复用或后续抽离为独立 Reusable Action 仓库）：
 
-## 公开仓库安全红线
+- [`pick_runner.py`](pick_runner.py)：纯 Python 3 标准库 fail-closed 路由器。
+- [`test_pick_runner.py`](test_pick_runner.py)：通用单元测试（使用 `acme/demo-repo`、`alice`、`bob` fixtures）。
+- [`windows/setup-runner.ps1`](windows/setup-runner.ps1) & [`windows/start-runner.ps1`](windows/start-runner.ps1)：自动从 `git remote get-url origin` 推导仓库地址、按 CPU 核心数自适应 `CARGO_BUILD_JOBS`（约 65%）、默认 `CARGO_INCREMENTAL=1`、`BelowNormal` 优先级、默认登录自启计划任务（`-SkipStartupTask` 可关）。
+- [`linux-docker/Dockerfile`](linux-docker/Dockerfile) + [`linux-docker/docker-compose.yml`](linux-docker/docker-compose.yml) + [`linux-docker/.env.example`](linux-docker/.env.example)：无特权 Ubuntu 24.04 通用 Runner 基础镜像与 Compose 模板。
+- [`.github/workflows/local-runner-probe.yml`](../../.github/workflows/local-runner-probe.yml)：可原样复制到任意仓库的 `workflow_dispatch` 干跑探测工作流。
 
-由于 `Yscgreedy/ReachinStockings` 是 **public** 仓库，任何外部 Fork PR 都可能包含恶意代码；将它们放到本机 Runner 上执行存在窃取凭据、破坏本地环境和逃逸风险。`pick_runner.py` 强制执行以下门禁（**全部满足**才允许探测并路由到本机）：
+### 公开仓库安全红线与 3 种信任模式
 
-1. **受信任事件**：仅允许
-   - `push` 且 `ref == refs/heads/main`
-   - `merge_group`
-   - `workflow_dispatch`
-   - 同仓库 `pull_request` 且 `head_repo == repository`（**严禁**外部 Fork PR；`head_repo` 缺失同样回退云端）
-   - `pull_request_target` 等其他事件一律回退云端。
-2. **显式 Actor 白名单**：触发者必须在 `--allow-actors` / `LOCAL_RUNNER_ALLOWLIST` 中（默认仅 `Yscgreedy`；白名单为空或未识别 actor 一律回退云端）。
-3. **可选标签门控（`--require-label`）**：支持 `local-ci` 等显式 opt-in 模式。
-4. **只读最小权限探测**：路由器仅调用 `GET /repos/{owner}/{repo}/actions/runners`，出错或超时均以退出码 `0` 安全回退云端，不会阻塞 CI。
-5. **无特权 Linux 容器**：Docker Runner 使用非 root 用户 `runner`（`1001:1001`）、`no-new-privileges:true`、`cap_drop: [ALL]`，且**不挂载** `/var/run/docker.sock`。
+路由器强制执行 fail-closed：外部 Fork PR（`head_repo != repository` 或缺失 `head_repo`）、不支持的事件（如 `pull_request_target`）、API 错误/超时、缺失 Token、Runner 离线/忙碌（`idle_only`）**一律回退云端**。
 
-> [!WARNING]
-> 在 GitHub 仓库的 **Settings → Actions → General** 中，保持 “Fork pull request workflows” 为默认审批策略，且**切勿**将 `self-hosted` runner 开放给公开仓库的外部 PR。
+通过 `--trust-mode`（环境变量 `LOCAL_RUNNER_TRUST_MODE`）选择触发者信任策略：
 
-## Fine-Grained PAT 配置（`RUNNER_PROBE_TOKEN`）
-
-`GITHUB_TOKEN` 在默认最小权限下通常无法读取仓库级 `/actions/runners` 列表。请创建一个权限最小的 Fine-Grained PAT：
-
-1. 打开 GitHub → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**。
-2. **Repository access**：仅选中 `Yscgreedy/ReachinStockings`。
-3. **Repository permissions**：仅开启 **`Administration: Read-only`**（其余全部保持 `No access`）。
-4. 将生成的 Token 写入仓库 Secret：`RUNNER_PROBE_TOKEN`。
-5. （可选）在仓库 Variables 中设置 `LOCAL_RUNNER_ALLOWLIST`（逗号分隔，例如 `Yscgreedy`）。
-
-未配置 `RUNNER_PROBE_TOKEN` 时，`pick_runner.py` 会直接输出 `reason=missing_probe_token` 并安全回退到云端。
-
-## 两种触发模式对比
-
-| 模式 | 配置方式 | 行为 | 适用场景 |
+| `--trust-mode` | 行为 | 需要额外权限 | 适用场景 |
 | :--- | :--- | :--- | :--- |
-| **自动受信模式（默认）** | `require_label` 留空 | `Yscgreedy` 的同仓 PR、`main` push、`merge_group` 在本机在线空闲时自动走本机 | 个人主力开发，零额外操作 |
-| **`local-ci` 标签模式** | `--require-label local-ci` | 同仓 `pull_request` 需显式打上 `local-ci` 标签才走本机，未打标签一律走云端 | 希望按需节省云端额度、或避免打扰本机前台任务 |
+| **`owner_or_allowlist`（默认）** | 若设置了 `LOCAL_RUNNER_ALLOWLIST` 则按白名单；否则自动仅信任仓库 owner（`repository.split('/')[0]`） | 仅 `Administration: Read` | 个人仓库，零硬编码即开即用 |
+| **`allowlist`** | 强制要求非空 `LOCAL_RUNNER_ALLOWLIST`，为空则 fail-closed 回退云端 | 仅 `Administration: Read` | 多人团队精确控制白名单 |
+| **`write_collaborator`** | 动态查询 `GET /repos/{owner}/{repo}/collaborators/{actor}/permission`，仅放行 `admin` / `maintain` / `write` | `Metadata: Read` + `Administration: Read` | 组织/开源项目按协作者权限动态放行 |
 
-## Windows 本机 Runner 部署（Ryzen 9 7945HX / 32 GB / RTX 4060）
+此外支持：
+- `--scope repo|org`（默认 `repo`；设为 `org` 时探测 `GET /orgs/{org}/actions/runners`，配合 `--org` 使用）。
+- `--allowed-push-refs`（逗号分隔，默认 `refs/heads/main`）。
+- `--require-label`（可选 PR 标签门控，留空表示自动路由）。
+- `--busy-policy idle_only|allow_busy`（默认 `idle_only`，忙碌即回退云端不排队）。
 
-脚本位于 [windows/setup-runner.ps1](windows/setup-runner.ps1) 与 [windows/start-runner.ps1](windows/start-runner.ps1)，默认工作目录为 `D:\reachin-ci-runner`（持久化 `cargo-home` 与 `target-win` 热缓存，`CARGO_BUILD_JOBS=20`，`CARGO_INCREMENTAL=1`，进程优先级 `BelowNormal`，自动检测 `lld-link.exe`）。
+### Fine-Grained PAT 配置（`RUNNER_PROBE_TOKEN`）
 
-标签：`self-hosted,windows,x64,local-7945hx,rtx4060`
+1. GitHub → **Settings → Developer settings → Fine-grained tokens → Generate new token**。
+2. 仅授权目标仓库，开启最小只读权限：**`Administration: Read-only`**（如使用 `write_collaborator` 模式再加 `Metadata: Read-only`）。
+3. 写入仓库（或组织）Secret：`RUNNER_PROBE_TOKEN`。
+4. （可选）仓库 Variables：`LOCAL_RUNNER_TRUST_MODE`、`LOCAL_RUNNER_ALLOWLIST`、`LOCAL_WIN_LABELS`、`LOCAL_LINUX_LABELS`、`LOCAL_RUNNER_SCOPE`、`LOCAL_RUNNER_ORG`。
+
+### 通用部署步骤
+
+**Windows 本机：**
 
 ```powershell
-# 1. 准备目录、下载官方 runner，并默认注册低优先级登录自启计划任务（不注册 GitHub Runner）
-.\ci\local-runner\windows\setup-runner.ps1 -WorkDir D:\reachin-ci-runner
+# 1. 自动识别 git remote origin，准备目录/缓存/官方 runner，并默认注册登录自启计划任务
+.\ci\local-runner\windows\setup-runner.ps1
 
-# 2. 获取 GitHub 临时注册 Token 后注册（建议同时传 -RunnerSha256 校验哈希）
-.\ci\local-runner\windows\setup-runner.ps1 `
-  -WorkDir D:\reachin-ci-runner `
-  -Token "<SHORT_LIVED_REGISTRATION_TOKEN>" `
-  -RunnerSha256 "<OFFICIAL_ARCHIVE_SHA256>"
+# 2. 传入临时注册 Token 完成注册（建议同时传 -RunnerSha256 校验）
+.\ci\local-runner\windows\setup-runner.ps1 -Token "<SHORT_LIVED_TOKEN>" -RunnerSha256 "<SHA256>"
 
-# 如不想自动安装登录自启计划任务，可显式传 -SkipStartupTask：
-# .\ci\local-runner\windows\setup-runner.ps1 -WorkDir D:\reachin-ci-runner -Token "<TOKEN>" -SkipStartupTask
-
-# 3. 手动启动 Runner（热缓存 + CARGO_BUILD_JOBS=20 + CARGO_INCREMENTAL=1 + BelowNormal）
-.\ci\local-runner\windows\start-runner.ps1 -WorkDir D:\reachin-ci-runner
+# 不想安装登录自启计划任务时加 -SkipStartupTask
+# 手动启动：
+.\ci\local-runner\windows\start-runner.ps1
 ```
 
-## Docker Desktop Linux Runner 部署（Ubuntu 24.04）
-
-配置位于 [linux-docker/Dockerfile](linux-docker/Dockerfile) 与 [linux-docker/docker-compose.yml](linux-docker/docker-compose.yml)。
-
-- 预装工具链：Rust `stable`（minimal）、`mold` 链接器、`CARGO_INCREMENTAL=1`、Python QA venv（`numpy==2.3.5`、`OpenEXR==3.5.5`、`jsonschema>=4.20,<5`、`Pillow>=10,<13`）、Node.js + `gltf-validator@2.0.0-dev.3.10`、`git`/`curl`/`zstd`/`build-essential` 与无头 Blender 依赖库。
-- 资源上限：`cpus: "20"`、`mem_limit: 16g`（适配 WSL2 24C / 20 GB 分配，为桌面和宿主留出余量）。
-- 持久化命名卷：`reachin-cargo-home`、`reachin-target-linux`、`reachin-blender-carrier-cache`（容器内以 **`:ro` 只读**挂载）、`reachin-runner-work`。
-- **Blender 5.3 合规与零重复拉取缓存**：镜像内**不预烤** Blender 二进制，且 Runner 容器不挂载 Docker socket；宿主机只需执行一次 [linux-docker/seed-blender-cache.ps1](linux-docker/seed-blender-cache.ps1) 将锁定摘要的 carrier 写入命名卷。容器内 `ci/blender/pull-carrier.sh` 在 `REACHIN_BLENDER_CARRIER_CACHE_DIR=/cache/blender-carrier` 命中时直接复用缓存（未命中或校验不符均 fail-closed），下游 `ci/blender/consume.py install` 仍执行 100% SHA-256、体积、OCI 标签、receipt 与许可证校验。
-- 标签：`self-hosted,linux,x64,local-7945hx`
+**Docker Linux（任意宿主机）：**
 
 ```powershell
-# 1. 在宿主机一次性填充 Blender 5.3 carrier 本地只读缓存卷（使用 gh auth token + 宿主机 Docker）
-.\ci\local-runner\linux-docker\seed-blender-cache.ps1
-
 cd ci\local-runner\linux-docker
-
-# 2. 验证 compose 配置并构建镜像
-docker compose config
-docker compose build
-
-# 3. 使用临时注册 Token 启动（不要把 token 提交进仓库）
-$env:RUNNER_TOKEN = "<SHORT_LIVED_REGISTRATION_TOKEN>"
-docker compose up -d
-docker compose logs -f
+Copy-Item .env.example .env
+# 编辑 .env 填入 RUNNER_URL、RUNNER_TOKEN、RUNNER_CPUS、RUNNER_MEM、CARGO_BUILD_JOBS
+docker compose up -d --build
 ```
 
-## 本地与试运行验证
+### 后续抽离为独立 Reusable Action 仓库
+
+`pick_runner.py`、`windows/*.ps1`、`linux-docker/*` 和 `local-runner-probe.yml` 均已与任何特定仓库解耦。后续可整体迁入独立仓库（例如 `hybrid-local-runner`），通过 `uses: <owner>/hybrid-local-runner@v1` 在多个项目间共享。
+
+---
+
+## 第二部分：ReachinStockings 专属叠加配置（`overlays/reachin/`）
+
+为保持通用底座干净，所有项目专属依赖都放在 [`overlays/reachin/`](overlays/reachin/)：
+
+- [`Dockerfile.reachin`](overlays/reachin/Dockerfile.reachin)：基于通用镜像叠加 Python QA venv（`numpy==2.3.5`、`OpenEXR==3.5.5`、`jsonschema>=4.20,<5`、`Pillow>=10,<13`）、`gltf-validator@2.0.0-dev.3.10` 和无头 Blender 运行库。
+- [`docker-compose.reachin.yml`](overlays/reachin/docker-compose.reachin.yml)：叠加只读挂载 `reachin-blender-carrier-cache:/cache/blender-carrier:ro` 与 `REACHIN_BLENDER_CARRIER_CACHE_DIR=/cache/blender-carrier`。
+- [`seed-blender-cache.ps1`](overlays/reachin/seed-blender-cache.ps1)：在宿主机一次性拉取 `ci/blender/carrier.lock.json` 锁定的 Blender 5.3 carrier 并写入命名卷（Runner 容器全程无需挂载 Docker socket）。
+- [`test_pull_carrier_cache.py`](overlays/reachin/test_pull_carrier_cache.py)：验证 `ci/blender/pull-carrier.sh` 的缓存命中、摘要不匹配 fail-closed、不完整缓存 fail-closed、无 Docker 报错提示及未设置环境变量透传。
 
 ```powershell
-# 运行路由器单元测试
-python3 -m unittest discover -s ci/local-runner -p 'test_*.py' -v
+# 1. 在宿主机一次性填充 Blender 5.3 carrier 本地只读缓存卷
+.\ci\local-runner\overlays\reachin\seed-blender-cache.ps1
 
-# 试运行探测（不启动 Runner，仅查看 JSON 路由输出）
-python3 ci/local-runner/pick_runner.py `
-  --event-name pull_request `
-  --repository Yscgreedy/ReachinStockings `
-  --head-repo attacker/ReachinStockings `
-  --actor Yscgreedy `
-  --ref refs/pull/1/merge
+# 2. 使用通用 compose + Reachin overlay 启动
+docker compose `
+  -f ci/local-runner/linux-docker/docker-compose.yml `
+  -f ci/local-runner/overlays/reachin/docker-compose.reachin.yml `
+  up -d --build
 ```
 
-推送并配置好 `RUNNER_PROBE_TOKEN` 后，可在 GitHub Actions 页面手动触发 **`Local runner probe (dry-run)`** 验证：
-1. 本机关机/未注册时：`win_runs_on=["windows-latest"]`、`linux_runs_on=["ubuntu-24.04"]`。
-2. 本机在线空闲时：`use_local_win=true` / `use_local_linux=true`。
-3. `simulated_event=pull_request` + `simulated_head_repo=other/ReachinStockings`：`reason=external_fork_pr` 并强制回退云端。
-
-## 后续接入三大主工作流的 Diff 方案（待 PR #401 与 #402 合入后）
-
-为避免与 PR #401（build/test 合并）和 #402（分级跳过与 merge queue）产生合并冲突，本次不直接修改主工作流。合入后可在三个工作流中按统一模式添加 `pick-runner` Job：
+### 接入三大主工作流的模板（待 PR #401 与 #402 合入后）
 
 ```yaml
 jobs:
@@ -152,7 +128,8 @@ jobs:
       - id: pick
         env:
           RUNNER_PROBE_TOKEN: ${{ secrets.RUNNER_PROBE_TOKEN }}
-          LOCAL_RUNNER_ALLOWLIST: ${{ vars.LOCAL_RUNNER_ALLOWLIST || 'Yscgreedy' }}
+          LOCAL_RUNNER_ALLOWLIST: ${{ vars.LOCAL_RUNNER_ALLOWLIST }}
+          LOCAL_RUNNER_TRUST_MODE: ${{ vars.LOCAL_RUNNER_TRUST_MODE || 'owner_or_allowlist' }}
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
@@ -166,21 +143,17 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 ```
 
-然后将目标 Job 的 `runs-on` 与 `CARGO_INCREMENTAL` 改为：
-
-- **`cpu-asset-checks.yml`**：`docs-and-samples`、`python-qa`、`rust-core-and-export`、`gpu-cpu-controls` 增加 `needs: [pick-runner]`、`runs-on: ${{ fromJSON(needs.pick-runner.outputs.linux_runs_on) }}`，并在 Job `env:` 中设置 `CARGO_INCREMENTAL: ${{ needs.pick-runner.outputs.use_local_linux == 'true' && '1' || '0' }}`（最终聚合门禁 `asset-tests` 保持 `ubuntu-latest`）。
-- **`windows-checks.yml`**：`windows-core-and-existing-gates`、`windows-static-wear-replay`、`windows-required-device-bundle` 增加 `needs: [pick-runner]`、`runs-on: ${{ fromJSON(needs.pick-runner.outputs.win_runs_on) }}`，并在 Job `env:` 中设置 `CARGO_INCREMENTAL: ${{ needs.pick-runner.outputs.use_local_win == 'true' && '1' || '0' }}`（最终聚合门禁 `windows-studio-and-exports` 保持 `ubuntu-latest`）。
-- **`blender-native.yml`**：`addon`（以及 PR #401/#402 拆分后的分片 Job）增加 `needs: [pick-runner]`、`runs-on: ${{ fromJSON(needs.pick-runner.outputs.linux_runs_on) }}`，并在 Job `env:` 中设置 `CARGO_INCREMENTAL: ${{ needs.pick-runner.outputs.use_local_linux == 'true' && '1' || '0' }}`。
-
-> [!TIP]
-> 在本机 Runner 跑 `windows-required-device-bundle` 时，建议先确认 RTX 4060 的 Vulkan/DX12 驱动正常；如需隔离，也可把 `local-7945hx` 拆分为 `local-7945hx-cpu` 与 `rtx4060` 两套标签。
+将目标 Job 的 `runs-on` 与 `CARGO_INCREMENTAL` 替换为动态表达式：
+- Linux Job（`cpu-asset-checks.yml`、`blender-native.yml`）：`runs-on: ${{ fromJSON(needs.pick-runner.outputs.linux_runs_on) }}`，`CARGO_INCREMENTAL: ${{ needs.pick-runner.outputs.use_local_linux == 'true' && '1' || '0' }}`。
+- Windows Job（`windows-checks.yml`）：`runs-on: ${{ fromJSON(needs.pick-runner.outputs.win_runs_on) }}`，`CARGO_INCREMENTAL: ${{ needs.pick-runner.outputs.use_local_win == 'true' && '1' || '0' }}`。
+- 聚合门禁 Job（`asset-tests`、`windows-studio-and-exports`）保持 `ubuntu-latest`。
 
 ## 已确认的设计决策
 
 | # | 决策项 | 已确认方案 |
 | :--- | :--- | :--- |
-| 1 | 触发模式 | 自动路由受信白名单 actor（`Yscgreedy`）的同仓 PR / `main` push / `merge_group` / `workflow_dispatch`，无需 `local-ci` 标签 |
+| 1 | 触发模式 | 自动路由受信 actor（默认 `owner_or_allowlist`，零硬编码）的同仓 PR / `main` push / `merge_group` / `workflow_dispatch`，无需 `local-ci` 标签 |
 | 2 | 忙碌策略 | `idle_only`：本机离线或忙碌时立即回退云端，不排队 |
-| 3 | 增量编译 | 本机 Runner 默认开启 `CARGO_INCREMENTAL=1`；云端保持 `"0"`（主工作流接线模板使用动态表达式切换） |
+| 3 | 增量编译 | 本机 Runner 默认开启 `CARGO_INCREMENTAL=1`；云端保持 `"0"`（通过工作流动态表达式切换） |
 | 4 | Windows 自启 | `setup-runner.ps1` 默认注册低优先级登录自启计划任务（可传 `-SkipStartupTask` 关闭）；Docker 保持 `restart: unless-stopped` |
-| 5 | Blender 5.3 缓存 | `ci/blender/pull-carrier.sh` 支持 opt-in `REACHIN_BLENDER_CARRIER_CACHE_DIR`（未设置时云端行为零变化）；容器以 `:ro` 挂载由宿主机 `seed-blender-cache.ps1` 一次性填充的命名卷，下游 `consume.py install` 校验保持完整 |
+| 5 | Blender 5.3 缓存 | 拆入 `overlays/reachin/`；`ci/blender/pull-carrier.sh` 支持 opt-in `REACHIN_BLENDER_CARRIER_CACHE_DIR`（未设置时云端行为零变化），容器以 `:ro` 挂载宿主机填充的命名卷 |

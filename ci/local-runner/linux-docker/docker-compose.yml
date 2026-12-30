@@ -1,38 +1,35 @@
 services:
-  reachin-linux-runner:
+  linux-runner:
     build:
       context: .
       dockerfile: Dockerfile
-    image: reachin-local-runner:ubuntu24.04
-    container_name: reachin-linux-runner
+    image: ${RUNNER_IMAGE:-hybrid-local-runner:ubuntu24.04}
+    container_name: ${RUNNER_CONTAINER_NAME:-linux-local-runner}
     restart: unless-stopped
     user: "1001:1001"
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    cpus: "20"
-    mem_limit: 16g
+    cpus: "${RUNNER_CPUS:-4}"
+    mem_limit: ${RUNNER_MEM:-8g}
     environment:
-      RUNNER_URL: ${RUNNER_URL:-https://github.com/Yscgreedy/ReachinStockings}
+      RUNNER_URL: ${RUNNER_URL:-}
       RUNNER_TOKEN: ${RUNNER_TOKEN:-}
-      RUNNER_NAME: ${RUNNER_NAME:-linux-7945hx-docker}
-      RUNNER_LABELS: ${RUNNER_LABELS:-self-hosted,linux,x64,local-7945hx}
+      RUNNER_NAME: ${RUNNER_NAME:-linux-local-runner}
+      RUNNER_LABELS: ${RUNNER_LABELS:-self-hosted,linux,x64,local-ci}
       CARGO_HOME: /cache/cargo-home
       CARGO_TARGET_DIR: /cache/target-linux
-      CARGO_BUILD_JOBS: "20"
-      CARGO_INCREMENTAL: "1"
-      REACHIN_BLENDER_CARRIER_CACHE_DIR: /cache/blender-carrier
-      RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+      CARGO_BUILD_JOBS: "${CARGO_BUILD_JOBS:-4}"
+      CARGO_INCREMENTAL: "${CARGO_INCREMENTAL:-1}"
+      RUSTFLAGS: "${RUSTFLAGS:--C link-arg=-fuse-ld=mold}"
     volumes:
-      - reachin-cargo-home:/cache/cargo-home
-      - reachin-target-linux:/cache/target-linux
-      - reachin-blender-carrier-cache:/cache/blender-carrier:ro
-      - reachin-runner-work:/work
+      - ci-cargo-home:/cache/cargo-home
+      - ci-target-linux:/cache/target-linux
+      - ci-runner-work:/work
     stop_grace_period: 30s
 
 volumes:
-  reachin-cargo-home:
-  reachin-target-linux:
-  reachin-blender-carrier-cache:
-  reachin-runner-work:
+  ci-cargo-home:
+  ci-target-linux:
+  ci-runner-work:

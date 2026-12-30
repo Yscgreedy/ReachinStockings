@@ -1,0 +1,46 @@
+# ReachinStockings-specific overlay image built on top of the generic base runner.
+# Keeps generic ci/local-runner/linux-docker/ completely repo-agnostic.
+
+ARG BASE_IMAGE=hybrid-local-runner:ubuntu24.04
+FROM ${BASE_IMAGE}
+
+USER root
+
+ARG GLTF_VALIDATOR_VERSION=2.0.0-dev.3.10
+ENV REACHIN_QA_VENV=/opt/reachin-qa-venv \
+    REACHIN_BLENDER_CARRIER_CACHE_DIR=/cache/blender-carrier \
+    PATH="/opt/reachin-qa-venv/bin:${PATH}"
+
+# Headless Blender runtime libraries, SSL dev headers, and Node/npm for gltf-validator
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libegl1 \
+        libgl1 \
+        libice6 \
+        libsm6 \
+        libssl-dev \
+        libx11-dev \
+        libxfixes-dev \
+        libxi-dev \
+        libxkbcommon-dev \
+        libxrender-dev \
+        libxxf86vm-dev \
+        nodejs \
+        npm \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pre-install pinned gltf-validator for GLB delivery checks
+RUN npm install --global --ignore-scripts --no-audit --no-fund \
+        "gltf-validator@${GLTF_VALIDATOR_VERSION}"
+
+# Pre-install Python QA virtualenv matching cpu-asset-checks.yml
+RUN mkdir -p "${REACHIN_QA_VENV}" /cache/blender-carrier \
+    && python3 -m venv "${REACHIN_QA_VENV}" \
+    && "${REACHIN_QA_VENV}/bin/pip" install --no-cache-dir --upgrade pip \
+    && "${REACHIN_QA_VENV}/bin/pip" install --no-cache-dir \
+        'numpy==2.3.5' \
+        'OpenEXR==3.5.5' \
+        'jsonschema>=4.20,<5' \
+        'Pillow>=10,<13' \
+    && chown -R runner:runner "${REACHIN_QA_VENV}" /cache/blender-carrier
+
+USER runner
