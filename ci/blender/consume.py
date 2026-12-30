@@ -100,6 +100,8 @@ def installation_route(event, head_repo, repository, ref):
         return "ghcr" if head_repo == repository else "official-fork"
     if event == "push" and ref == "refs/heads/main":
         return "ghcr"
+    if event == "merge_group" and ref.startswith("refs/heads/gh-readonly-queue/main/"):
+        return "ghcr"
     raise ValueError("unsupported acceptance event or branch")
 
 
