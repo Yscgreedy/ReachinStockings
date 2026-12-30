@@ -43,6 +43,7 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertFalse(result["win_any"])
         self.assertFalse(result["win_core"])
         self.assertFalse(result["win_studio_rust"])
+        self.assertFalse(result["studio_ui"])
         self.assertFalse(result["win_wear"])
         self.assertFalse(result["win_device"])
         self.assertFalse(result["blender_native"])
@@ -55,7 +56,7 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertIs(result["full_run"], True)
         for lane in (
             "cpu_docs_samples", "cpu_python_qa", "cpu_rust", "cpu_gpu_cpu_tests",
-            "win_any", "win_core", "win_studio_rust", "win_wear", "win_device", "blender_native",
+            "win_any", "win_core", "win_studio_rust", "studio_ui", "win_wear", "win_device", "blender_native",
         ):
             self.assertIs(result[lane], True, lane)
 
@@ -122,7 +123,7 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertTrue(result["win_any"])
         self.assertTrue(result["blender_native"])
 
-    def test_all_six_studio_upstream_crates_trigger_win_studio_rust(self) -> None:
+    def test_all_six_studio_upstream_crates_trigger_win_studio_rust_and_studio_ui(self) -> None:
         for path in (
             "crates/reachin-core/src/lib.rs",
             "crates/reachin-body/src/lib.rs",
@@ -135,6 +136,7 @@ class CiChangeClassifierTests(unittest.TestCase):
                 result = clf.classify_paths([path])
                 self.assertFalse(result["full_run"], path)
                 self.assertTrue(result["win_studio_rust"], path)
+                self.assertTrue(result["studio_ui"], path)
                 self.assertTrue(result["win_any"], path)
 
     def test_cli_reports_cpu_rust_windows_replay_and_blender(self) -> None:
@@ -144,6 +146,7 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertFalse(result["cpu_gpu_cpu_tests"])
         self.assertTrue(result["win_core"])
         self.assertFalse(result["win_studio_rust"])
+        self.assertFalse(result["studio_ui"])
         self.assertTrue(result["win_wear"])
         self.assertFalse(result["win_device"])
         self.assertTrue(result["blender_native"])
@@ -155,6 +158,7 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertFalse(result["cpu_gpu_cpu_tests"])
         self.assertTrue(result["win_core"])
         self.assertFalse(result["win_studio_rust"])
+        self.assertFalse(result["studio_ui"])
         self.assertFalse(result["win_wear"])
         self.assertFalse(result["win_device"])
         self.assertTrue(result["blender_native"])
@@ -166,6 +170,7 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertFalse(result["cpu_gpu_cpu_tests"])
         self.assertTrue(result["win_core"])
         self.assertTrue(result["win_studio_rust"])
+        self.assertTrue(result["studio_ui"])
         self.assertTrue(result["win_wear"])
         self.assertFalse(result["win_device"])
         self.assertTrue(result["blender_native"])
@@ -178,15 +183,49 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertTrue(result["cpu_gpu_cpu_tests"])
         self.assertFalse(result["win_core"])
         self.assertTrue(result["win_studio_rust"])
+        self.assertTrue(result["studio_ui"])
         self.assertTrue(result["win_wear"])
         self.assertTrue(result["win_device"])
         self.assertTrue(result["win_any"])
         self.assertFalse(result["blender_native"])
 
-    def test_studio_rust_and_cargo_report_python_qa_studio_rust_and_replay(self) -> None:
+    def test_studio_pure_tsx_ui_allowlist_keeps_rust_receipts_ui_python_qa_and_wear(self) -> None:
+        for path in (
+            "apps/reachin-studio/App.tsx",
+            "apps/reachin-studio/App.test.tsx",
+            "apps/reachin-studio/tsconfig.json",
+            "apps/reachin-studio/ui/src/types.ts",
+            "apps/reachin-studio/ui/src/viewport.ts",
+            "apps/reachin-studio/ui/src/tabs/StyleTab.tsx",
+            "apps/reachin-studio/ui/src/styles/theme.css",
+            "apps/reachin-studio/ui/src/icons/logo.svg",
+            "apps/reachin-studio/ui/tests/style_tab.test.tsx",
+            "apps/reachin-studio/ui/tests/helpers.ts",
+        ):
+            with self.subTest(path=path):
+                result = clf.classify_paths([path])
+                self.assertEqual(result["tier"], 1)
+                self.assertFalse(result["full_run"])
+                self.assertEqual(result["reason"], "app:studio-ui")
+                self.assertTrue(result["cpu_docs_samples"])
+                self.assertTrue(result["cpu_python_qa"])
+                self.assertFalse(result["cpu_rust"])
+                self.assertFalse(result["cpu_gpu_cpu_tests"])
+                self.assertFalse(result["win_core"])
+                self.assertTrue(result["win_studio_rust"])
+                self.assertTrue(result["studio_ui"])
+                self.assertTrue(result["win_wear"])
+                self.assertFalse(result["win_device"])
+                self.assertTrue(result["win_any"])
+                self.assertFalse(result["blender_native"])
+
+    def test_studio_rust_cargo_tests_and_nsh_json_report_studio_rust_ui_and_replay(self) -> None:
         for path in (
             "apps/reachin-studio/src/ui.rs",
             "apps/reachin-studio/src/controller/mod.rs",
+            "apps/reachin-studio/src/bridge/mod.rs",
+            "apps/reachin-studio/tests/bridge_declarations.rs",
+            "apps/reachin-studio/nsh.json",
             "apps/reachin-studio/Cargo.toml",
             "apps/reachin-studio/Cargo.lock",
         ):
@@ -200,6 +239,7 @@ class CiChangeClassifierTests(unittest.TestCase):
                 self.assertFalse(result["cpu_gpu_cpu_tests"])
                 self.assertFalse(result["win_core"])
                 self.assertTrue(result["win_studio_rust"])
+                self.assertTrue(result["studio_ui"])
                 self.assertTrue(result["win_wear"])
                 self.assertFalse(result["win_device"])
                 self.assertTrue(result["win_any"])
@@ -207,15 +247,16 @@ class CiChangeClassifierTests(unittest.TestCase):
 
     def test_studio_unknown_paths_fall_back_to_full_run(self) -> None:
         for path in (
-            "apps/reachin-studio/nsh.json",
-            "apps/reachin-studio/App.tsx",
+            "apps/reachin-studio/package.json",
             "apps/reachin-studio/build.rs",
             "apps/reachin-studio/README.md",
+            "apps/reachin-studio/ui/src/config.json",
+            "apps/reachin-studio/ui/tests/fixture.png",
         ):
             with self.subTest(path=path):
                 self.assert_full(clf.classify_paths([path]), f"unknown-studio-path:{path}")
 
-    def test_launch_studio_cmd_triggers_only_win_studio_rust(self) -> None:
+    def test_launch_studio_cmd_triggers_win_studio_rust_and_studio_ui(self) -> None:
         result = clf.classify_paths(["Launch-Studio.cmd"])
         self.assertEqual(result["tier"], 1)
         self.assertFalse(result["full_run"])
@@ -226,6 +267,7 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertFalse(result["cpu_gpu_cpu_tests"])
         self.assertFalse(result["win_core"])
         self.assertTrue(result["win_studio_rust"])
+        self.assertTrue(result["studio_ui"])
         self.assertFalse(result["win_wear"])
         self.assertFalse(result["win_device"])
         self.assertTrue(result["win_any"])
@@ -346,9 +388,30 @@ class CiChangeClassifierTests(unittest.TestCase):
                     "cpu_gpu_cpu_tests": "false",
                     "win_core": "false",
                     "win_studio_rust": "false",
+                    "studio_ui": "false",
                     "win_wear": "false",
                     "win_device": "false",
                     "win_any": "false",
+                    "blender_native": "false",
+                },
+            ),
+            (
+                ["--event", "pull_request", "--paths", "apps/reachin-studio/App.tsx"],
+                {
+                    "mode": "active",
+                    "tier": "1",
+                    "full_run": "false",
+                    "reason": "app:studio-ui",
+                    "changed_count": "1",
+                    "cpu_python_qa": "true",
+                    "cpu_rust": "false",
+                    "cpu_gpu_cpu_tests": "false",
+                    "win_core": "false",
+                    "win_studio_rust": "true",
+                    "studio_ui": "true",
+                    "win_wear": "true",
+                    "win_device": "false",
+                    "win_any": "true",
                     "blender_native": "false",
                 },
             ),
@@ -365,6 +428,7 @@ class CiChangeClassifierTests(unittest.TestCase):
                     "cpu_gpu_cpu_tests": "false",
                     "win_core": "false",
                     "win_studio_rust": "true",
+                    "studio_ui": "true",
                     "win_wear": "true",
                     "win_device": "false",
                     "win_any": "true",
@@ -384,6 +448,7 @@ class CiChangeClassifierTests(unittest.TestCase):
                     "cpu_gpu_cpu_tests": "false",
                     "win_core": "false",
                     "win_studio_rust": "true",
+                    "studio_ui": "true",
                     "win_wear": "false",
                     "win_device": "false",
                     "win_any": "true",
@@ -660,6 +725,9 @@ class WorkflowFanInScriptTests(unittest.TestCase):
             "CORE_RESULT": "success",
             "STUDIO_RUST_ENABLED": "true",
             "STUDIO_RUST_RESULT": "success",
+            "STUDIO_UI_ENABLED": "true",
+            "STUDIO_UI_TYPECHECK_RESULT": "success",
+            "STUDIO_UI_RESULT": "success",
             "DEVICE_ENABLED": "true",
             "DEVICE_RESULT": "success",
             "WEAR_ENABLED": "true",
@@ -677,29 +745,51 @@ class WorkflowFanInScriptTests(unittest.TestCase):
             "CORE_RESULT": "skipped",
             "STUDIO_RUST_ENABLED": "false",
             "STUDIO_RUST_RESULT": "skipped",
+            "STUDIO_UI_ENABLED": "false",
+            "STUDIO_UI_TYPECHECK_RESULT": "skipped",
+            "STUDIO_UI_RESULT": "skipped",
             "DEVICE_ENABLED": "false",
             "DEVICE_RESULT": "skipped",
             "WEAR_ENABLED": "false",
             "WEAR_RESULT": "skipped",
         }
         self.assertEqual(self._run_fanin(script, pr_skip).returncode, 0)
-        # Valid PR Studio-only slice (core and device skipped, studio-rust and wear pass)
-        pr_studio = {
+        # Valid PR pure Studio UI slice (Rust receipts, both UI lanes, actual Wear replay)
+        pr_studio_ui = {
             **pr_skip,
-            "TIER": "2",
-            "REASON": "app:studio",
+            "TIER": "1",
+            "REASON": "app:studio-ui",
             "STUDIO_RUST_ENABLED": "true",
             "STUDIO_RUST_RESULT": "success",
+            "STUDIO_UI_ENABLED": "true",
+            "STUDIO_UI_TYPECHECK_RESULT": "success",
+            "STUDIO_UI_RESULT": "success",
             "WEAR_ENABLED": "true",
             "WEAR_RESULT": "success",
+        }
+        self.assertEqual(self._run_fanin(script, pr_studio_ui).returncode, 0)
+        # Valid PR Studio Rust slice (core and device skipped; Rust, both UI lanes and Wear pass)
+        pr_studio = {
+            **pr_studio_ui,
+            "TIER": "2",
+            "REASON": "app:studio",
         }
         self.assertEqual(self._run_fanin(script, pr_studio).returncode, 0)
         # Invalid / contradictory cases must fail closed
         for label, overrides in (
             ("merge_group_contradictory_skip", {"DEVICE_ENABLED": "false", "DEVICE_RESULT": "skipped"}),
             ("merge_group_studio_rust_skipped", {"STUDIO_RUST_ENABLED": "false", "STUDIO_RUST_RESULT": "skipped"}),
+            ("merge_group_studio_ui_skipped", {"STUDIO_UI_ENABLED": "false", "STUDIO_UI_RESULT": "skipped"}),
             ("pr_studio_rust_required_but_failed", {**pr_studio, "STUDIO_RUST_RESULT": "failure"}),
             ("pr_studio_rust_disabled_but_succeeded", {**pr_skip, "STUDIO_RUST_RESULT": "success"}),
+            ("merge_group_typecheck_missing", {"STUDIO_UI_TYPECHECK_RESULT": ""}),
+            ("pr_studio_ui_without_rust_receipts", {**pr_studio_ui, "STUDIO_RUST_ENABLED": "false", "STUDIO_RUST_RESULT": "skipped"}),
+            ("pr_studio_ui_typecheck_required_but_skipped", {**pr_studio_ui, "STUDIO_UI_TYPECHECK_RESULT": "skipped"}),
+            ("pr_studio_ui_typecheck_required_but_canceled", {**pr_studio_ui, "STUDIO_UI_TYPECHECK_RESULT": "cancelled"}),
+            ("pr_studio_ui_typecheck_disabled_but_succeeded", {**pr_skip, "STUDIO_UI_TYPECHECK_RESULT": "success"}),
+            ("pr_studio_ui_required_but_failed", {**pr_studio_ui, "STUDIO_UI_RESULT": "failure"}),
+            ("pr_studio_ui_wear_required_but_skipped", {**pr_studio_ui, "WEAR_RESULT": "skipped"}),
+            ("pr_studio_ui_disabled_but_succeeded", {**pr_skip, "STUDIO_UI_RESULT": "success"}),
             ("push_full_run_false", {"EVENT_NAME": "push", "FULL_RUN": "false"}),
             ("workflow_dispatch_full_run_false", {"EVENT_NAME": "workflow_dispatch", "FULL_RUN": "false"}),
             ("invalid_full_run_empty", {"FULL_RUN": ""}),

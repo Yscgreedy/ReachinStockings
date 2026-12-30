@@ -365,19 +365,23 @@ impl StudioController {
         self.export_status = "正在导出 GLB + PBR 资产包…".to_owned();
     }
 
+    /// Complete the export and return whether the package and budget receipt were accepted.
     pub fn finish_export(
         &mut self,
         requested_budget: Option<RenderTriangleBudget>,
         result: Result<ExportReport, ExportFailure>,
-    ) {
+    ) -> bool {
         self.exporting = false;
-        self.export_status = match result {
-            Ok(report) => match format_export_report(requested_budget, &report) {
-                Ok(msg) | Err(msg) => msg,
-            },
-            Err(ExportFailure::Package(err)) => format!("导出失败：{err}"),
-            Err(ExportFailure::Task(err)) => format!("任务失败：{err}"),
+        let outcome = match result {
+            Ok(report) => format_export_report(requested_budget, &report),
+            Err(ExportFailure::Package(err)) => Err(format!("导出失败：{err}")),
+            Err(ExportFailure::Task(err)) => Err(format!("任务失败：{err}")),
         };
+        let accepted = outcome.is_ok();
+        self.export_status = match outcome {
+            Ok(message) | Err(message) => message,
+        };
+        accepted
     }
 
     /// Spawn a framework-agnostic background thread to run an export package job.
@@ -433,13 +437,44 @@ mod tests {
     fn export_task_and_package_failures_keep_distinct_messages() {
         let mut ctrl = StudioController::new_default();
         ctrl.begin_export();
-        ctrl.finish_export(None, Err(ExportFailure::Task("cancelled".to_owned())));
+        assert!(!ctrl.finish_export(None, Err(ExportFailure::Task("cancelled".to_owned()))));
         assert!(!ctrl.exporting);
         assert_eq!(ctrl.export_status, "任务失败：cancelled");
         ctrl.begin_export();
-        ctrl.finish_export(None, Err(ExportFailure::Package("invalid mesh".to_owned())));
+        assert!(
+            !ctrl.finish_export(None, Err(ExportFailure::Package("invalid mesh".to_owned())))
+        );
         assert!(!ctrl.exporting);
         assert_eq!(ctrl.export_status, "导出失败：invalid mesh");
+    }
+
+    #[test]
+    fn written_package_is_rejected_when_its_requested_budget_receipt_is_missing() {
+        let mut ctrl = StudioController::new_default();
+        let report = ExportReport {
+            out_dir: PathBuf::from("fixture"),
+            files: vec![PathBuf::from("fixture/stocking.glb")],
+            lod0_tris: 100,
+            lod0_quads: 0,
+            lod1_tris: 50,
+            lod2_tris: 25,
+            accessory_lod0_tris: 0,
+            render_triangle_budget: None,
+            topology_warnings: Vec::new(),
+            tangent_warnings: Vec::new(),
+        };
+        ctrl.begin_export();
+        assert!(ctrl.finish_export(None, Ok(report.clone())));
+        assert!(!ctrl.exporting);
+        assert!(ctrl.export_status.starts_with("导出成功"));
+
+        ctrl.begin_export();
+        assert!(!ctrl.finish_export(Some(RenderTriangleBudget::Fourfold {}), Ok(report)));
+        assert!(!ctrl.exporting);
+        assert!(
+            ctrl.export_status
+                .starts_with("资产已写出，但面数预算回执校验失败")
+        );
     }
 
     #[test]

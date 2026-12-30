@@ -26,6 +26,7 @@ jobs:
     outputs:
       win_core: ${{ steps.classify.outputs.win_core }}
       win_studio_rust: ${{ steps.classify.outputs.win_studio_rust }}
+      studio_ui: ${{ steps.classify.outputs.studio_ui }}
       win_wear: ${{ steps.classify.outputs.win_wear }}
       win_device: ${{ steps.classify.outputs.win_device }}
       full_run: ${{ steps.classify.outputs.full_run }}
@@ -107,11 +108,307 @@ jobs:
           workspaces: "apps/reachin-studio -> target"
           shared-key: windows-studio-rust-opt1-v1
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Run standalone Studio Rust unit tests
-        run: cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path apps/reachin-studio/Cargo.toml
+      - name: Run standalone Studio Rust tests and verify the bridge receipts
+        shell: pwsh
+        run: |
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path apps/reachin-studio/Cargo.toml 2>&1 |
+            Tee-Object -Variable receipt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($test in @(
+            'native_module_generates_complete_typescript_declarations',
+            'session_store_preserves_state_across_bridge_reattach_and_counts_adapter_binds'
+          )) {
+            if (@($receipt | Where-Object { [string]$_ -ceq "test $test ... ok" }).Count -ne 1) {
+              throw "Required Studio bridge test did not pass exactly once: $test"
+            }
+          }
       - name: Build standalone Studio binary
         run: cargo +stable-x86_64-pc-windows-msvc build --locked --manifest-path apps/reachin-studio/Cargo.toml
       - run: .\Launch-Studio.cmd --help
+
+  # Option A Hybrid TSX + QuickJS type checks, declaration generation, and headless UI tests.
+  studio-ui-typecheck:
+    needs: classify
+    if: needs.classify.outputs.studio_ui == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 16
+    env:
+      NSH_VERSION: &nsh-version "0.11.1"
+      NSH_CLI_SHA256: &nsh-cli-sha "1FD76C6694523373CDCC0E7FDC9C9C18D3E8D4E8BD88E7C925D0A51134435BE6"
+      # nsh check uses the generated describe profile and checks the app's
+      # own Cargo crate in dev. Never publish these as a headless cache.
+      NSH_CACHE_PROFILE: typecheck
+      NSH_RUST_CACHE_PATHS: |
+        apps/reachin-studio/.nsh/rust-describe/Cargo.lock
+        apps/reachin-studio/target/describe/.fingerprint
+        apps/reachin-studio/target/describe/build
+        apps/reachin-studio/target/describe/deps
+        apps/reachin-studio/target/debug/.fingerprint
+        apps/reachin-studio/target/debug/build
+        apps/reachin-studio/target/debug/deps
+        ~/.cargo/registry
+    steps:
+      - &nsh-checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - &nsh-toolchain
+        run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - &nsh-cache-paths
+        name: Resolve NSH cache paths
+        id: nsh-paths
+        shell: pwsh
+        run: |
+          $tscDir = Join-Path $env:LOCALAPPDATA 'nsh\typescript-7.0.2-win32-x64'
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "tsc_dir=$tscDir"
+          $rustVersion = rustc -vV
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $compiler = @($rustVersion | Select-String '^commit-hash: ([0-9a-f]{40})$')
+          if ($compiler.Count -ne 1) { throw "Could not identify the Cargo toolchain" }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "rustc_commit=$($compiler[0].Matches[0].Groups[1].Value)"
+      - &nsh-cli-cache
+        name: Restore pinned nsh 0.11.1 CLI
+        id: nsh-cli-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}\nsh-cli-0.11.1
+          key: nsh-cli-windows-0.11.1-${{ env.NSH_CLI_SHA256 }}
+      - &nsh-cli-install
+        name: Install and SHA256-verify pinned nsh 0.11.1 CLI
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'nsh-cli-0.11.1'
+          $bin = Join-Path $dir 'nsh\bin'
+          $exe = Join-Path $bin 'nsh.exe'
+          if (-not (Test-Path -LiteralPath $exe)) {
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $zip = Join-Path $env:RUNNER_TEMP "nsh-windows-x86_64-$($env:NSH_VERSION).zip"
+            $url = "https://github.com/longbridge/nsh/releases/download/v$($env:NSH_VERSION)/nsh-windows-x86_64.zip"
+            Invoke-WebRequest -Uri $url -OutFile $zip
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
+            if ($actual -ne $env:NSH_CLI_SHA256) {
+              throw "nsh CLI SHA256 mismatch: expected $($env:NSH_CLI_SHA256), got $actual"
+            }
+            Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+            Remove-Item -LiteralPath $zip -Force
+            if (-not (Test-Path -LiteralPath $exe)) {
+              throw "Expected nsh.exe at $exe after extraction"
+            }
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+      - &nsh-rust-cache
+        name: Restore NSH Rust build cache
+        id: nsh-rust-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.NSH_RUST_CACHE_PATHS }}
+          key: >-
+            windows-studio-ui-${{ env.NSH_CACHE_PROFILE }}-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.NSH_CLI_SHA256 }}-${{ steps.nsh-paths.outputs.rustc_commit }}-${{ env.CARGO_PROFILE_DEV_OPT_LEVEL }}-${{ env.CARGO_PROFILE_DEV_DEBUG }}-${{ env.CARGO_INCREMENTAL }}-${{ hashFiles('Cargo.toml', '.cargo/config.toml', 'crates/**/Cargo.toml', 'apps/reachin-studio/Cargo.toml', 'apps/reachin-studio/Cargo.lock', 'apps/reachin-studio/nsh.json') }}
+      # Seed only cold NSH builds from the legacy lane; that cache does not
+      # include NSH's generated runner dependencies.
+      - &nsh-rust-cache-seed
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.nsh-rust-cache.outputs.cache-hit != 'true'
+        with:
+          workspaces: "apps/reachin-studio -> target"
+          shared-key: windows-studio-rust-opt1-v1
+          save-if: false
+      - name: Restore NSH Go TypeScript 7.0.2 compiler
+        id: nsh-tsc-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.nsh-paths.outputs.tsc_dir }}
+          key: nsh-tsc-win32-x64-7.0.2-v1
+      - &nsh-cli-version
+        name: Verify pinned nsh CLI version
+        shell: pwsh
+        run: |
+          $ver = (& nsh --version).Trim()
+          Write-Host $ver
+          if (-not $ver.StartsWith("nsh $($env:NSH_VERSION)")) {
+            throw "Expected nsh $($env:NSH_VERSION), got '$ver'"
+          }
+      - name: Type-check TSX and verify generated native declarations
+        timeout-minutes: 13
+        shell: pwsh
+        run: |
+          nsh -v check apps/reachin-studio
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dts = 'apps/reachin-studio/.nsh/types/reachin/studio.d.ts'
+          if (-not (Test-Path -LiteralPath $dts)) {
+            throw "Expected generated declaration file at $dts"
+          }
+          $content = Get-Content -Raw -LiteralPath $dts
+          if ($content -notmatch 'class StudioBridge') {
+            throw "Expected class StudioBridge declaration in $dts"
+          }
+      - &nsh-rust-cache-save
+        name: Save NSH Rust build cache from successful main checks
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nsh-rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ env.NSH_RUST_CACHE_PATHS }}
+          key: ${{ steps.nsh-rust-cache.outputs.cache-primary-key }}
+      - name: Save pinned NSH CLI from successful main type checks
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nsh-cli-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}\nsh-cli-0.11.1
+          key: ${{ steps.nsh-cli-cache.outputs.cache-primary-key }}
+      - name: Save NSH Go TypeScript compiler from successful main type checks
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nsh-tsc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.nsh-paths.outputs.tsc_dir }}
+          key: ${{ steps.nsh-tsc-cache.outputs.cache-primary-key }}
+
+  studio-ui-checks:
+    needs: classify
+    if: needs.classify.outputs.studio_ui == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      NSH_VERSION: *nsh-version
+      NSH_CLI_SHA256: *nsh-cli-sha
+      # Both the native describer and app-linked test runner use dev here.
+      NSH_CACHE_PROFILE: headless-deps-o0
+      NSH_RUST_CACHE_PATHS: |
+        apps/reachin-studio/.nsh/rust/Cargo.lock
+        apps/reachin-studio/target/debug/.fingerprint
+        apps/reachin-studio/target/debug/build
+        apps/reachin-studio/target/debug/deps
+        ~/.cargo/registry
+    steps:
+      - *nsh-checkout
+      - *nsh-toolchain
+      - name: Use a checked cold-build profile for native NSH dependencies
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          # NSH's generated profile.dev.package."*" sets O3 and line tables.
+          # The workflow's profile.dev variables cannot override that table.
+          # Leave NSH's named overrides (including QuickJS) and assertions alone.
+          $cargoDir = Join-Path $env:GITHUB_WORKSPACE '.cargo'
+          $config = Join-Path $cargoDir 'config.toml'
+          if ((Test-Path -LiteralPath $config) -or
+              (Test-Path -LiteralPath (Join-Path $cargoDir 'config'))) {
+            throw 'Existing checkout Cargo config: explicitly merge the NSH CI profile first'
+          }
+          New-Item -ItemType Directory -Force -Path $cargoDir | Out-Null
+          @'
+          [profile.dev.package."*"]
+          opt-level = 0
+          debug = 0
+          '@ | Set-Content -LiteralPath $config -Encoding utf8
+
+          # Prove the Cargo config wins over the generated shape from the
+          # same cwd as NSH; nothing is written to the project's build cache.
+          $probe = Join-Path $env:RUNNER_TEMP 'nsh-cold-profile-probe'
+          foreach ($dir in @('src', 'cold/src', 'named/src')) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $probe $dir) | Out-Null
+          }
+          @'
+          [package]
+          name = "nsh-cold-profile-probe"
+          version = "0.0.0"
+          edition = "2024"
+          [workspace]
+          resolver = "3"
+          exclude = ["cold", "named"]
+          [dependencies]
+          nsh-ci-cold-dep = { path = "cold" }
+          nsh-ci-named-dep = { path = "named" }
+          [profile.dev.package."*"]
+          opt-level = 3
+          debug = "line-tables-only"
+          [profile.dev.package.nsh-ci-named-dep]
+          opt-level = 3
+          '@ | Set-Content -LiteralPath (Join-Path $probe 'Cargo.toml') -Encoding utf8
+          'fn main() { nsh_ci_cold_dep::probe(); nsh_ci_named_dep::probe(); }' |
+            Set-Content -LiteralPath (Join-Path $probe 'src/main.rs') -Encoding utf8
+          foreach ($dep in @('cold', 'named')) {
+            @("[package]", "name = `"nsh-ci-$dep-dep`"", 'version = "0.0.0"', 'edition = "2024"') |
+              Set-Content -LiteralPath (Join-Path $probe "$dep/Cargo.toml") -Encoding utf8
+            'pub fn probe() {}' | Set-Content -LiteralPath (Join-Path $probe "$dep/src/lib.rs") -Encoding utf8
+          }
+          $argv = @('build', '--offline', '-vv', '--manifest-path', (Join-Path $probe 'Cargo.toml'),
+                    '--target-dir', (Join-Path $probe 'target'))
+          $trace = @(& cargo +stable-x86_64-pc-windows-msvc @argv 2>&1)
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) { $trace | Out-Host; exit $exitCode }
+          $cold = @($trace | Select-String -Pattern '--crate-name nsh_ci_cold_dep\s')
+          $named = @($trace | Select-String -Pattern '--crate-name nsh_ci_named_dep\s')
+          if ($cold.Count -ne 1 -or $cold[0].Line -match '-C\s+(opt-level=(?!0\b)\S+|debuginfo=(?!0\b)\S+)' -or
+              $named.Count -ne 1 -or $named[0].Line -notmatch '-C\s+opt-level=3\b') {
+            $trace | Out-Host
+            throw 'Unexpected Cargo dependency profile; refusing an expensive NSH build'
+          }
+          Write-Host 'Verified Cargo wildcard dependency opt-level=0/debug=0; named opt-level=3 remains.'
+      - *nsh-cache-paths
+      - *nsh-cli-cache
+      - *nsh-cli-install
+      - *nsh-rust-cache
+      - *nsh-rust-cache-seed
+      - *nsh-cli-version
+      - name: Run native QuickJS TSX headless tests
+        timeout-minutes: 38
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          # Explicit files run the real app-linked NSH runner without rerunning
+          # the standalone Rust suite already verified by windows-studio-rust.
+          $tracked = @(& git -c core.quotepath=false ls-files -- apps/reachin-studio/)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tests = @(
+            foreach ($path in $tracked) {
+              if ($path -cnotmatch '^apps/reachin-studio/') {
+                throw "Could not read tracked Studio path: $path"
+              }
+              if ($path -inotmatch '\.test\.[^/]+$') { continue }
+              if ($path -cnotmatch '\.test\.tsx?$' -or
+                  $path -match '/(?:\.[^/]+|node_modules|target)/' -or
+                  -not (Test-Path -LiteralPath $path -PathType Leaf)) {
+                throw "Unsupported Studio test file: $path"
+              }
+              $path
+            }
+          )
+          $appTest = 'apps/reachin-studio/App.test.tsx'
+          if ($tests.Count -eq 0 -or $appTest -cnotin $tests) {
+            throw "No tracked Studio TSX tests, or required test missing: $appTest"
+          }
+
+          # NSH verbose Cargo progress is on stderr; stdout is versioned JSON.
+          Write-Host "NSH headless inputs: $($tests -join ', ')"
+          $output = & nsh -v test @tests --reporter json
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            Write-Host ($output -join [Environment]::NewLine)
+            exit $exitCode
+          }
+          $report = ConvertFrom-Json -InputObject ($output -join [Environment]::NewLine)
+          if ($report.version -ne 1 -or $report.ok -ne $true -or
+              $report.summary.passed -lt 1 -or $report.summary.failed -ne 0 -or
+              @($report.files).Count -ne $tests.Count) {
+            throw "Expected a successful NSH receipt (version 1) for every tracked test file"
+          }
+          foreach ($path in $tests) {
+            $files = @($report.files | Where-Object { $_.file.Replace('\','/') -ceq $path })
+            if ($files.Count -ne 1 -or $files[0].error -or -not $files[0].tests) {
+              throw "Missing, empty or duplicate NSH test receipt: $path"
+            }
+          }
+          $appResults = @($report.files | Where-Object { $_.file.Replace('\','/') -ceq $appTest })
+          foreach ($test in @(
+            'renders Studio controls and preserves state when another bridge wrapper attaches',
+            'camera drag binding clears the selected preset only for accepted orbit or pan'
+          )) {
+            $results = @($appResults[0].tests | Where-Object { $_.name -ceq $test })
+            if ($results.Count -ne 1 -or $results[0].status -cne 'passed') {
+              throw "Required NSH test did not pass exactly once: $appTest / $test"
+            }
+            Write-Host "NSH passed: $appTest / $test"
+          }
+          Write-Host "NSH summary: $($report.summary.passed) passed, $($report.summary.failed) failed, $($report.summary.skipped) skipped"
+      - *nsh-rust-cache-save
 
   # The two standalone replay targets resolve different dependency features
   # from the workspace suite. Keep both exact feature sets on a parallel runner.
@@ -220,7 +517,7 @@ jobs:
   # Keep the pre-existing check context, and validate every Windows lane against its classifier output.
   windows-studio-and-exports:
     name: windows-studio-and-exports
-    needs: [classify, windows-core-and-existing-gates, windows-studio-rust, windows-required-device-bundle, windows-static-wear-replay]
+    needs: [classify, windows-core-and-existing-gates, windows-studio-rust, studio-ui-typecheck, studio-ui-checks, windows-required-device-bundle, windows-static-wear-replay]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -238,6 +535,9 @@ jobs:
           CORE_RESULT: ${{ needs['windows-core-and-existing-gates'].result }}
           STUDIO_RUST_ENABLED: ${{ needs['classify'].outputs.win_studio_rust }}
           STUDIO_RUST_RESULT: ${{ needs['windows-studio-rust'].result }}
+          STUDIO_UI_ENABLED: ${{ needs['classify'].outputs.studio_ui }}
+          STUDIO_UI_TYPECHECK_RESULT: ${{ needs['studio-ui-typecheck'].result }}
+          STUDIO_UI_RESULT: ${{ needs['studio-ui-checks'].result }}
           DEVICE_ENABLED: ${{ needs['classify'].outputs.win_device }}
           DEVICE_RESULT: ${{ needs['windows-required-device-bundle'].result }}
           WEAR_ENABLED: ${{ needs['classify'].outputs.win_wear }}
@@ -245,10 +545,12 @@ jobs:
         run: |
           set -euo pipefail
           printf 'event=%s full_run=%s tier=%s reason=%s\n' "$EVENT_NAME" "$FULL_RUN" "$TIER" "$REASON"
-          printf 'classify=%s core=%s(enabled=%s) studio-rust=%s(enabled=%s) device=%s(enabled=%s) wear=%s(enabled=%s)\n' \
+          printf 'classify=%s core=%s(enabled=%s) studio-rust=%s(enabled=%s) studio-ui-typecheck=%s(enabled=%s) studio-ui=%s(enabled=%s) device=%s(enabled=%s) wear=%s(enabled=%s)\n' \
             "$CLASSIFY_RESULT" \
             "$CORE_RESULT" "$CORE_ENABLED" \
             "$STUDIO_RUST_RESULT" "$STUDIO_RUST_ENABLED" \
+            "$STUDIO_UI_TYPECHECK_RESULT" "$STUDIO_UI_ENABLED" \
+            "$STUDIO_UI_RESULT" "$STUDIO_UI_ENABLED" \
             "$DEVICE_RESULT" "$DEVICE_ENABLED" \
             "$WEAR_RESULT" "$WEAR_ENABLED"
           if [[ "$CLASSIFY_RESULT" != success ]]; then
@@ -291,6 +593,12 @@ jobs:
           }
           check_lane windows-core-and-existing-gates "$CORE_ENABLED" "$CORE_RESULT"
           check_lane windows-studio-rust "$STUDIO_RUST_ENABLED" "$STUDIO_RUST_RESULT"
+          if [[ "$STUDIO_UI_ENABLED" == "true" && "$STUDIO_RUST_ENABLED" != "true" ]]; then
+            echo 'Studio UI requires the standalone Studio Rust test receipts.'
+            exit 1
+          fi
+          check_lane studio-ui-typecheck "$STUDIO_UI_ENABLED" "$STUDIO_UI_TYPECHECK_RESULT"
+          check_lane studio-ui-checks "$STUDIO_UI_ENABLED" "$STUDIO_UI_RESULT"
           check_lane windows-required-device-bundle "$DEVICE_ENABLED" "$DEVICE_RESULT"
           check_lane windows-static-wear-replay "$WEAR_ENABLED" "$WEAR_RESULT"
           echo 'All required Windows jobs succeeded.'

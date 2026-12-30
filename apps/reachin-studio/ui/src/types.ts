@@ -1,0 +1,182 @@
+/**
+ * Strict TypeScript DTOs mirroring `apps/reachin-studio/src/controller/{mod,charts,wear}.rs`.
+ */
+
+export interface BundleUiSnapshot {
+  enabled: boolean;
+  filter: boolean;
+  status: string | null;
+  label: string;
+}
+
+export interface LocalMannequinEntry {
+  name: string;
+  path: string;
+}
+
+export interface BodyInputDraft {
+  orientation: string | null;
+  units: string | null;
+}
+
+export interface MetricKpiSnapshot {
+  finished_denier: number | null;
+  finished_denier_label: string;
+  outer_dpf: number | null;
+  outer_dpf_label: string;
+  areal_density_gsm: number;
+  areal_density_label: string;
+  cover_factor: number;
+  cover_factor_label: string;
+  specular_ior: number;
+  specular_ior_label: string;
+}
+
+export interface OpenPbrSnapshot {
+  base_diffuse_roughness: number;
+  specular_roughness: number;
+  specular_roughness_anisotropy: number;
+  coat_weight: number;
+  coat_darkening: number;
+  fuzz_weight: number;
+  fuzz_roughness: number;
+  specular_ior: number;
+  geometry_thin_walled: boolean;
+  geometry_opacity: number;
+  absorption_k: number;
+  fresnel_beta: number;
+}
+
+export interface WearSnapshot {
+  selected: number;
+  paths: [string, string, string];
+  output: string;
+  command: string;
+  status: string;
+  summary: string;
+  quantities: string;
+  warnings: string;
+  loaded: [boolean, boolean];
+}
+
+export interface YarnCircle {
+  x_norm: number;
+  y_norm: number;
+  r_norm: number;
+  material: string;
+  layer_index: number;
+}
+
+export interface YarnCrossSectionData {
+  covering: string;
+  mode_label: string;
+  summary: string;
+  summary_lines: string[];
+  is_covered_bundle: boolean;
+  circles: YarnCircle[];
+}
+
+export interface TensionCurveData {
+  enabled: boolean;
+  max_load_n_m: number;
+  stretches: number[];
+  hoop_loads_n_m: number[];
+  axial_loads_n_m: number[];
+  unload_segment: [[number, number], [number, number]] | null;
+  load_at_1_5x: [number, number] | null;
+  stiffness_scale: number;
+  summary_text: string;
+}
+
+export interface RecipeSnapshot {
+  silhouette: {
+    cut_type: string;
+    s_start: number;
+    s_end: number;
+    [key: string]: unknown;
+  };
+  textile: {
+    denier: number;
+    weave_type: string;
+    sheen: number;
+    oiliness: number;
+    base_color: [number, number, number];
+    skin_color: [number, number, number];
+    top_color: [number, number, number] | null;
+    pattern_color: [number, number, number] | null;
+    [key: string]: unknown;
+  };
+  style: {
+    profile: string;
+    debug_view: string;
+    lighting: string;
+    [key: string]: unknown;
+  };
+  pose: {
+    preset: string;
+    mannequin: string;
+    animate_walk: boolean;
+    [key: string]: unknown;
+  };
+  export: {
+    macro_resolution: number;
+    optics_v1?: boolean;
+    render_triangle_budget?: unknown;
+    [key: string]: unknown;
+  };
+  industrial: Record<string, unknown>;
+  accessories?: Array<Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
+export interface StudioSnapshot {
+  recipe: RecipeSnapshot;
+  active_preset: string | null;
+  active_camera: number | null;
+  keep_accessories_on_preset: boolean;
+  selected_accessory: string | null;
+  denier_linked: boolean;
+  bundle: BundleUiSnapshot;
+  stats_compact: string;
+  stats_detail: string;
+  body_mesh_pending: boolean;
+  body_mesh_error: string | null;
+  hdri_name: string | null;
+  body_input_draft: BodyInputDraft;
+  body_input_can_apply: boolean;
+  body_input_dirty: boolean;
+  industrial_draft: Record<string, unknown>;
+  export_status: string;
+  exporting: boolean;
+  render_budget_target: string;
+  render_budget_error: string | null;
+  optics_export_hint: string;
+  optics_resolution_valid: boolean;
+  kpi: MetricKpiSnapshot;
+  openpbr: OpenPbrSnapshot;
+  local_mannequins: LocalMannequinEntry[];
+  wear: WearSnapshot;
+}
+
+export interface ViewportStats {
+  lod0_tris: number;
+  lod0_quads: number;
+  lod1_tris: number;
+  lod2_tris: number;
+  body_mesh_error: string | null;
+  body_mesh_pending: boolean;
+}
+
+export interface SyncStatsResult {
+  changed: boolean;
+  snapshot: StudioSnapshot;
+}
+
+export interface DialogResult {
+  cancelled: boolean;
+  ok?: boolean;
+  accepted?: boolean;
+  path?: string;
+  error?: string | null;
+  snapshot: StudioSnapshot;
+}

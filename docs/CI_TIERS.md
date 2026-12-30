@@ -27,17 +27,19 @@
 
 汇总门禁 `asset-tests`（`if: ${{ always() }}`）严格校验：`docs-and-samples` 必须 `success`；每个受控 job 在对应输出为 `'true'` 时必须 `success`，仅在输出显式为 `'false'` 时允许 `skipped`；缺失输出、意外跳过、失败或取消均失败。
 
-### `windows-checks.yml`（分类 job + 四个 Windows job + 汇总门禁 `windows-studio-and-exports`）
+### `windows-checks.yml`（分类 job + 五个 Windows job + 汇总门禁 `windows-studio-and-exports`）
 
 | Job | 门控输出 | 实际执行 |
 | --- | --- | --- |
-| `classify` | 始终运行（`ubuntu-latest`） | 运行 `tools/ci_change_classifier.py --github-output "$GITHUB_OUTPUT"`，导出 `win_core`、`win_studio_rust`、`win_wear`、`win_device`、`full_run`、`tier`、`reason` |
+| `classify` | 始终运行（`ubuntu-latest`） | 运行 `tools/ci_change_classifier.py --github-output "$GITHUB_OUTPUT"`，导出 `win_core`、`win_studio_rust`、`studio_ui`、`win_wear`、`win_device`、`full_run`、`tier`、`reason` |
 | `windows-core-and-existing-gates` | `win_core` | 7 个核心 CPU crate（`reachin-core`、`body`、`geometry`、`textile`、`export`、`ffi`、`cli`）Windows 测试、CLI/FFI 构建、Windows DLL Python ABI 与 Unicode/空格路径导出重放；独立缓存键 `windows-checks-opt1-v2` |
-| `windows-studio-rust` | `win_studio_rust` | 独立 Studio Cargo 工作区（`--manifest-path apps/reachin-studio/Cargo.toml`）Rust 单测、构建与 `.\Launch-Studio.cmd --help`；由 `apps/reachin-studio/{src/**,Cargo.toml,Cargo.lock}`、`Launch-Studio.cmd` 及全部 6 个上游传递 crate（`reachin-core`、`body`、`geometry`、`textile`、`export`、`gpu`）触发；独立缓存键 `windows-studio-rust-opt1-v1` |
-| `windows-static-wear-replay` | `win_wear` | 400 mm 静态穿着 CLI 与独立工作区 Studio 控制器重放（`--manifest-path apps/reachin-studio/Cargo.toml`）；缓存根工作区与 Studio 工作区（`windows-static-wear-replay-opt1-v2`） |
+| `windows-studio-rust` | `win_studio_rust` | 独立 Studio Cargo 工作区完整 Rust 测试，要求两项 bridge 声明/会话回执各通过一次；保留旧二进制构建和 `.\Launch-Studio.cmd --help`。由 Studio Rust/Cargo/`nsh.json`/`tests/**`、纯 TSX UI、`Launch-Studio.cmd` 及 6 个上游 crate（`reachin-core`、`body`、`geometry`、`textile`、`export`、`gpu`）触发；沿用 `windows-studio-rust-opt1-v1` |
+| `studio-ui-typecheck` | `studio_ui` | Windows Hosted 独立运行 SHA256 固定的 NSH 0.11.1 `nsh -v check`，核验生成的 `StudioBridge` TS 声明；16 分钟 job 上限，成功 main push 才保存 `typecheck-v3` 编译缓存（含实际 `rust-describe/Cargo.lock`） |
+| `studio-ui-checks` | `studio_ui` | 与类型检查并行。只向 NSH 传入全部 Git 跟踪的 `*.test.ts` / `*.test.tsx` 文件，仍构建实际 app-linked QuickJS runner、不重复运行已在 Rust lane 执行的 Cargo 套件；不存在、格式不符、回执缺失或两项具名 TSX 未通过均失败。`nsh -v` 将 Cargo 进度写到 stderr、版本化 JSON 留在 stdout；本 job 使用临时 Cargo 配置覆盖 NSH 生成的 Dev 第三方依赖 O3/行表调试信息，轻量离线探针确认通配依赖 O0/无调试信息且 QuickJS 等显式优化设置保持。40 分钟 job 上限不变，成功 main push 才保存 `headless-deps-o0-v3` dev 编译缓存。Studio UI 分流路径与原门禁一致；纯 TSX 保留真实 400 mm 穿着回放 |
+| `windows-static-wear-replay` | `win_wear` | 400 mm 静态穿着 CLI 与独立工作区 Studio 控制器重放（`--manifest-path apps/reachin-studio/Cargo.toml`）；纯 TSX 白名单也保留该门禁，直到 TSX 绑定层具有等价实际重放；缓存根工作区与 Studio 工作区（`windows-static-wear-replay-opt1-v2`） |
 | `windows-required-device-bundle` | `win_device` | 必需 GPU 设备的 bundle、静态图、微闪光、独立高光与接触诊断 |
 
-汇总门禁 `windows-studio-and-exports`（`if: ${{ always() }}`）要求 `classify` 必须 `success`，四个 Windows job 仅在对应输出显式为 `'false'` 且非 `FULL_RUN=true` 时允许 `skipped`，否则必须 `success`。
+汇总门禁 `windows-studio-and-exports`（`if: ${{ always() }}`）要求 `classify` 必须 `success`，五个 Windows job 仅在对应输出显式为 `'false'` 且非 `FULL_RUN=true` 时允许 `skipped`，否则必须 `success`。
 
 ### `blender-native.yml`（分类 job + 六个 Blender/Release job + 汇总门禁 `addon`）
 
@@ -50,7 +52,7 @@
 
 ## 缓存与计时
 
-CPU 的 pip/npm 缓存仅复用下载，仍重新创建虚拟环境并执行所有安装、版本检查和回执。Rust Debug lane（`cpu-asset-checks`）、Rust Release lane（`cpu-release-receipts-v1`）与 GPU CPU lane（`cpu-gpu-controls-v1`）各自独立缓存键；Windows 核心（`windows-checks-opt1-v2`）、独立 Studio（`windows-studio-rust-opt1-v1`）、静态穿着双工作区（`windows-static-wear-replay-opt1-v2`）与设备包（`windows-required-device-bundle-opt1-v1`）同样分键隔离；Release、GPU CPU 与新增 Windows 缓存仅在 `main` 分支 `push` 时保存，缓存未命中时全部门禁仍执行。
+CPU 的 pip/npm 缓存仅复用下载，仍重新创建虚拟环境并执行所有安装、版本检查和回执。Rust Debug lane（`cpu-asset-checks`）、Rust Release lane（`cpu-release-receipts-v1`）与 GPU CPU lane（`cpu-gpu-controls-v1`）各自独立缓存键；Windows 核心（`windows-checks-opt1-v2`）、独立 Studio Rust（`windows-studio-rust-opt1-v1`）、Studio UI 类型检查与 QuickJS（`windows-studio-ui-typecheck-v3` / `windows-studio-ui-headless-deps-o0-v3`，独立 runner/cache，按 NSH CLI、Rust 编译器、构建配置和 Cargo 输入分键；只在各自主线 job 成功后保存）、静态穿着双工作区（`windows-static-wear-replay-opt1-v2`）与设备包（`windows-required-device-bundle-opt1-v1`）同样分键隔离；Release、GPU CPU 与新增 Windows Cargo 缓存仅在 `main` 分支 `push` 时保存，缓存未命中时全部门禁仍执行。
 
 独立 Studio lockfile 是单独的 Cargo 解析结果：本次分离相较旧根 lockfile 中对应的 Studio 依赖，包含 17 项 registry 版本更新及 2 项新增传递依赖；不能宣称所有依赖版本不变。原始实现提交 `6992131` 的源代码与完整 CI 已核对；两套锁文件分别通过 Cargo 维护并使用 `--locked` 验证，不要求版本逐项对齐。
 

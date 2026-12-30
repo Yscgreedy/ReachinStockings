@@ -6,17 +6,9 @@ use nsh_platform_windows as studio_host;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod accessories_ui;
 #[cfg(any(test, target_os = "macos", target_os = "windows"))]
-mod body_input;
-#[cfg(any(test, target_os = "macos", target_os = "windows"))]
-mod controller;
-#[cfg(any(test, target_os = "macos", target_os = "windows"))]
-mod export_budget;
-#[cfg(any(test, target_os = "macos", target_os = "windows"))]
-mod industrial;
+pub(crate) use reachin_studio::{body_input, controller, export_budget, industrial, viewport};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod ui;
-#[cfg(any(test, target_os = "macos", target_os = "windows"))]
-mod viewport;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const STUDIO_TITLE: &str = "ReachinStockings Studio";

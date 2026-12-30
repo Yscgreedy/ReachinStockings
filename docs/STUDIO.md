@@ -2,6 +2,10 @@
 
 [启动 Studio](../README.md#预览) · [工业规格与单位](INDUSTRIAL.md) · [导出资产](EXPORT.md) · [UI 架构决策 (ADR-001)](adr/ADR-001-studio-ui-architecture.md)
 
+> [!NOTE]
+> Windows 常规预览与 `--build-only` 继续运行锁定依赖的 Release Rust Studio（`.\Launch-Studio.cmd`）；已安装 `nsh 0.11.1` CLI 的开发者可运行 `.\Launch-Studio.cmd --dev`（调用 `nsh run apps\reachin-studio`）体验 Option A Hybrid TSX 热重载壳层，详参 [ADR-001](adr/ADR-001-studio-ui-architecture.md)。
+> 开发壳层在同一个 Rust 宿主中复用控制器、视口状态和修订号；同一个视口适配器重复收到相同会话 ID 时不重建渲染器。卸载后重挂视口会创建新渲染器，重启 Rust 宿主则会丢失内存会话。无头测试只验证桥接与绑定行为；真实 D3D12 视口及文件热更新保活仍待 [#400](https://github.com/Yscgreedy/ReachinStockings/issues/400) 验证。
+
 ## 从薄袜预设开始
 
 选择光学等效 20D 薄纱，在「材质 → 外观 → 光学外观」调节透肤对拉伸的敏感度和微纤维丝光；全部四种织法均按松弛态工业参考与双轴应变计算微观织纹。普通视距下，薄纱按整个线圈的平均覆盖率着色。点击「纱线」进入微距，查看针织孔隙、交叠和沿纱线走向变化的高光。网眼、天鹅绒和罗纹保留各自的工业包覆与结构特征。

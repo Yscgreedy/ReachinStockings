@@ -79,6 +79,24 @@ BLENDER_TOOL_PATTERNS = (
     "tools/fixtures/shoe_contact_reference_v1.json",
 )
 
+# Pure TSX/UI allowlist under apps/reachin-studio/ (zero Node.js / zero package.json).
+STUDIO_PURE_UI_EXACT = (
+    "apps/reachin-studio/App.tsx",
+    "apps/reachin-studio/App.test.tsx",
+    "apps/reachin-studio/tsconfig.json",
+)
+
+
+def _is_studio_pure_ui(path: str) -> bool:
+    if path in STUDIO_PURE_UI_EXACT:
+        return True
+    if path.startswith("apps/reachin-studio/ui/src/"):
+        return path.endswith((".tsx", ".ts", ".css", ".svg"))
+    if path.startswith("apps/reachin-studio/ui/tests/"):
+        return path.endswith((".tsx", ".ts"))
+    return False
+
+
 def _valid_path(path: str) -> bool:
     return (
         bool(path)
@@ -132,6 +150,7 @@ def _full_run(reason: str, changed_count: int = 0) -> dict[str, object]:
         "cpu_gpu_cpu_tests": True,
         "win_core": True,
         "win_studio_rust": True,
+        "studio_ui": True,
         "win_wear": True,
         "win_device": True,
         "win_any": True,
@@ -174,6 +193,7 @@ def classify_paths(
             "cpu_gpu_cpu_tests": False,
             "win_core": False,
             "win_studio_rust": False,
+            "studio_ui": False,
             "win_wear": False,
             "win_device": False,
             "win_any": False,
@@ -186,6 +206,7 @@ def classify_paths(
     cpu_gpu_cpu_tests = False
     win_core = False
     win_studio_rust = False
+    studio_ui = False
     win_wear = False
     win_device = False
     blender_native = False
@@ -207,9 +228,10 @@ def classify_paths(
         if p.startswith("validation/"):
             return _full_run(f"validation-input:{p}", len(norm))
 
-        # Windows launcher script.
+        # Windows launcher script (invokes both Cargo release and `nsh run --dev`).
         if p == "Launch-Studio.cmd":
             win_studio_rust = True
+            studio_ui = True
             tier = max(tier, 1)
             reasons.add("launch-studio-cmd")
             continue
@@ -221,6 +243,7 @@ def classify_paths(
             cpu_gpu_cpu_tests = True
             win_core = True
             win_studio_rust = True
+            studio_ui = True
             win_wear = True
             win_device = True
             blender_native = True
@@ -233,6 +256,7 @@ def classify_paths(
             cpu_gpu_cpu_tests = True
             win_core = True
             win_studio_rust = True
+            studio_ui = True
             win_wear = True
             win_device = True
             blender_native = True
@@ -245,6 +269,7 @@ def classify_paths(
             cpu_gpu_cpu_tests = True
             win_core = True
             win_studio_rust = True
+            studio_ui = True
             win_wear = True
             win_device = True
             blender_native = True
@@ -257,6 +282,7 @@ def classify_paths(
             cpu_gpu_cpu_tests = True
             win_core = True
             win_studio_rust = True
+            studio_ui = True
             win_wear = True
             win_device = True
             blender_native = True
@@ -269,6 +295,7 @@ def classify_paths(
             # reachin-gpu does NOT depend on reachin-export.
             win_core = True
             win_studio_rust = True
+            studio_ui = True
             win_wear = True
             blender_native = True
             tier = max(tier, 2)
@@ -298,8 +325,9 @@ def classify_paths(
             cpu_rust = True
             cpu_gpu_cpu_tests = True
             # No crate in windows-core-and-existing-gates depends on reachin-gpu;
-            # reachin-studio depends on reachin-gpu, so Studio Rust, wear, and device run.
+            # reachin-studio depends on reachin-gpu, so Studio Rust, Studio UI, wear, and device run.
             win_studio_rust = True
+            studio_ui = True
             win_wear = True
             win_device = True
             # blender-native does NOT depend on reachin-gpu.
@@ -307,13 +335,30 @@ def classify_paths(
             reasons.add("crate:gpu")
             continue
         if p.startswith("apps/reachin-studio/"):
-            if p.startswith("apps/reachin-studio/src/") or p in (
-                "apps/reachin-studio/Cargo.toml",
-                "apps/reachin-studio/Cargo.lock",
+            if _is_studio_pure_ui(p):
+                cpu_python_qa = True
+                studio_ui = True
+                # The QuickJS lane runs TSX only; keep the separate Rust bridge receipts.
+                win_studio_rust = True
+                # The headless TSX bootstrap does not yet replay actual Wear packages.
+                win_wear = True
+                tier = max(tier, 1)
+                reasons.add("app:studio-ui")
+                continue
+            if (
+                p.startswith("apps/reachin-studio/src/")
+                or p.startswith("apps/reachin-studio/tests/")
+                or p
+                in (
+                    "apps/reachin-studio/nsh.json",
+                    "apps/reachin-studio/Cargo.toml",
+                    "apps/reachin-studio/Cargo.lock",
+                )
             ):
                 cpu_python_qa = True
                 # reachin-gpu and the 7 core workspace crates do NOT depend on reachin-studio.
                 win_studio_rust = True
+                studio_ui = True
                 win_wear = True
                 tier = max(tier, 2)
                 reasons.add("app:studio")
@@ -354,7 +399,7 @@ def classify_paths(
         # Unknown top-level path -> conservative full run.
         return _full_run(f"unclassified-path:{p}", len(norm))
 
-    win_any = win_core or win_studio_rust or win_wear or win_device
+    win_any = win_core or win_studio_rust or studio_ui or win_wear or win_device
     return {
         "tier": tier,
         "full_run": False,
@@ -366,6 +411,7 @@ def classify_paths(
         "cpu_gpu_cpu_tests": cpu_gpu_cpu_tests,
         "win_core": win_core,
         "win_studio_rust": win_studio_rust,
+        "studio_ui": studio_ui,
         "win_wear": win_wear,
         "win_device": win_device,
         "win_any": win_any,

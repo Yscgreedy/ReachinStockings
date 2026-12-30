@@ -1,4 +1,4 @@
-use nsh_gpu::{GpuContext, GpuFrame, GpuRenderer};
+use nsh_gpu::{GpuContext, GpuFrame, GpuRenderer, GpuWaker, wgpu};
 use reachin_gpu::renderer::BundleStatus;
 use reachin_gpu::{MeshStats, SharedViewportState, StockingRenderer, ViewportState};
 
@@ -80,6 +80,18 @@ impl NshStockingAdapter {
         }
     }
 
+    /// Prepare GPU pipelines and bind the viewport waker directly without
+    /// constructing a synthetic `GpuContext`.
+    pub fn prepare_with_device(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        waker: GpuWaker,
+    ) {
+        self.waker.set(move || waker.wake());
+        self.inner.prepare(device, queue);
+    }
+
     fn report_frame(
         &mut self,
         requested: BundlePreview,
@@ -112,9 +124,7 @@ impl NshStockingAdapter {
 
 impl GpuRenderer for NshStockingAdapter {
     fn prepare(&mut self, cx: &GpuContext<'_>) {
-        let waker = cx.waker();
-        self.waker.set(move || waker.wake());
-        self.inner.prepare(cx.device(), cx.queue());
+        self.prepare_with_device(cx.device(), cx.queue(), cx.waker());
     }
 
     fn animating(&self) -> bool {

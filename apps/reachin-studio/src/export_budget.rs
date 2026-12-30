@@ -7,21 +7,21 @@ use reachin_core::render_budget::{
 
 const DEFAULT_CUSTOM_TARGET: u32 = 40_000;
 
-pub(super) fn custom_target_text(request: Option<RenderTriangleBudget>) -> String {
+pub fn custom_target_text(request: Option<RenderTriangleBudget>) -> String {
     match request {
         Some(RenderTriangleBudget::Custom { triangles }) => u32::from(triangles).to_string(),
         _ => DEFAULT_CUSTOM_TARGET.to_string(),
     }
 }
 
-pub(super) fn parse_custom_target(text: &str) -> Result<RenderTriangleBudget, String> {
+pub fn parse_custom_target(text: &str) -> Result<RenderTriangleBudget, String> {
     let invalid = || format!("请输入 1–{MAX_RENDER_TRIANGLES} 的整数三角面数；原导出设置未修改。");
     let n = text.trim().parse::<u32>().map_err(|_| invalid())?;
     let triangles = RenderTriangleCount::try_from(n).map_err(|_| invalid())?;
     Ok(RenderTriangleBudget::Custom { triangles })
 }
 
-pub(super) fn selection_label(request: Option<RenderTriangleBudget>) -> String {
+pub fn selection_label(request: Option<RenderTriangleBudget>) -> String {
     match request {
         None => "关闭（沿用原有导出）".into(),
         Some(RenderTriangleBudget::Original {}) => "原始面数（校验回执）".into(),
@@ -33,7 +33,7 @@ pub(super) fn selection_label(request: Option<RenderTriangleBudget>) -> String {
     }
 }
 
-pub(super) fn checked_receipt_summary(
+pub fn checked_receipt_summary(
     request: Option<RenderTriangleBudget>,
     actual_triangles: usize,
     receipt: Option<RenderBudgetReport>,
