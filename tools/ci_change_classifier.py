@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Report ReachinStockings change tiers without controlling CI execution.
+"""Classify ReachinStockings change tiers for CI reporting and active skipping.
 
-The job fields are observations from a best-effort mapping, not permission to
-skip any gate. A Cargo DAG alone cannot capture build-time includes, test inputs,
-or cross-language consumers. CI runs its existing gates regardless of this report.
+When ``--github-output`` is supplied, the classifier emits ``mode=active`` and
+writes lowercase boolean/string ``key=value`` outputs for GitHub Actions job
+gating. Without ``--github-output``, it emits ``mode=report-only`` JSON to
+stdout so existing diagnostic callers keep the same contract.
+
+Events ``merge_group``, ``push``, and ``workflow_dispatch`` always classify as
+``full_run=true``. Unknown paths, workflow edits, global invalidators, or
+missing/invalid SHAs conservatively fall back to ``full_run=true``.
 """
 
 from __future__ import annotations
@@ -26,7 +31,7 @@ NON_DOC_DOCS_EXACT = (
     "docs/tension-v1.json",
 )
 
-# Exact global and cross-lane inputs that need conservative reports.
+# Exact global and cross-lane inputs that need conservative full runs.
 GLOBAL_FULL_RUN_EXACT = (
     "Cargo.toml",
     "Cargo.lock",
@@ -35,17 +40,11 @@ GLOBAL_FULL_RUN_EXACT = (
     # These non-Rust inputs have checked consumers across lane boundaries.
     "docs/industrial-v1.json",
     "plugins/blender/reachin_stockings/abi.py",
+    "plugins/blender/reachin_stockings/knit_axis.py",
     "plugins/blender/reachin_stockings/multi_item_abi.py",
     "validation/product-v1/plain-cotton.json",
     "validation/sizing-v1/ease.csv",
     "validation/optical-coupon-v1/scene.json",
-)
-
-# Validation directories consumed by CPU Rust export/asset contract checks.
-CPU_RUST_VALIDATION_PREFIXES = (
-    "validation/asset-v1/",
-    "validation/hosiery-v1/",
-    "validation/hosiery-runner-v1/",
 )
 
 # Tools consumed by cpu-asset-checks Rust/contract steps.
@@ -196,29 +195,14 @@ def classify_paths(
         if p.startswith(".github/"):
             return _full_run(f"workflow-or-github-config:{p}", len(norm))
 
-        # Schemas / contract JSONs.
+        # Schemas / contract JSONs (consumed across Rust/GPU/host lanes).
         if is_schema_or_contract_doc(p):
-            cpu_python_qa = True
-            cpu_rust = True
-            win_core = True
-            win_wear = True
-            win_device = True
-            blender_native = True
-            reasons.add("schema-or-contract")
-            continue
+            return _full_run(f"schema-or-contract:{p}", len(norm))
 
-        # Validation datasets.
+        # Non-doc validation datasets (e.g. validation/asset-v1/black.rsk.json
+        # is embedded via include_str! by reachin-gpu examples and tests).
         if p.startswith("validation/"):
-            if not _matches_any_prefix(p, CPU_RUST_VALIDATION_PREFIXES):
-                return _full_run(f"validation-input:{p}", len(norm))
-            cpu_python_qa = True
-            cpu_rust = True
-            win_core = True
-            win_wear = True
-            win_device = True
-            blender_native = True
-            reasons.add("validation-data")
-            continue
+            return _full_run(f"validation-input:{p}", len(norm))
 
         # Windows launcher script.
         if p == "Launch-Studio.cmd":
@@ -327,7 +311,11 @@ def classify_paths(
             return _full_run(f"unknown-rust-path:{p}", len(norm))
 
         # Plugins & CI Blender infra.
-        if p.startswith("plugins/blender/") or p.startswith("ci/blender/"):
+        # Non-doc files under plugins/blender/ conservatively trigger a full run
+        # because Rust crates embed plugin sources via include_str! (e.g. knit_axis.py).
+        if p.startswith("plugins/blender/"):
+            return _full_run(f"blender-plugin:{p}", len(norm))
+        if p.startswith("ci/blender/"):
             cpu_python_qa = True
             blender_native = True
             reasons.add("blender-infra")
@@ -414,12 +402,30 @@ def _git(args: list[str], cwd: Path | None) -> subprocess.CompletedProcess[bytes
     )
 
 
+def _format_output_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value).replace("\r", " ").replace("\n", " ")
+
+
+def write_github_output(path: Path, payload: dict[str, object]) -> None:
+    """Append key=value lines to a GitHub Actions output file."""
+    lines = [f"{key}={_format_output_value(value)}" for key, value in payload.items()]
+    with path.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write("\n".join(lines) + "\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event", default="", help="GitHub event name")
     parser.add_argument("--base", default="", help="Base commit SHA")
     parser.add_argument("--head", default="", help="Test merge or push head commit SHA")
     parser.add_argument("--pr-head", default="", help="Original PR head SHA")
+    parser.add_argument(
+        "--github-output",
+        default="",
+        help="Path to GITHUB_OUTPUT file (switches mode to active and appends key=value lines)",
+    )
     parser.add_argument(
         "--paths",
         nargs="*",
@@ -435,16 +441,25 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.force_full or args.event == "workflow_dispatch":
         result = classify_paths([], force_full=True)
+    elif args.event == "merge_group":
+        result = classify_paths([], fallback_reason="merge-group-full-run")
+    elif args.event == "push":
+        result = classify_paths([], fallback_reason="push-full-run")
     elif args.paths is not None:
         result = classify_paths(args.paths)
-    elif args.event not in ("", "pull_request", "push"):
+    elif args.event not in ("", "pull_request"):
         result = classify_paths([], fallback_reason="unrecognized-event")
     else:
         pr_head = args.pr_head if args.event == "pull_request" else None
         paths, err = git_changed_files(args.base, args.head, pr_head=pr_head)
         result = classify_paths(paths or [], fallback_reason=err)
 
-    print(json.dumps({"mode": "report-only", **result}, indent=2, sort_keys=True))
+    mode = "active" if args.github_output else "report-only"
+    payload = {"mode": mode, **result}
+    if args.github_output:
+        write_github_output(Path(args.github_output), payload)
+
+    print(json.dumps(payload, indent=2, sort_keys=True))
     return 0
 
 

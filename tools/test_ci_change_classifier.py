@@ -6,9 +6,12 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -80,13 +83,30 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertFalse(result["win_any"])
         self.assertFalse(result["blender_native"])
 
-    def test_blender_reports_blender_and_python_qa(self) -> None:
-        result = clf.classify_paths(["plugins/blender/test_native_source.py"])
-        self.assertEqual(result["tier"], 1)
-        self.assertTrue(result["cpu_python_qa"])
-        self.assertFalse(result["cpu_rust"])
-        self.assertFalse(result["win_any"])
-        self.assertTrue(result["blender_native"])
+    def test_blender_plugin_and_infra_classification(self) -> None:
+        knit_axis = clf.classify_paths(["plugins/blender/reachin_stockings/knit_axis.py"])
+        self.assert_full(knit_axis, "global-trigger:plugins/blender/reachin_stockings/knit_axis.py")
+        self.assertIs(knit_axis["cpu_rust"], True)
+        self.assertIs(knit_axis["win_core"], True)
+        self.assertIs(knit_axis["win_wear"], True)
+        self.assertIs(knit_axis["blender_native"], True)
+
+        aux = clf.classify_paths(["plugins/blender/build_zip.py"])
+        self.assert_full(aux, "blender-plugin:plugins/blender/build_zip.py")
+
+        readme = clf.classify_paths(["plugins/blender/README.md"])
+        self.assertEqual(readme["tier"], 0)
+        self.assertEqual(readme["reason"], "docs-only")
+        self.assertIs(readme["full_run"], False)
+
+        infra = clf.classify_paths(["ci/blender/consume.py"])
+        self.assertEqual(infra["tier"], 1)
+        self.assertEqual(infra["reason"], "blender-infra")
+        self.assertIs(infra["full_run"], False)
+        self.assertIs(infra["cpu_python_qa"], True)
+        self.assertIs(infra["cpu_rust"], False)
+        self.assertIs(infra["win_any"], False)
+        self.assertIs(infra["blender_native"], True)
 
     def test_core_reports_all_lanes(self) -> None:
         result = clf.classify_paths(["crates/reachin-core/src/recipe.rs"])
@@ -186,11 +206,21 @@ class CiChangeClassifierTests(unittest.TestCase):
             "docs/reachin-stockings-material-v1.schema.json",
             "docs/tension-v1.json",
         ):
-            result = clf.classify_paths([p])
-            self.assertGreaterEqual(result["tier"], 1, p)
-            self.assertTrue(result["cpu_rust"], p)
-            self.assertTrue(result["win_any"], p)
-            self.assertTrue(result["blender_native"], p)
+            with self.subTest(path=p):
+                result = clf.classify_paths([p])
+                self.assert_full(result, f"schema-or-contract:{p}")
+                self.assertIs(result["cpu_gpu_cpu_tests"], True, p)
+
+    def test_validation_non_doc_inputs_trigger_full_run(self) -> None:
+        for p in (
+            "validation/asset-v1/black.rsk.json",
+            "validation/asset-v1/expected.json",
+            "validation/hosiery-v1/manifest.json",
+        ):
+            with self.subTest(path=p):
+                result = clf.classify_paths([p])
+                self.assert_full(result, f"validation-input:{p}")
+                self.assertIs(result["cpu_gpu_cpu_tests"], True, p)
 
     def test_unknown_path_and_cargo_lock_force_full_run(self) -> None:
         for p in ("Cargo.toml", "Cargo.lock", "scripts/mystery.sh", "crates/new-crate/src/lib.rs"):
@@ -226,7 +256,11 @@ class CiChangeClassifierTests(unittest.TestCase):
             (["--paths", "docs/README.md"], 0, "docs-only"),
             (["--event", "workflow_dispatch"], 3, "forced-full-run"),
             (["--event", "unknown"], 3, "unrecognized-event"),
-            (["--event", "push"], 3, "missing-or-invalid-base-sha"),
+            (["--event", "merge_group"], 3, "merge-group-full-run"),
+            (["--event", "merge_group", "--paths", "docs/README.md"], 3, "merge-group-full-run"),
+            (["--event", "push"], 3, "push-full-run"),
+            (["--event", "push", "--paths", "docs/README.md"], 3, "push-full-run"),
+            (["--event", "pull_request"], 3, "missing-or-invalid-base-sha"),
         ):
             with self.subTest(args=args):
                 out = io.StringIO()
@@ -236,6 +270,138 @@ class CiChangeClassifierTests(unittest.TestCase):
                 self.assertEqual(data["mode"], "report-only")
                 self.assertEqual(data["tier"], tier)
                 self.assertEqual(data["reason"], reason)
+
+    def test_github_output_active_mode_for_pr_tiers_and_fallbacks(self) -> None:
+        cases = (
+            (
+                ["--event", "pull_request", "--paths", "docs/CI_TIERS.md"],
+                {
+                    "mode": "active",
+                    "tier": "0",
+                    "full_run": "false",
+                    "reason": "docs-only",
+                    "changed_count": "1",
+                    "cpu_python_qa": "false",
+                    "cpu_rust": "false",
+                    "cpu_gpu_cpu_tests": "false",
+                    "win_core": "false",
+                    "win_wear": "false",
+                    "win_device": "false",
+                    "blender_native": "false",
+                },
+            ),
+            (
+                ["--event", "pull_request", "--paths", "apps/reachin-studio/src/ui.rs"],
+                {
+                    "mode": "active",
+                    "tier": "3",
+                    "full_run": "false",
+                    "reason": "app:studio",
+                    "changed_count": "1",
+                    "cpu_python_qa": "true",
+                    "cpu_rust": "false",
+                    "cpu_gpu_cpu_tests": "false",
+                    "win_core": "true",
+                    "win_wear": "true",
+                    "win_device": "false",
+                    "blender_native": "false",
+                },
+            ),
+            (
+                ["--event", "pull_request", "--paths", "ci/blender/consume.py"],
+                {
+                    "mode": "active",
+                    "tier": "1",
+                    "full_run": "false",
+                    "reason": "blender-infra",
+                    "changed_count": "1",
+                    "cpu_python_qa": "true",
+                    "cpu_rust": "false",
+                    "cpu_gpu_cpu_tests": "false",
+                    "win_core": "false",
+                    "win_wear": "false",
+                    "win_device": "false",
+                    "blender_native": "true",
+                },
+            ),
+            (
+                ["--event", "pull_request", "--paths", "plugins/blender/reachin_stockings/knit_axis.py"],
+                {
+                    "mode": "active",
+                    "tier": "3",
+                    "full_run": "true",
+                    "reason": "global-trigger:plugins/blender/reachin_stockings/knit_axis.py",
+                    "changed_count": "1",
+                    "cpu_python_qa": "true",
+                    "cpu_rust": "true",
+                    "cpu_gpu_cpu_tests": "true",
+                    "win_core": "true",
+                    "win_wear": "true",
+                    "win_device": "true",
+                    "blender_native": "true",
+                },
+            ),
+            (
+                ["--event", "pull_request", "--base", clf.ZERO_SHA, "--head", "a" * 40, "--pr-head", "b" * 40],
+                {
+                    "mode": "active",
+                    "tier": "3",
+                    "full_run": "true",
+                    "reason": "missing-or-invalid-base-sha",
+                    "changed_count": "0",
+                    "cpu_python_qa": "true",
+                    "cpu_rust": "true",
+                    "cpu_gpu_cpu_tests": "true",
+                    "win_core": "true",
+                    "win_wear": "true",
+                    "win_device": "true",
+                    "blender_native": "true",
+                },
+            ),
+            (
+                ["--event", "merge_group", "--paths", "docs/CI_TIERS.md"],
+                {
+                    "mode": "active",
+                    "tier": "3",
+                    "full_run": "true",
+                    "reason": "merge-group-full-run",
+                    "changed_count": "0",
+                    "cpu_rust": "true",
+                    "win_core": "true",
+                    "win_device": "true",
+                },
+            ),
+            (
+                ["--event", "push", "--paths", "docs/CI_TIERS.md"],
+                {
+                    "mode": "active",
+                    "tier": "3",
+                    "full_run": "true",
+                    "reason": "push-full-run",
+                    "changed_count": "0",
+                    "cpu_rust": "true",
+                    "win_core": "true",
+                    "win_device": "true",
+                },
+            ),
+        )
+        for args, expected in cases:
+            with self.subTest(args=args), tempfile.TemporaryDirectory() as tmp:
+                output_file = Path(tmp) / "github_output"
+                output_file.write_text("existing=1\n", encoding="utf-8")
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(clf.main([*args, "--github-output", str(output_file)]), 0)
+                data = json.loads(out.getvalue())
+                self.assertEqual(data["mode"], "active")
+                kv = dict(
+                    line.split("=", 1)
+                    for line in output_file.read_text(encoding="utf-8").splitlines()
+                    if line
+                )
+                self.assertEqual(kv["existing"], "1")
+                for key, value in expected.items():
+                    self.assertEqual(kv[key], value, f"{key} mismatch for {args}")
 
     def test_git_sha_arguments_checked_before_diff(self) -> None:
         good = "a" * 40
@@ -302,6 +468,137 @@ class CiChangeClassifierTests(unittest.TestCase):
         payload = json.dumps(clf.classify_paths(["README.md"]))
         parsed = json.loads(payload)
         self.assertEqual(parsed["tier"], 0)
+
+
+def _find_bash() -> str | None:
+    if os.name == "nt":
+        git_bash = Path(r"C:\Program Files\Git\bin\bash.exe")
+        if git_bash.exists():
+            return str(git_bash)
+    return shutil.which("bash")
+
+
+def _extract_fanin_script(workflow_rel: str, job_name: str) -> str:
+    repo_root = Path(__file__).resolve().parent.parent
+    text = (repo_root / workflow_rel).read_text(encoding="utf-8")
+    marker = f"  {job_name}:\n"
+    start = text.index(marker)
+    block = text[start:]
+    run_marker = "        run: |\n"
+    run_start = block.index(run_marker) + len(run_marker)
+    lines: list[str] = []
+    for line in block[run_start:].splitlines():
+        if line and not line.startswith("          "):
+            break
+        lines.append(line)
+    script = textwrap.dedent("\n".join(lines)).strip() + "\n"
+    if "FULL_RUN" not in script or "check_lane" not in script:
+        raise AssertionError(f"Failed to extract fan-in script for {workflow_rel}:{job_name}")
+    return script
+
+
+class WorkflowFanInScriptTests(unittest.TestCase):
+    def _run_fanin(self, script: str, env_vars: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        bash = _find_bash()
+        if not bash:
+            self.skipTest("bash not available")
+        env = {**os.environ, **env_vars}
+        return subprocess.run(
+            [bash, "-c", script],
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+
+    def test_cpu_asset_tests_fanin_enforces_full_run_and_event_contracts(self) -> None:
+        script = _extract_fanin_script(".github/workflows/cpu-asset-checks.yml", "asset-tests")
+        base_full = {
+            "EVENT_NAME": "merge_group",
+            "DOCS_RESULT": "success",
+            "FULL_RUN": "true",
+            "TIER": "3",
+            "REASON": "merge-group-full-run",
+            "PYTHON_ENABLED": "true",
+            "PYTHON_RESULT": "success",
+            "RUST_ENABLED": "true",
+            "RUST_RESULT": "success",
+            "RUST_RELEASE_RESULT": "success",
+            "GPU_CPU_ENABLED": "true",
+            "GPU_CPU_RESULT": "success",
+        }
+        self.assertEqual(self._run_fanin(script, base_full).returncode, 0)
+        # Valid PR docs-only skip
+        pr_skip = {
+            **base_full,
+            "EVENT_NAME": "pull_request",
+            "FULL_RUN": "false",
+            "TIER": "0",
+            "REASON": "docs-only",
+            "PYTHON_ENABLED": "false",
+            "PYTHON_RESULT": "skipped",
+            "RUST_ENABLED": "false",
+            "RUST_RESULT": "skipped",
+            "RUST_RELEASE_RESULT": "skipped",
+            "GPU_CPU_ENABLED": "false",
+            "GPU_CPU_RESULT": "skipped",
+        }
+        self.assertEqual(self._run_fanin(script, pr_skip).returncode, 0)
+        # Invalid / contradictory cases must fail closed
+        for label, overrides in (
+            ("merge_group_contradictory_skip", {"PYTHON_ENABLED": "false", "PYTHON_RESULT": "skipped"}),
+            ("push_full_run_false", {"EVENT_NAME": "push", "FULL_RUN": "false"}),
+            ("workflow_dispatch_full_run_false", {"EVENT_NAME": "workflow_dispatch", "FULL_RUN": "false"}),
+            ("invalid_full_run_empty", {"FULL_RUN": ""}),
+            ("docs_failed", {"DOCS_RESULT": "failure"}),
+        ):
+            with self.subTest(case=label):
+                proc = self._run_fanin(script, {**base_full, **overrides})
+                self.assertNotEqual(proc.returncode, 0, f"{label} unexpectedly passed: {proc.stdout}")
+
+    def test_windows_fanin_enforces_full_run_and_event_contracts(self) -> None:
+        script = _extract_fanin_script(".github/workflows/windows-checks.yml", "windows-studio-and-exports")
+        base_full = {
+            "EVENT_NAME": "merge_group",
+            "CLASSIFY_RESULT": "success",
+            "FULL_RUN": "true",
+            "TIER": "3",
+            "REASON": "merge-group-full-run",
+            "CORE_ENABLED": "true",
+            "CORE_RESULT": "success",
+            "DEVICE_ENABLED": "true",
+            "DEVICE_RESULT": "success",
+            "WEAR_ENABLED": "true",
+            "WEAR_RESULT": "success",
+        }
+        self.assertEqual(self._run_fanin(script, base_full).returncode, 0)
+        # Valid PR docs-only skip
+        pr_skip = {
+            **base_full,
+            "EVENT_NAME": "pull_request",
+            "FULL_RUN": "false",
+            "TIER": "0",
+            "REASON": "docs-only",
+            "CORE_ENABLED": "false",
+            "CORE_RESULT": "skipped",
+            "DEVICE_ENABLED": "false",
+            "DEVICE_RESULT": "skipped",
+            "WEAR_ENABLED": "false",
+            "WEAR_RESULT": "skipped",
+        }
+        self.assertEqual(self._run_fanin(script, pr_skip).returncode, 0)
+        # Invalid / contradictory cases must fail closed
+        for label, overrides in (
+            ("merge_group_contradictory_skip", {"DEVICE_ENABLED": "false", "DEVICE_RESULT": "skipped"}),
+            ("push_full_run_false", {"EVENT_NAME": "push", "FULL_RUN": "false"}),
+            ("workflow_dispatch_full_run_false", {"EVENT_NAME": "workflow_dispatch", "FULL_RUN": "false"}),
+            ("invalid_full_run_empty", {"FULL_RUN": ""}),
+            ("classify_failed", {"CLASSIFY_RESULT": "failure"}),
+        ):
+            with self.subTest(case=label):
+                proc = self._run_fanin(script, {**base_full, **overrides})
+                self.assertNotEqual(proc.returncode, 0, f"{label} unexpectedly passed: {proc.stdout}")
 
 
 if __name__ == "__main__":

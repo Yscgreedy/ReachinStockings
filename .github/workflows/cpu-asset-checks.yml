@@ -2,6 +2,7 @@ name: CPU asset checks
 
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
@@ -22,6 +23,13 @@ jobs:
   docs-and-samples:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      cpu_python_qa: ${{ steps.classify.outputs.cpu_python_qa }}
+      cpu_rust: ${{ steps.classify.outputs.cpu_rust }}
+      cpu_gpu_cpu_tests: ${{ steps.classify.outputs.cpu_gpu_cpu_tests }}
+      full_run: ${{ steps.classify.outputs.full_run }}
+      tier: ${{ steps.classify.outputs.tier }}
+      reason: ${{ steps.classify.outputs.reason }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -30,10 +38,10 @@ jobs:
           filter: blob:none
       - name: Validate the four frozen hosiery samples
         run: python3 tools/check_hosiery_samples.py
-      - name: Test CI change reporting
+      - name: Test CI change classification
         run: python3 -m unittest discover -s tools -p test_ci_change_classifier.py -v
-      - name: Report change classification (does not select jobs)
-        continue-on-error: true
+      - name: Classify change tier and select jobs
+        id: classify
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -46,9 +54,12 @@ jobs:
             --event "$EVENT_NAME" \
             --base "$BASE_SHA" \
             --head "$MERGE_OR_PUSH_SHA" \
-            --pr-head "$PR_HEAD_SHA"
+            --pr-head "$PR_HEAD_SHA" \
+            --github-output "$GITHUB_OUTPUT"
 
   python-qa:
+    needs: docs-and-samples
+    if: needs.docs-and-samples.outputs.cpu_python_qa == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -117,6 +128,8 @@ jobs:
           PY
 
   rust-core-and-export:
+    needs: docs-and-samples
+    if: needs.docs-and-samples.outputs.cpu_rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -140,25 +153,6 @@ jobs:
           path: ~/.npm
           key: npm-gltf-validator-${{ runner.os }}-2.0.0-dev.3.10
       - run: cargo +stable test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli
-      - name: Certify retained material points in Release
-        shell: bash
-        run: |
-          set -euo pipefail
-          receipt="$RUNNER_TEMP/material-points-release.log"
-          cargo +stable run --locked --release -p reachin-geometry --example material_points | tee "$receipt"
-          test "$(grep -Ec '^samples=1512 certified=1512 exact_cache_centres=1026 lost=8 ' "$receipt")" -eq 1
-          test "$(grep -Ec '^invalid face=' "$receipt")" -eq 8
-      - name: Verify retained zone samples and fallback controls in Release
-        shell: bash
-        run: |
-          set -euo pipefail
-          receipt="$RUNNER_TEMP/zone-samples-release.log"
-          cargo +stable test --locked --release -p reachin-export --example zone_samples \
-            -- --show-output | tee "$receipt"
-          for name in retained::retained_zone_export tests::sizes_sides_bend_lod tests::unsupported_and_off_recover_base; do
-            test "$(grep -Fxc "test $name ... ok" "$receipt")" -eq 1
-          done
-          test "$(grep -Ec '^test result: ok\. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$receipt")" -eq 1
       - name: Verify C ABI header, C++17 client, and Python ctypes client
         run: |
           cargo +stable build --locked -p reachin-ffi
@@ -251,7 +245,43 @@ jobs:
           fi
           "$python" tools/run_hosiery_samples.py --check-report "$report"
 
+  rust-release-receipts:
+    needs: docs-and-samples
+    if: needs.docs-and-samples.outputs.cpu_rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: cpu-release-receipts-v1
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Certify retained material points in Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/material-points-release.log"
+          cargo +stable run --locked --release -p reachin-geometry --example material_points | tee "$receipt"
+          test "$(grep -Ec '^samples=1512 certified=1512 exact_cache_centres=1026 lost=8 ' "$receipt")" -eq 1
+          test "$(grep -Ec '^invalid face=' "$receipt")" -eq 8
+      - name: Verify retained zone samples and fallback controls in Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/zone-samples-release.log"
+          cargo +stable test --locked --release -p reachin-export --example zone_samples \
+            -- --show-output | tee "$receipt"
+          for name in retained::retained_zone_export tests::sizes_sides_bend_lod tests::unsupported_and_off_recover_base; do
+            test "$(grep -Fxc "test $name ... ok" "$receipt")" -eq 1
+          done
+          test "$(grep -Ec '^test result: ok\. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$receipt")" -eq 1
+
   gpu-cpu-controls:
+    needs: docs-and-samples
+    if: needs.docs-and-samples.outputs.cpu_gpu_cpu_tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -306,28 +336,78 @@ jobs:
             test "$(grep -cE "^test $name \.\.\. ok$" "$textile_receipt")" -eq 1
           done
 
-  # Preserve the existing required check name and require every actual lane.
+  # Preserve the existing required check name and validate every lane against its classifier output.
   asset-tests:
     name: asset-tests
-    needs: [docs-and-samples, python-qa, rust-core-and-export, gpu-cpu-controls]
+    needs: [docs-and-samples, python-qa, rust-core-and-export, rust-release-receipts, gpu-cpu-controls]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Require success of all four CPU jobs
+      - name: Require enabled CPU jobs to succeed and allow skips only when disabled
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
           DOCS_RESULT: ${{ needs['docs-and-samples'].result }}
+          FULL_RUN: ${{ needs['docs-and-samples'].outputs.full_run }}
+          TIER: ${{ needs['docs-and-samples'].outputs.tier }}
+          REASON: ${{ needs['docs-and-samples'].outputs.reason }}
+          PYTHON_ENABLED: ${{ needs['docs-and-samples'].outputs.cpu_python_qa }}
           PYTHON_RESULT: ${{ needs['python-qa'].result }}
+          RUST_ENABLED: ${{ needs['docs-and-samples'].outputs.cpu_rust }}
           RUST_RESULT: ${{ needs['rust-core-and-export'].result }}
+          RUST_RELEASE_RESULT: ${{ needs['rust-release-receipts'].result }}
+          GPU_CPU_ENABLED: ${{ needs['docs-and-samples'].outputs.cpu_gpu_cpu_tests }}
           GPU_CPU_RESULT: ${{ needs['gpu-cpu-controls'].result }}
         run: |
           set -euo pipefail
-          printf 'docs=%s python=%s rust=%s gpu-cpu=%s\n' \
-            "$DOCS_RESULT" "$PYTHON_RESULT" "$RUST_RESULT" "$GPU_CPU_RESULT"
-          if [[ "$DOCS_RESULT" != success || "$PYTHON_RESULT" != success ||
-                "$RUST_RESULT" != success || "$GPU_CPU_RESULT" != success ]]; then
-            echo 'All four actual CPU jobs must succeed.'
+          printf 'event=%s full_run=%s tier=%s reason=%s\n' "$EVENT_NAME" "$FULL_RUN" "$TIER" "$REASON"
+          printf 'docs=%s python=%s(enabled=%s) rust=%s(enabled=%s) rust-release=%s(enabled=%s) gpu-cpu=%s(enabled=%s)\n' \
+            "$DOCS_RESULT" \
+            "$PYTHON_RESULT" "$PYTHON_ENABLED" \
+            "$RUST_RESULT" "$RUST_ENABLED" \
+            "$RUST_RELEASE_RESULT" "$RUST_ENABLED" \
+            "$GPU_CPU_RESULT" "$GPU_CPU_ENABLED"
+          if [[ "$DOCS_RESULT" != success ]]; then
+            echo 'docs-and-samples must succeed.'
             exit 1
           fi
+          if [[ "$FULL_RUN" != "true" && "$FULL_RUN" != "false" ]]; then
+            echo "ERROR: FULL_RUN has missing or invalid value '$FULL_RUN'."
+            exit 1
+          fi
+          case "$EVENT_NAME" in
+            merge_group|push|workflow_dispatch)
+              if [[ "$FULL_RUN" != "true" ]]; then
+                echo "ERROR: event '$EVENT_NAME' requires FULL_RUN=true, got '$FULL_RUN'."
+                exit 1
+              fi
+              ;;
+          esac
+          check_lane() {
+            local name="$1" enabled="$2" result="$3"
+            if [[ "$FULL_RUN" == "true" ]]; then
+              if [[ "$enabled" != "true" || "$result" != "success" ]]; then
+                echo "ERROR: $name must have enabled=true and result=success when FULL_RUN=true (got enabled='$enabled', result='$result')."
+                return 1
+              fi
+            elif [[ "$enabled" == "true" ]]; then
+              if [[ "$result" != "success" ]]; then
+                echo "ERROR: $name was required (enabled=true) but finished with '$result'."
+                return 1
+              fi
+            elif [[ "$enabled" == "false" ]]; then
+              if [[ "$result" != "skipped" ]]; then
+                echo "ERROR: $name was disabled (enabled=false) but finished with '$result'."
+                return 1
+              fi
+            else
+              echo "ERROR: $name has missing or invalid enabled output '$enabled'."
+              return 1
+            fi
+          }
+          check_lane python-qa "$PYTHON_ENABLED" "$PYTHON_RESULT"
+          check_lane rust-core-and-export "$RUST_ENABLED" "$RUST_RESULT"
+          check_lane rust-release-receipts "$RUST_ENABLED" "$RUST_RELEASE_RESULT"
+          check_lane gpu-cpu-controls "$GPU_CPU_ENABLED" "$GPU_CPU_RESULT"

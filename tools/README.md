@@ -5,7 +5,7 @@ Initially verified against `main` (`6bd637ccfbee07ea91bf6d418d71813f726695c4`). 
 ## CI Gates & Packaging
 
 - Contract & schema: `asset_contract.py`, `check_product_export.py`, `check_glb_delivery.cjs`, `check_openpbr_mapping_catalog.py`, `check_hosiery_samples.py`, `check_joint_lod.py`
-- Report-only CI diagnostics: `ci_change_classifier.py` (see [CI parallelism and reporting](../docs/CI_TIERS.md)); never selects jobs.
+- Active CI tier classification: `ci_change_classifier.py` (see [CI tiered skipping and Merge Queue](../docs/CI_TIERS.md)); `--github-output` enables active lane gating in `cpu-asset-checks.yml` and `windows-checks.yml` (default without it remains `report-only`).
 - Calibration, optics & audit: `calibrate.py`, `filament_reference.py`, `identifiability.py`, `measure_optical_coupon.py`, [`check_inverse_coupon.py`](../docs/inverse-coupon.md), `check_yarn_compression_cycle.py`, `compare_blender_studio.py`, `contact_surface_audit.py`
 - Bundled by `plugins/blender/build_zip.py` (lines 29-30): `reachin_single_leg_package.py` (strict preflight and ephemeral vertex-ID transport), `import_single_leg_blender.py` (opt-in standard glTF single-leg import)
 
