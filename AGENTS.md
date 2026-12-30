@@ -64,7 +64,7 @@ cargo clippy --locked --manifest-path apps/reachin-studio/Cargo.toml --no-deps -
 - `validation/source-address-v1/generic-neutral-address-map.json` (297.8 KiB) and `validation/chart-retained-lods-v1/interior-faces.json` (133.3 KiB): large frozen datasets; query with Python instead of loading whole.
 - `crates/reachin-body/assets/mannequins/*.obj` (192.8-202.7 KiB each): static CC0 mesh snapshots (`cc0_female_lower.obj`, `cc0_female_athletic_lower.obj`, `cc0_female_generic_lower.obj`).
 - `Cargo.lock` and `apps/reachin-studio/Cargo.lock`: generated lockfiles; update only via Cargo commands and never read whole in diffs.
-- `crates/reachin-cli/tests/single_leg_cli.rs` (85.6 KiB) and legacy monoliths below: read targeted line ranges or symbols only.
+- `crates/reachin-cli/tests/single_leg_cli.rs` (85.6 KiB): read targeted line ranges or symbols only.
 
 ## Generated & Frozen Red Lines
 
@@ -76,22 +76,7 @@ cargo clippy --locked --manifest-path apps/reachin-studio/Cargo.toml --no-deps -
 
 - Target `400` to `800` lines for new non-generated source files.
 - Enforce a hard ceiling of `1,500` lines (`60 KB`) for non-generated source files and `1,800` lines for test files.
-- Apply **split-on-touch**: before adding features to any legacy monolith below, extract a cohesive sibling module in a behavior-preserving commit first.
-
-The active-debt snapshot below reflects the reviewed governance integration of #369, #367, #370 and #371 plus the MetaHuman and recipe test extractions for #359, not the earlier main snapshot used for the workspace map. Re-measure touched files rather than applying the historical table after a split.
-
-| Legacy Monolith | Lines | Size |
-| :--- | ---: | ---: |
-| `crates/reachin-gpu/src/renderer.rs` | 5,758 | 234.7 KiB |
-| `apps/reachin-studio/src/ui.rs` | 3,868 | 153.5 KiB |
-| `crates/reachin-geometry/src/mesher.rs` | 2,596 | 103.1 KiB |
-| `crates/reachin-gpu/src/shaders/stocking.wgsl` | 2,575 | 121.0 KiB |
-| `crates/reachin-geometry/src/dynamics.rs` | 2,472 | 90.3 KiB |
-| `crates/reachin-ffi/src/lib.rs` | 1,937 | 65.1 KiB |
-| `crates/reachin-geometry/src/render_binding.rs` | 1,729 | 70.8 KiB |
-| `tools/compare_blender_studio.py` | 1,495 | 65.0 KiB |
-
-Completed splits (not active debt): `crates/reachin-export/src/lib.rs` (875 lines / 34.0 KiB), `crates/reachin-textile/src/baker.rs` (1,061 lines / 44.1 KiB), `crates/reachin-body/src/metahuman.rs` (1,415 lines / 50.3 KiB) and `crates/reachin-core/src/recipe.rs` (1,248 lines / 39.8 KiB). Their extracted test modules now live under `crates/reachin-export/src/tests/`, `crates/reachin-textile/src/baker/tests.rs`, `crates/reachin-body/src/metahuman/tests.rs` and `crates/reachin-core/src/recipe/tests.rs`.
+- Apply **split-on-touch**: before adding features to any file approaching or exceeding the ceiling, extract a cohesive sibling module in a behavior-preserving commit first.
 
 ## Active CI Gates
 
