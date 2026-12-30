@@ -72,10 +72,22 @@ CPU 的 pip/npm 缓存仅复用下载，仍重新创建虚拟环境并执行所�
 > [!IMPORTANT]
 > 在对 `main` 正式强制启用 Merge Queue 前，还需为 6 个专用工作流（`calibration-design.yml`、`guarded-dynamics.yml`、`decoupled-dynamics.yml`、`wrinkle-handoff.yml`、`joint-lod.yml`、`craft-regions.yml`）补齐 `merge_group` 覆盖（尤其是 `craft-regions.yml`，当前仅在 `pull_request` 触发、不在 `push` 触发）。
 
+## 主线轻量化影子验证（只报告，不跳过）
+
+`main-ci-shadow.yml` 独立于既有门禁。正常 `main` push 在 Actions job summary 显示候选；只为观察器改动增加 Python fixture 检查。没有 `GITHUB_OUTPUT` 作业路由、写权限、私有 Runner、缓存写入、PR artifact 转移或执行。主线 PR/合并/发布门禁和缓存策略保持不变。
+
+- 仅接纳当前规则集保护下、单父提交、签名有效的同仓 owner squash；必须有唯一对应已合并 PR。旧基线、批量 push、重试/多次运行、接口缺失、重命名/删除、CI/依赖/工具链变更保留全量。
+- 从 GitHub API 核对已审工作流 blob、工作流 ID、分级后的应跑 job、适用专项运行和 Actions CheckRun 来源。将实际固定版本 checkout **步骤日志**（不是 PR 自报 artifact、分支名、Actions 的 PR head SHA 或合并后 PR 字段）中的候选 SHA 与 PR ref 核对，再在 Git 服务验证有序父提交及树完全匹配。任何不一致都只报告 `keep-full`；不影响原 CI。
+- 候选限已证实实际执行的重复 CPU/Windows 测试工作。分级未执行的作业不等于验收，也不计收益。保留主线 smoke、GPU 设备、专项、Blender 同运行产物链、发布及必要可信缓存构建。数字是 PR 候选 job 秒数总和，含 PR 缓存恢复等开销，不能当作主线墙钟、可节省或可计费时长。默认分支保护的 bypass actors 若只读 API 不可见，会明确标注，不作为后续切换的合规证明。
+- 固定策略快照在 `tools/ci_main_shadow_policy.json`。工作流、共享 action 或分类器变化会自动保留全量，修改策略需另行复审。先观察自然 PR 的主线影子报告并对照实际作业和缓存，再单独评审任何真正跳过的改动；届时还需保持定期全量和发布回归。
+
+API 依据：[合并提交关联 PR](https://docs.github.com/en/rest/commits/commits#list-pull-requests-associated-with-a-commit)、[尝试的作业与单步日志](https://docs.github.com/en/rest/actions/workflow-jobs#download-step-logs-for-a-workflow-run-job)、[规则可见性与配置](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset)。
+
 ## 本地复查
 
 ```sh
 python3 -m unittest discover -s tools -p test_ci_change_classifier.py -v
+python3 -m unittest discover -s tools -p test_ci_main_shadow.py -v
 python3 tools/check_hosiery_samples.py
 python3 tools/check_openpbr_mapping_catalog.py
 ```
