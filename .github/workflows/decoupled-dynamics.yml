@@ -58,7 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/reference-shell.log"
-          cargo +stable test --locked --release -p reachin-geometry --test reference_shell \
+          cargo +stable test --locked --release -p reachin-geometry --test all reference_shell:: \
             -- --show-output | tee "$log"
           for test in \
             affine_compression_shear_and_chart_area_are_not_clamped_away \
@@ -68,7 +68,7 @@ jobs:
             strip_energy_and_resultants_converge_for_two_triangulations \
             vertex_fans_follow_material_identity_not_coincident_coordinates
           do
-            grep -Fx "test $test ... ok" "$log"
+            grep -Fx "test reference_shell::$test ... ok" "$log"
           done
 
       - name: Verify periodic strip full spectrum and independent eigenvalue checks
@@ -76,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/periodic-wrinkle.log"
-          cargo +stable test --locked --release -p reachin-geometry --test periodic_wrinkle \
+          cargo +stable test --locked --release -p reachin-geometry --test all periodic_wrinkle:: \
             -- --show-output | tee "$log"
           for test in \
             whole_spectrum_selects_wavelength_and_refines \
@@ -86,7 +86,7 @@ jobs:
             invalid_nominal_inputs_and_unrepresentable_spectra_are_rejected \
             actual_shell_small_slope_energy_changes_sign_around_periodic_critical_load
           do
-            grep -Fx "test $test ... ok" "$log"
+            grep -Fx "test periodic_wrinkle::$test ... ok" "$log"
           done
 
       - name: Verify source-backed knee section and tensile ankle control
@@ -94,20 +94,20 @@ jobs:
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/knee-section.log"
-          cargo +stable test --locked --release -p reachin-geometry --test knee_section \
+          cargo +stable test --locked --release -p reachin-geometry --test all knee_section:: \
             -- --show-output | tee "$log"
           for test in ankle_stays_tensile knee_shortening_fold_and_overtravel no_implicit_reference_or_coarse_fold \
             continuation::transverse_only continuation::signed_knee
           do
-            grep -Fx "test $test ... ok" "$log"
+            grep -Fx "test knee_section::$test ... ok" "$log"
           done
-          grep -E '^test result: ok\. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$log"
+          grep -E '^test result: ok\. 5 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$log"
       - name: Verify solved single-fold compression (5 fixture tests + 2 solver tests)
         shell: bash
         run: |
           set -euo pipefail
           fixture_log="$RUNNER_TEMP/compression-coupon.log"
-          cargo +stable test --locked --release -p reachin-geometry --test compression_coupon \
+          cargo +stable test --locked --release -p reachin-geometry --test all compression_coupon:: \
             -- --show-output | tee "$fixture_log"
           for test in \
             solve_grid \
@@ -116,9 +116,9 @@ jobs:
             invalid_parameters_fail_closed \
             quasi_static_clamp_work_matches_elastic_energy_change
           do
-            grep -Fx "test $test ... ok" "$fixture_log"
+            grep -Fx "test compression_coupon::$test ... ok" "$fixture_log"
           done
-          grep -E '^test result: ok\. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$fixture_log"
+          grep -E '^test result: ok\. 5 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$fixture_log"
 
           unit_log="$RUNNER_TEMP/compression-coupon-unit.log"
           cargo +stable test --locked --release -p reachin-geometry --lib compression_coupon::tests \
