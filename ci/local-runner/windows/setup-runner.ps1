@@ -165,21 +165,51 @@ if (-not $EffectiveSha256 -and $RunnerVersion -eq '2.339.1') {
 }
 
 if ($NeedsExtract) {
-    if (-not (Test-Path -LiteralPath $ArchivePath)) {
-        if ($PSCmdlet.ShouldProcess($DownloadUrl, "Download runner archive to $ArchivePath")) {
-            Write-Host "[setup] Downloading $DownloadUrl ..."
-            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-            Invoke-WebRequest -Uri $DownloadUrl -OutFile $ArchivePath -UseBasicParsing
+    $PartPath = "$ArchivePath.part"
+    if ((Test-Path -LiteralPath $ArchivePath) -and $EffectiveSha256) {
+        $CachedHash = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($CachedHash -ne $EffectiveSha256) {
+            Write-Warning "[setup] Cached archive SHA-256 mismatch (likely truncated prior download); removing $ArchivePath"
+            Remove-Item -LiteralPath $ArchivePath -Force
         }
     }
 
-    if ($EffectiveSha256 -and (Test-Path -LiteralPath $ArchivePath)) {
-        $ActualHash = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($ActualHash -ne $EffectiveSha256) {
-            throw "Runner archive SHA-256 mismatch: expected=$EffectiveSha256 actual=$ActualHash"
+    if (-not (Test-Path -LiteralPath $ArchivePath)) {
+        if ($PSCmdlet.ShouldProcess($DownloadUrl, "Download runner archive to $ArchivePath")) {
+            Write-Host "[setup] Downloading $DownloadUrl ..."
+            $curlExe = Get-Command -Name 'curl.exe' -ErrorAction SilentlyContinue
+            if ($null -ne $curlExe) {
+                & $curlExe.Source -fL --retry 3 --retry-delay 2 -C - -o $PartPath $DownloadUrl
+                if ($LASTEXITCODE -ne 0) {
+                    throw "curl.exe failed with exit code $LASTEXITCODE while downloading $DownloadUrl"
+                }
+            } else {
+                $prevProgress = $ProgressPreference
+                $ProgressPreference = 'SilentlyContinue'
+                try {
+                    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                    Invoke-WebRequest -Uri $DownloadUrl -OutFile $PartPath -UseBasicParsing
+                } finally {
+                    $ProgressPreference = $prevProgress
+                }
+            }
+
+            if ($EffectiveSha256) {
+                $ActualHash = (Get-FileHash -LiteralPath $PartPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($ActualHash -ne $EffectiveSha256) {
+                    Remove-Item -LiteralPath $PartPath -Force -ErrorAction SilentlyContinue
+                    throw "Runner archive SHA-256 mismatch: expected=$EffectiveSha256 actual=$ActualHash"
+                }
+                Write-Host "[setup] Verified SHA-256: $ActualHash"
+            } else {
+                Write-Warning '[setup] No -RunnerSha256 supplied; verify the archive hash before registering.'
+            }
+
+            Move-Item -LiteralPath $PartPath -Destination $ArchivePath -Force
         }
-        Write-Host "[setup] Verified SHA-256: $ActualHash"
-    } elseif (-not $EffectiveSha256) {
+    } elseif ($EffectiveSha256) {
+        Write-Host "[setup] Verified cached SHA-256: $EffectiveSha256"
+    } else {
         Write-Warning '[setup] No -RunnerSha256 supplied; verify the archive hash before registering.'
     }
 
