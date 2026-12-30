@@ -6,7 +6,7 @@
 
 | 事件 | 分级行为 |
 | --- | --- |
-| `pull_request` | 按变更路径真实跳过不相关 job；未知路径、`.github/` 配置、非 Markdown `validation/` 数据、契约/schema 文件（`docs/schemas/*`、`docs/reachin-stockings-material-v1.schema.json`、`docs/tension-v1.json`）、全局失效文件（`Cargo.toml`、`Cargo.lock` 等）或缺失/非法 SHA 保守回退为全量 |
+| `pull_request` | 按变更路径真实跳过不相关 job；未知路径、`.github/` 配置、非 Markdown `validation/` 数据、契约/schema 文件（`docs/schemas/*`、`docs/reachin-stockings-material-v1.schema.json`、`docs/tension-v1.json`）、非 Markdown `plugins/blender/` 插件源码（因 Rust crate 通过 `include_str!` 嵌入 `knit_axis.py` 等文件）、全局失效文件（`Cargo.toml`、`Cargo.lock` 等）或缺失/非法 SHA 保守回退为全量 |
 | `merge_group` | 始终 `full_run=true`，确保合入 `main` 前跑通完整回归 |
 | `push`（`main`） | 始终 `full_run=true`，保持主线全量覆盖并刷新缓存 |
 | `workflow_dispatch` | 始终 `full_run=true` |

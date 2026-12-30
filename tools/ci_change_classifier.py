@@ -40,6 +40,7 @@ GLOBAL_FULL_RUN_EXACT = (
     # These non-Rust inputs have checked consumers across lane boundaries.
     "docs/industrial-v1.json",
     "plugins/blender/reachin_stockings/abi.py",
+    "plugins/blender/reachin_stockings/knit_axis.py",
     "plugins/blender/reachin_stockings/multi_item_abi.py",
     "validation/product-v1/plain-cotton.json",
     "validation/sizing-v1/ease.csv",
@@ -310,7 +311,11 @@ def classify_paths(
             return _full_run(f"unknown-rust-path:{p}", len(norm))
 
         # Plugins & CI Blender infra.
-        if p.startswith("plugins/blender/") or p.startswith("ci/blender/"):
+        # Non-doc files under plugins/blender/ conservatively trigger a full run
+        # because Rust crates embed plugin sources via include_str! (e.g. knit_axis.py).
+        if p.startswith("plugins/blender/"):
+            return _full_run(f"blender-plugin:{p}", len(norm))
+        if p.startswith("ci/blender/"):
             cpu_python_qa = True
             blender_native = True
             reasons.add("blender-infra")

@@ -83,13 +83,30 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertFalse(result["win_any"])
         self.assertFalse(result["blender_native"])
 
-    def test_blender_reports_blender_and_python_qa(self) -> None:
-        result = clf.classify_paths(["plugins/blender/test_native_source.py"])
-        self.assertEqual(result["tier"], 1)
-        self.assertTrue(result["cpu_python_qa"])
-        self.assertFalse(result["cpu_rust"])
-        self.assertFalse(result["win_any"])
-        self.assertTrue(result["blender_native"])
+    def test_blender_plugin_and_infra_classification(self) -> None:
+        knit_axis = clf.classify_paths(["plugins/blender/reachin_stockings/knit_axis.py"])
+        self.assert_full(knit_axis, "global-trigger:plugins/blender/reachin_stockings/knit_axis.py")
+        self.assertIs(knit_axis["cpu_rust"], True)
+        self.assertIs(knit_axis["win_core"], True)
+        self.assertIs(knit_axis["win_wear"], True)
+        self.assertIs(knit_axis["blender_native"], True)
+
+        aux = clf.classify_paths(["plugins/blender/build_zip.py"])
+        self.assert_full(aux, "blender-plugin:plugins/blender/build_zip.py")
+
+        readme = clf.classify_paths(["plugins/blender/README.md"])
+        self.assertEqual(readme["tier"], 0)
+        self.assertEqual(readme["reason"], "docs-only")
+        self.assertIs(readme["full_run"], False)
+
+        infra = clf.classify_paths(["ci/blender/consume.py"])
+        self.assertEqual(infra["tier"], 1)
+        self.assertEqual(infra["reason"], "blender-infra")
+        self.assertIs(infra["full_run"], False)
+        self.assertIs(infra["cpu_python_qa"], True)
+        self.assertIs(infra["cpu_rust"], False)
+        self.assertIs(infra["win_any"], False)
+        self.assertIs(infra["blender_native"], True)
 
     def test_core_reports_all_lanes(self) -> None:
         result = clf.classify_paths(["crates/reachin-core/src/recipe.rs"])
@@ -291,7 +308,7 @@ class CiChangeClassifierTests(unittest.TestCase):
                 },
             ),
             (
-                ["--event", "pull_request", "--paths", "plugins/blender/test_native_source.py"],
+                ["--event", "pull_request", "--paths", "ci/blender/consume.py"],
                 {
                     "mode": "active",
                     "tier": "1",
@@ -304,6 +321,23 @@ class CiChangeClassifierTests(unittest.TestCase):
                     "win_core": "false",
                     "win_wear": "false",
                     "win_device": "false",
+                    "blender_native": "true",
+                },
+            ),
+            (
+                ["--event", "pull_request", "--paths", "plugins/blender/reachin_stockings/knit_axis.py"],
+                {
+                    "mode": "active",
+                    "tier": "3",
+                    "full_run": "true",
+                    "reason": "global-trigger:plugins/blender/reachin_stockings/knit_axis.py",
+                    "changed_count": "1",
+                    "cpu_python_qa": "true",
+                    "cpu_rust": "true",
+                    "cpu_gpu_cpu_tests": "true",
+                    "win_core": "true",
+                    "win_wear": "true",
+                    "win_device": "true",
                     "blender_native": "true",
                 },
             ),
