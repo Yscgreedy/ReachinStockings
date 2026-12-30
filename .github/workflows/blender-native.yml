@@ -30,7 +30,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --release -p reachin-ffi -p reachin-cli
+          cargo build --locked --release \
+            -p reachin-ffi --lib \
+            -p reachin-cli --bin reachin-cli \
+            -p reachin-body --bin reachin-body-session
           cargo build --locked --release \
             -p reachin-geometry \
               --example blender_native_source \
@@ -42,6 +45,7 @@ jobs:
           for path in \
             target/release/libreachin_ffi.so \
             target/release/reachin-cli \
+            target/release/reachin-body-session \
             target/release/examples/blender_native_source \
             target/release/examples/blender_native_stockings \
             target/release/examples/shoe_contact_inputs \
@@ -59,6 +63,7 @@ jobs:
           path: |
             target/release/libreachin_ffi.so
             target/release/reachin-cli
+            target/release/reachin-body-session
             target/release/examples/blender_native_source
             target/release/examples/blender_native_stockings
             target/release/examples/shoe_contact_inputs
@@ -162,6 +167,7 @@ jobs:
           set -euo pipefail
           chmod +x \
             target/release/reachin-cli \
+            target/release/reachin-body-session \
             target/release/examples/blender_native_source \
             target/release/examples/blender_native_stockings \
             target/release/examples/shoe_contact_inputs \
@@ -226,7 +232,6 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          cargo build --locked --release -p reachin-body --bin reachin-body-session
           root=$(mktemp -d "$RUNNER_TEMP/blender-body-session.XXXXXXXX")
           export BLENDER_USER_RESOURCES="$root/home"
           export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
@@ -430,6 +435,7 @@ jobs:
           set -euo pipefail
           chmod +x \
             target/release/reachin-cli \
+            target/release/reachin-body-session \
             target/release/examples/blender_native_source \
             target/release/examples/blender_native_stockings \
             target/release/examples/shoe_contact_inputs \
@@ -649,6 +655,7 @@ jobs:
           set -euo pipefail
           chmod +x \
             target/release/reachin-cli \
+            target/release/reachin-body-session \
             target/release/examples/blender_native_source \
             target/release/examples/blender_native_stockings \
             target/release/examples/shoe_contact_inputs \
@@ -851,6 +858,7 @@ jobs:
           set -euo pipefail
           chmod +x \
             target/release/reachin-cli \
+            target/release/reachin-body-session \
             target/release/examples/blender_native_source \
             target/release/examples/blender_native_stockings \
             target/release/examples/shoe_contact_inputs \
