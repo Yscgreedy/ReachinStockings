@@ -39,7 +39,7 @@ def _bad_constant(value):
     raise ValueError(f"non-finite manifest value: {value}")
 
 
-def _load_manifest(filepath, *, dyed, allow_local=False):
+def _read_manifest(filepath):
     require(filepath and "\0" not in filepath, "select a local binding manifest JSON")
     if filepath.startswith("//"):
         require(bpy.data.filepath and Path(bpy.data.filepath).is_absolute(),
@@ -53,6 +53,11 @@ def _load_manifest(filepath, *, dyed, allow_local=False):
     require(0 < len(raw) <= MAX_MANIFEST_BYTES, "binding manifest exceeds byte limit")
     document = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields,
                           parse_constant=_bad_constant)
+    return path, document
+
+
+def _load_manifest(filepath, *, dyed, allow_local=False):
+    path, document = _read_manifest(filepath)
     expected = {"schema", "semantic", "rig"}
     schema = DYED_MANIFEST_SCHEMA if dyed else MANIFEST_SCHEMA
     if dyed:
@@ -306,7 +311,8 @@ def _install_rig(obj, body, arm, lod0, rows, side):
     modifier.use_deform_preserve_volume = False
 
 
-def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False, dyed=False):
+def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False, dyed=False,
+           session_path=None):
     """Create a separate posed output or leave the existing scene unchanged."""
     require(bpy.app.version[:2] == (5, 3), "native attachment requires Blender 5.3")
     require(side in ("left", "right"), "select Left or Right explicitly")
@@ -318,12 +324,21 @@ def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False, dyed=F
         require(recipe_json is None, "dyed native attachment uses its declared product recipe")
         if knit_axis:
             require(context.scene.render.engine == "CYCLES", "dyed native knit axis requires Cycles")
-    path, document, semantic, manifest = _load_manifest(filepath, dyed=dyed, allow_local=True)
+    session = None
+    if session_path is not None:
+        from . import body_session
+        require(not dyed, "session attachment requires a plain recipe")
+        path, document = _read_manifest(filepath)
+        semantic, manifest, session = body_session.resolve(context, path, document, session_path)
+    else:
+        path, document, semantic, manifest = _load_manifest(filepath, dyed=dyed, allow_local=True)
     placement = document.get("placement")
     if dyed:
         request = _dyed_request(path, document, knit_axis)
     context.view_layer.update()
     probe, _observed = sample(context, body, arm, semantic, manifest, placement=placement)
+    if session is not None:
+        body_session.check_surface(probe, session)
     probe["version"] = 1
     if dyed:
         generated = abi.generate_dyed_native_attachment(lib, request, probe, side)
@@ -371,6 +386,8 @@ def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False, dyed=F
         if dyed:
             _validate_dyed_graph(obj, request, recipe)
             obj["reachin_native_dyed_attachment"] = json.dumps(receipt["dyed"], allow_nan=False)
+        if session is not None:
+            obj[body_session.PROPERTY] = json.dumps(session, allow_nan=False, separators=(",", ":"))
         obj[SOURCE_PROP] = body
         obj["reachin_attachment_side"] = side
         obj[ATTACHMENT_PROP] = json.dumps({
