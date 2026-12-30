@@ -189,7 +189,7 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertTrue(result["win_any"])
         self.assertFalse(result["blender_native"])
 
-    def test_studio_pure_tsx_ui_allowlist_keeps_studio_ui_python_qa_and_wear(self) -> None:
+    def test_studio_pure_tsx_ui_allowlist_keeps_rust_receipts_ui_python_qa_and_wear(self) -> None:
         for path in (
             "apps/reachin-studio/App.tsx",
             "apps/reachin-studio/App.test.tsx",
@@ -212,7 +212,7 @@ class CiChangeClassifierTests(unittest.TestCase):
                 self.assertFalse(result["cpu_rust"])
                 self.assertFalse(result["cpu_gpu_cpu_tests"])
                 self.assertFalse(result["win_core"])
-                self.assertFalse(result["win_studio_rust"])
+                self.assertTrue(result["win_studio_rust"])
                 self.assertTrue(result["studio_ui"])
                 self.assertTrue(result["win_wear"])
                 self.assertFalse(result["win_device"])
@@ -407,7 +407,7 @@ class CiChangeClassifierTests(unittest.TestCase):
                     "cpu_rust": "false",
                     "cpu_gpu_cpu_tests": "false",
                     "win_core": "false",
-                    "win_studio_rust": "false",
+                    "win_studio_rust": "true",
                     "studio_ui": "true",
                     "win_wear": "true",
                     "win_device": "false",
@@ -726,6 +726,7 @@ class WorkflowFanInScriptTests(unittest.TestCase):
             "STUDIO_RUST_ENABLED": "true",
             "STUDIO_RUST_RESULT": "success",
             "STUDIO_UI_ENABLED": "true",
+            "STUDIO_UI_TYPECHECK_RESULT": "success",
             "STUDIO_UI_RESULT": "success",
             "DEVICE_ENABLED": "true",
             "DEVICE_RESULT": "success",
@@ -745,6 +746,7 @@ class WorkflowFanInScriptTests(unittest.TestCase):
             "STUDIO_RUST_ENABLED": "false",
             "STUDIO_RUST_RESULT": "skipped",
             "STUDIO_UI_ENABLED": "false",
+            "STUDIO_UI_TYPECHECK_RESULT": "skipped",
             "STUDIO_UI_RESULT": "skipped",
             "DEVICE_ENABLED": "false",
             "DEVICE_RESULT": "skipped",
@@ -752,28 +754,25 @@ class WorkflowFanInScriptTests(unittest.TestCase):
             "WEAR_RESULT": "skipped",
         }
         self.assertEqual(self._run_fanin(script, pr_skip).returncode, 0)
-        # Valid PR pure Studio UI slice (Studio UI and actual Wear replay run)
+        # Valid PR pure Studio UI slice (Rust receipts, both UI lanes, actual Wear replay)
         pr_studio_ui = {
             **pr_skip,
             "TIER": "1",
             "REASON": "app:studio-ui",
+            "STUDIO_RUST_ENABLED": "true",
+            "STUDIO_RUST_RESULT": "success",
             "STUDIO_UI_ENABLED": "true",
+            "STUDIO_UI_TYPECHECK_RESULT": "success",
             "STUDIO_UI_RESULT": "success",
             "WEAR_ENABLED": "true",
             "WEAR_RESULT": "success",
         }
         self.assertEqual(self._run_fanin(script, pr_studio_ui).returncode, 0)
-        # Valid PR Studio Rust slice (core and device skipped, studio-rust, studio-ui, and wear pass)
+        # Valid PR Studio Rust slice (core and device skipped; Rust, both UI lanes and Wear pass)
         pr_studio = {
-            **pr_skip,
+            **pr_studio_ui,
             "TIER": "2",
             "REASON": "app:studio",
-            "STUDIO_RUST_ENABLED": "true",
-            "STUDIO_RUST_RESULT": "success",
-            "STUDIO_UI_ENABLED": "true",
-            "STUDIO_UI_RESULT": "success",
-            "WEAR_ENABLED": "true",
-            "WEAR_RESULT": "success",
         }
         self.assertEqual(self._run_fanin(script, pr_studio).returncode, 0)
         # Invalid / contradictory cases must fail closed
@@ -783,6 +782,11 @@ class WorkflowFanInScriptTests(unittest.TestCase):
             ("merge_group_studio_ui_skipped", {"STUDIO_UI_ENABLED": "false", "STUDIO_UI_RESULT": "skipped"}),
             ("pr_studio_rust_required_but_failed", {**pr_studio, "STUDIO_RUST_RESULT": "failure"}),
             ("pr_studio_rust_disabled_but_succeeded", {**pr_skip, "STUDIO_RUST_RESULT": "success"}),
+            ("merge_group_typecheck_missing", {"STUDIO_UI_TYPECHECK_RESULT": ""}),
+            ("pr_studio_ui_without_rust_receipts", {**pr_studio_ui, "STUDIO_RUST_ENABLED": "false", "STUDIO_RUST_RESULT": "skipped"}),
+            ("pr_studio_ui_typecheck_required_but_skipped", {**pr_studio_ui, "STUDIO_UI_TYPECHECK_RESULT": "skipped"}),
+            ("pr_studio_ui_typecheck_required_but_canceled", {**pr_studio_ui, "STUDIO_UI_TYPECHECK_RESULT": "cancelled"}),
+            ("pr_studio_ui_typecheck_disabled_but_succeeded", {**pr_skip, "STUDIO_UI_TYPECHECK_RESULT": "success"}),
             ("pr_studio_ui_required_but_failed", {**pr_studio_ui, "STUDIO_UI_RESULT": "failure"}),
             ("pr_studio_ui_wear_required_but_skipped", {**pr_studio_ui, "WEAR_RESULT": "skipped"}),
             ("pr_studio_ui_disabled_but_succeeded", {**pr_skip, "STUDIO_UI_RESULT": "success"}),

@@ -33,8 +33,9 @@
 | --- | --- | --- |
 | `classify` | 始终运行（`ubuntu-latest`） | 运行 `tools/ci_change_classifier.py --github-output "$GITHUB_OUTPUT"`，导出 `win_core`、`win_studio_rust`、`studio_ui`、`win_wear`、`win_device`、`full_run`、`tier`、`reason` |
 | `windows-core-and-existing-gates` | `win_core` | 7 个核心 CPU crate（`reachin-core`、`body`、`geometry`、`textile`、`export`、`ffi`、`cli`）Windows 测试、CLI/FFI 构建、Windows DLL Python ABI 与 Unicode/空格路径导出重放；独立缓存键 `windows-checks-opt1-v2` |
-| `windows-studio-rust` | `win_studio_rust` | 独立 Studio Cargo 工作区（`--manifest-path apps/reachin-studio/Cargo.toml`）Rust 单测、构建与 `.\Launch-Studio.cmd --help`；由 `apps/reachin-studio/{src/**,tests/**,nsh.json,Cargo.toml,Cargo.lock}`、`Launch-Studio.cmd` 及全部 6 个上游传递 crate（`reachin-core`、`body`、`geometry`、`textile`、`export`、`gpu`）触发；独立缓存键 `windows-studio-rust-opt1-v1` |
-| `studio-ui-checks` | `studio_ui` | 锁定 SHA256 校验的预编译 `nsh 0.11.1` CLI（零 Node.js），执行 `nsh --version`、`nsh check apps/reachin-studio`（含 `.nsh/types/reachin/studio.d.ts` `StudioBridge` 声明校验）与 `nsh test apps/reachin-studio`（版本化 JSON 回执校验 `bridge_declarations` 2 项、QuickJS 无头 `App.test.tsx` 2 项及非零通过计数）；由纯 TSX UI 白名单（`apps/reachin-studio/{App.tsx,App.test.tsx,tsconfig.json}`、`ui/src/**/*.{tsx,ts,css,svg}`、`ui/tests/**/*.{tsx,ts}`）、Studio Rust/Cargo/`nsh.json`/`tests/**`、`Launch-Studio.cmd` 及全部 6 个上游传递 crate 触发；冷构建上限 40 分钟；独立缓存 NSH 生成的 Cargo 锁文件、Studio `target/describe` / `target/debug` 编译依赖与 Cargo registry；未命中时才只读复用 `windows-studio-rust-opt1-v1`。CLI 和 Go TypeScript 工具继续分开缓存 |
+| `windows-studio-rust` | `win_studio_rust` | 独立 Studio Cargo 工作区完整 Rust 测试，要求两项 bridge 声明/会话回执各通过一次；保留旧二进制构建和 `.\Launch-Studio.cmd --help`。由 Studio Rust/Cargo/`nsh.json`/`tests/**`、纯 TSX UI、`Launch-Studio.cmd` 及 6 个上游 crate（`reachin-core`、`body`、`geometry`、`textile`、`export`、`gpu`）触发；沿用 `windows-studio-rust-opt1-v1` |
+| `studio-ui-typecheck` | `studio_ui` | Windows Hosted 独立运行 SHA256 固定的 NSH 0.11.1 `nsh -v check`，核验生成的 `StudioBridge` TS 声明；16 分钟 job 上限，成功 main push 才保存 `typecheck-v2` 编译缓存 |
+| `studio-ui-checks` | `studio_ui` | 与类型检查并行。只向 NSH 传入全部 Git 跟踪的 `*.test.ts` / `*.test.tsx` 文件，仍构建实际 app-linked QuickJS runner、不重复运行已在 Rust lane 执行的 Cargo 套件；不存在、格式不符、回执缺失或两项具名 TSX 未通过均失败。`nsh -v` 将 Cargo 进度写到 stderr、版本化 JSON 留在 stdout；40 分钟 job 上限，成功 main push 才保存 `headless-v2` dev 编译缓存。Studio UI 分流路径与原门禁一致；纯 TSX 保留真实 400 mm 穿着回放 |
 | `windows-static-wear-replay` | `win_wear` | 400 mm 静态穿着 CLI 与独立工作区 Studio 控制器重放（`--manifest-path apps/reachin-studio/Cargo.toml`）；纯 TSX 白名单也保留该门禁，直到 TSX 绑定层具有等价实际重放；缓存根工作区与 Studio 工作区（`windows-static-wear-replay-opt1-v2`） |
 | `windows-required-device-bundle` | `win_device` | 必需 GPU 设备的 bundle、静态图、微闪光、独立高光与接触诊断 |
 
@@ -51,7 +52,7 @@
 
 ## 缓存与计时
 
-CPU 的 pip/npm 缓存仅复用下载，仍重新创建虚拟环境并执行所有安装、版本检查和回执。Rust Debug lane（`cpu-asset-checks`）、Rust Release lane（`cpu-release-receipts-v1`）与 GPU CPU lane（`cpu-gpu-controls-v1`）各自独立缓存键；Windows 核心（`windows-checks-opt1-v2`）、独立 Studio Rust（`windows-studio-rust-opt1-v1`）、Studio UI（`windows-studio-ui-rust-v1`，仅在主线检查成功后保存，按 NSH CLI、Rust 编译器、构建配置和 Cargo 输入分键）、静态穿着双工作区（`windows-static-wear-replay-opt1-v2`）与设备包（`windows-required-device-bundle-opt1-v1`）同样分键隔离；Release、GPU CPU 与新增 Windows Cargo 缓存仅在 `main` 分支 `push` 时保存，缓存未命中时全部门禁仍执行。
+CPU 的 pip/npm 缓存仅复用下载，仍重新创建虚拟环境并执行所有安装、版本检查和回执。Rust Debug lane（`cpu-asset-checks`）、Rust Release lane（`cpu-release-receipts-v1`）与 GPU CPU lane（`cpu-gpu-controls-v1`）各自独立缓存键；Windows 核心（`windows-checks-opt1-v2`）、独立 Studio Rust（`windows-studio-rust-opt1-v1`）、Studio UI 类型检查与 QuickJS（`windows-studio-ui-typecheck-v2` / `windows-studio-ui-headless-v2`，独立 runner/cache，按 NSH CLI、Rust 编译器、构建配置和 Cargo 输入分键；只在各自主线 job 成功后保存）、静态穿着双工作区（`windows-static-wear-replay-opt1-v2`）与设备包（`windows-required-device-bundle-opt1-v1`）同样分键隔离；Release、GPU CPU 与新增 Windows Cargo 缓存仅在 `main` 分支 `push` 时保存，缓存未命中时全部门禁仍执行。
 
 独立 Studio lockfile 是单独的 Cargo 解析结果：本次分离相较旧根 lockfile 中对应的 Studio 依赖，包含 17 项 registry 版本更新及 2 项新增传递依赖；不能宣称所有依赖版本不变。原始实现提交 `6992131` 的源代码与完整 CI 已核对；两套锁文件分别通过 Cargo 维护并使用 `--locked` 验证，不要求版本逐项对齐。
 
