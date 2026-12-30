@@ -33,7 +33,7 @@ ENV LANG=C.UTF-8 \
 RUN if [ -n "${APT_MIRROR}" ]; then \
         for f in /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list; do \
             if [ -f "$f" ]; then \
-                sed -i -E "s|https?://(archive|security)\\.ubuntu\\.com/ubuntu|https://${APT_MIRROR}/ubuntu|g" "$f"; \
+                sed -i -E "s#https?://(archive|security)\.ubuntu\.com/ubuntu#http://${APT_MIRROR}/ubuntu#g" "$f"; \
             fi; \
         done; \
     fi \
