@@ -43,7 +43,7 @@ Core geometry uses right-handed Y-up coordinates in meters. Host adapters (`plug
 
 ## Verification Commands
 
-Run the highest feasible tier before opening a PR:
+Run the highest feasible tier before opening a PR. Root `--workspace` commands cover the eight core crates only; verify the standalone Studio workspace separately on its supported platforms:
 
 ```sh
 python3 tools/check_hosiery_samples.py
@@ -68,7 +68,7 @@ cargo clippy --locked --manifest-path apps/reachin-studio/Cargo.toml --no-deps -
 
 ## Generated & Frozen Red Lines
 
-- Do not hand-edit `Cargo.lock` or `apps/reachin-studio/Cargo.lock`; update them only via Cargo commands. Whenever root crate dependencies change, refresh `apps/reachin-studio/Cargo.lock` in sync via Cargo.
+- Do not hand-edit `Cargo.lock` or `apps/reachin-studio/Cargo.lock`; update them only via Cargo commands. When a shared crate dependency change affects Studio, refresh the standalone lockfile through Cargo as needed and verify both workspaces with `--locked`. Independent lockfiles may resolve different registry versions; do not force version equality or gratuitous updates.
 - Do not weaken or overwrite frozen validation baselines under `validation/` or JSON schemas under `docs/schemas/` and `docs/reachin-stockings-material-v1.schema.json` without updating the matching contract tests and documentation.
 - Do not load `Cargo.lock`, `apps/reachin-studio/Cargo.lock`, or binary assets via full-patch diffs.
 
@@ -95,6 +95,6 @@ Completed splits (not active debt): `crates/reachin-export/src/lib.rs` (875 line
 
 ## Active CI Gates
 
-- **Unconditional entry / active tiered skipping**: `.github/workflows/cpu-asset-checks.yml` (strict fan-in `asset-tests`), `.github/workflows/windows-checks.yml` (strict fan-in `windows-studio-and-exports`), and `.github/workflows/blender-native.yml` (strict fan-in `addon`). `tools/ci_change_classifier.py --github-output` actively gates `cpu-asset-checks.yml`, `windows-checks.yml`, and `blender-native.yml` lanes on `pull_request` (conservative full-run fallback on unknown/global/contract/non-doc `validation/` inputs), while `merge_group`, `push` (`main`), and `workflow_dispatch` always run full checks (`FULL_RUN=true`). See [CI tiered skipping and Merge Queue](docs/CI_TIERS.md).
+- **Unconditional entry / active tiered skipping**: `.github/workflows/cpu-asset-checks.yml` (strict fan-in `asset-tests`), `.github/workflows/windows-checks.yml` (strict fan-in `windows-studio-and-exports`), and `.github/workflows/blender-native.yml` (strict fan-in `addon`). `tools/ci_change_classifier.py --github-output` actively gates `pull_request` lanes under the dependency-scoped rules approved in [ADR-001 Phase 2.2](docs/adr/ADR-001-studio-ui-architecture.md#53-分阶段-ci-分级隔离与传递闭包约束). Retain all affected shared-crate gates; global, unknown, contract and non-doc `validation/` inputs conservatively force full run. `merge_group` and `push` (`main`) always run full checks (`FULL_RUN=true`), as does manual `workflow_dispatch` where declared (Native currently has no manual trigger). A disabled/skipped lane is not a passed test. This personal repository has no native Merge Queue; do not defer relevant pre-merge checks to main or introduce generalized PR fast-only gating without equivalent enforced pre-merge coverage. Observe natural narrow PRs before making measured latency or coverage claims. See [CI tiered skipping and Merge Queue](docs/CI_TIERS.md).
 - **Path-filtered on PR**: `calibration-design.yml`, `craft-regions.yml`, `decoupled-dynamics.yml`, `dynamic-offline-audit.yml`, `guarded-dynamics.yml`, `joint-lod.yml`, `publish-blender-carrier.yml`, `wrinkle-handoff.yml`.
 - **Scheduled and manual dispatch**: `check-blender-source-availability.yml` (weekly). `cpu-asset-checks.yml`, `windows-checks.yml`, `dynamic-offline-audit.yml` and `publish-blender-carrier.yml` also support `workflow_dispatch`; check each workflow's paths and event before interpreting its absence.
