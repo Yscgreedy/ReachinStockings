@@ -1,6 +1,7 @@
 name: Native Blender acceptance
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
 permissions:
@@ -8,16 +9,13 @@ permissions:
 concurrency:
   group: blender-acceptance-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
-  addon:
+  build-blender-artifacts:
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      packages: read
-    timeout-minutes: 45
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_RELEASE_DEBUG: '0'
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -28,8 +26,61 @@ jobs:
           shared-key: linux-blender-native-release-v1
           # PRs restore only; only successful main pushes publish dependency caches.
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Build the actual shared core
-        run: cargo build --locked --release -p reachin-ffi
+      - name: Build release shared library, CLI and Blender host examples once
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --release \
+            -p reachin-ffi --lib \
+            -p reachin-cli --bin reachin-cli \
+            -p reachin-body --bin reachin-body-session
+          cargo build --locked --release \
+            -p reachin-geometry \
+              --example blender_native_source \
+              --example blender_native_stockings \
+              --example shoe_contact_inputs \
+              --example blender_seam \
+            -p reachin-export \
+              --example cuff_handoff
+          for path in \
+            target/release/libreachin_ffi.so \
+            target/release/reachin-cli \
+            target/release/reachin-body-session \
+            target/release/examples/blender_native_source \
+            target/release/examples/blender_native_stockings \
+            target/release/examples/shoe_contact_inputs \
+            target/release/examples/blender_seam \
+            target/release/examples/cuff_handoff; do
+            test -f "$path"
+          done
+      - name: Upload same-run release binaries for Blender shards
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: blender-release-binaries
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+          path: |
+            target/release/libreachin_ffi.so
+            target/release/reachin-cli
+            target/release/reachin-body-session
+            target/release/examples/blender_native_source
+            target/release/examples/blender_native_stockings
+            target/release/examples/shoe_contact_inputs
+            target/release/examples/blender_seam
+            target/release/examples/cuff_handoff
+
+  rust-release-controls:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: linux-blender-native-release-v1
+          save-if: false
       - name: Verify independent contact-surface motion audit
         run: python3 -m unittest discover -s tools -p test_contact_surface_audit.py -v
       - name: Verify the connected static contact surface pose envelope
@@ -49,69 +100,96 @@ jobs:
               test "$(grep -cE "$mannequin $pose .*SurfaceReport \{" "$receipt")" -eq 1
             done
           done
-      - name: Preselect Blender installation route
-        id: blender-route
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          python3 -m unittest discover -s ci/blender -p test_consume.py -v
-          route=$(python3 ci/blender/consume.py route --event "$EVENT_NAME" --head-repo "$HEAD_REPO" --repository "$REPOSITORY" --ref "$GITHUB_REF")
-          printf 'route=%s\n' "$route" >> "$GITHUB_OUTPUT"
-          printf 'Preselected Blender installation: %s\n' "$route"
-      - name: Validate immutable Blender carrier lock
-        if: steps.blender-route.outputs.route == 'ghcr'
-        id: carrier
+      - name: Verify Blender 5.3 native stockings Rust test
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
-          ref=$(python3 ci/blender/consume.py ref --release ci/blender/release-5.3.0-linux-x64.json --consumer ci/blender/carrier.lock.json)
-          printf 'ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
-      - name: Pull exact private GHCR carrier (data only)
-        if: steps.blender-route.outputs.route == 'ghcr'
-        shell: bash
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CARRIER_REF: ${{ steps.carrier.outputs.ref }}
-        run: bash ci/blender/pull-carrier.sh "$CARRIER_REF" "$RUNNER_TEMP/blender-carrier-readback"
-      - name: Verify carrier archive, provenance and actual Blender 5.3 on host
-        if: steps.blender-route.outputs.route == 'ghcr'
-        id: ghcr-install
+          root=$(mktemp -d "$RUNNER_TEMP/blender-native-stockings-rust.XXXXXXXX")
+          cargo test --locked --release -p reachin-geometry --example blender_native_stockings \
+            -- --format pretty 2>&1 | tee "$root/rust.log"
+          grep -Fxq 'test exact_roots_preserve_production_meshes_and_reject_invalid_maps ... ok' "$root/rust.log"
+          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$root/rust.log"
+      - name: Verify covered-yarn direction and visibility examples
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
-          root="$RUNNER_TEMP/blender-carrier-readback"
-          test "$(wc -l < "$root/matched-ref.txt")" -eq 1
-          installed=$(python3 ci/blender/consume.py install --release ci/blender/release-5.3.0-linux-x64.json --consumer ci/blender/carrier.lock.json --carrier-directory "$root/carrier" --pulled-ref "$(cat "$root/matched-ref.txt")" --labels "$root/labels.json" --out "$RUNNER_TEMP/blender-install")
-          printf 'installed=%s\n' "$installed" >> "$GITHUB_OUTPUT"
-      - name: Install pinned official Blender 5.3 for preselected external fork PR
-        if: steps.blender-route.outputs.route == 'official-fork'
-        id: official-install
+          receipt="$RUNNER_TEMP/covered-yarn-examples.log"
+          cargo test --locked --release -p reachin-geometry \
+            --example yarn_directions --example yarn_visibility 2>&1 | tee "$receipt"
+          test "$(grep -Ec '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$receipt")" -eq 1
+          test "$(grep -Ec '^test result: ok\. 3 passed; 0 failed; 0 ignored;' "$receipt")" -eq 1
+          for name in compare_all_chords covered_budget_and_reciprocity single_cover_phase_and_fallback large_signed_phase_matches_single_cover_reduced_geometry; do
+            test "$(grep -cE "^test $name \.\.\. ok$" "$receipt")" -eq 1
+          done
+      - name: Verify compression invariants and replay the 84-row coupon
+        timeout-minutes: 8
         shell: bash
         run: |
           set -euo pipefail
-          installed=$(python3 ci/blender/consume.py official-install --release ci/blender/release-5.3.0-linux-x64.json --consumer ci/blender/carrier.lock.json --out "$RUNNER_TEMP/blender-official")
-          printf 'installed=%s\n' "$installed" >> "$GITHUB_OUTPUT"
-      - name: Require exactly the preselected verified Blender installation
+          unit_receipt="$RUNNER_TEMP/yarn-compression-tests.log"
+          doc_receipt="$RUNNER_TEMP/yarn-compression-doctests.log"
+          checker_receipt="$RUNNER_TEMP/yarn-compression-checker.log"
+          cycle="$RUNNER_TEMP/yarn-compression-cycle.csv"
+          cargo test --locked --release -p reachin-geometry --lib yarn:: -- --test-threads=1 2>&1 | tee "$unit_receipt"
+          test "$(grep -Ec '^test result: ok\. 9 passed; 0 failed; 0 ignored;' "$unit_receipt")" -eq 1
+          for name in yarn::tests::tension_loop_section_and_feed yarn::tests::scy_pitch_hand_and_seam yarn::tests::split_large_common_phase_preserves_unequal_cover_winding yarn::tests::dcy_and_acy_swatches_produce_valid_finite_geometry yarn::visibility::tests::analytic_visibility yarn::visibility::tests::ends_reversal_and_invalid_inputs yarn::compression::tests::cycle_and_resolution yarn::compression::tests::immutable_snapshot_and_invalid_inputs yarn::compression::tests::strain_and_failure; do
+            test "$(grep -cE "^test $name \.\.\. ok$" "$unit_receipt")" -eq 1
+          done
+          cargo test --locked --release -p reachin-geometry --doc 2>&1 | tee "$doc_receipt"
+          test "$(grep -Ec '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$doc_receipt")" -eq 1
+          test "$(grep -Ec '^test .*yarn::compression::Coupon.*compile fail \.\.\. ok$' "$doc_receipt")" -eq 1
+          python3 -m unittest discover -s tools -p test_check_yarn_compression_cycle.py -v 2>&1 | tee "$checker_receipt"
+          test "$(grep -Ec '^Ran 4 tests in ' "$checker_receipt")" -eq 1
+          test "$(grep -c '^OK$' "$checker_receipt")" -eq 1
+          cargo run --locked --release -p reachin-geometry --example yarn_compression > "$cycle"
+          python3 tools/check_yarn_compression_cycle.py validation/yarn-compression-v1/cycle.csv "$cycle"
+
+  shard-native-rig:
+    needs: [build-blender-artifacts]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender-release-binaries
+          path: target/release
+      - name: Restore executable permissions on downloaded binaries
         shell: bash
-        env:
-          ROUTE: ${{ steps.blender-route.outputs.route }}
-          GHCR_ROOT: ${{ steps.ghcr-install.outputs.installed }}
-          OFFICIAL_ROOT: ${{ steps.official-install.outputs.installed }}
         run: |
           set -euo pipefail
-          installed=$(python3 ci/blender/consume.py selected-root --route "$ROUTE" --ghcr-root "$GHCR_ROOT" --official-root "$OFFICIAL_ROOT")
-          printf 'Verified Blender installation route: %s\n' "$ROUTE"
-          echo "$installed" >> "$GITHUB_PATH"
+          chmod +x \
+            target/release/reachin-cli \
+            target/release/reachin-body-session \
+            target/release/examples/blender_native_source \
+            target/release/examples/blender_native_stockings \
+            target/release/examples/shoe_contact_inputs \
+            target/release/examples/blender_seam \
+            target/release/examples/cuff_handoff
+      - name: Cache Python package downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/pip
+          key: pip-blender-qa-${{ runner.os }}-v1
+      - uses: ./.github/actions/install-blender-carrier
+        with:
+          event_name: ${{ github.event_name }}
+          head_repo: ${{ github.event.pull_request.head.repo.full_name }}
+          repository: ${{ github.repository }}
+          ref: ${{ github.ref }}
+          ghcr_token: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GITHUB_TOKEN || '' }}
       - name: Verify Blender 5.3 native source against Rust HostRigV1
         shell: bash
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          cargo build --locked --release -p reachin-geometry --example blender_native_source
           export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-native-source-home"
           mkdir -p "$BLENDER_USER_RESOURCES"
           receipt="$RUNNER_TEMP/blender-native-source.log"
@@ -119,17 +197,12 @@ jobs:
             --python plugins/blender/test_native_source.py -- \
             "${CARGO_TARGET_DIR:-target}/release/examples/blender_native_source" 2>&1 | tee "$receipt"
           python3 ci/blender/check_native_source.py "$receipt"
-      - name: Verify Blender 5.3 native stockings (1 Rust test and 42 host readbacks)
+      - name: Verify Blender 5.3 native stockings (42 host readbacks)
         shell: bash
         timeout-minutes: 5
         run: |
           set -euo pipefail
           root=$(mktemp -d "$RUNNER_TEMP/blender-native-stockings.XXXXXXXX")
-          cargo test --locked --release -p reachin-geometry --example blender_native_stockings \
-            -- --format pretty 2>&1 | tee "$root/rust.log"
-          grep -Fxq 'test exact_roots_preserve_production_meshes_and_reject_invalid_maps ... ok' "$root/rust.log"
-          grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$root/rust.log"
-          cargo build --locked --release -p reachin-geometry --example blender_native_stockings
           export BLENDER_USER_RESOURCES="$root/home"
           mkdir "$BLENDER_USER_RESOURCES"
           bridge=$(realpath -e "${CARGO_TARGET_DIR:-target}/release/examples/blender_native_stockings")
@@ -159,7 +232,6 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          cargo build --locked --release -p reachin-body --bin reachin-body-session
           root=$(mktemp -d "$RUNNER_TEMP/blender-body-session.XXXXXXXX")
           export BLENDER_USER_RESOURCES="$root/home"
           export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
@@ -220,7 +292,6 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          cargo build --locked --release -p reachin-cli
           root=$(mktemp -d "$RUNNER_TEMP/blender-dyed-native.XXXXXXXX")
           export BLENDER_USER_RESOURCES="$root/home"
           export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
@@ -342,6 +413,46 @@ jobs:
             2>&1 | tee "$root/host.log"
           test "$(grep -c '^BILATERAL_REJECT ' "$root/host.log")" -eq 10
           test "$(grep -c '^BLENDER53_INDEPENDENT_BILATERAL_PASS ' "$root/host.log")" -eq 1
+
+  shard-optics-legacy:
+    needs: [build-blender-artifacts]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender-release-binaries
+          path: target/release
+      - name: Restore executable permissions on downloaded binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x \
+            target/release/reachin-cli \
+            target/release/reachin-body-session \
+            target/release/examples/blender_native_source \
+            target/release/examples/blender_native_stockings \
+            target/release/examples/shoe_contact_inputs \
+            target/release/examples/blender_seam \
+            target/release/examples/cuff_handoff
+      - name: Cache Python package downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/pip
+          key: pip-blender-optics-${{ runner.os }}-jsonschema4-pillow
+      - uses: ./.github/actions/install-blender-carrier
+        with:
+          event_name: ${{ github.event_name }}
+          head_repo: ${{ github.event.pull_request.head.repo.full_name }}
+          repository: ${{ github.repository }}
+          ref: ${{ github.ref }}
+          ghcr_token: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GITHUB_TOKEN || '' }}
       - name: Verify native Blender 5.3 OpenPBR socket mapping and optical controls
         shell: bash
         run: |
@@ -364,7 +475,7 @@ jobs:
         run: |
           set -euo pipefail
           export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-addon-home"
-          export BLENDER_USER_SCRIPTS="$RUNNER_TEMP/blender-addon-home/scripts"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
           mkdir -p "$BLENDER_USER_SCRIPTS"
           blender --version
           blender --background --factory-startup --python-exit-code 1 \
@@ -398,7 +509,6 @@ jobs:
           set -euo pipefail
           export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-addon-home"
           export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
-          cargo build --locked --release -p reachin-export --example cuff_handoff
           blender --background --factory-startup --threads 2 --python-exit-code 1 \
             --python plugins/blender/test_cuff_fit.py -- \
             --cuff-handoff target/release/examples/cuff_handoff
@@ -451,7 +561,6 @@ jobs:
           set -euo pipefail
           export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-legacy-home"
           mkdir -p "$BLENDER_USER_RESOURCES"
-          cargo build --locked --release -p reachin-cli
           cli=target/release/reachin-cli
           "$cli" export --recipe validation/asset-v1/black.rsk.json --out "$RUNNER_TEMP/blender-recipe-control"
           "$cli" migrate-product --recipe validation/asset-v1/black.rsk.json --namespace fixtures/asset-v1 > "$RUNNER_TEMP/blender-product-v1.json"
@@ -481,36 +590,6 @@ jobs:
             --python tools/check_blender53_legacy_color.py -- "$RUNNER_TEMP/blender-legacy-asset" 2>&1 | tee "$color_receipt"
           test "$(grep -c '^BLENDER53_LEGACY_COLOR_SYNTHETIC_PASS ' "$color_receipt")" -eq 1
           test "$(grep -c '^BLENDER53_LEGACY_COLOR_PACKAGE_PASS ' "$color_receipt")" -eq 1
-      - name: Verify standard glTF selected-leg chart handoff in Blender 5.3
-        timeout-minutes: 5
-        shell: bash
-        run: |
-          set -euo pipefail
-          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-single-leg-handoff-home"
-          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
-          mkdir -p "$BLENDER_USER_SCRIPTS"
-          test -x target/release/reachin-cli
-          receipt="$RUNNER_TEMP/blender-single-leg-handoff.log"
-          blender --background --factory-startup --threads 1 --python-exit-code 1 \
-            --python tools/test_blender_single_leg.py -- --cli target/release/reachin-cli \
-            --work "$RUNNER_TEMP/blender-single-leg-handoff-fixtures" 2>&1 | tee "$receipt"
-          test "$(grep -c '^BLENDER_SINGLE_LEG_ACTUAL_PASS ' "$receipt")" -eq 1
-      - name: Verify installed single-leg import operator on actual CLI packages
-        timeout-minutes: 2
-        shell: bash
-        run: |
-          set -euo pipefail
-          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-single-leg-installed-home"
-          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
-          mkdir -p "$BLENDER_USER_SCRIPTS"
-          packages="$RUNNER_TEMP/blender-single-leg-handoff-fixtures"
-          test -f "$packages/unavailable-left/single_leg_manifest.json"
-          test -f "$packages/unavailable-right/single_leg_manifest.json"
-          receipt="$RUNNER_TEMP/blender-single-leg-installed.log"
-          blender --background --factory-startup --threads 1 --python-exit-code 1 \
-            --python plugins/blender/test_single_leg_addon.py -- \
-            --left "$packages/unavailable-left" --right "$packages/unavailable-right" 2>&1 | tee "$receipt"
-          test "$(grep -c '^BLENDER_SINGLE_LEG_INSTALLED_ACTUAL_PASS ' "$receipt")" -eq 1
       - name: Compare actual neutral managed GLB visual A/B/A in Cycles
         timeout-minutes: 3
         shell: bash
@@ -554,6 +633,76 @@ jobs:
             --mist-off "$RUNNER_TEMP/blender-managed-visual-mist" --mist-on "$temp-mist" \
             --zero "$temp-zero" --rib "$temp-rib" --gl "$temp-gl" 2>&1 | tee "$temp.log"
           test "$(grep -c '^BLENDER53_MANAGED_KNIT_AXIS_PASS ' "$temp.log")" -eq 1
+
+  shard-single-leg-seams:
+    needs: [build-blender-artifacts]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender-release-binaries
+          path: target/release
+      - name: Restore executable permissions on downloaded binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x \
+            target/release/reachin-cli \
+            target/release/reachin-body-session \
+            target/release/examples/blender_native_source \
+            target/release/examples/blender_native_stockings \
+            target/release/examples/shoe_contact_inputs \
+            target/release/examples/blender_seam \
+            target/release/examples/cuff_handoff
+      - name: Cache Python package downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/pip
+          key: pip-blender-qa-${{ runner.os }}-v1
+      - uses: ./.github/actions/install-blender-carrier
+        with:
+          event_name: ${{ github.event_name }}
+          head_repo: ${{ github.event.pull_request.head.repo.full_name }}
+          repository: ${{ github.repository }}
+          ref: ${{ github.ref }}
+          ghcr_token: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GITHUB_TOKEN || '' }}
+      - name: Verify standard glTF selected-leg chart handoff in Blender 5.3
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-single-leg-handoff-home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          test -x target/release/reachin-cli
+          receipt="$RUNNER_TEMP/blender-single-leg-handoff.log"
+          blender --background --factory-startup --threads 1 --python-exit-code 1 \
+            --python tools/test_blender_single_leg.py -- --cli target/release/reachin-cli \
+            --work "$RUNNER_TEMP/blender-single-leg-handoff-fixtures" 2>&1 | tee "$receipt"
+          test "$(grep -c '^BLENDER_SINGLE_LEG_ACTUAL_PASS ' "$receipt")" -eq 1
+      - name: Verify installed single-leg import operator on actual CLI packages
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-single-leg-installed-home"
+          export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+          mkdir -p "$BLENDER_USER_SCRIPTS"
+          packages="$RUNNER_TEMP/blender-single-leg-handoff-fixtures"
+          test -f "$packages/unavailable-left/single_leg_manifest.json"
+          test -f "$packages/unavailable-right/single_leg_manifest.json"
+          receipt="$RUNNER_TEMP/blender-single-leg-installed.log"
+          blender --background --factory-startup --threads 1 --python-exit-code 1 \
+            --python plugins/blender/test_single_leg_addon.py -- \
+            --left "$packages/unavailable-left" --right "$packages/unavailable-right" 2>&1 | tee "$receipt"
+          test "$(grep -c '^BLENDER_SINGLE_LEG_INSTALLED_ACTUAL_PASS ' "$receipt")" -eq 1
       - name: Render actual retained PNG dye on selected-leg GLBs in Cycles
         timeout-minutes: 4
         shell: bash
@@ -625,7 +774,6 @@ jobs:
           export BLENDER_USER_RESOURCES="$RUNNER_TEMP/blender-shoe-contact-home"
           export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
           mkdir -p "$BLENDER_USER_SCRIPTS"
-          cargo build --locked --release -p reachin-geometry --example shoe_contact_inputs
           target/release/examples/shoe_contact_inputs --reference-suite "$RUNNER_TEMP/shoe-reference-inputs"
           target/release/examples/shoe_contact_inputs --fit-basis-suite "$RUNNER_TEMP/shoe-fit-basis"
           blender --background --factory-startup --threads 2 --python-exit-code 1 \
@@ -656,42 +804,86 @@ jobs:
           mkdir -p "$BLENDER_USER_RESOURCES"
           blender --background --factory-startup --threads 1 --python-exit-code 1 \
             --python tools/check_blender_engine_capabilities.py
-      - name: Verify covered-yarn direction and visibility examples
-        timeout-minutes: 5
+      - name: Verify posed back-seam phase in Blender 5.3 Cycles
+        timeout-minutes: 3
         shell: bash
         run: |
           set -euo pipefail
-          receipt="$RUNNER_TEMP/covered-yarn-examples.log"
-          cargo test --locked --release -p reachin-geometry \
-            --example yarn_directions --example yarn_visibility 2>&1 | tee "$receipt"
-          test "$(grep -Ec '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$receipt")" -eq 1
-          test "$(grep -Ec '^test result: ok\. 3 passed; 0 failed; 0 ignored;' "$receipt")" -eq 1
-          for name in compare_all_chords covered_budget_and_reciprocity single_cover_phase_and_fallback large_signed_phase_matches_single_cover_reduced_geometry; do
-            test "$(grep -cE "^test $name \.\.\. ok$" "$receipt")" -eq 1
-          done
-      - name: Verify compression invariants and replay the 84-row coupon
-        timeout-minutes: 8
+          root=$(mktemp -d "$RUNNER_TEMP/blender-seam.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          mkdir "$BLENDER_USER_RESOURCES"
+          fixture="${CARGO_TARGET_DIR:-target}/release/examples/blender_seam"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_seam.py -- "$fixture" "$root/run" 2>&1 | tee "$root/host.log"
+          python3 tools/verify_blender53_seam.py "$fixture" "$root"
+      - name: Verify installed Athletic left calf in Blender 5.3 Cycles
+        timeout-minutes: 3
         shell: bash
         run: |
           set -euo pipefail
-          unit_receipt="$RUNNER_TEMP/yarn-compression-tests.log"
-          doc_receipt="$RUNNER_TEMP/yarn-compression-doctests.log"
-          checker_receipt="$RUNNER_TEMP/yarn-compression-checker.log"
-          cycle="$RUNNER_TEMP/yarn-compression-cycle.csv"
-          cargo test --locked --release -p reachin-geometry --lib yarn:: -- --test-threads=1 2>&1 | tee "$unit_receipt"
-          test "$(grep -Ec '^test result: ok\. 9 passed; 0 failed; 0 ignored;' "$unit_receipt")" -eq 1
-          for name in yarn::tests::tension_loop_section_and_feed yarn::tests::scy_pitch_hand_and_seam yarn::tests::split_large_common_phase_preserves_unequal_cover_winding yarn::tests::dcy_and_acy_swatches_produce_valid_finite_geometry yarn::visibility::tests::analytic_visibility yarn::visibility::tests::ends_reversal_and_invalid_inputs yarn::compression::tests::cycle_and_resolution yarn::compression::tests::immutable_snapshot_and_invalid_inputs yarn::compression::tests::strain_and_failure; do
-            test "$(grep -cE "^test $name \.\.\. ok$" "$unit_receipt")" -eq 1
-          done
-          cargo test --locked --release -p reachin-geometry --doc 2>&1 | tee "$doc_receipt"
-          test "$(grep -Ec '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$doc_receipt")" -eq 1
-          test "$(grep -Ec '^test .*yarn::compression::Coupon.*compile fail \.\.\. ok$' "$doc_receipt")" -eq 1
-          python3 -m unittest discover -s tools -p test_check_yarn_compression_cycle.py -v 2>&1 | tee "$checker_receipt"
-          test "$(grep -Ec '^Ran 4 tests in ' "$checker_receipt")" -eq 1
-          test "$(grep -c '^OK$' "$checker_receipt")" -eq 1
-          cargo run --locked --release -p reachin-geometry --example yarn_compression > "$cycle"
-          python3 tools/check_yarn_compression_cycle.py validation/yarn-compression-v1/cycle.csv "$cycle"
-      - name: Replay the certified #253 same-leg stack through native Cycles
+          root=$(mktemp -d "$RUNNER_TEMP/athletic-seam.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          mkdir "$BLENDER_USER_RESOURCES"
+          fixture="${CARGO_TARGET_DIR:-target}/release/examples/blender_seam"
+          lib=$(realpath -e "${CARGO_TARGET_DIR:-target}/release/libreachin_ffi.so")
+          python3 tools/test_verify_blender53_seam.py -v
+          python3 plugins/blender/build_zip.py --out "$root/addon.zip" --lib "$lib"
+          blender --background --factory-startup --disable-autoexec --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_seam.py -- "$fixture" "$root/run" "$root/addon.zip" "$lib" \
+            2>&1 | tee "$root/host.log"
+          python3 tools/verify_blender53_seam.py "$fixture" "$root" "$root/addon.zip" "$lib"
+
+  shard-certified-stack-craft:
+    needs: [build-blender-artifacts]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: linux-blender-native-release-v1
+          save-if: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: blender-release-binaries
+          path: target/release
+      - name: Restore executable permissions on downloaded binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x \
+            target/release/reachin-cli \
+            target/release/reachin-body-session \
+            target/release/examples/blender_native_source \
+            target/release/examples/blender_native_stockings \
+            target/release/examples/shoe_contact_inputs \
+            target/release/examples/blender_seam \
+            target/release/examples/cuff_handoff
+      - name: Cache Python package downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/pip
+          key: pip-certified-qa-${{ runner.os }}-numpy2.3.5-openexr3.5.5
+      - uses: ./.github/actions/install-blender-carrier
+        with:
+          event_name: ${{ github.event_name }}
+          head_repo: ${{ github.event.pull_request.head.repo.full_name }}
+          repository: ${{ github.repository }}
+          ref: ${{ github.ref }}
+          ghcr_token: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GITHUB_TOKEN || '' }}
+      - name: Prepare shared Python QA environment (numpy and OpenEXR)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/certified-qa-env"
+          "$RUNNER_TEMP/certified-qa-env/bin/python" -m pip install --disable-pip-version-check \
+            --only-binary=:all: --timeout 15 --retries 1 'numpy==2.3.5' 'OpenEXR==3.5.5'
+      - name: 'Replay the certified #253 same-leg stack through native Cycles'
         shell: bash
         timeout-minutes: 8
         run: |
@@ -716,17 +908,14 @@ jobs:
           BLENDER_USER_RESOURCES="$root/source-free-home" "$REACHIN_STACK253_TEST_BLENDER" \
             --background --factory-startup --disable-autoexec --threads 2 --python-exit-code 1 \
             "$root/packed.blend" --python tools/check_certified_stack_blender.py -- "$root/raw"
-          python3 -m venv "$root/python"
-          py="$root/python/bin/python"
-          "$py" -m pip install --disable-pip-version-check --only-binary=:all: --timeout 15 --retries 1 \
-            'numpy==2.3.5' 'OpenEXR==3.5.5'
+          py="$RUNNER_TEMP/certified-qa-env/bin/python"
           "$py" tools/measure_certified_stack.py "$root/raw" \
             --blend-sha256 "$(sha256sum "$root/packed.blend" | cut -d' ' -f1)" \
             --fixture-raw-sha256 "$raw_sha"
           "$py" -m unittest discover -s tools -p test_certified_stack_blender.py -v 2>&1 | tee "$root/check.log"
           grep -Eq '^Ran 12 tests in ' "$root/check.log"
           grep -Fx 'OK' "$root/check.log"
-      - name: Replay certified #195 local craft optical coupons through native Cycles
+      - name: 'Replay certified #195 local craft optical coupons through native Cycles'
         shell: bash
         timeout-minutes: 8
         run: |
@@ -748,10 +937,7 @@ jobs:
             --addon "$root/addon.zip" --addon-sha256 "$(sha256sum "$root/addon.zip" | cut -d' ' -f1)" \
             --out "$root/host" 2>&1 | tee "$root/blender.log"
           test "$(grep -c '^NATIVE_CRAFT_COUPON_PASS 9 4 18 ' "$root/blender.log")" -eq 1
-          python3 -m venv "$root/python"
-          py="$root/python/bin/python"
-          "$py" -m pip install --disable-pip-version-check --only-binary=:all: --timeout 15 --retries 1 \
-            'numpy==2.3.5' 'OpenEXR==3.5.5'
+          py="$RUNNER_TEMP/certified-qa-env/bin/python"
           "$py" tools/verify_native_craft_capture.py --fixture "$root/swatches.tsv" --fixture-sha256 "$fixture_sha" \
             --captures "$root/host" --receipt-sha256 "$(sha256sum "$root/host/receipt.json" | cut -d' ' -f1)" \
             | tee "$root/replay.json"
@@ -764,32 +950,39 @@ jobs:
           assert r["alpha_error"] < 2e-5 and r["direct_error"] < 2e-5
           assert len(r["full_backing_minus_direct"]) == 4
           PY
-      - name: Verify posed back-seam phase in Blender 5.3 Cycles
-        timeout-minutes: 3
+
+  # Preserve the existing required check name and require every actual lane.
+  addon:
+    name: addon
+    needs:
+      - build-blender-artifacts
+      - rust-release-controls
+      - shard-native-rig
+      - shard-optics-legacy
+      - shard-single-leg-seams
+      - shard-certified-stack-craft
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require success of all upstream Blender acceptance jobs
         shell: bash
+        env:
+          BUILD_RESULT: ${{ needs['build-blender-artifacts'].result }}
+          RUST_RESULT: ${{ needs['rust-release-controls'].result }}
+          NATIVE_RIG_RESULT: ${{ needs['shard-native-rig'].result }}
+          OPTICS_LEGACY_RESULT: ${{ needs['shard-optics-legacy'].result }}
+          SINGLE_LEG_SEAMS_RESULT: ${{ needs['shard-single-leg-seams'].result }}
+          CERTIFIED_STACK_CRAFT_RESULT: ${{ needs['shard-certified-stack-craft'].result }}
         run: |
           set -euo pipefail
-          root=$(mktemp -d "$RUNNER_TEMP/blender-seam.XXXXXXXX")
-          export BLENDER_USER_RESOURCES="$root/home"
-          mkdir "$BLENDER_USER_RESOURCES"
-          cargo build --locked --release -p reachin-geometry --example blender_seam
-          fixture="${CARGO_TARGET_DIR:-target}/release/examples/blender_seam"
-          blender --background --factory-startup --threads 2 --python-exit-code 1 \
-            --python tools/check_blender53_seam.py -- "$fixture" "$root/run" 2>&1 | tee "$root/host.log"
-          python3 tools/verify_blender53_seam.py "$fixture" "$root"
-      - name: Verify installed Athletic left calf in Blender 5.3 Cycles
-        timeout-minutes: 3
-        shell: bash
-        run: |
-          set -euo pipefail
-          root=$(mktemp -d "$RUNNER_TEMP/athletic-seam.XXXXXXXX")
-          export BLENDER_USER_RESOURCES="$root/home"
-          mkdir "$BLENDER_USER_RESOURCES"
-          fixture="${CARGO_TARGET_DIR:-target}/release/examples/blender_seam"
-          lib=$(realpath -e "${CARGO_TARGET_DIR:-target}/release/libreachin_ffi.so")
-          python3 tools/test_verify_blender53_seam.py -v
-          python3 plugins/blender/build_zip.py --out "$root/addon.zip" --lib "$lib"
-          blender --background --factory-startup --disable-autoexec --threads 2 --python-exit-code 1 \
-            --python tools/check_blender53_seam.py -- "$fixture" "$root/run" "$root/addon.zip" "$lib" \
-            2>&1 | tee "$root/host.log"
-          python3 tools/verify_blender53_seam.py "$fixture" "$root" "$root/addon.zip" "$lib"
+          printf 'build=%s rust=%s native-rig=%s optics-legacy=%s single-leg-seams=%s certified-stack-craft=%s\n' \
+            "$BUILD_RESULT" "$RUST_RESULT" "$NATIVE_RIG_RESULT" "$OPTICS_LEGACY_RESULT" \
+            "$SINGLE_LEG_SEAMS_RESULT" "$CERTIFIED_STACK_CRAFT_RESULT"
+          if [[ "$BUILD_RESULT" != success || "$RUST_RESULT" != success ||
+                "$NATIVE_RIG_RESULT" != success || "$OPTICS_LEGACY_RESULT" != success ||
+                "$SINGLE_LEG_SEAMS_RESULT" != success || "$CERTIFIED_STACK_CRAFT_RESULT" != success ]]; then
+            echo 'All upstream Blender acceptance jobs must succeed.'
+            exit 1
+          fi

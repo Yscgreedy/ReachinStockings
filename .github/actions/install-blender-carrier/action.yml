@@ -1,0 +1,90 @@
+name: Install verified Blender 5.3 carrier
+description: >-
+  Preselects the Blender 5.3 installation route (digest-pinned private GHCR
+  archive carrier for main/same-repo PRs, or pinned official download for
+  external fork PRs), verifies archive provenance and version/build identity,
+  and exposes the verified Blender directory on GITHUB_PATH.
+inputs:
+  event_name:
+    description: GitHub event name (e.g. github.event_name)
+    required: true
+  head_repo:
+    description: Pull request head repository full name (empty on non-PR events)
+    required: false
+    default: ''
+  repository:
+    description: Target repository full name (e.g. github.repository)
+    required: true
+  ref:
+    description: Git ref (e.g. github.ref)
+    required: true
+  ghcr_token:
+    description: Registry token used only when the preselected route is ghcr
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Preselect Blender installation route
+      id: blender-route
+      shell: bash
+      env:
+        EVENT_NAME: ${{ inputs.event_name }}
+        HEAD_REPO: ${{ inputs.head_repo }}
+        REPOSITORY: ${{ inputs.repository }}
+        REF_NAME: ${{ inputs.ref }}
+      run: |
+        set -euo pipefail
+        python3 -m unittest discover -s ci/blender -p test_consume.py -v
+        route=$(python3 ci/blender/consume.py route --event "$EVENT_NAME" --head-repo "$HEAD_REPO" --repository "$REPOSITORY" --ref "$REF_NAME")
+        printf 'route=%s\n' "$route" >> "$GITHUB_OUTPUT"
+        printf 'Preselected Blender installation: %s\n' "$route"
+
+    - name: Validate immutable Blender carrier lock
+      if: steps.blender-route.outputs.route == 'ghcr'
+      id: carrier
+      shell: bash
+      run: |
+        set -euo pipefail
+        ref=$(python3 ci/blender/consume.py ref --release ci/blender/release-5.3.0-linux-x64.json --consumer ci/blender/carrier.lock.json)
+        printf 'ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
+
+    - name: Pull exact private GHCR carrier (data only)
+      if: steps.blender-route.outputs.route == 'ghcr'
+      shell: bash
+      env:
+        GHCR_TOKEN: ${{ inputs.ghcr_token }}
+        CARRIER_REF: ${{ steps.carrier.outputs.ref }}
+      run: bash ci/blender/pull-carrier.sh "$CARRIER_REF" "$RUNNER_TEMP/blender-carrier-readback"
+
+    - name: Verify carrier archive, provenance and actual Blender 5.3 on host
+      if: steps.blender-route.outputs.route == 'ghcr'
+      id: ghcr-install
+      shell: bash
+      run: |
+        set -euo pipefail
+        root="$RUNNER_TEMP/blender-carrier-readback"
+        test "$(wc -l < "$root/matched-ref.txt")" -eq 1
+        installed=$(python3 ci/blender/consume.py install --release ci/blender/release-5.3.0-linux-x64.json --consumer ci/blender/carrier.lock.json --carrier-directory "$root/carrier" --pulled-ref "$(cat "$root/matched-ref.txt")" --labels "$root/labels.json" --out "$RUNNER_TEMP/blender-install")
+        printf 'installed=%s\n' "$installed" >> "$GITHUB_OUTPUT"
+
+    - name: Install pinned official Blender 5.3 for preselected external fork PR
+      if: steps.blender-route.outputs.route == 'official-fork'
+      id: official-install
+      shell: bash
+      run: |
+        set -euo pipefail
+        installed=$(python3 ci/blender/consume.py official-install --release ci/blender/release-5.3.0-linux-x64.json --consumer ci/blender/carrier.lock.json --out "$RUNNER_TEMP/blender-official")
+        printf 'installed=%s\n' "$installed" >> "$GITHUB_OUTPUT"
+
+    - name: Require exactly the preselected verified Blender installation
+      shell: bash
+      env:
+        ROUTE: ${{ steps.blender-route.outputs.route }}
+        GHCR_ROOT: ${{ steps.ghcr-install.outputs.installed }}
+        OFFICIAL_ROOT: ${{ steps.official-install.outputs.installed }}
+      run: |
+        set -euo pipefail
+        installed=$(python3 ci/blender/consume.py selected-root --route "$ROUTE" --ghcr-root "$GHCR_ROOT" --official-root "$OFFICIAL_ROOT")
+        printf 'Verified Blender installation route: %s\n' "$ROUTE"
+        echo "$installed" >> "$GITHUB_PATH"
