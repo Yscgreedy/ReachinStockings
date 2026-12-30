@@ -30,7 +30,7 @@ pub(super) fn dispatch_sweep(
         label: Some("filament coupon"),
         source: wgpu::ShaderSource::Wgsl(
             concat!(
-                include_str!("../shaders/stocking.wgsl"),
+                crate::shaders::STOCKING_WGSL,
                 "\n",
                 include_str!("../shaders/filament_probe.wgsl")
             )
@@ -403,7 +403,7 @@ fn filament_motion_and_relief() {
     let mut optics = StockingRenderer::new(shared.clone());
     renderer.prepare(&device, &queue);
     optics.prepare(&device, &queue);
-    let source = include_str!("../shaders/stocking.wgsl");
+    let source = crate::shaders::STOCKING_WGSL;
     let output = "return finish_output(lit_composite, final_alpha, encode_srgb);";
     assert_eq!(source.matches(output).count(), 1);
     optics.shader=Some(device.create_shader_module(wgpu::ShaderModuleDescriptor{

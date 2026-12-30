@@ -162,7 +162,7 @@ fn run_gpu(device: &wgpu::Device, queue: &wgpu::Queue, inputs: &[Input]) -> Resu
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("filament glint production probe"),
         source: wgpu::ShaderSource::Wgsl(format!(
-            "{}\n{}", include_str!("../src/shaders/stocking.wgsl"), PROBE
+            "{}\n{}", reachin_gpu::STOCKING_WGSL, PROBE
         ).into()),
     });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

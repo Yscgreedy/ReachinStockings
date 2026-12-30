@@ -390,7 +390,7 @@ fn check_bindings(wgsl: &str, renderer: &str) -> Result<(), String> {
 
 fn sources() -> (String, String, String) {
     (
-        compact(include_str!("../src/shaders/stocking.wgsl")),
+        compact(reachin_gpu::STOCKING_WGSL),
         compact(include_str!("../src/renderer.rs")),
         compact(include_str!("../src/bundle.rs")),
     )

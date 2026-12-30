@@ -3,7 +3,7 @@ use super::*;
 use crate::renderer::tests::render_offscreen_with_format;
 
 fn coverage_probe() -> String {
-    let mut source = include_str!("../../shaders/stocking.wgsl").to_owned();
+    let mut source = crate::shaders::STOCKING_WGSL.to_owned();
     let mut insert = |marker: &str, code: &str| {
         assert_eq!(source.matches(marker).count(), 1, "{marker}");
         source = source.replace(marker, &format!("{code}\n{marker}"));

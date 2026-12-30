@@ -38,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         label: Some("Studio grazing"),
         source: w::ShaderSource::Wgsl(
             concat!(
-                include_str!("../src/shaders/stocking.wgsl"),
+                reachin_gpu::STOCKING_WGSL,
                 "\n",
                 include_str!("grazing.wgsl")
             )

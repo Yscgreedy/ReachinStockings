@@ -497,7 +497,7 @@ impl StockingRenderer {
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("reachin_stocking_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/stocking.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::STOCKING_WGSL.into()),
         });
 
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -3371,7 +3371,7 @@ mod tests {
         // Read the actual Photoreal shading locals before composite. Positive
         // channels describe the separated lobe coefficients; negative B tags
         // the garment and encodes its unmodified transmittance.
-        let source = include_str!("shaders/stocking.wgsl");
+        let source = crate::shaders::STOCKING_WGSL;
         let marker = "// A shading-only fold must not absorb the separately composited background.";
         assert_eq!(source.matches(marker).count(), 1);
         let instrumented = source.replace(marker, &format!(
@@ -4101,7 +4101,7 @@ mod tests {
         ];
         let uv = [glam::Vec2::ZERO, glam::Vec2::X, glam::Vec2::Y * 0.5];
         let expected = reachin_geometry::strain::triangle(patch, uv, reference).unwrap();
-        let source = include_str!("shaders/stocking.wgsl")
+        let source = crate::shaders::STOCKING_WGSL
             .replace(
                 "out.world_pos = posed_pos;",
                 "out.world_pos = vec3<f32>(0.24 * in.uv.x + 0.12 * in.uv.y, 0.96 * in.uv.y, 0.0);",
@@ -4248,7 +4248,7 @@ mod tests {
         optics.prepare(&device, &queue);
         // Read pre-composite optics from the actual fragment, excluding solid cuffs.
         // A negative channel tags garment pixels; normal color outputs are nonnegative.
-        let source = include_str!("shaders/stocking.wgsl");
+        let source = crate::shaders::STOCKING_WGSL;
         let output = "return finish_output(lit_composite, final_alpha, encode_srgb);";
         assert_eq!(source.matches(output).count(), 1);
         let instrumented = source.replace(output, &format!(
@@ -5641,7 +5641,7 @@ mod tests {
         let mut flat_folds = StockingRenderer::new(shared.clone());
         renderer.prepare(&device, &queue);
         flat_folds.prepare(&device, &queue);
-        let source = include_str!("shaders/stocking.wgsl");
+        let source = crate::shaders::STOCKING_WGSL;
         let fold = "let fold_ao = select(pose_wr.w, 1.0, pre_posed);";
         assert_eq!(source.matches(fold).count(), 1);
         flat_folds.shader = Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
