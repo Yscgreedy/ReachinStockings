@@ -1,5 +1,6 @@
 use reachin_core::covered::{AcyProcess, DcyProcess, Hand, Process};
 use reachin_core::industrial::{Covering, IndustrialSpec, Source, Unit, Yarn};
+use serde::{Deserialize, Serialize};
 
 pub const MATERIAL_PRESETS: [(&str, f64); 7] = [
     ("PU", 1200.0),
@@ -342,7 +343,7 @@ pub const NEEDLE_PRESETS: [Option<u32>; 6] =
 pub const CYLINDER_PRESETS: [Option<f64>; 5] =
     [None, Some(3.5), Some(3.75), Some(4.0), Some(4.5)];
 
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct YarnDraft {
     pub material: String,
     pub density: String,
@@ -389,7 +390,7 @@ impl YarnDraft {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Draft {
     pub yarns: [YarnDraft; 3],
     pub covering: Covering,

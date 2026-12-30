@@ -1,88 +1,8 @@
-use std::sync::{Arc, Mutex};
-
-use nsh_gpu::{GpuContext, GpuFrame, GpuRenderer, GpuWaker};
-use reachin_core::Recipe;
+use nsh_gpu::{GpuContext, GpuFrame, GpuRenderer};
 use reachin_gpu::renderer::BundleStatus;
 use reachin_gpu::{MeshStats, SharedViewportState, StockingRenderer, ViewportState};
 
-/// Shared handle to the active viewport's `GpuWaker` so UI controls can schedule
-/// on-demand redraws without running a continuous 60–120fps busy loop.
-#[derive(Clone, Default)]
-pub struct WakerHandle(Arc<Mutex<Option<GpuWaker>>>);
-
-impl WakerHandle {
-    pub fn set(&self, waker: GpuWaker) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(waker);
-    }
-
-    pub fn wake(&self) {
-        if let Some(w) = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            w.wake();
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BundlePreview {
-    pub enabled: bool,
-    pub filter: bool,
-    pub status: Option<BundleStatus>,
-}
-
-impl BundlePreview {
-    pub fn from_env() -> Self {
-        Self {
-            enabled: std::env::var("REACHIN_BUNDLE_SCATTERING").as_deref() == Ok("1"),
-            filter: std::env::var("REACHIN_BUNDLE_FILTER").as_deref() == Ok("1"),
-            status: None,
-        }
-    }
-
-    // A toggle may race a cold table build. Never publish stale settings,
-    // and notify the UI even if a quick off/on ends at the previous mode.
-    fn publish(&mut self, request: Self, status: BundleStatus) -> Option<bool> {
-        if (self.enabled, self.filter) != (request.enabled, request.filter) {
-            return None;
-        }
-        let changed = self.status != Some(status);
-        self.status = Some(status);
-        Some(changed)
-    }
-
-    pub fn label(self) -> &'static str {
-        if !self.enabled {
-            return "原有着色路径";
-        }
-        match self.status {
-            None => "等待视口刷新",
-            Some(BundleStatus::RequiresShadedPbr) => "需切换至写实 PBR 和正常着色",
-            Some(BundleStatus::MissingChart) => "缺少有效织物参考域，已回退",
-            Some(BundleStatus::UnsupportedYarn) => "无法构建包覆纱可见性表，已回退",
-            Some(BundleStatus::Ready) => "纤维束表已加载",
-            Some(BundleStatus::Filtered) => "纤维束表与方向过滤已加载",
-            Some(BundleStatus::FilterUnavailable) => "纤维束表已加载，当前织法或方向分布不启用过滤",
-            Some(BundleStatus::Off) => "原有着色路径",
-        }
-    }
-}
-
-pub type SharedBundlePreview = Arc<Mutex<BundlePreview>>;
-
-/// Make recipe changes and invalidation of the old material status atomic
-/// with respect to render publication. Always lock viewport before preview.
-pub(super) fn edit_viewport_recipe(
-    state: &SharedViewportState,
-    preview: &SharedBundlePreview,
-    edit: impl FnOnce(&mut ViewportState),
-) -> Recipe {
-    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-    let revision = state.recipe_revision;
-    edit(&mut state);
-    if state.recipe_revision != revision {
-        preview.lock().unwrap_or_else(|e| e.into_inner()).status = None;
-    }
-    state.recipe.clone()
-}
+use crate::controller::{BundlePreview, SharedBundlePreview, ViewportWaker};
 
 type FrameStats = (u64, MeshStats, Option<String>, bool);
 
@@ -138,7 +58,7 @@ fn publish_frame(
 pub struct NshStockingAdapter {
     inner: StockingRenderer,
     state: SharedViewportState,
-    waker: WakerHandle,
+    waker: ViewportWaker,
     bundle: SharedBundlePreview,
     last_emitted_stats: Option<FrameStats>,
     retry_draw: bool,
@@ -147,7 +67,7 @@ pub struct NshStockingAdapter {
 impl NshStockingAdapter {
     pub fn new(
         state: SharedViewportState,
-        waker: WakerHandle,
+        waker: ViewportWaker,
         bundle: SharedBundlePreview,
     ) -> Self {
         Self {
@@ -159,6 +79,7 @@ impl NshStockingAdapter {
             retry_draw: false,
         }
     }
+
     fn report_frame(
         &mut self,
         requested: BundlePreview,
@@ -191,7 +112,8 @@ impl NshStockingAdapter {
 
 impl GpuRenderer for NshStockingAdapter {
     fn prepare(&mut self, cx: &GpuContext<'_>) {
-        self.waker.set(cx.waker());
+        let waker = cx.waker();
+        self.waker.set(move || waker.wake());
         self.inner.prepare(cx.device(), cx.queue());
     }
 
@@ -242,7 +164,12 @@ impl GpuRenderer for NshStockingAdapter {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use reachin_core::Recipe;
+
     use super::*;
+    use crate::controller::edit_viewport_recipe;
 
     #[test]
     fn bundle_preview_rejects_stale_and_acknowledges_coalesced_toggles() {
@@ -278,13 +205,13 @@ mod tests {
         }));
         let requested = *preview.lock().unwrap();
         let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let waker = WakerHandle::default();
-        waker.set(GpuWaker::new({
+        let waker = ViewportWaker::default();
+        waker.set({
             let wakes = wakes.clone();
             move || {
                 wakes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
-        }));
+        });
         let mut adapter = NshStockingAdapter::new(shared.clone(), waker, preview.clone());
         let revision_a = shared.lock().unwrap().recipe_revision;
         let initial = adapter.report_frame(requested, Some((revision_a, BundleStatus::Filtered)));

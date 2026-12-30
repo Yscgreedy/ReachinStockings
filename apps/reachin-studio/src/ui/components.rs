@@ -5,10 +5,9 @@ use std::rc::Rc;
 
 use nsh_core::element::input;
 use nsh_core::prelude::*;
-use reachin_core::{
-    OpenPbrSurface,
-    covered::Bundle,
-    industrial::{Covering, IndustrialSpec},
+
+use crate::controller::charts::{
+    MetricKpiSnapshot, tension_curve_data, yarn_cross_section_data, yarn_cross_section_summary,
 };
 
 use super::{
@@ -81,42 +80,27 @@ pub(super) fn metric_kpi_strip(ctx: StudioCtx) -> impl IntoElement {
         .gap(px(5.0))
         .child(kpi_pill(
             "成纱 D",
-            move || {
-                let spec = r1.get().industrial;
-                // Report the modeled density, not the optical recipe's [5, 180] clamp.
-                let density = if spec.covering == Covering::Plain {
-                    spec.components.first().map(|y| y.denier())
-                } else {
-                    Bundle::from_spec(&spec).map(|b| b.finished_denier())
-                };
-                density.filter(|d| d.is_finite() && *d > 0.0)
-                    .map_or("—".into(), |d| format!("{d:.1}"))
-            },
+            move || MetricKpiSnapshot::from_recipe(&r1.get()).finished_denier_label,
             "成纱旦数模型估算，不应用光学等效 D 的 5–180 限幅；缺少包覆工艺时无成纱估算",
         ))
         .child(kpi_pill(
             "DPF",
-            move || {
-                r2.get()
-                    .industrial
-                    .outer_dpf()
-                    .map_or("—".into(), |d| format!("{d:.2}"))
-            },
+            move || MetricKpiSnapshot::from_recipe(&r2.get()).outer_dpf_label,
             "外层单丝纤度（Denier Per Filament），越小越细腻柔和，越大越锐利闪亮",
         ))
         .child(kpi_pill(
             "克重",
-            move || format!("{:.0}g", r3.get().industrial.areal_density_gsm()),
+            move || MetricKpiSnapshot::from_recipe(&r3.get()).areal_density_label,
             "织物面密度 GSM (g/m²)，同时驱动 VBD 动态布料的节点质量与弯曲刚度",
         ))
         .child(kpi_pill(
             "紧度 K",
-            move || format!("{:.2}", r4.get().industrial.cover_factor()),
+            move || MetricKpiSnapshot::from_recipe(&r4.get()).cover_factor_label,
             "针织紧度因子 K = √D / 线圈长度(mm)",
         ))
         .child(kpi_pill(
             "IOR",
-            move || format!("{:.2}", OpenPbrSurface::from_recipe(&r5.get()).specular_ior),
+            move || MetricKpiSnapshot::from_recipe(&r5.get()).specular_ior_label,
             "由最外层可见纱线聚合物决定的 OpenPBR 折射率",
         ))
 }
@@ -375,36 +359,6 @@ fn polymer_color(material: &str) -> Rgba {
     }
 }
 
-fn yarn_cross_section_summary(spec: &IndustrialSpec) -> String {
-    let Some(first) = spec.components.first() else {
-        return "—".into();
-    };
-    if spec.covering == Covering::Plain {
-        return format!(
-            "单组 {:.2} D · {}F · {:.2} DPF\n{}",
-            first.denier(), first.filaments, first.dpf(), first.material
-        );
-    }
-    let Some(bundle) = Bundle::from_spec(spec) else {
-        return format!("未提供 {:?} 包覆工艺；无包覆成纱估算", spec.covering);
-    };
-
-    let process = match (spec.covering, bundle.layers.as_slice()) {
-        (Covering::SCY, [layer]) => format!("1× 螺距估算 {:.3} mm", layer.pitch(1.0)),
-        (Covering::DCY, [inner, outer]) => format!(
-            "1× 内 / 外螺距估算 {:.3} / {:.3} mm",
-            inner.pitch(1.0), outer.pitch(1.0)
-        ),
-        (Covering::ACY, [layer]) => format!("网络点（输入）{}/m", layer.nips_per_m),
-        _ => return "包覆工艺不可用".into(),
-    };
-    let outer_count = spec.components.last().map_or(0, |y| y.filaments);
-    format!(
-        "成纱估算 {:.2} D\n{process}\n外层单丝 {outer_count}F · {} 层",
-        bundle.finished_denier(), bundle.layers.len()
-    )
-}
-
 /// Live Canvas drawing of the yarn cross-section (core + packed cover filament rings).
 pub(super) fn yarn_cross_section_canvas(ctx: StudioCtx) -> impl IntoElement {
     let d = ctx.industrial_draft;
@@ -422,6 +376,7 @@ pub(super) fn yarn_cross_section_canvas(ctx: StudioCtx) -> impl IntoElement {
         .child(
             canvas(move || {
                 let spec = d.get().parse().unwrap_or_else(|_| r_fallback.get().industrial);
+                let data = yarn_cross_section_data(&spec);
                 let size = 104.0f32;
                 let cx = size * 0.5;
                 let cy = size * 0.5;
@@ -443,74 +398,24 @@ pub(super) fn yarn_cross_section_canvas(ctx: StudioCtx) -> impl IntoElement {
                     .arc(px(cx), px(cy), px(max_draw_r), radians(0.0), radians(TAU))
                     .stroke();
 
-                if let Some(bundle) = Bundle::from_spec(&spec) {
-                    let mut env_r = bundle.core_radius;
-                    for layer in &bundle.layers {
-                        for f in &layer.fibers {
-                            env_r = env_r.max(f.radius() + layer.filament_radius);
-                        }
-                    }
-                    let scale = if env_r > 1e-6 {
-                        max_draw_r / env_r as f32
+                for c in &data.circles {
+                    let min_r = if data.is_covered_bundle {
+                        if c.layer_index == 0 { 3.5 } else { 1.5 }
                     } else {
-                        1.0
+                        0.0
                     };
-                    // Core filament.
-                    let core_col = polymer_color(&spec.components[0].material);
-                    let cr = (bundle.core_radius as f32 * scale).max(3.5);
+                    let r_px = (c.r_norm * max_draw_r).max(min_r);
                     p = p
-                        .fill_color(core_col)
+                        .fill_color(polymer_color(&c.material))
                         .begin_path()
-                        .arc(px(cx), px(cy), px(cr), radians(0.0), radians(TAU))
+                        .arc(
+                            px(cx + c.x_norm * max_draw_r),
+                            px(cy + c.y_norm * max_draw_r),
+                            px(r_px),
+                            radians(0.0),
+                            radians(TAU),
+                        )
                         .fill();
-
-                    // Cover filament layers.
-                    for (li, layer) in bundle.layers.iter().enumerate() {
-                        let mat = spec
-                            .components
-                            .get(li + 1)
-                            .map(|y| y.material.as_str())
-                            .unwrap_or("PA");
-                        let col = polymer_color(mat);
-                        let fr = (layer.filament_radius as f32 * scale).max(1.5);
-                        p = p.fill_color(col);
-                        for f in &layer.fibers {
-                            let fx = cx + f.y as f32 * scale;
-                            let fy = cy + f.z as f32 * scale;
-                            p = p
-                                .begin_path()
-                                .arc(px(fx), px(fy), px(fr), radians(0.0), radians(TAU))
-                                .fill();
-                        }
-                    }
-                } else if let Some(y) = spec.components.first() {
-                    // Centered plain multifilament bundle.
-                    let n = y.filaments.clamp(1, 96) as usize;
-                    let col = polymer_color(&y.material);
-                    let rings = ((((12.0 * n as f32 - 3.0).sqrt() - 3.0) / 6.0).ceil()).max(0.0);
-                    let fr = (max_draw_r / (1.0 + 2.1 * rings)).clamp(2.2, 22.0);
-                    p = p.fill_color(col);
-                    let mut drawn = 0usize;
-                    let mut ring = 0usize;
-                    while drawn < n {
-                        let cnt = if ring == 0 { 1 } else { (n - drawn).min(6 * ring) };
-                        let rr = if ring == 0 { 0.0 } else { 2.1 * fr * ring as f32 };
-                        for j in 0..cnt {
-                            let a = TAU * j as f32 / cnt as f32;
-                            p = p
-                                .begin_path()
-                                .arc(
-                                    px(cx + rr * a.cos()),
-                                    px(cy + rr * a.sin()),
-                                    px(fr * 0.92),
-                                    radians(0.0),
-                                    radians(TAU),
-                                )
-                                .fill();
-                        }
-                        drawn += cnt;
-                        ring += 1;
-                    }
                 }
                 p
             })
@@ -526,13 +431,7 @@ pub(super) fn yarn_cross_section_canvas(ctx: StudioCtx) -> impl IntoElement {
                 .child(
                     text(move || {
                         let spec = d.get().parse().unwrap_or_else(|_| r_fallback.get().industrial);
-                        let mode = match spec.covering {
-                            Covering::Plain => "无包覆 Plain",
-                            Covering::SCY => "单包覆 SCY",
-                            Covering::DCY => "双包覆 DCY",
-                            Covering::ACY => "空气包覆 ACY",
-                        };
-                        format!("截面模型示意 · {mode}")
+                        format!("截面模型示意 · {}", yarn_cross_section_data(&spec).mode_label)
                     })
                     .text_size(px(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -587,6 +486,7 @@ pub(super) fn tension_curve_canvas(ctx: StudioCtx) -> impl IntoElement {
         .child(
             canvas(move || {
                 let spec = d.get().parse().unwrap_or_else(|_| r_fallback.get().industrial);
+                let data = tension_curve_data(&spec);
                 let w = 356.0f32;
                 let h = 116.0f32;
                 let pad_l = 12.0f32;
@@ -623,30 +523,17 @@ pub(super) fn tension_curve_canvas(ctx: StudioCtx) -> impl IntoElement {
                     .stroke()
                     .line_dash(&[]);
 
-                if let Some(profile) = spec.effective_tension_profile()
-                    && let Some(table) = profile.table()
-                {
-                    let samples = 32usize;
-                    let mut max_load = 10.0f32;
-                    let mut hoop = Vec::with_capacity(samples + 1);
-                    let mut axial = Vec::with_capacity(samples + 1);
-                    for i in 0..=samples {
-                        let s = 1.0 + 1.5 * (i as f32 / samples as f32);
-                        let [hl, al] = table.loads([s; 2]);
-                        max_load = max_load.max(hl).max(al);
-                        hoop.push((s, hl));
-                        axial.push((s, al));
-                    }
-                    let map_pt = |(s, l): (f32, f32)| -> (f32, f32) {
+                if data.enabled {
+                    let map_pt = |s: f32, l: f32| -> (f32, f32) {
                         let x = pad_l + pw * ((s - 1.0) / 1.5);
-                        let y = pad_t + ph * (1.0 - (l / max_load).clamp(0.0, 1.0));
+                        let y = pad_t + ph * (1.0 - (l / data.max_load_n_m).clamp(0.0, 1.0));
                         (x, y)
                     };
 
                     // Hoop curve (accent purple).
                     p = p.stroke_color(rgb(0x7c6cf0)).line_width(px(2.0)).begin_path();
-                    for (i, pt) in hoop.iter().enumerate() {
-                        let (x, y) = map_pt(*pt);
+                    for (i, (&s, &l)) in data.stretches.iter().zip(&data.hoop_loads_n_m).enumerate() {
+                        let (x, y) = map_pt(s, l);
                         p = if i == 0 {
                             p.move_to(px(x), px(y))
                         } else {
@@ -657,8 +544,8 @@ pub(super) fn tension_curve_canvas(ctx: StudioCtx) -> impl IntoElement {
 
                     // Axial curve (teal).
                     p = p.stroke_color(rgb(0x38bdf8)).line_width(px(2.0)).begin_path();
-                    for (i, pt) in axial.iter().enumerate() {
-                        let (x, y) = map_pt(*pt);
+                    for (i, (&s, &l)) in data.stretches.iter().zip(&data.axial_loads_n_m).enumerate() {
+                        let (x, y) = map_pt(s, l);
                         p = if i == 0 {
                             p.move_to(px(x), px(y))
                         } else {
@@ -668,11 +555,9 @@ pub(super) fn tension_curve_canvas(ctx: StudioCtx) -> impl IntoElement {
                     p = p.stroke();
 
                     // Unloading dashed indicator when hysteresis peak > 1.05.
-                    let peak = profile.previous_peak[0].max(profile.previous_peak[1]).clamp(1.0, 2.5);
-                    if peak > 1.05 {
-                        let [hp, _] = table.loads([peak; 2]);
-                        let (px0, py0) = map_pt((peak, hp));
-                        let (px1, py1) = map_pt((1.0 + (peak - 1.0) * 0.25, 0.0));
+                    if let Some([[s0, l0], [s1, l1]]) = data.unload_segment {
+                        let (px0, py0) = map_pt(s0, l0);
+                        let (px1, py1) = map_pt(s1, l1);
                         p = p
                             .stroke_color(rgba(0xc4b5fdcc))
                             .line_width(px(1.2))
@@ -693,13 +578,7 @@ pub(super) fn tension_curve_canvas(ctx: StudioCtx) -> impl IntoElement {
         .child(
             text(move || {
                 let spec = d.get().parse().unwrap_or_else(|_| r_fallback.get().industrial);
-                if let Some(table) = spec.effective_tension_profile().and_then(|t| t.table()) {
-                    let [a, b] = table.loads([1.5; 2]);
-                    let scale = spec.mechanical_stiffness_scale();
-                    format!("1.5× 载荷：环向 {a:.1} N/m · 轴向 {b:.1} N/m · 刚度系数 {scale:.2}×")
-                } else {
-                    "当前未启用张力本构（开启静态接触载入标称本构）".into()
-                }
+                tension_curve_data(&spec).summary_text
             })
             .text_size(px(10.0))
             .text_color(text_secondary()),

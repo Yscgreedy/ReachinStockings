@@ -1938,6 +1938,7 @@ dependencies = [
  "reachin-core",
  "reachin-export",
  "reachin-gpu",
+ "serde",
  "serde_json",
 ]
 

@@ -4,7 +4,9 @@ use super::components::{
 };
 use super::*;
 use crate::industrial::{CYLINDER_PRESETS, FIELDS, MATERIAL_PRESETS, NEEDLE_PRESETS};
-use reachin_core::industrial::{Covering, IndustrialSpec, Source, Unit};
+use reachin_core::industrial::{Covering, Source, Unit};
+#[cfg(test)]
+use reachin_core::industrial::IndustrialSpec;
 
 fn fmt_step(value: f64, decimals: usize) -> String {
     if decimals == 0 {
@@ -38,18 +40,9 @@ fn step_decimals(step: f32) -> usize {
 }
 
 /// Immediately parse and push the current draft into the live `Recipe` & GPU viewport.
-/// When `denier_linked` is enabled, `textile.denier` tracks the yarn's estimated finished denier.
+/// Delegates to `StudioController::commit_industrial_draft`.
 pub(super) fn commit_draft(ctx: &StudioCtx, draft: &Draft) {
-    if let Ok(spec) = draft.parse() {
-        let linked = ctx.denier_linked.get();
-        ctx.mutate(|rc| {
-            let yarn_changed = rc.industrial.estimated_denier() != spec.estimated_denier();
-            rc.industrial = spec.clone();
-            if linked && yarn_changed {
-                rc.sync_denier_from_industrial();
-            }
-        });
-    }
+    ctx.commit_industrial_draft(draft.clone());
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -85,8 +78,7 @@ fn live_slider(
             let q = snap(v, step).clamp(min, max);
             let mut draft = d.get();
             *access(&mut draft) = fmt_step(f64::from(q), decimals);
-            d.set(draft.clone());
-            commit_draft(&ctx, &draft);
+            ctx.commit_industrial_draft(draft);
         },
     )
 }
@@ -127,11 +119,10 @@ fn deferred_slider(
             let q = snap(v, step).clamp(min, max);
             let mut draft = d.get();
             *access(&mut draft) = fmt_step(f64::from(q), decimals);
-            d.set(draft);
+            ctx.stage_industrial_draft(draft);
         },
         move || {
-            let draft = d.get();
-            commit_draft(&commit_ctx, &draft);
+            commit_ctx.commit_staged_industrial_draft();
         },
     )
 }
@@ -173,8 +164,7 @@ fn density_per_cm_slider(
             let q = snap(v, step).clamp(min, max);
             let mut draft = d.get();
             *access(&mut draft) = fmt_step(f64::from(q), decimals);
-            d.set(draft.clone());
-            commit_draft(&ctx, &draft);
+            ctx.commit_industrial_draft(draft);
         },
     )
 }
@@ -799,26 +789,10 @@ pub(super) fn build_yarn_subtab(
                         .gap(px(6.0))
                         .pt(px(2.0))
                         .child(action_button("填入标称示例", || false, move || {
-                            let mut sample = IndustrialSpec::parse(include_str!(
-                                "../../../../docs/industrial-v1.json"
-                            ))
-                            .expect("bundled example");
-                            sample.tension =
-                                Some(reachin_core::tension::default_nominal_profile());
-                            let draft = Draft::new(&sample);
-                            d.set(draft.clone());
-                            commit_draft(&c_sample, &draft);
+                            c_sample.apply_industrial_sample();
                         }))
                         .child(action_button("恢复织法默认", || false, move || {
-                            let linked = c_reset.denier_linked.get();
-                            c_reset.mutate(|rc| {
-                                rc.industrial =
-                                    IndustrialSpec::for_weave_default(rc.textile.weave_type);
-                                if linked {
-                                    rc.sync_denier_from_industrial();
-                                }
-                            });
-                            d.set(Draft::new(&c_reset.recipe.get().industrial));
+                            c_reset.reset_industrial_weave_default();
                         })),
                 ),
         )
@@ -835,13 +809,7 @@ pub(super) fn build_yarn_subtab(
                             move || {
                                 let c_sw = c_sync_wales.clone();
                                 action_button("按针数同步纵密", || false, move || {
-                                    if let Ok(mut spec) = d.get().parse()
-                                        && spec.sync_wales_from_machine()
-                                    {
-                                        let next = Draft::new(&spec);
-                                        d.set(next.clone());
-                                        commit_draft(&c_sw, &next);
-                                    }
+                                    c_sw.sync_wales_from_machine();
                                 })
                             },
                         )),
@@ -1048,8 +1016,6 @@ pub(super) fn build_mechanics_subtab(
     expert_mode: Signal<bool>,
 ) -> impl IntoElement {
     let d = ctx.industrial_draft;
-    let dyn_shared = ctx.shared.clone();
-    let dyn_waker = ctx.waker.clone();
     let mut region_seg = segmented_well().w_full();
     for (label, region) in [
         ("膝部", reachin_core::dynamics::DynamicRegion::Knee),
@@ -1062,18 +1028,14 @@ pub(super) fn build_mechanics_subtab(
             move || {
                 let mut draft = d.get();
                 draft.dynamics.region = region;
-                d.set(draft.clone());
-                commit_draft(&c_reg, &draft);
+                c_reg.commit_industrial_draft(draft);
             },
         ));
     }
 
-    let play_shared = dyn_shared.clone();
-    let play_waker = dyn_waker.clone();
-    let pause_shared = dyn_shared.clone();
-    let pause_waker = dyn_waker.clone();
-    let reset_shared = dyn_shared.clone();
-    let reset_waker = dyn_waker.clone();
+    let c_play = ctx.clone();
+    let c_pause = ctx.clone();
+    let c_reset_dyn = ctx.clone();
     let c_contact = ctx.clone();
     let c_dyn_sw = ctx.clone();
     let c_dyn = ctx.clone();
@@ -1089,16 +1051,7 @@ pub(super) fn build_mechanics_subtab(
                 .child(switch_row(
                     "静态接触求解",
                     move || d.get().profile.as_ref().is_some_and(|t| t.contact),
-                    move || {
-                        let mut draft = d.get();
-                        if let Some(t) = &mut draft.profile {
-                            t.contact = !t.contact;
-                        } else {
-                            draft.profile = Some(reachin_core::tension::default_nominal_profile());
-                        }
-                        d.set(draft.clone());
-                        commit_draft(&c_contact, &draft);
-                    },
+                    move || c_contact.toggle_static_contact(),
                 ))
                 .child(switch_row(
                     "局部动态仿真 (VBD)",
@@ -1106,19 +1059,15 @@ pub(super) fn build_mechanics_subtab(
                     move || {
                         let mut draft = d.get();
                         draft.dynamics.enabled = !draft.dynamics.enabled;
-                        d.set(draft.clone());
-                        commit_draft(&c_dyn_sw, &draft);
+                        c_dyn_sw.commit_industrial_draft(draft);
                     },
                 ))
                 .child(when(
                     move || d.get().dynamics.enabled,
                     move || {
-                        let p_s = play_shared.clone();
-                        let p_w = play_waker.clone();
-                        let pa_s = pause_shared.clone();
-                        let pa_w = pause_waker.clone();
-                        let r_s = reset_shared.clone();
-                        let r_w = reset_waker.clone();
+                        let p_c = c_play.clone();
+                        let pa_c = c_pause.clone();
+                        let r_c = c_reset_dyn.clone();
                         let c_hyst = c_dyn.clone();
                         view()
                             .flex_col()
@@ -1163,8 +1112,7 @@ pub(super) fn build_mechanics_subtab(
                                     move || {
                                         let mut draft = d.get();
                                         draft.dynamics.hysteresis = !draft.dynamics.hysteresis;
-                                        d.set(draft.clone());
-                                        commit_draft(&c_hyst, &draft);
+                                        c_hyst.commit_industrial_draft(draft);
                                     },
                                 )),
                             ))
@@ -1173,22 +1121,13 @@ pub(super) fn build_mechanics_subtab(
                                     .flex_row()
                                     .gap(px(6.0))
                                     .child(action_button("播放序列", || true, move || {
-                                        p_s.lock()
-                                            .unwrap_or_else(|e| e.into_inner())
-                                            .play_dynamic_sequence();
-                                        p_w.wake();
+                                        p_c.play_dynamic_sequence();
                                     }))
                                     .child(action_button("暂停 / 继续", || false, move || {
-                                        pa_s.lock()
-                                            .unwrap_or_else(|e| e.into_inner())
-                                            .toggle_dynamic_pause();
-                                        pa_w.wake();
+                                        pa_c.toggle_dynamic_pause();
                                     }))
                                     .child(action_button("重置", || false, move || {
-                                        r_s.lock()
-                                            .unwrap_or_else(|e| e.into_inner())
-                                            .reset_dynamic_simulation();
-                                        r_w.wake();
+                                        r_c.reset_dynamic_simulation();
                                     })),
                             )
                             .child(subtle_label("仅实时局部预览 · 关闭可恢复静态预览与导出"))
