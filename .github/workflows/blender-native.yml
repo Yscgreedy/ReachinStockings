@@ -29,9 +29,9 @@ jobs:
       - name: Build release shared library, CLI and Blender host examples once
         shell: bash
         run: |
+          set -euo pipefail
+          cargo build --locked --release -p reachin-ffi -p reachin-cli
           cargo build --locked --release \
-            -p reachin-ffi \
-            -p reachin-cli \
             -p reachin-geometry \
               --example blender_native_source \
               --example blender_native_stockings \
@@ -39,6 +39,16 @@ jobs:
               --example blender_seam \
             -p reachin-export \
               --example cuff_handoff
+          for path in \
+            target/release/libreachin_ffi.so \
+            target/release/reachin-cli \
+            target/release/examples/blender_native_source \
+            target/release/examples/blender_native_stockings \
+            target/release/examples/shoe_contact_inputs \
+            target/release/examples/blender_seam \
+            target/release/examples/cuff_handoff; do
+            test -f "$path"
+          done
       - name: Upload same-run release binaries for Blender shards
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
