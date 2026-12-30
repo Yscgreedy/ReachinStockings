@@ -9,8 +9,9 @@ on:
       - 'crates/reachin-core/src/dynamics.rs'
       - 'crates/reachin-geometry/**'
       - 'docs/tension-v1.json'
-      - '!crates/reachin-body/tests/**'
-      - '!**/*.md'
+      - 'docs/REFERENCE_SHELL.md'
+      - 'docs/PERIODIC_WRINKLE.md'
+      - 'docs/COMPRESSION_COUPON.md'
   push:
     branches: [main]
     paths:
@@ -20,8 +21,9 @@ on:
       - 'crates/reachin-core/src/dynamics.rs'
       - 'crates/reachin-geometry/**'
       - 'docs/tension-v1.json'
-      - '!crates/reachin-body/tests/**'
-      - '!**/*.md'
+      - 'docs/REFERENCE_SHELL.md'
+      - 'docs/PERIODIC_WRINKLE.md'
+      - 'docs/COMPRESSION_COUPON.md'
 
 permissions:
   contents: read

@@ -2,8 +2,8 @@
 //! integration, collision certificate, or identification of relaxed prestress.
 
 use super::*;
-use crate::dynamics::guarded::frozen_replay::{
-    FrozenRimReplay, NominalMaterialReference, NominalNodeMass, PhysicalMaterialFace,
+use crate::envelope::resampled_rim::material_handoff::{
+    NominalMaterialReference, NominalNodeMass, PhysicalMaterialFace, SourceIdentity,
 };
 use std::collections::{BTreeMap, VecDeque};
 
@@ -54,26 +54,26 @@ pub struct PeriodicSourceShell {
 impl PeriodicSourceShell {
     /// Only accept the immutable, certified neutral replay topology and its
     /// source material receipt. Never use the current moving frame as rest.
-    pub fn from_replay(
-        replay: &FrozenRimReplay,
+    pub(crate) fn from_material_ledger(
+        ledger: NominalMaterialReference,
+        source_identity: &SourceIdentity,
+        retained_ids: &[u32],
+        faces: &[[u32; 3]],
+        bind_positions_m: &[DVec3],
         material: ShellMaterial,
     ) -> Result<Self, PeriodicShellError> {
-        let ledger = replay
-            .nominal_material_reference()
-            .map_err(PeriodicShellError::SourceReceipt)?;
-        let frozen = replay.frozen();
-        if ledger.source_identity() != replay.source_identity()
-            || ledger.nodes().len() != frozen.retained_ids.len()
+        if ledger.source_identity() != source_identity
+            || ledger.nodes().len() != retained_ids.len()
             || ledger
                 .nodes()
                 .iter()
-                .zip(&frozen.retained_ids)
+                .zip(retained_ids)
                 .any(|(n, &id)| n.stable_id != id)
-            || ledger.physical_faces().len() != frozen.envelope.faces().len()
+            || ledger.physical_faces().len() != faces.len()
             || ledger
                 .physical_faces()
                 .iter()
-                .zip(frozen.envelope.faces())
+                .zip(faces)
                 .any(|(f, &face)| f.dense_vertices != face)
         {
             return Err(PeriodicShellError::SourceIdentity);
@@ -97,7 +97,7 @@ impl PeriodicSourceShell {
                 masses: ledger.nodes(),
                 support_area_m2: &support_area,
                 faces: ledger.physical_faces(),
-                bind_positions_m: frozen.envelope.middle(),
+                bind_positions_m,
             },
             material,
         )?;

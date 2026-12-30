@@ -3294,6 +3294,37 @@ mod tests {
         assert_eq!(std::mem::size_of::<BloomUniforms>(), 16);
         assert_eq!(std::mem::size_of::<SssUniforms>() % 16, 0);
         assert_eq!(std::mem::size_of::<SssUniforms>(), 16);
+        // Match every member offset in the stocking WGSL host-shareable layouts.
+        // This is a byte-layout contract, not a requirement that Rust align_of be 16.
+        assert_eq!(std::mem::size_of::<RenderExt>(), 112);
+        assert_eq!(std::mem::offset_of!(Uniforms, view_proj), 0);
+        assert_eq!(std::mem::offset_of!(Uniforms, camera_pos), 64);
+        assert_eq!(std::mem::offset_of!(Uniforms, base_color), 80);
+        assert_eq!(std::mem::offset_of!(Uniforms, skin_color), 96);
+        assert_eq!(std::mem::offset_of!(Uniforms, params_a), 112);
+        assert_eq!(std::mem::offset_of!(Uniforms, params_b), 128);
+        assert_eq!(std::mem::offset_of!(Uniforms, params_c), 144);
+        assert_eq!(std::mem::offset_of!(Uniforms, top_dye), 160);
+        assert_eq!(std::mem::offset_of!(Uniforms, motif_dye), 176);
+        assert_eq!(std::mem::offset_of!(Uniforms, pbr_spec), 192);
+        assert_eq!(std::mem::offset_of!(Uniforms, pbr_coat), 208);
+        assert_eq!(std::mem::offset_of!(Uniforms, pbr_fuzz), 224);
+        assert_eq!(std::mem::offset_of!(Uniforms, pbr_ext), 240);
+        assert_eq!(std::mem::offset_of!(Uniforms, flags), 256);
+        assert_eq!(std::mem::offset_of!(Uniforms, extra_flags), 272);
+        assert_eq!(std::mem::offset_of!(Uniforms, fabric), 288);
+        assert_eq!(std::mem::offset_of!(Uniforms, winding), 304);
+        assert_eq!(std::mem::offset_of!(Uniforms, loads), 448);
+        assert_eq!(std::mem::offset_of!(SkinUniforms, joints), 0);
+        assert_eq!(std::mem::offset_of!(SkinUniforms, feet_xz), 1024);
+        assert_eq!(std::mem::offset_of!(SkinUniforms, joint_flex), 1040);
+        assert_eq!(std::mem::offset_of!(SkinUniforms, mannequin_flags), 1056);
+        assert_eq!(std::mem::offset_of!(SkinUniforms, ankle_flex), 1072);
+        assert_eq!(std::mem::offset_of!(SkinUniforms, leg_joints), 1088);
+        assert_eq!(std::mem::offset_of!(RenderExt, light_view_proj), 0);
+        assert_eq!(std::mem::offset_of!(RenderExt, viewport_size), 64);
+        assert_eq!(std::mem::offset_of!(RenderExt, fx_params), 80);
+        assert_eq!(std::mem::offset_of!(RenderExt, shadow_params), 96);
     }
 
     fn read_linear_rgb16(pixel: &[u8]) -> [f32; 3] {

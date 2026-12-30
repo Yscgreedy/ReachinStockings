@@ -19,79 +19,67 @@ env:
   CARGO_PROFILE_DEV_OPT_LEVEL: "1"
 
 jobs:
-  changes:
+  docs-and-samples:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      tier: ${{ steps.classify.outputs.tier }}
-      full_run: ${{ steps.classify.outputs.full_run }}
-      reason: ${{ steps.classify.outputs.reason }}
-      cpu_docs_samples: ${{ steps.classify.outputs.cpu_docs_samples }}
-      cpu_python_qa: ${{ steps.classify.outputs.cpu_python_qa }}
-      cpu_rust: ${{ steps.classify.outputs.cpu_rust }}
-      cpu_gpu_cpu_tests: ${{ steps.classify.outputs.cpu_gpu_cpu_tests }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - name: Classify changed files into CI tiers
-        id: classify
+          fetch-depth: 0
+          filter: blob:none
+      - name: Validate the four frozen hosiery samples
+        run: python3 tools/check_hosiery_samples.py
+      - name: Test CI change reporting
+        run: python3 -m unittest discover -s tools -p test_ci_change_classifier.py -v
+      - name: Report change classification (does not select jobs)
+        continue-on-error: true
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          MERGE_OR_PUSH_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           python3 tools/ci_change_classifier.py \
             --event "$EVENT_NAME" \
             --base "$BASE_SHA" \
-            --head "$HEAD_SHA" \
-            --format github-output
-
-  docs-and-samples:
-    needs: [changes]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Validate the four frozen hosiery samples
-        run: python3 tools/check_hosiery_samples.py
-      - name: Validate OpenPBR mapping catalog
-        run: python3 tools/check_openpbr_mapping_catalog.py
-      - name: Run CI change classifier unit tests
-        run: python3 -m unittest discover -s tools -p test_ci_change_classifier.py -v
+            --head "$MERGE_OR_PUSH_SHA" \
+            --pr-head "$PR_HEAD_SHA"
 
   python-qa:
-    needs: [changes]
-    if: needs.changes.outputs.cpu_python_qa == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Cache pip wheels
+      - name: Cache Python package downloads
+        continue-on-error: true
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/pip
           key: pip-qa-${{ runner.os }}-numpy2.3.5-openexr3.5.5
-          restore-keys: |
-            pip-qa-${{ runner.os }}-
+      - name: Prepare isolated portable QA environment
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/reachin-contract-venv"
+          python="${RUNNER_TEMP}/reachin-contract-venv/bin/python"
+          "$python" -m pip install 'jsonschema>=4.20,<5' 'Pillow>=10,<13'
       - run: python3 -m unittest discover -s tools -p test_compare_blender_studio.py
       - name: Run portable optical and geometry QA controls
-        timeout-minutes: 4
+        timeout-minutes: 2
         run: |
           set -euo pipefail
           export PYTHONDONTWRITEBYTECODE=1
-          python3 -m venv "${RUNNER_TEMP}/reachin-qa-venv"
-          python="${RUNNER_TEMP}/reachin-qa-venv/bin/python"
-          "$python" -m pip install --disable-pip-version-check --only-binary=:all: --timeout 15 --retries 1 \
-            'jsonschema>=4.20,<5' 'Pillow>=10,<13' 'numpy==2.3.5' 'OpenEXR==3.5.5'
+          python3 tools/check_openpbr_mapping_catalog.py
+          python="${RUNNER_TEMP}/reachin-contract-venv/bin/python"
+          if ! "$python" -c 'import numpy; assert numpy.__version__ == "2.3.5"' 2>/dev/null; then
+            "$python" -m pip install --disable-pip-version-check --only-binary=:all: --timeout 15 --retries 1 'numpy==2.3.5'
+          fi
           "$python" -c 'import numpy; assert numpy.__version__ == "2.3.5"'
+          "$python" -m pip install --disable-pip-version-check --only-binary=:all: --timeout 15 --retries 1 'OpenEXR==3.5.5'
           "$python" tools/test_run_hosiery_blender.py
           PYTHONPATH=tools:plugins/unreal/qa/shadow_sort "$python" - <<'PY'
           import unittest
@@ -129,8 +117,6 @@ jobs:
           PY
 
   rust-core-and-export:
-    needs: [changes]
-    if: needs.changes.outputs.cpu_rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -141,31 +127,19 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: cpu-asset-checks
-      - name: Cache pip wheels
+      - name: Cache Python package downloads
+        continue-on-error: true
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/pip
           key: pip-contract-${{ runner.os }}-jsonschema4-pillow
-          restore-keys: |
-            pip-contract-${{ runner.os }}-
-      - name: Cache gltf-validator npm package
-        id: gltf-cache
+      - name: Cache npm package downloads
+        continue-on-error: true
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: ${{ runner.temp }}/reachin-gltf-validator
-          key: gltf-validator-${{ runner.os }}-2.0.0-dev.3.10
+          path: ~/.npm
+          key: npm-gltf-validator-${{ runner.os }}-2.0.0-dev.3.10
       - run: cargo +stable test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli
-      - name: Verify pure CPU textile bundle and RGB layer support controls
-        timeout-minutes: 2
-        shell: bash
-        run: |
-          set -euo pipefail
-          textile_receipt="$RUNNER_TEMP/textile-bundle-layer-controls.log"
-          cargo +stable test --locked -p reachin-textile --lib -- optics::bundle optics::layers --test-threads=1 2>&1 | tee "$textile_receipt"
-          test "$(grep -Ec '^test result: ok\. 12 passed; 0 failed; 0 ignored;' "$textile_receipt")" -eq 1
-          for name in optics::bundle::tests::crossed_light_resolves_two_axes_only_when_separated optics::bundle::tests::limiting_cases optics::bundle::tests::independent_support_budgets optics::bundle::tests::explicit_component_partition optics::bundle::tests::many_modes_conserve_without_fabricated_energy optics::layers::tests::many_transparent_modes_do_not_inflate_or_lose_rgb_energy optics::layers::tests::rejects_row_count_and_invalid_inputs_before_layer_accumulation optics::layers::tests::preserves_supported_component_mass_under_tint_absorption_and_occlusion optics::layers::tests::inherited_small_group_probe_and_directional_density_remain_separate optics::layers::tests::no_view_support_has_unassigned_covered_residual_not_fabricated_layer_mass optics::layers::tests::effective_roles_are_independently_applied_without_view_mass_reweighting optics::layers::tests::representational_rounding_is_bounded_and_cannot_hide_invalid_support; do
-            test "$(grep -cE "^test $name \.\.\. ok$" "$textile_receipt")" -eq 1
-          done
       - name: Certify retained material points in Release
         shell: bash
         run: |
@@ -256,9 +230,7 @@ jobs:
           PY
             rm "$isolated/$name" "$isolated/report.json"
           done
-          if [ ! -d "${RUNNER_TEMP}/reachin-gltf-validator/node_modules/gltf-validator" ]; then
-            npm --prefix "${RUNNER_TEMP}/reachin-gltf-validator" install --ignore-scripts --no-audit --no-fund gltf-validator@2.0.0-dev.3.10
-          fi
+          npm --prefix "${RUNNER_TEMP}/reachin-gltf-validator" install --ignore-scripts --no-audit --no-fund gltf-validator@2.0.0-dev.3.10
           node tools/check_glb_delivery.cjs "${RUNNER_TEMP}/reachin-gltf-validator/node_modules/gltf-validator" "$package"/stocking_lod{0,1,2}.glb
       - name: 'Run hosiery sample CPU static receipts (#233)'
         timeout-minutes: 4
@@ -280,8 +252,6 @@ jobs:
           "$python" tools/run_hosiery_samples.py --check-report "$report"
 
   gpu-cpu-controls:
-    needs: [changes]
-    if: needs.changes.outputs.cpu_gpu_cpu_tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -291,7 +261,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: cpu-asset-checks-gpu
+          shared-key: cpu-gpu-controls-v1
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Run reachin-gpu CPU unit tests
         run: >-
@@ -301,6 +271,14 @@ jobs:
           renderer::kinematic_area::tests::
           renderer::tests::uniforms_struct_is_16_byte_aligned
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
+      - name: Verify stocking WGSL source binding and uniform layout contract
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/wgsl-binding-parity.log"
+          cargo +stable test --locked -p reachin-gpu --test wgsl_binding_parity -- --test-threads=1 2>&1 | tee "$receipt"
+          test "$(grep -Ec '^test result: ok\. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$receipt")" -eq 1
       - run: cargo +stable test --locked -p reachin-gpu --example optical_diagnostic
       - run: cargo +stable test --locked -p reachin-gpu --example optical_parity -- --nocapture
       - run: cargo +stable check --locked -p reachin-gpu --example grazing
@@ -310,54 +288,46 @@ jobs:
         run: >-
           cargo +stable run --locked -p reachin-gpu --example optical_parity --
           --cpu-only --out "${RUNNER_TEMP}/optical-parity-cpu-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-      - name: Verify pure CPU covered-bundle support controls
+      - name: Verify pure CPU covered-bundle and RGB layer support controls
         timeout-minutes: 4
         shell: bash
         run: |
           set -euo pipefail
           gpu_receipt="$RUNNER_TEMP/bundle-cpu-controls.log"
+          textile_receipt="$RUNNER_TEMP/textile-bundle-layer-controls.log"
           cargo +stable test --locked -p reachin-gpu --lib bundle:: -- --test-threads=1 2>&1 | tee "$gpu_receipt"
           test "$(grep -Ec '^test result: ok\. 6 passed; 0 failed; 0 ignored;' "$gpu_receipt")" -eq 1
           for name in bundle::tests::vanishing_support_continuity bundle::tests::zero_and_exchange_support bundle::tests::preview_role_exchange_and_shared_view_bound bundle::footprint::tests::periodic_and_anisotropic bundle::footprint::tests::coherent_support_mixture_not_independent_rows bundle::footprint::tests::periodic_large_represented_cells; do
             test "$(grep -cE "^test $name \.\.\. ok$" "$gpu_receipt")" -eq 1
           done
+          cargo +stable test --locked -p reachin-textile --lib -- optics::bundle optics::layers --test-threads=1 2>&1 | tee "$textile_receipt"
+          test "$(grep -Ec '^test result: ok\. 12 passed; 0 failed; 0 ignored;' "$textile_receipt")" -eq 1
+          for name in optics::bundle::tests::crossed_light_resolves_two_axes_only_when_separated optics::bundle::tests::limiting_cases optics::bundle::tests::independent_support_budgets optics::bundle::tests::explicit_component_partition optics::bundle::tests::many_modes_conserve_without_fabricated_energy optics::layers::tests::many_transparent_modes_do_not_inflate_or_lose_rgb_energy optics::layers::tests::rejects_row_count_and_invalid_inputs_before_layer_accumulation optics::layers::tests::preserves_supported_component_mass_under_tint_absorption_and_occlusion optics::layers::tests::inherited_small_group_probe_and_directional_density_remain_separate optics::layers::tests::no_view_support_has_unassigned_covered_residual_not_fabricated_layer_mass optics::layers::tests::effective_roles_are_independently_applied_without_view_mass_reweighting optics::layers::tests::representational_rounding_is_bounded_and_cannot_hide_invalid_support; do
+            test "$(grep -cE "^test $name \.\.\. ok$" "$textile_receipt")" -eq 1
+          done
 
+  # Preserve the existing required check name and require every actual lane.
   asset-tests:
     name: asset-tests
-    needs: [changes, docs-and-samples, python-qa, rust-core-and-export, gpu-cpu-controls]
+    needs: [docs-and-samples, python-qa, rust-core-and-export, gpu-cpu-controls]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Verify all required CPU asset check jobs succeeded
+      - name: Require success of all four CPU jobs
         shell: bash
         env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
           DOCS_RESULT: ${{ needs['docs-and-samples'].result }}
-          PY_REQUIRED: ${{ needs.changes.outputs.cpu_python_qa }}
-          PY_RESULT: ${{ needs['python-qa'].result }}
-          RUST_REQUIRED: ${{ needs.changes.outputs.cpu_rust }}
+          PYTHON_RESULT: ${{ needs['python-qa'].result }}
           RUST_RESULT: ${{ needs['rust-core-and-export'].result }}
-          GPU_REQUIRED: ${{ needs.changes.outputs.cpu_gpu_cpu_tests }}
-          GPU_RESULT: ${{ needs['gpu-cpu-controls'].result }}
-          TIER: ${{ needs.changes.outputs.tier }}
-          REASON: ${{ needs.changes.outputs.reason }}
+          GPU_CPU_RESULT: ${{ needs['gpu-cpu-controls'].result }}
         run: |
           set -euo pipefail
-          printf 'Tier: %s (%s)\n' "${TIER:-unknown}" "${REASON:-unknown}"
-          check_job() {
-            local label="$1" required="$2" result="$3"
-            printf '%s: required=%s result=%s\n' "$label" "$required" "$result"
-            if [[ "$required" == "true" ]]; then
-              [[ "$result" == "success" ]] || { echo "$label was required but finished with $result"; exit 1; }
-            else
-              [[ "$result" == "skipped" || "$result" == "success" ]] || { echo "$label was not required but finished with $result"; exit 1; }
-            fi
-          }
-          check_job "changes" "true" "${CHANGES_RESULT:-missing}"
-          check_job "docs-and-samples" "true" "${DOCS_RESULT:-missing}"
-          check_job "python-qa" "${PY_REQUIRED:-true}" "${PY_RESULT:-missing}"
-          check_job "rust-core-and-export" "${RUST_REQUIRED:-true}" "${RUST_RESULT:-missing}"
-          check_job "gpu-cpu-controls" "${GPU_REQUIRED:-true}" "${GPU_RESULT:-missing}"
-          echo 'All required CPU asset checks succeeded.'
+          printf 'docs=%s python=%s rust=%s gpu-cpu=%s\n' \
+            "$DOCS_RESULT" "$PYTHON_RESULT" "$RUST_RESULT" "$GPU_CPU_RESULT"
+          if [[ "$DOCS_RESULT" != success || "$PYTHON_RESULT" != success ||
+                "$RUST_RESULT" != success || "$GPU_CPU_RESULT" != success ]]; then
+            echo 'All four actual CPU jobs must succeed.'
+            exit 1
+          fi

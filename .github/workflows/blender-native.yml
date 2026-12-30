@@ -3,43 +3,13 @@ on:
   pull_request:
   push:
     branches: [main]
-  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: blender-acceptance-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
-  changes:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      tier: ${{ steps.classify.outputs.tier }}
-      full_run: ${{ steps.classify.outputs.full_run }}
-      reason: ${{ steps.classify.outputs.reason }}
-      blender_native: ${{ steps.classify.outputs.blender_native }}
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Classify changed files into CI tiers
-        id: classify
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-        run: |
-          set -euo pipefail
-          python3 tools/ci_change_classifier.py \
-            --event "$EVENT_NAME" \
-            --base "$BASE_SHA" \
-            --head "$HEAD_SHA" \
-            --format github-output
   addon:
-    needs: [changes]
-    if: needs.changes.outputs.blender_native == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -239,6 +209,10 @@ jobs:
           test "$(grep -c '^DYED_NATIVE_REJECT ' "$root/host.log")" -eq 15
           test "$(grep -c '^ATTACH_READBACK ' "$root/host.log")" -eq 2
           test "$(grep -c '^BLENDER53_DYED_NATIVE_ATTACHMENT_PASS ' "$root/host.log")" -eq 1
+      - name: Verify placed dyed Standard LOD0 and cold reopen in Blender 5.3
+        shell: bash
+        timeout-minutes: 5
+        run: bash plugins/blender/local_dyed_bind.sh
       - name: Generate exact frozen ProductLibrary revisions in the installed Blender 5.3 ZIP
         shell: bash
         timeout-minutes: 5
@@ -288,6 +262,28 @@ jobs:
           assert (work / "result.blend").is_file()
           print("BLENDER53_FROZEN_PRODUCT_PASS native_loads=10 rejected=11 material=1,2")
           PY
+      - name: Verify retained SVG dye and cold native replay without the addon
+        shell: bash
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/blender-svg-dye.XXXXXXXX")
+          build="${CARGO_TARGET_DIR:-target}/release"
+          bridge=$(realpath -e "$build/examples/blender_native_stockings")
+          lib=$(realpath -e "$build/libreachin_ffi.so")
+          for cold in 0 1; do
+            export REACHIN_SVG_COLD="$cold"
+            export BLENDER_USER_RESOURCES="$root/home-$cold"
+            export BLENDER_USER_CONFIG="$BLENDER_USER_RESOURCES/config"
+            export BLENDER_USER_SCRIPTS="$BLENDER_USER_RESOURCES/scripts"
+            mkdir -p "$BLENDER_USER_SCRIPTS" "$BLENDER_USER_CONFIG"
+            blender --background --factory-startup --threads 2 --python-exit-code 1 \
+              --python plugins/blender/test_svg_dye_addon.py -- "$bridge" "$root/review" "$lib" \
+              2>&1 | tee "$root/host-$cold.log"
+          done
+          test "$(grep -c '^DYED_NATIVE_REJECT ' "$root/host-0.log")" -eq 5
+          grep -q '^SVG_DYE_PASS ' "$root/host-0.log"
+          grep -q '^SVG_DYE_COLD_PASS ' "$root/host-1.log"
       - name: Verify saved dye revision editor in the installed Blender 5.3 ZIP
         shell: bash
         timeout-minutes: 5
@@ -756,3 +752,19 @@ jobs:
           blender --background --factory-startup --threads 2 --python-exit-code 1 \
             --python tools/check_blender53_seam.py -- "$fixture" "$root/run" 2>&1 | tee "$root/host.log"
           python3 tools/verify_blender53_seam.py "$fixture" "$root"
+      - name: Verify installed Athletic left calf in Blender 5.3 Cycles
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/athletic-seam.XXXXXXXX")
+          export BLENDER_USER_RESOURCES="$root/home"
+          mkdir "$BLENDER_USER_RESOURCES"
+          fixture="${CARGO_TARGET_DIR:-target}/release/examples/blender_seam"
+          lib=$(realpath -e "${CARGO_TARGET_DIR:-target}/release/libreachin_ffi.so")
+          python3 tools/test_verify_blender53_seam.py -v
+          python3 plugins/blender/build_zip.py --out "$root/addon.zip" --lib "$lib"
+          blender --background --factory-startup --disable-autoexec --threads 2 --python-exit-code 1 \
+            --python tools/check_blender53_seam.py -- "$fixture" "$root/run" "$root/addon.zip" "$lib" \
+            2>&1 | tee "$root/host.log"
+          python3 tools/verify_blender53_seam.py "$fixture" "$root" "$root/addon.zip" "$lib"

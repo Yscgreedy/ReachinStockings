@@ -1,4 +1,4 @@
-"""Edit retained PNG dye bindings without mutating recipes or attached objects."""
+"""Edit retained PNG and static SVG dye bindings without mutating recipes or attached objects."""
 import copy
 import hashlib
 import json
@@ -62,11 +62,12 @@ def _check(context, path, side):
     # side, mask hashes and filter limits. Never install a preview object.
     with abi.generate_dyed_native_attachment(lib, request, probe, side) as handle:
         receipt = handle.native_attachment_receipt()["dyed"]["dye_layers"]
+        native.validate_dye_sources(receipt, request)
         require(receipt["document_sha256"] == request["dye_layers_sha256"]
                 and receipt["selected_side"] == side, "Dye receipt mismatch")
     require(doc["layers"] and all(layer["dye"] is not None
             and layer["source"]["kind"] == "asset" and layer["craft_intensity"] == 0
-            for layer in doc["layers"]), "Editor requires PNG dye layers with zero craft intensity")
+            for layer in doc["layers"]), "Editor requires PNG or static SVG dye layers with zero craft intensity")
     return manifest, doc
 
 
@@ -148,11 +149,9 @@ def _save(context, draft):
 
     out.mkdir()  # Never reuse an existing revision, including an empty folder.
     try:
-        for digest in sorted({asset["content_sha256"] for asset in doc["assets"]}):
-            require(len(digest) == 64 and all(c in "0123456789abcdef" for c in digest),
-                    "Invalid PNG digest")
-            name = f"png-mask-v1-{digest}.png"
-            write(out / name, _read(source.parent / name, 4 << 20, digest))
+        from .native_attachment import retained_resources
+        for name, (limit, digest) in sorted(retained_resources(doc).items()):
+            write(out / name, _read(source.parent / name, limit, digest))
         write(out / "layers.json", data)
         write(target, _bytes(manifest))
         checked = _check(context, target, draft.side)

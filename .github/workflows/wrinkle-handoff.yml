@@ -8,6 +8,7 @@ on:
       - 'crates/reachin-core/**'
       - 'crates/reachin-export/**'
       - 'crates/reachin-geometry/**'
+      - 'docs/WRINKLE_DRIVE_V1.md'
       - 'tools/check_blender_wrinkle_drive.py'
       - 'validation/asset-v1/**'
       - 'ci/blender/carrier.lock.json'
@@ -16,11 +17,6 @@ on:
       - 'ci/blender/consume.py'
       - 'ci/blender/pull-carrier.sh'
       - 'ci/blender/test_consume.py'
-      - '!crates/reachin-core/tests/**'
-      - '!crates/reachin-body/tests/**'
-      - '!crates/reachin-export/tests/**'
-      - '!crates/reachin-geometry/tests/**'
-      - '!**/*.md'
   push:
     branches: [main]
     paths:
@@ -30,6 +26,7 @@ on:
       - 'crates/reachin-core/**'
       - 'crates/reachin-export/**'
       - 'crates/reachin-geometry/**'
+      - 'docs/WRINKLE_DRIVE_V1.md'
       - 'tools/check_blender_wrinkle_drive.py'
       - 'validation/asset-v1/**'
       - 'ci/blender/carrier.lock.json'
@@ -38,11 +35,6 @@ on:
       - 'ci/blender/consume.py'
       - 'ci/blender/pull-carrier.sh'
       - 'ci/blender/test_consume.py'
-      - '!crates/reachin-core/tests/**'
-      - '!crates/reachin-body/tests/**'
-      - '!crates/reachin-export/tests/**'
-      - '!crates/reachin-geometry/tests/**'
-      - '!**/*.md'
 permissions:
   contents: read
 concurrency:

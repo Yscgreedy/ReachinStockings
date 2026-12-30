@@ -25,7 +25,7 @@ fn print_usage() {
     eprintln!("  reachin-cli pattern-layers --input <layers.json> [--png <sha256> <path> | --svg <sha256> <path>]... [--edit <layers.json> [--png <sha256> <path> | --svg <sha256> <path>]... | --copy <id> <new-id> | --order <json-array>]... --out <new-dir>");
     eprintln!("  reachin-cli export-source-address --recipe <neutral-lod0.rsk.json> --map <authored-address-map.json> --out <new-dir>");
     eprintln!("  reachin-cli export-charted-pair --recipe <neutral-lod0.rsk.json> --out <new-dir> [--left-specular-roughness <0..1>] [--right-specular-roughness <0..1>]");
-    eprintln!("  reachin-cli single-leg --wardrobe <wardrobe.json> --overrides <leg_overrides.json> --out <new-dir> [--chart-map <chart_map.json> [--chart-retained-lods]] [--dye-layers <retained-layers.json> [--dye-filter area]]");
+    eprintln!("  reachin-cli single-leg --wardrobe <wardrobe.json> --overrides <leg_overrides.json> --out <new-dir> [--chart-map <chart_map.json> [--chart-retained-lods [--zone-bands <bands.json>]]] [--dye-layers <retained-layers.json> [--dye-filter area]]");
     eprintln!("  reachin-cli single-leg-damage --wardrobe <wardrobe.json> --overrides <leg_overrides.json> --chart-map <chart_map.json> --damage-binding <damage_binding.json> --out <new-dir>");
     eprintln!("    single-leg-damage accepts zero or one active hole/thinning mark (severity > 0)");
     eprintln!("  reachin-cli regional-fit --package <single-leg-dir> --input <request.json> --out <new-regional_fit.json>");

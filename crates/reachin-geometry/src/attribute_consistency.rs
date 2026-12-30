@@ -16,7 +16,7 @@ use reachin_core::{CutType, GarmentCutTemplate, PoseParams, StockingSilhouette, 
 
 use crate::{
     FaceRetention, GarmentVertex, GeneratedMesh, LodSimplificationMap,
-    dynamics::{palette_mat4s, skin_point},
+    skin_palette::{palette_mat4s, skin_point},
     render_subdivision::LinearSubdivisionPlan,
     strain,
     style_topology::STYLE_WELD_TOLERANCE,
@@ -591,7 +591,7 @@ pub fn audit_posed_mesh(
     for v in &mut posed.vertices {
         v.position = skin_point(Vec3::from_array(v.position), &v.joints, &v.weights, &palette).to_array();
     }
-    crate::mesher::recompute_smooth_normals(&mut posed);
+    crate::mesh_types::recompute_smooth_normals(&mut posed);
 
     let seam_audit = audit_seams(rest, &posed)?;
     let skin_audit = audit_skin_weights(rest);

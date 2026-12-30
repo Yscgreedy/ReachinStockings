@@ -10,10 +10,6 @@ on:
       - 'crates/reachin-core/**'
       - 'crates/reachin-geometry/**'
       - 'crates/reachin-textile/**'
-      - '!crates/reachin-core/tests/**'
-      - '!crates/reachin-body/tests/**'
-      - '!crates/reachin-textile/tests/**'
-      - '!**/*.md'
   push:
     branches: [main]
     paths:
@@ -24,10 +20,6 @@ on:
       - 'crates/reachin-core/**'
       - 'crates/reachin-geometry/**'
       - 'crates/reachin-textile/**'
-      - '!crates/reachin-core/tests/**'
-      - '!crates/reachin-body/tests/**'
-      - '!crates/reachin-textile/tests/**'
-      - '!**/*.md'
 
 permissions:
   contents: read

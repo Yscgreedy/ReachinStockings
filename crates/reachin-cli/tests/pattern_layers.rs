@@ -1012,3 +1012,26 @@ fn svg_rejects_unsupported_or_excessive_content_before_publish() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn png_raster_survives_adding_and_removing_svg_on_other_side() {
+    let root = setup("png-svg-cache");
+    let bytes = image(png::ColorType::GrayscaleAlpha, 1, &[30, 50, 90, 200]);
+    let png = hash(&bytes);
+    let svg = hash(SVG.as_bytes());
+    fs::write(root.join(format!("png-mask-v1-{png}.png")), bytes).unwrap();
+    fs::write(root.join(format!("svg-mask-v1-{svg}.svg")), SVG).unwrap();
+    fs::write(root.join("png"), external(&png).to_string()).unwrap();
+    fs::write(root.join("mixed"), mixed(&svg, &png).to_string()).unwrap();
+    let result = ok(&root, &["png", "--edit", "mixed", "--edit", "png", "--out", "out"]);
+    assert_eq!(result["steps"].as_array().unwrap().len(), 3);
+    for step in &result["steps"].as_array().unwrap()[1..] {
+        assert_eq!(step["right"]["reused"], json!(["dots"]));
+        assert_eq!(step["right"]["sampler_calls"], 0);
+        assert_eq!(step["right"]["recomposed"], false);
+        assert_eq!(step["left"]["rebuilt"], json!(["accent"]));
+    }
+    ok(&root, &["png", "--out", "cold"]);
+    assert_eq!(package(root.join("out")), package(root.join("cold")));
+    fs::remove_dir_all(root).unwrap();
+}

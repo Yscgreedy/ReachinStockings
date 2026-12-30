@@ -1,30 +1,9 @@
 #!/usr/bin/env python3
-"""Classify changed files into CI execution tiers for ReachinStockings.
+"""Report ReachinStockings change tiers without controlling CI execution.
 
-Used by `.github/workflows/cpu-asset-checks.yml`, `windows-checks.yml`, and
-`blender-native.yml` to skip irrelevant heavy runners safely while keeping
-required fan-in gate jobs green.
-
-Tier overview (soundness-first, derived from the workspace Cargo.toml DAG):
-  - Tier 0: Docs / Markdown only (excluding schemas and docs/tension-v1.json).
-            Runs only lightweight `docs-and-samples` checks.
-  - Tier 1: Non-Rust QA / tools / Unreal / schemas / validation data.
-            Runs Python QA + contract checks; Rust only when affected.
-  - Tier 2: Crate-scoped Rust changes.
-            Runs affected crates and transitive reverse-dependents only.
-  - Tier 3: GPU / Studio / Cargo.* / workflow / classifier / fallback.
-            Runs full affected suites (or all suites on fallback).
-
-Verified Cargo workspace dependency DAG (direct deps):
-  - reachin-core:     []
-  - reachin-body:     [core]
-  - reachin-textile:  [core]
-  - reachin-geometry: [core, body] (dev: [textile])
-  - reachin-export:   [core, body, geometry, textile]
-  - reachin-cli:      [core, textile, export] (transitive: body, geometry)
-  - reachin-ffi:      [core, geometry, textile, export] (dev: [body])
-  - reachin-gpu:      [core, body, geometry, textile]
-  - reachin-studio:   [core, export, gpu] (transitive: body, geometry, textile)
+The job fields are observations from a best-effort mapping, not permission to
+skip any gate. A Cargo DAG alone cannot capture build-time includes, test inputs,
+or cross-language consumers. CI runs its existing gates regardless of this report.
 """
 
 from __future__ import annotations
@@ -32,13 +11,13 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
-import os
+import re
 import subprocess
-import sys
 from pathlib import Path
 from typing import Iterable
 
 ZERO_SHA = "0" * 40
+FULL_SHA = re.compile(r"[0-9a-f]{40}")
 
 # Files under docs/ that are NOT pure documentation.
 NON_DOC_DOCS_PREFIXES = ("docs/schemas/",)
@@ -47,8 +26,20 @@ NON_DOC_DOCS_EXACT = (
     "docs/tension-v1.json",
 )
 
-# Exact or prefix paths that affect Cargo resolution or CI gating itself.
-GLOBAL_FULL_RUN_EXACT = ("Cargo.toml", "Cargo.lock", "tools/ci_change_classifier.py")
+# Exact global and cross-lane inputs that need conservative reports.
+GLOBAL_FULL_RUN_EXACT = (
+    "Cargo.toml",
+    "Cargo.lock",
+    "tools/ci_change_classifier.py",
+    "tools/test_ci_change_classifier.py",
+    # These non-Rust inputs have checked consumers across lane boundaries.
+    "docs/industrial-v1.json",
+    "plugins/blender/reachin_stockings/abi.py",
+    "plugins/blender/reachin_stockings/multi_item_abi.py",
+    "validation/product-v1/plain-cotton.json",
+    "validation/sizing-v1/ease.csv",
+    "validation/optical-coupon-v1/scene.json",
+)
 
 # Validation directories consumed by CPU Rust export/asset contract checks.
 CPU_RUST_VALIDATION_PREFIXES = (
@@ -89,32 +80,12 @@ BLENDER_TOOL_PATTERNS = (
     "tools/fixtures/shoe_contact_reference_v1.json",
 )
 
-# Crates that reachin-gpu transitively depends on.
-GPU_DEP_CRATES = (
-    "crates/reachin-core/",
-    "crates/reachin-body/",
-    "crates/reachin-geometry/",
-    "crates/reachin-textile/",
-    "crates/reachin-gpu/",
-)
-
-# Crates exercised by blender-native.yml (excludes reachin-gpu and studio).
-BLENDER_CRATES = (
-    "crates/reachin-core/",
-    "crates/reachin-body/",
-    "crates/reachin-geometry/",
-    "crates/reachin-textile/",
-    "crates/reachin-export/",
-    "crates/reachin-ffi/",
-    "crates/reachin-cli/",
-)
-
-
-def _normalize(path: str) -> str:
-    p = path.strip().replace("\\", "/")
-    while p.startswith("./"):
-        p = p[2:]
-    return p
+def _valid_path(path: str) -> bool:
+    return (
+        bool(path)
+        and not any(ord(char) < 32 or char == "\\" for char in path)
+        and all(part not in ("", ".", "..") for part in path.split("/"))
+    )
 
 
 def is_schema_or_contract_doc(path: str) -> bool:
@@ -123,15 +94,15 @@ def is_schema_or_contract_doc(path: str) -> bool:
 
 def is_tier0_doc(path: str) -> bool:
     """Return True if path is strictly documentation / markdown only."""
-    if is_schema_or_contract_doc(path):
+    if not path.lower().endswith(".md") or is_schema_or_contract_doc(path):
         return False
     if path in ("AGENTS.md", "CLAUDE.md", "tools/README.md"):
         return True
-    if "/" not in path and path.lower().endswith(".md"):
+    if "/" not in path:
         return True
     if path.startswith("docs/"):
         return True
-    if path.startswith("validation/") and path.lower().endswith(".md"):
+    if path.startswith("validation/"):
         return True
     if path.startswith("plugins/") and (
         "/docs/" in path or path.endswith("/README.md")
@@ -180,23 +151,11 @@ def classify_paths(
     if fallback_reason:
         return _full_run(fallback_reason)
 
-    norm = [_normalize(p) for p in paths if _normalize(p)]
+    norm = list(paths)
     if not norm:
-        return {
-            "tier": 0,
-            "full_run": False,
-            "reason": "empty-diff",
-            "changed_count": 0,
-            "cpu_docs_samples": True,
-            "cpu_python_qa": False,
-            "cpu_rust": False,
-            "cpu_gpu_cpu_tests": False,
-            "win_core": False,
-            "win_wear": False,
-            "win_device": False,
-            "win_any": False,
-            "blender_native": False,
-        }
+        return _full_run("empty-diff")
+    if not all(_valid_path(path) for path in norm):
+        return _full_run("unrecognized-path-format", len(norm))
 
     # Global invalidators trigger a full run across all workflows.
     for p in norm:
@@ -234,33 +193,8 @@ def classify_paths(
         if is_tier0_doc(p):
             continue
 
-        # Workflow self-triggers.
-        if p == ".github/workflows/cpu-asset-checks.yml":
-            cpu_python_qa = True
-            cpu_rust = True
-            cpu_gpu_cpu_tests = True
-            tier = max(tier, 3)
-            reasons.add("workflow:cpu-asset-checks")
-            continue
-        if p == ".github/workflows/windows-checks.yml":
-            win_core = True
-            win_wear = True
-            win_device = True
-            tier = max(tier, 3)
-            reasons.add("workflow:windows-checks")
-            continue
-        if p == ".github/workflows/blender-native.yml":
-            blender_native = True
-            tier = max(tier, 3)
-            reasons.add("workflow:blender-native")
-            continue
-
-        # Any other workflow change stays conservative on Python QA only;
-        # each path-filtered workflow already self-triggers on its own file.
         if p.startswith(".github/"):
-            cpu_python_qa = True
-            reasons.add("github-meta")
-            continue
+            return _full_run(f"workflow-or-github-config:{p}", len(norm))
 
         # Schemas / contract JSONs.
         if is_schema_or_contract_doc(p):
@@ -275,9 +209,10 @@ def classify_paths(
 
         # Validation datasets.
         if p.startswith("validation/"):
+            if not _matches_any_prefix(p, CPU_RUST_VALIDATION_PREFIXES):
+                return _full_run(f"validation-input:{p}", len(norm))
             cpu_python_qa = True
-            if _matches_any_prefix(p, CPU_RUST_VALIDATION_PREFIXES):
-                cpu_rust = True
+            cpu_rust = True
             win_core = True
             win_wear = True
             win_device = True
@@ -292,7 +227,7 @@ def classify_paths(
             reasons.add("launch-studio-cmd")
             continue
 
-        # Rust crates (DAG-verified per-crate rules).
+        # Initial crate-level estimates; not a cross-language dependency proof.
         if p.startswith("crates/reachin-core/"):
             cpu_python_qa = True
             cpu_rust = True
@@ -404,11 +339,13 @@ def classify_paths(
 
         # Tools & scripts.
         if p.startswith("tools/"):
+            rust_tool = p in CPU_RUST_TOOLS
+            blender_tool = _matches_any_pattern(p, BLENDER_TOOL_PATTERNS)
+            if not (rust_tool or blender_tool or p == "tools/check_openpbr_mapping_catalog.py"):
+                return _full_run(f"unclassified-tool:{p}", len(norm))
             cpu_python_qa = True
-            if p in CPU_RUST_TOOLS:
-                cpu_rust = True
-            if _matches_any_pattern(p, BLENDER_TOOL_PATTERNS):
-                blender_native = True
+            cpu_rust |= rust_tool
+            blender_native |= blender_tool
             reasons.add("tools")
             continue
 
@@ -433,42 +370,56 @@ def classify_paths(
     }
 
 
-def git_changed_files(base: str, head: str) -> tuple[list[str] | None, str | None]:
-    """Return (paths, error_reason) from `git diff --name-only base head`."""
-    base = (base or "").strip()
-    head = (head or "HEAD").strip()
-    if not base or base == ZERO_SHA:
-        return None, "missing-or-zero-base-sha"
+def git_changed_files(
+    base: str,
+    head: str,
+    *,
+    pr_head: str | None = None,
+    cwd: Path | None = None,
+) -> tuple[list[str] | None, str | None]:
+    """Read a net diff, verifying the PR merge candidate's two parents when given."""
+    if not FULL_SHA.fullmatch(base) or base == ZERO_SHA:
+        return None, "missing-or-invalid-base-sha"
+    if not FULL_SHA.fullmatch(head) or head == ZERO_SHA:
+        return None, "missing-or-invalid-head-sha"
+    if pr_head is not None and (not FULL_SHA.fullmatch(pr_head) or pr_head == ZERO_SHA):
+        return None, "missing-or-invalid-pr-head-sha"
+
     try:
-        proc = subprocess.run(
-            ["git", "diff", "--name-only", base, head],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-    except OSError as exc:
-        return None, f"git-exec-error:{exc}"
-    if proc.returncode != 0:
-        return None, f"git-diff-failed:{proc.returncode}"
-    lines = [line for line in proc.stdout.splitlines() if line.strip()]
-    return lines, None
+        if pr_head is not None:
+            parents = _git(["rev-list", "--parents", "-n", "1", head, "--"], cwd)
+            if parents.returncode or parents.stdout.split() != [
+                head.encode(), base.encode(), pr_head.encode()
+            ]:
+                return None, "pr-merge-parents-mismatch"
+        diff = _git(["diff", "--no-renames", "--name-only", "-z", base, head, "--"], cwd)
+    except (OSError, subprocess.TimeoutExpired):
+        return None, "git-unavailable"
+    if diff.returncode:
+        return None, "git-diff-failed"
+    if not diff.stdout:
+        return None, "empty-diff"
+    if not diff.stdout.endswith(b"\0"):
+        return None, "invalid-git-path-records"
+    try:
+        paths = diff.stdout[:-1].decode("utf-8").split("\0")
+    except UnicodeDecodeError:
+        return None, "invalid-git-path-encoding"
+    return paths, None
 
 
-def _write_github_output(result: dict[str, object], output_path: Path) -> None:
-    with output_path.open("a", encoding="utf-8") as handle:
-        for key, value in result.items():
-            if isinstance(value, bool):
-                encoded = "true" if value else "false"
-            else:
-                encoded = str(value)
-            handle.write(f"{key}={encoded}\n")
+def _git(args: list[str], cwd: Path | None) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=False, capture_output=True, timeout=15
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event", default="", help="GitHub event name")
     parser.add_argument("--base", default="", help="Base commit SHA")
-    parser.add_argument("--head", default="HEAD", help="Head commit SHA")
+    parser.add_argument("--head", default="", help="Test merge or push head commit SHA")
+    parser.add_argument("--pr-head", default="", help="Original PR head SHA")
     parser.add_argument(
         "--paths",
         nargs="*",
@@ -480,36 +431,20 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Force full-run classification",
     )
-    parser.add_argument(
-        "--format",
-        choices=("json", "github-output"),
-        default="json",
-        help="Output format",
-    )
-    parser.add_argument(
-        "--github-output",
-        default="",
-        help="Optional path to append key=value outputs (defaults to $GITHUB_OUTPUT)",
-    )
     args = parser.parse_args(argv)
 
     if args.force_full or args.event == "workflow_dispatch":
         result = classify_paths([], force_full=True)
     elif args.paths is not None:
         result = classify_paths(args.paths)
+    elif args.event not in ("", "pull_request", "push"):
+        result = classify_paths([], fallback_reason="unrecognized-event")
     else:
-        paths, err = git_changed_files(args.base, args.head)
+        pr_head = args.pr_head if args.event == "pull_request" else None
+        paths, err = git_changed_files(args.base, args.head, pr_head=pr_head)
         result = classify_paths(paths or [], fallback_reason=err)
 
-    if args.format == "github-output":
-        out = args.github_output or os.environ.get("GITHUB_OUTPUT", "")
-        if out:
-            _write_github_output(result, Path(out))
-        for key, value in result.items():
-            encoded = str(value).lower() if isinstance(value, bool) else str(value)
-            print(f"{key}={encoded}")
-    else:
-        print(json.dumps(result, indent=2, sort_keys=True))
+    print(json.dumps({"mode": "report-only", **result}, indent=2, sort_keys=True))
     return 0
 
 

@@ -105,3 +105,22 @@ SeatedCrossed 经实际骨骼蒙皮后，在 LOD0/1/2 的精确保留面上各�
 横列中心，包含过渡区两端外侧。缺面或失去来源即失败。756 次命中只验证
 这些点的地址和工艺归属。未覆盖三套独立放码网格、整圈边界漂移、简化丢失面、
 宿主材质槽或实测用纱。此 JSON 不增加几何，也不改写贴图或 GLB。
+
+## 单腿面级粗糙度输出（#177）
+
+```
+reachin-cli single-leg --wardrobe wardrobe.json --overrides leg_overrides.json --chart-map chart_map.json --chart-retained-lods --zone-bands bands.json --out NEW
+```
+
+仅支持 Standard 中立开趾独立腿，不能同时染色。先用省略 `--zone-bands bands.json` 的命令在另一新目录生成[保留回执](../validation/chart-retained-lods-v1/README.md)。按 LOD0 面序号关联两级记录，选原始重心坐标为有序单位阵且两级均为 retained 的完整源面，缩减图表后重新计算原始文件字节的小写 SHA256。程序重新生成并验证对应关系，不读取外部回执或投影到邻面。
+
+```json
+{"version":1,"chart_map_sha256":"替换为最终图表文件的 SHA256","nominal_cotton_tex":20.0,"diameter_mm":0.15,"bands":[{"craft":{"id":"finish","revision":1},"start_course":9,"courses":4,"feather_courses":2.0,"roughness_factor":0.5}]}
+```
+
+图表须为 knee 或 ankle，映射版本 1，half_open，至多一百万针格、256 个面，无绕回，各面图表包围盒不得相交或相触。输入上限 64 KiB，1 至 8 条全幅横带，横列从零起算，不能超出图表。工艺引用唯一，保留 ground@1。后列 Replace 规则优先，按面心所在针格计算羽化权重，基础系数 1，各带系数范围 [0,1)。无有效覆盖拒绝输出。
+
+直接通过标准 glTF 导入器打开 zone_lod0.glb、zone_lod1.glb、zone_lod2.glb 查看粗糙度效果。现有 Blender 托管单腿包导入器会拒绝此 opt-in 目录的扩展字段；如需托管导入，请省略 `--zone-bands` 并导出至另一新目录。按原序切分索引，共用原 BIN，省略原单材料 extras。原 stocking 文件与图表诊断仍在，清单另链 zone_bands.json 和 zone_receipt.json。回执中的棉平针样片只用于名义编译计量，不改变实际纱线、纹理或物理参数，不代表解剖定位、实测标定或真实针织结构。
+
+既有 CPU CI 的 reachin-cli 测试包含此用例。独立复核可执行
+`cargo test --locked -p reachin-cli --test zone_bands -- --nocapture`。

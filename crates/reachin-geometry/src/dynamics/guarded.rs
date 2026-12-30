@@ -1,13 +1,12 @@
 //! Opt-in, source-backed LOD0 dynamics. A proposal is exactly one linear
 //! substep. No inner solver iteration or nonlinear animation path is certified.
 use super::{
-    BodySource, DecoupledMotionScenario, DynamicConfig, GeneratedMesh, LocalDynamicSolver, Recipe,
-    palette_mat4s, skin_point,
+    BodySource, DecoupledMotionScenario, DynamicConfig, GeneratedMesh, LocalDynamicSolver,
+    PhysicalFrameSnapshot, Recipe, palette_mat4s, skin_point,
 };
 use crate::{
     continuous_contact::{self as contact, Face, Id, Report, Surface, Verdict},
     envelope::{Envelope, Offsets, Policy, Reference},
-    render_binding::PhysicalFrameSnapshot,
 };
 use glam::{DVec3, Vec3};
 use reachin_core::{

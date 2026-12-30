@@ -280,7 +280,7 @@ REACHIN_FFI_API int32_t reachin_generate_native_attachment_v1(
 /* Optional dyed request, <=1 MiB UTF-8 JSON; same probe, side, ownership,
  * and output slot rules. The receipt adds a "dyed" subrecord (material hashes,
  * product identity and resolved recipe); the old generator is unchanged.
- * The request names an explicit absolute retained layer file; PNG resources
+ * The request names an explicit absolute retained layer file; PNG / static SVG masks
  * are read via the existing checked retained-document contract. Native receipt
  * document names the verified source basename (not an archive path);
  * source_document_embedded/source_resources_embedded are false.

@@ -3,6 +3,9 @@
 //! and triangles; standalone PNG textures (including BodyOcclusionMask and 16-bit Displacement16),
 //! `openpbr_material.json`, MaterialX 1.39 `.mtlx` (`open_pbr_surface`), Blender import script,
 //! and UE5/Unity/Godot 4 shader templates.
+//!
+//! Coordinate contract: canonical right-handed Y-up meters (+X left, +Z forward).
+//! Ownership boundary: CPU-only static asset export with no `wgpu` dependency.
 
 pub mod attribute_audit;
 pub mod charted_pair;
@@ -20,6 +23,7 @@ pub mod wear_targets;
 mod chart_reference;
 mod chart_retained_lods;
 pub mod obj;
+pub mod pattern_masks;
 pub mod pattern_png;
 pub mod templates;
 pub mod yarn;

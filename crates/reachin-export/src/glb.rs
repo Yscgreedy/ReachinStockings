@@ -1,3 +1,4 @@
+pub(crate) mod zone_bands;
 use reachin_body::Skeleton;
 use reachin_core::{OpenPbrSurface, Recipe, strain::Reference};
 use reachin_geometry::GeneratedMesh;

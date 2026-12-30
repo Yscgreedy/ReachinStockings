@@ -70,7 +70,7 @@ cargo test --locked --offline --release -j2 -p reachin-body --test host_rig -p r
 
 ### 已平移或旋转的 Standard 角色（#174 / #222）
 
-普通开趾 LOD0 绑定可选用 `reachin-blender-local-bind.v1`。在这个清单中，`semantic.frame` 描述身体对象的局部坐标系。身体的局部顶点和面序仍需精确匹配 Standard。人体和骨架可有不同的原点。只接受米制刚体变换，拒绝缩放、剪切、镜像、过期矩阵或改变过的局部参考体。普通旧清单仍按世界坐标匹配，染色产品入口不接收新清单。
+普通开趾 LOD0 绑定可选用 `reachin-blender-local-bind.v1`。在这个清单中，`semantic.frame` 描述身体对象的局部坐标系。身体的局部顶点和面序仍需精确匹配 Standard。人体和骨架可有不同的原点。只接受米制刚体变换，拒绝缩放、剪切、镜像、过期矩阵或改变过的局部参考体。普通和染色旧清单仍按世界坐标匹配。两种入口分别校验各自的清单版本。
 
 先保存 .blend 场景。从已有完整的普通绑定清单字典 `document` 出发，将角色置于中立姿态，选中源 Mesh 和 Armature，在 Blender Python 中记录求值后的两个世界矩阵。每个矩阵按行展开为 16 个数，末行为 [0, 0, 0, 1]，与绑定时实测值逐分量绝对误差须 ≤1e−6。
 
@@ -91,6 +91,14 @@ Path(bpy.path.abspath("//local-bind.json")).write_text(
 按上节操作选择新清单。插件在身体局部系中用 `inverse(body_world) @ arm_world` 表示骨架，复用原有三角重心和切线拆角绑定。新袜体以身体为对象父级，继续用原骨架蒙皮。改变角色整体位置时应一起移动身体和骨架。修改绑定源或两者的相对校准后需重新生成。
 
 [安装版测试](../plugins/blender/test_local_bind_addon.py) 使用实际 ZIP 和共享库，参数顺序与 test_native_attachment_addon.py 相同，输出目录须为新路径。对照原点处的生成结果，核对左右两侧权重、几何、逐角 UV、中立、合成关节 112° / 96° 屈曲、形态、共同父级移动、重开及回中立。此测试不评价深屈膝的穿插、安全间隙、解剖合理性或其他角色适配。
+
+### 已放置角色的保留染色（#222）
+
+在[染色绑定](../plugins/blender/README.md)的完整 `reachin-blender-dyed-bind.v1` 清单上，将 `schema` 改为 `reachin-blender-local-dyed-bind.v1`，增加上节的 `placement`。保留原有 `semantic`、`rig`、`wardrobe`、`leg_overrides` 和 `dye`。把新清单放在原染色层 JSON 的同一目录，保持资源和摘要不变。变换声明只用于绑定采样，不修改纹理坐标。
+
+选中原 Mesh 与 Armature，在 **Native Rig Attachment** 点击 **Dyed Left** 或 **Dyed Right**，选择对应侧的清单。每次只启用一个声明侧。选择针织轴时需使用 Cycles。袜体继承原身体的对象放置，先执行相对形态键，再由原骨架做线性蒙皮。重新生成仍需原始输入。此扩展仅覆盖安装版 Standard CC0 开趾 LOD0 染色绑定，不扩展染色编辑器、冻结产品入口、其他人体、物理安全或 UE。
+
+[安装和冷重开测试](../plugins/blender/test_local_dyed_bind_addon.py) 复用同版本 release 目录的 reachin-cli、libreachin_ffi.so 和 examples/blender_native_stockings。从仓库根目录执行 `bash plugins/blender/local_dyed_bind.sh`，PATH 中需有固定版 Linux Blender 5.3.0。第二个进程使用全新配置，原染色输入目录已移走。
 
 ## Blender 5.3 原生袜体跟随实验（#222，部分）
 

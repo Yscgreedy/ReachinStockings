@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/joint-lod.yml'
       - 'tools/check_joint_lod.py'
+      - 'docs/JOINT_LOD.md'
       - 'crates/reachin-textile/examples/joint_lod.rs'
       - 'crates/reachin-textile/src/lib.rs'
       - 'crates/reachin-textile/src/optics.rs'
@@ -18,6 +19,7 @@ on:
     paths:
       - '.github/workflows/joint-lod.yml'
       - 'tools/check_joint_lod.py'
+      - 'docs/JOINT_LOD.md'
       - 'crates/reachin-textile/examples/joint_lod.rs'
       - 'crates/reachin-textile/src/lib.rs'
       - 'crates/reachin-textile/src/optics.rs'
@@ -26,18 +28,9 @@ on:
       - 'crates/reachin-textile/Cargo.toml'
       - 'Cargo.toml'
       - 'Cargo.lock'
-  workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-
-env:
-  CARGO_INCREMENTAL: "0"
-  CARGO_PROFILE_RELEASE_DEBUG: "0"
 
 jobs:
   joint-lod-release:
