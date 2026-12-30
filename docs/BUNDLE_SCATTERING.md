@@ -138,7 +138,7 @@ cargo test --locked --release -p reachin-gpu --lib bundle -- --nocapture --test-
 cargo test --locked --release -p reachin-gpu --lib filament_ -- --test-threads=1
 cargo test --locked --release -p reachin-gpu --lib uniforms_struct_is_16_byte_aligned
 cargo test --locked --release -p reachin-textile --lib
-cargo test -p reachin-studio bundle_preview
+cargo test --manifest-path apps/reachin-studio/Cargo.toml bundle_preview
 ```
 
 The optional pair shows single axis on the left, layered on the right.

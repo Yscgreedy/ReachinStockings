@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       win_core: ${{ steps.classify.outputs.win_core }}
+      win_studio_rust: ${{ steps.classify.outputs.win_studio_rust }}
       win_wear: ${{ steps.classify.outputs.win_wear }}
       win_device: ${{ steps.classify.outputs.win_device }}
       full_run: ${{ steps.classify.outputs.full_run }}
@@ -53,8 +54,8 @@ jobs:
             --pr-head "$PR_HEAD_SHA" \
             --github-output "$GITHUB_OUTPUT"
 
-  # Keep the workspace tests and Studio/FFI export checks on one runner so
-  # they share their build artifacts; rendering runs on the device runner.
+  # Keep the 7-crate core workspace tests and FFI/CLI export checks on one runner so
+  # they share their build artifacts; Studio Rust runs in its own standalone workspace job.
   windows-core-and-existing-gates:
     needs: classify
     if: needs.classify.outputs.win_core == 'true'
@@ -65,15 +66,14 @@ jobs:
       - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: windows-checks-opt1-v1
-      - name: Run full 8-crate Windows test suite
-        run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli -p reachin-studio
-      - run: cargo +stable-x86_64-pc-windows-msvc build --locked -p reachin-studio -p reachin-cli -p reachin-ffi
+          shared-key: windows-checks-opt1-v2
+      - name: Run 7-crate Windows core test suite
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli
+      - run: cargo +stable-x86_64-pc-windows-msvc build --locked -p reachin-cli -p reachin-ffi
       - run: python crates/reachin-ffi/clients/python_client.py --lib target\debug\reachin_ffi.dll
       - name: Execute additive multi-item Python client against the Windows DLL
         timeout-minutes: 3
         run: python crates/reachin-ffi/clients/multi_item_python_client.py --lib target/debug/reachin_ffi.dll
-      - run: .\Launch-Studio.cmd --help
       - name: Export and replay from a Windows path with Unicode and spaces
         shell: pwsh
         run: |
@@ -93,6 +93,26 @@ jobs:
             Pop-Location
           }
 
+  # Standalone Studio workspace tests, build, and launcher CLI check.
+  windows-studio-rust:
+    needs: classify
+    if: needs.classify.outputs.win_studio_rust == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "apps/reachin-studio -> target"
+          shared-key: windows-studio-rust-opt1-v1
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Run standalone Studio Rust unit tests
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path apps/reachin-studio/Cargo.toml
+      - name: Build standalone Studio binary
+        run: cargo +stable-x86_64-pc-windows-msvc build --locked --manifest-path apps/reachin-studio/Cargo.toml
+      - run: .\Launch-Studio.cmd --help
+
   # The two standalone replay targets resolve different dependency features
   # from the workspace suite. Keep both exact feature sets on a parallel runner.
   windows-static-wear-replay:
@@ -105,7 +125,10 @@ jobs:
       - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: windows-static-wear-replay-opt1-v1
+          workspaces: |
+            . -> target
+            apps/reachin-studio -> target
+          shared-key: windows-static-wear-replay-opt1-v2
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       # The replay invokes two package-specific test targets. Build those
       # feature sets here so its 4-minute cap measures the live replay.
@@ -114,7 +137,7 @@ jobs:
         run: |
           cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-cli --test single_leg_cli --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-studio --bin reachin-studio --no-run
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path apps/reachin-studio/Cargo.toml --bin reachin-studio --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Replay both actual 400 mm CLI packages in the Studio controller
         timeout-minutes: 4
@@ -131,7 +154,7 @@ jobs:
           $env:REACHIN_WEAR_LEFT = $left[0].Matches[0].Groups[1].Value
           $env:REACHIN_WEAR_RIGHT = $right[0].Matches[0].Groups[1].Value
           $receipt = Join-Path $env:RUNNER_TEMP 'studio-static-wear-replay.log'
-          cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-studio --bin reachin-studio ui::wear::tests::studio_replays_both_cli_fixtures -- --exact --include-ignored 2>&1 | Tee-Object -FilePath $receipt
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path apps/reachin-studio/Cargo.toml --bin reachin-studio ui::wear::tests::studio_replays_both_cli_fixtures -- --exact --include-ignored 2>&1 | Tee-Object -FilePath $receipt
           if ($LASTEXITCODE -ne 0) { throw 'Studio controller replay failed' }
           if (@(Select-String -LiteralPath $receipt -Pattern '^test ui::wear::tests::studio_replays_both_cli_fixtures \.\.\. ok$').Count -ne 1) { throw 'Required actual Studio controller test did not run' }
 
@@ -197,7 +220,7 @@ jobs:
   # Keep the pre-existing check context, and validate every Windows lane against its classifier output.
   windows-studio-and-exports:
     name: windows-studio-and-exports
-    needs: [classify, windows-core-and-existing-gates, windows-required-device-bundle, windows-static-wear-replay]
+    needs: [classify, windows-core-and-existing-gates, windows-studio-rust, windows-required-device-bundle, windows-static-wear-replay]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -213,6 +236,8 @@ jobs:
           REASON: ${{ needs['classify'].outputs.reason }}
           CORE_ENABLED: ${{ needs['classify'].outputs.win_core }}
           CORE_RESULT: ${{ needs['windows-core-and-existing-gates'].result }}
+          STUDIO_RUST_ENABLED: ${{ needs['classify'].outputs.win_studio_rust }}
+          STUDIO_RUST_RESULT: ${{ needs['windows-studio-rust'].result }}
           DEVICE_ENABLED: ${{ needs['classify'].outputs.win_device }}
           DEVICE_RESULT: ${{ needs['windows-required-device-bundle'].result }}
           WEAR_ENABLED: ${{ needs['classify'].outputs.win_wear }}
@@ -220,9 +245,10 @@ jobs:
         run: |
           set -euo pipefail
           printf 'event=%s full_run=%s tier=%s reason=%s\n' "$EVENT_NAME" "$FULL_RUN" "$TIER" "$REASON"
-          printf 'classify=%s core=%s(enabled=%s) device=%s(enabled=%s) wear=%s(enabled=%s)\n' \
+          printf 'classify=%s core=%s(enabled=%s) studio-rust=%s(enabled=%s) device=%s(enabled=%s) wear=%s(enabled=%s)\n' \
             "$CLASSIFY_RESULT" \
             "$CORE_RESULT" "$CORE_ENABLED" \
+            "$STUDIO_RUST_RESULT" "$STUDIO_RUST_ENABLED" \
             "$DEVICE_RESULT" "$DEVICE_ENABLED" \
             "$WEAR_RESULT" "$WEAR_ENABLED"
           if [[ "$CLASSIFY_RESULT" != success ]]; then
@@ -264,6 +290,7 @@ jobs:
             fi
           }
           check_lane windows-core-and-existing-gates "$CORE_ENABLED" "$CORE_RESULT"
+          check_lane windows-studio-rust "$STUDIO_RUST_ENABLED" "$STUDIO_RUST_RESULT"
           check_lane windows-required-device-bundle "$DEVICE_ENABLED" "$DEVICE_RESULT"
           check_lane windows-static-wear-replay "$WEAR_ENABLED" "$WEAR_RESULT"
           echo 'All required Windows jobs succeeded.'

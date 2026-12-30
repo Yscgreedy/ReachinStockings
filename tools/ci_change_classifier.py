@@ -131,6 +131,7 @@ def _full_run(reason: str, changed_count: int = 0) -> dict[str, object]:
         "cpu_rust": True,
         "cpu_gpu_cpu_tests": True,
         "win_core": True,
+        "win_studio_rust": True,
         "win_wear": True,
         "win_device": True,
         "win_any": True,
@@ -172,6 +173,7 @@ def classify_paths(
             "cpu_rust": False,
             "cpu_gpu_cpu_tests": False,
             "win_core": False,
+            "win_studio_rust": False,
             "win_wear": False,
             "win_device": False,
             "win_any": False,
@@ -183,6 +185,7 @@ def classify_paths(
     cpu_rust = False
     cpu_gpu_cpu_tests = False
     win_core = False
+    win_studio_rust = False
     win_wear = False
     win_device = False
     blender_native = False
@@ -206,7 +209,7 @@ def classify_paths(
 
         # Windows launcher script.
         if p == "Launch-Studio.cmd":
-            win_core = True
+            win_studio_rust = True
             tier = max(tier, 1)
             reasons.add("launch-studio-cmd")
             continue
@@ -217,6 +220,7 @@ def classify_paths(
             cpu_rust = True
             cpu_gpu_cpu_tests = True
             win_core = True
+            win_studio_rust = True
             win_wear = True
             win_device = True
             blender_native = True
@@ -228,6 +232,7 @@ def classify_paths(
             cpu_rust = True
             cpu_gpu_cpu_tests = True
             win_core = True
+            win_studio_rust = True
             win_wear = True
             win_device = True
             blender_native = True
@@ -239,6 +244,7 @@ def classify_paths(
             cpu_rust = True
             cpu_gpu_cpu_tests = True
             win_core = True
+            win_studio_rust = True
             win_wear = True
             win_device = True
             blender_native = True
@@ -250,6 +256,7 @@ def classify_paths(
             cpu_rust = True
             cpu_gpu_cpu_tests = True
             win_core = True
+            win_studio_rust = True
             win_wear = True
             win_device = True
             blender_native = True
@@ -261,6 +268,7 @@ def classify_paths(
             cpu_rust = True
             # reachin-gpu does NOT depend on reachin-export.
             win_core = True
+            win_studio_rust = True
             win_wear = True
             blender_native = True
             tier = max(tier, 2)
@@ -269,7 +277,7 @@ def classify_paths(
         if p.startswith("crates/reachin-cli/"):
             cpu_python_qa = True
             cpu_rust = True
-            # reachin-gpu does NOT depend on reachin-cli.
+            # reachin-gpu and reachin-studio do NOT depend on reachin-cli.
             win_core = True
             win_wear = True
             blender_native = True
@@ -289,8 +297,9 @@ def classify_paths(
             cpu_python_qa = True
             cpu_rust = True
             cpu_gpu_cpu_tests = True
-            # reachin-studio depends on reachin-gpu, so core and wear run.
-            win_core = True
+            # No crate in windows-core-and-existing-gates depends on reachin-gpu;
+            # reachin-studio depends on reachin-gpu, so Studio Rust, wear, and device run.
+            win_studio_rust = True
             win_wear = True
             win_device = True
             # blender-native does NOT depend on reachin-gpu.
@@ -298,13 +307,18 @@ def classify_paths(
             reasons.add("crate:gpu")
             continue
         if p.startswith("apps/reachin-studio/"):
-            cpu_python_qa = True
-            # reachin-gpu and reachin-cli do NOT depend on reachin-studio.
-            win_core = True
-            win_wear = True
-            tier = max(tier, 3)
-            reasons.add("app:studio")
-            continue
+            if p.startswith("apps/reachin-studio/src/") or p in (
+                "apps/reachin-studio/Cargo.toml",
+                "apps/reachin-studio/Cargo.lock",
+            ):
+                cpu_python_qa = True
+                # reachin-gpu and the 7 core workspace crates do NOT depend on reachin-studio.
+                win_studio_rust = True
+                win_wear = True
+                tier = max(tier, 2)
+                reasons.add("app:studio")
+                continue
+            return _full_run(f"unknown-studio-path:{p}", len(norm))
 
         # Any unknown crate/app path falls back safely to full run.
         if p.startswith("crates/") or p.startswith("apps/"):
@@ -340,7 +354,7 @@ def classify_paths(
         # Unknown top-level path -> conservative full run.
         return _full_run(f"unclassified-path:{p}", len(norm))
 
-    win_any = win_core or win_wear or win_device
+    win_any = win_core or win_studio_rust or win_wear or win_device
     return {
         "tier": tier,
         "full_run": False,
@@ -351,6 +365,7 @@ def classify_paths(
         "cpu_rust": cpu_rust,
         "cpu_gpu_cpu_tests": cpu_gpu_cpu_tests,
         "win_core": win_core,
+        "win_studio_rust": win_studio_rust,
         "win_wear": win_wear,
         "win_device": win_device,
         "win_any": win_any,

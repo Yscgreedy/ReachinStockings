@@ -13,7 +13,40 @@ env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_DEBUG: '0'
 jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      blender_native: ${{ steps.classify.outputs.blender_native }}
+      full_run: ${{ steps.classify.outputs.full_run }}
+      tier: ${{ steps.classify.outputs.tier }}
+      reason: ${{ steps.classify.outputs.reason }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - name: Classify change tier and select Blender acceptance jobs
+        id: classify
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          MERGE_OR_PUSH_SHA: ${{ github.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python3 tools/ci_change_classifier.py \
+            --event "$EVENT_NAME" \
+            --base "$BASE_SHA" \
+            --head "$MERGE_OR_PUSH_SHA" \
+            --pr-head "$PR_HEAD_SHA" \
+            --github-output "$GITHUB_OUTPUT"
+
   build-blender-artifacts:
+    needs: classify
+    if: needs.classify.outputs.blender_native == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -71,6 +104,8 @@ jobs:
             target/release/examples/cuff_handoff
 
   rust-release-controls:
+    needs: classify
+    if: needs.classify.outputs.blender_native == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -147,7 +182,8 @@ jobs:
           python3 tools/check_yarn_compression_cycle.py validation/yarn-compression-v1/cycle.csv "$cycle"
 
   shard-native-rig:
-    needs: [build-blender-artifacts]
+    needs: [classify, build-blender-artifacts]
+    if: needs.classify.outputs.blender_native == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -415,7 +451,8 @@ jobs:
           test "$(grep -c '^BLENDER53_INDEPENDENT_BILATERAL_PASS ' "$root/host.log")" -eq 1
 
   shard-optics-legacy:
-    needs: [build-blender-artifacts]
+    needs: [classify, build-blender-artifacts]
+    if: needs.classify.outputs.blender_native == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -635,7 +672,8 @@ jobs:
           test "$(grep -c '^BLENDER53_MANAGED_KNIT_AXIS_PASS ' "$temp.log")" -eq 1
 
   shard-single-leg-seams:
-    needs: [build-blender-artifacts]
+    needs: [classify, build-blender-artifacts]
+    if: needs.classify.outputs.blender_native == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -834,7 +872,8 @@ jobs:
           python3 tools/verify_blender53_seam.py "$fixture" "$root" "$root/addon.zip" "$lib"
 
   shard-certified-stack-craft:
-    needs: [build-blender-artifacts]
+    needs: [classify, build-blender-artifacts]
+    if: needs.classify.outputs.blender_native == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -951,10 +990,11 @@ jobs:
           assert len(r["full_backing_minus_direct"]) == 4
           PY
 
-  # Preserve the existing required check name and require every actual lane.
+  # Preserve the existing required check name and validate every lane against its classifier output.
   addon:
     name: addon
     needs:
+      - classify
       - build-blender-artifacts
       - rust-release-controls
       - shard-native-rig
@@ -966,9 +1006,15 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Require success of all upstream Blender acceptance jobs
+      - name: Require enabled Blender acceptance jobs to succeed and allow skips only when disabled
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          CLASSIFY_RESULT: ${{ needs['classify'].result }}
+          FULL_RUN: ${{ needs['classify'].outputs.full_run }}
+          TIER: ${{ needs['classify'].outputs.tier }}
+          REASON: ${{ needs['classify'].outputs.reason }}
+          BLENDER_ENABLED: ${{ needs['classify'].outputs.blender_native }}
           BUILD_RESULT: ${{ needs['build-blender-artifacts'].result }}
           RUST_RESULT: ${{ needs['rust-release-controls'].result }}
           NATIVE_RIG_RESULT: ${{ needs['shard-native-rig'].result }}
@@ -977,12 +1023,53 @@ jobs:
           CERTIFIED_STACK_CRAFT_RESULT: ${{ needs['shard-certified-stack-craft'].result }}
         run: |
           set -euo pipefail
-          printf 'build=%s rust=%s native-rig=%s optics-legacy=%s single-leg-seams=%s certified-stack-craft=%s\n' \
+          printf 'event=%s full_run=%s tier=%s reason=%s\n' "$EVENT_NAME" "$FULL_RUN" "$TIER" "$REASON"
+          printf 'classify=%s enabled=%s build=%s rust=%s native-rig=%s optics-legacy=%s single-leg-seams=%s certified-stack-craft=%s\n' \
+            "$CLASSIFY_RESULT" "$BLENDER_ENABLED" \
             "$BUILD_RESULT" "$RUST_RESULT" "$NATIVE_RIG_RESULT" "$OPTICS_LEGACY_RESULT" \
             "$SINGLE_LEG_SEAMS_RESULT" "$CERTIFIED_STACK_CRAFT_RESULT"
-          if [[ "$BUILD_RESULT" != success || "$RUST_RESULT" != success ||
-                "$NATIVE_RIG_RESULT" != success || "$OPTICS_LEGACY_RESULT" != success ||
-                "$SINGLE_LEG_SEAMS_RESULT" != success || "$CERTIFIED_STACK_CRAFT_RESULT" != success ]]; then
-            echo 'All upstream Blender acceptance jobs must succeed.'
+          if [[ "$CLASSIFY_RESULT" != success ]]; then
+            echo 'classify must succeed.'
             exit 1
           fi
+          if [[ "$FULL_RUN" != "true" && "$FULL_RUN" != "false" ]]; then
+            echo "ERROR: FULL_RUN has missing or invalid value '$FULL_RUN'."
+            exit 1
+          fi
+          case "$EVENT_NAME" in
+            merge_group|push|workflow_dispatch)
+              if [[ "$FULL_RUN" != "true" ]]; then
+                echo "ERROR: event '$EVENT_NAME' requires FULL_RUN=true, got '$FULL_RUN'."
+                exit 1
+              fi
+              ;;
+          esac
+          check_lane() {
+            local name="$1" enabled="$2" result="$3"
+            if [[ "$FULL_RUN" == "true" ]]; then
+              if [[ "$enabled" != "true" || "$result" != "success" ]]; then
+                echo "ERROR: $name must have enabled=true and result=success when FULL_RUN=true (got enabled='$enabled', result='$result')."
+                return 1
+              fi
+            elif [[ "$enabled" == "true" ]]; then
+              if [[ "$result" != "success" ]]; then
+                echo "ERROR: $name was required (enabled=true) but finished with '$result'."
+                return 1
+              fi
+            elif [[ "$enabled" == "false" ]]; then
+              if [[ "$result" != "skipped" ]]; then
+                echo "ERROR: $name was disabled (enabled=false) but finished with '$result'."
+                return 1
+              fi
+            else
+              echo "ERROR: $name has missing or invalid enabled output '$enabled'."
+              return 1
+            fi
+          }
+          check_lane build-blender-artifacts "$BLENDER_ENABLED" "$BUILD_RESULT"
+          check_lane rust-release-controls "$BLENDER_ENABLED" "$RUST_RESULT"
+          check_lane shard-native-rig "$BLENDER_ENABLED" "$NATIVE_RIG_RESULT"
+          check_lane shard-optics-legacy "$BLENDER_ENABLED" "$OPTICS_LEGACY_RESULT"
+          check_lane shard-single-leg-seams "$BLENDER_ENABLED" "$SINGLE_LEG_SEAMS_RESULT"
+          check_lane shard-certified-stack-craft "$BLENDER_ENABLED" "$CERTIFIED_STACK_CRAFT_RESULT"
+          echo 'All required Blender acceptance jobs succeeded.'

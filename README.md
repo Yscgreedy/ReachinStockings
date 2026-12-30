@@ -16,7 +16,7 @@ ReachinStockings 用 Rust 生成针织袜类网格、织物与材质。Studio �
 
 ## 预览
 
-- **macOS**：安装 Rust 后，在项目根目录运行 `cargo run --locked --release -p reachin-studio`。
+- **macOS**：安装 Rust 后，在项目根目录运行 `cargo run --locked --release --manifest-path apps/reachin-studio/Cargo.toml`。
 - **Windows x64**：安装 Rust 的 MSVC 工具链和 Visual Studio C++ Build Tools（含 Windows SDK），并使用支持 Direct3D 12 的显卡和驱动。在仓库目录双击 `Launch-Studio.cmd`，或在 PowerShell 运行 `.\Launch-Studio.cmd`。它使用锁定依赖构建并启动 Release 版；若只想构建，运行 `.\Launch-Studio.cmd --build-only`。首次构建可能需要下载 Cargo 依赖。若预览不可用，仍可通过下方 CLI 导出，无需 GPU。
 
 选择 20D 薄袜，在「材质 → 外观」调整透肤和丝光。查看[材质面板与高光参数](docs/STUDIO.md)或[工业规格与预设](docs/INDUSTRIAL.md)。
@@ -40,6 +40,7 @@ cargo run --locked --release -p reachin-cli -- export --recipe exports/sheer/rec
 加 `--strict-topology` 可在写出前拒绝不符合版型的网格。查看 `manifest.json` 的 `style_topology`，按[连通片和边界环规则](docs/EXPORT.md#版型拓扑校验)检查各 LOD。
 
 ## 验证
+在仓库根目录分别验证核心工作区与独立 Studio 工作区：
 
 ```sh
 python tools/check_hosiery_samples.py
@@ -47,7 +48,14 @@ cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
 
-第一条命令只校验四类样品输入和哈希。运行 `cargo test --locked -p reachin-gpu sheer_detail_is_reserved_for_macro_views` 可生成三档视距对照图 `exports/sheer_distance.png`。没有可用的 wgpu 适配器时会跳过离屏渲染。
+上面的 `--workspace` 命令只覆盖根工作区八个核心 crate，不包含 Studio；在支持 Studio 的 macOS 或 Windows 环境中另行运行：
+
+```sh
+cargo test --locked --manifest-path apps/reachin-studio/Cargo.toml
+cargo clippy --locked --manifest-path apps/reachin-studio/Cargo.toml --no-deps --all-targets -- -D warnings
+```
+
+样品校验命令只校验四类样品输入和哈希。运行 `cargo test --locked -p reachin-gpu sheer_detail_is_reserved_for_macro_views` 可生成三档视距对照图 `exports/sheer_distance.png`。没有可用的 wgpu 适配器时会跳过离屏渲染。
 
 Windows CI 检查 Studio 能否完成原生构建，以及 CLI 在含中文和空格的路径下能否导出并复现 GLB；窗口交互与 GPU 预览需要在 Windows 桌面上另行验收。
 

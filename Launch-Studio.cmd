@@ -9,9 +9,9 @@ where cargo.exe >nul 2>&1
 if errorlevel 1 goto missing_cargo
 pushd "%~dp0" || exit /b 1
 if /i "%~1"=="--build-only" (
-    cargo.exe build --locked --release -p reachin-studio
+    cargo.exe build --locked --release --manifest-path apps\reachin-studio\Cargo.toml
 ) else (
-    cargo.exe run --locked --release -p reachin-studio
+    cargo.exe run --locked --release --manifest-path apps\reachin-studio\Cargo.toml
 )
 set "status=%errorlevel%"
 popd

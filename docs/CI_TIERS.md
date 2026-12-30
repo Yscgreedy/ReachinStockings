@@ -2,16 +2,18 @@
 
 ## 实际门禁与变更分级
 
-`tools/ci_change_classifier.py` 在传入 `--github-output "$GITHUB_OUTPUT"` 时进入 `active` 模式，为 `cpu-asset-checks.yml` 与 `windows-checks.yml` 提供路径分级输出；未传 `--github-output` 时保持 `report-only` 模式，仅向 stdout 输出 JSON。
+`tools/ci_change_classifier.py` 在传入 `--github-output "$GITHUB_OUTPUT"` 时进入 `active` 模式，为 `cpu-asset-checks.yml`、`windows-checks.yml` 与 `blender-native.yml` 提供路径分级输出；未传 `--github-output` 时保持 `report-only` 模式，仅向 stdout 输出 JSON。
 
 | 事件 | 分级行为 |
 | --- | --- |
-| `pull_request` | 按变更路径真实跳过不相关 job；未知路径、`.github/` 配置、非 Markdown `validation/` 数据、契约/schema 文件（`docs/schemas/*`、`docs/reachin-stockings-material-v1.schema.json`、`docs/tension-v1.json`）、非 Markdown `plugins/blender/` 插件源码（因 Rust crate 通过 `include_str!` 嵌入 `knit_axis.py` 等文件）、全局失效文件（`Cargo.toml`、`Cargo.lock` 等）或缺失/非法 SHA 保守回退为全量 |
-| `merge_group` | 始终 `full_run=true`，确保合入 `main` 前跑通完整回归 |
+| `pull_request` | 按变更路径真实跳过不相关 job；未知路径、`.github/` 配置、非 Markdown `validation/` 数据、契约/schema 文件（`docs/schemas/*`、`docs/reachin-stockings-material-v1.schema.json`、`docs/tension-v1.json`）、非 Markdown `plugins/blender/` 插件源码（因 Rust crate 通过 `include_str!` 嵌入 `knit_axis.py` 等文件）、未分类 `apps/reachin-studio/` 路径、全局失效文件（`Cargo.toml`、`Cargo.lock` 等）或缺失/非法 SHA 保守回退为全量 |
+| `merge_group` | 如实际触发，始终 `full_run=true`；具备可强制的合并队列时用于合并前全量回归 |
 | `push`（`main`） | 始终 `full_run=true`，保持主线全量覆盖并刷新缓存 |
-| `workflow_dispatch` | 始终 `full_run=true` |
+| `workflow_dispatch` | 仅适用于声明该手动触发器的工作流；触发时始终 `full_run=true`（Native Blender 当前未声明手动触发器） |
 
-> 说明：`blender-native.yml` 的分类器接入将在 `#396` 合入后单独跟进。
+[ADR-001 Phase 2.2](adr/ADR-001-studio-ui-architecture.md#53-分阶段-ci-分级隔离与传递闭包约束) 允许按已证明的依赖闭包实施有限路径分流：Studio 源码/独立 manifest/lock 变更保留 Python QA、Studio Rust 与实际穿着回放；GPU 独占变更仍保留 CPU/Python、GPU 对照、Studio Rust、穿着回放与设备验收。共同上游变更保留全部受影响门禁；全局失效、契约及未知路径仍全量，`merge_group`/主线 `push` 也全量。此项是对不相关 lane 的路径级裁剪，不是将所有 PR 缩减为 Studio-only 快检、把相关重型门禁延后到主线的策略；后者仍暂缓，需先证明具有等价的强制合并前覆盖。
+
+#409 自身修改根 lockfile 和工作流，实际 CI 是全量运行；分类器与汇总脚本测试验证分流契约，不是自然 docs-only/Studio-only PR 的真实耗时结果。被显式禁用的 lane 不计为已通过的测试；后续通过自然窄范围 PR 验证实际跳过与计时，不专门制造重复编译。
 
 ### `cpu-asset-checks.yml`（五个实际 job + 汇总门禁 `asset-tests`）
 
@@ -25,24 +27,36 @@
 
 汇总门禁 `asset-tests`（`if: ${{ always() }}`）严格校验：`docs-and-samples` 必须 `success`；每个受控 job 在对应输出为 `'true'` 时必须 `success`，仅在输出显式为 `'false'` 时允许 `skipped`；缺失输出、意外跳过、失败或取消均失败。
 
-### `windows-checks.yml`（分类 job + 三个 Windows job + 汇总门禁 `windows-studio-and-exports`）
+### `windows-checks.yml`（分类 job + 四个 Windows job + 汇总门禁 `windows-studio-and-exports`）
 
-| Job | 门控输出 | PR 快检 vs 全量 |
+| Job | 门控输出 | 实际执行 |
 | --- | --- | --- |
-| `classify` | 始终运行（`ubuntu-latest`） | 运行 `tools/ci_change_classifier.py --github-output "$GITHUB_OUTPUT"` |
-| `windows-core-and-existing-gates` | `win_core` | 在 GitHub Ruleset + Merge Queue 正式启用并验证不可绕过前，所有触发事件（含 `pull_request`、`merge_group`、`push`、`workflow_dispatch`）均保留完整 8 crate Windows 测试、构建、Windows DLL Python ABI、`Launch-Studio.cmd --help` 与 Unicode/空格路径导出重放；待 Merge Queue 强制生效后再将 `pull_request` 缩减为仅跑 `reachin-studio` 单测 |
-| `windows-static-wear-replay` | `win_wear` | 400 mm 静态穿着 CLI 与 Studio 控制器重放 |
+| `classify` | 始终运行（`ubuntu-latest`） | 运行 `tools/ci_change_classifier.py --github-output "$GITHUB_OUTPUT"`，导出 `win_core`、`win_studio_rust`、`win_wear`、`win_device`、`full_run`、`tier`、`reason` |
+| `windows-core-and-existing-gates` | `win_core` | 7 个核心 CPU crate（`reachin-core`、`body`、`geometry`、`textile`、`export`、`ffi`、`cli`）Windows 测试、CLI/FFI 构建、Windows DLL Python ABI 与 Unicode/空格路径导出重放；独立缓存键 `windows-checks-opt1-v2` |
+| `windows-studio-rust` | `win_studio_rust` | 独立 Studio Cargo 工作区（`--manifest-path apps/reachin-studio/Cargo.toml`）Rust 单测、构建与 `.\Launch-Studio.cmd --help`；由 `apps/reachin-studio/{src/**,Cargo.toml,Cargo.lock}`、`Launch-Studio.cmd` 及全部 6 个上游传递 crate（`reachin-core`、`body`、`geometry`、`textile`、`export`、`gpu`）触发；独立缓存键 `windows-studio-rust-opt1-v1` |
+| `windows-static-wear-replay` | `win_wear` | 400 mm 静态穿着 CLI 与独立工作区 Studio 控制器重放（`--manifest-path apps/reachin-studio/Cargo.toml`）；缓存根工作区与 Studio 工作区（`windows-static-wear-replay-opt1-v2`） |
 | `windows-required-device-bundle` | `win_device` | 必需 GPU 设备的 bundle、静态图、微闪光、独立高光与接触诊断 |
 
-汇总门禁 `windows-studio-and-exports`（`if: ${{ always() }}`）要求 `classify` 必须 `success`，三个 Windows job 仅在对应输出显式为 `'false'` 时允许 `skipped`，否则必须 `success`。
+汇总门禁 `windows-studio-and-exports`（`if: ${{ always() }}`）要求 `classify` 必须 `success`，四个 Windows job 仅在对应输出显式为 `'false'` 且非 `FULL_RUN=true` 时允许 `skipped`，否则必须 `success`。
+
+### `blender-native.yml`（分类 job + 六个 Blender/Release job + 汇总门禁 `addon`）
+
+| Job | 门控输出 | 实际执行 |
+| --- | --- | --- |
+| `classify` | 始终运行（`ubuntu-latest`） | 运行 `tools/ci_change_classifier.py --github-output "$GITHUB_OUTPUT"`，导出 `blender_native`、`full_run`、`tier`、`reason` |
+| `build-blender-artifacts`、`rust-release-controls`、`shard-native-rig`、`shard-optics-legacy`、`shard-single-leg-seams`、`shard-certified-stack-craft` | `blender_native` | Release 二进制构建、Rust Release 回归与 4 路 Blender 5.3 原生分片验收；纯文档 PR 或依赖闭包确认的 Studio / `reachin-gpu` 独占 PR 可跳过 |
+
+汇总门禁 `addon`（`if: ${{ always() }}`）要求 `classify` 必须 `success`，`merge_group`/`push`（以及若将来添加 `workflow_dispatch`）强制 `FULL_RUN=true`，全部 6 个下游 job 仅在 `blender_native == 'false'` 且非 `FULL_RUN=true` 时允许 `skipped`，否则必须 `success`。
 
 ## 缓存与计时
 
-CPU 的 pip/npm 缓存仅复用下载，仍重新创建虚拟环境并执行所有安装、版本检查和回执。Rust Debug lane（`cpu-asset-checks`）、Rust Release lane（`cpu-release-receipts-v1`）与 GPU CPU lane（`cpu-gpu-controls-v1`）各自独立缓存键；Release 与 GPU CPU 缓存仅在 `main` 分支 `push` 时保存，缓存未命中时全部门禁仍执行。
+CPU 的 pip/npm 缓存仅复用下载，仍重新创建虚拟环境并执行所有安装、版本检查和回执。Rust Debug lane（`cpu-asset-checks`）、Rust Release lane（`cpu-release-receipts-v1`）与 GPU CPU lane（`cpu-gpu-controls-v1`）各自独立缓存键；Windows 核心（`windows-checks-opt1-v2`）、独立 Studio（`windows-studio-rust-opt1-v1`）、静态穿着双工作区（`windows-static-wear-replay-opt1-v2`）与设备包（`windows-required-device-bundle-opt1-v1`）同样分键隔离；Release、GPU CPU 与新增 Windows 缓存仅在 `main` 分支 `push` 时保存，缓存未命中时全部门禁仍执行。
 
-## 启用 `main` Branch Protection 与 Merge Queue
+独立 Studio lockfile 是单独的 Cargo 解析结果：本次分离相较旧根 lockfile 中对应的 Studio 依赖，包含 17 项 registry 版本更新及 2 项新增传递依赖；不能宣称所有依赖版本不变。原始实现提交 `6992131` 的源代码与完整 CI 已核对；两套锁文件分别通过 Cargo 维护并使用 `--locked` 验证，不要求版本逐项对齐。
 
-仓库管理员可在 GitHub 设置中按以下步骤启用合并队列保护：
+## `main` Branch Protection 与 Merge Queue（平台限制与后续方案）
+
+当前公开仓库由个人账号 `Yscgreedy` 所有，按 [GitHub Merge Queue 官方资格](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue#who-can-use-this-feature) 不支持原生 Merge Queue。现阶段保留基于最新合并树的独立审查及全部实际启用的相关门禁，不把主线 push 全绿当作合并前完整覆盖；广泛的 PR 快检与重型门禁后移仍不启用。以下为将来具备平台资格时的配置方案（不是已启用状态）：
 
 1. 打开 **Settings → Branches → Branch protection rules**，编辑或新建匹配 `main` 的规则。
 2. 勾选 **Require a pull request before merging**。
@@ -50,7 +64,7 @@ CPU 的 pip/npm 缓存仅复用下载，仍重新创建虚拟环境并执行所�
    - `asset-tests`
    - `windows-studio-and-exports`
    - `addon`（如已配置 Blender 原生必选检查）
-4. 勾选 **Require merge queue**（GitHub 自动以 `merge_group` 事件触发完整回归；合并前将运行全量 8 crate Windows 测试、Debug/Release CPU 检查与全部必需设备检查）。
+4. 若仓库具备资格，勾选 **Require merge queue**（GitHub 自动以 `merge_group` 事件触发完整回归；合并前将运行全量 7 核心 crate 与独立 Studio Windows 测试、Debug/Release CPU 检查、全部必需设备检查与 Blender 验收）。当前个人仓库不得把此步骤视为可用。
 5. 保存规则。
 
 > [!IMPORTANT]
