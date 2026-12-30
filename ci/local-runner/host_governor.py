@@ -4,8 +4,13 @@
 Dynamically adds/removes an availability label (default: `host-idle`) on matching
 self-hosted runners so CI automatically routes to local hardware only when the host
 is genuinely idle (low CPU/GPU power, VRAM, temp, ample free RAM, on AC power, not
-manually paused). When busy or stopped, the label is removed and CI fails closed to
-GitHub-hosted cloud runners.
+manually paused). When busy, missing core telemetry, or stopping gracefully, the
+label is removed.
+
+Failure-boundary note: graceful shutdown cleanup (`SIGINT`/`SIGTERM`) is
+best-effort only. Hard crashes (`SIGKILL`), power loss, or GitHub `DELETE` API
+errors can leave a stale `host-idle` label until the governor restarts and
+reconciles (or GitHub marks the runner unreachable).
 
 Stdlib only — zero third-party dependencies, zero repo/user/hardware hardcoding.
 """
@@ -30,9 +35,20 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 DEFAULT_IDLE_LABEL = "host-idle"
-DEFAULT_MATCH_LABEL = "local-ci"
 DEFAULT_API_BASE = "https://api.github.com"
 DEFAULT_PAUSE_FILE = Path.home() / ".local-ci-pause"
+DISALLOWED_SHARED_MATCH_LABELS = frozenset(
+    {
+        "self-hosted",
+        "local-ci",
+        "windows",
+        "linux",
+        "macos",
+        "x64",
+        "arm64",
+        "host-idle",
+    }
+)
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 ORG_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhd]?)\s*$", re.IGNORECASE)
@@ -66,9 +82,11 @@ class GovernorConfig:
     poll_seconds: float = 15.0
     busy_samples: int = 2
     idle_samples: int = 4
-    reconcile_seconds: float = 600.0
+    reconcile_seconds: float = 120.0
     idle_label: str = DEFAULT_IDLE_LABEL
-    match_label: str = DEFAULT_MATCH_LABEL
+    host_label: str = ""
+    match_label: str = ""
+    runner_ids: tuple[int, ...] = ()
     runner_names: tuple[str, ...] = ()
     scope: str = "repo"
     repository: str = ""
@@ -207,9 +225,20 @@ def evaluate_sample(
         active["manual_pause"] = sample.manual_pause_reason
         immediate = True
 
-    if config.require_ac_power and sample.ac_online is False:
-        active["on_battery"] = "ac_power_offline"
+    # Core host capacity/power telemetry is required: missing values fail closed.
+    if sample.cpu_util_pct is None:
+        active["telemetry_unavailable:cpu_util_pct"] = "missing"
         immediate = True
+    if sample.free_ram_gb is None:
+        active["telemetry_unavailable:free_ram_gb"] = "missing"
+        immediate = True
+    if config.require_ac_power:
+        if sample.ac_online is None:
+            active["telemetry_unavailable:ac_online"] = "missing"
+            immediate = True
+        elif sample.ac_online is False:
+            active["on_battery"] = "ac_power_offline"
+            immediate = True
 
     if sample.running_busy_processes:
         active["busy_process"] = ",".join(sample.running_busy_processes)
@@ -658,19 +687,50 @@ def _runner_label_set(runner: dict[str, Any]) -> set[str]:
     return result
 
 
+def validate_target_scope(config: GovernorConfig) -> None:
+    """Require explicit host-scoped runner targeting; reject broad shared pool labels."""
+    has_ids = any(isinstance(i, int) and i > 0 for i in config.runner_ids)
+    has_names = any(n.strip() for n in config.runner_names)
+    host_lbl = config.host_label.strip().lower()
+    match_lbl = config.match_label.strip().lower()
+
+    if host_lbl in DISALLOWED_SHARED_MATCH_LABELS:
+        raise ValueError(
+            f"Refusing broad shared pool label '{config.host_label}' for host_label; "
+            "bind governor to explicit runner_ids, runner_names, or a unique per-host label."
+        )
+    if match_lbl in DISALLOWED_SHARED_MATCH_LABELS:
+        raise ValueError(
+            f"Refusing broad shared pool label '{config.match_label}' for match_label; "
+            "bind governor to explicit runner_ids, runner_names, or a unique per-host label."
+        )
+    if not (has_ids or has_names or host_lbl or match_lbl):
+        raise ValueError(
+            "Governor must explicitly target host-specific runner_ids, runner_names, "
+            "or a unique host_label (refusing unscoped selection)."
+        )
+
+
 def match_governed_runners(
     runners: Sequence[dict[str, Any]],
     config: GovernorConfig,
 ) -> list[dict[str, Any]]:
+    validate_target_scope(config)
+    ids = {int(i) for i in config.runner_ids if int(i) > 0}
     names = {n.strip().lower() for n in config.runner_names if n.strip()}
+    host_lbl = config.host_label.strip().lower()
     match_lbl = config.match_label.strip().lower()
     matched: list[dict[str, Any]] = []
     for r in runners:
+        r_id = r.get("id")
         r_name = str(r.get("name", "")).strip().lower()
-        if names:
-            if r_name in names:
-                matched.append(r)
-        elif match_lbl and match_lbl in _runner_label_set(r):
+        labels = _runner_label_set(r)
+        if (
+            (isinstance(r_id, int) and r_id in ids)
+            or (names and r_name in names)
+            or (host_lbl and host_lbl in labels)
+            or (match_lbl and match_lbl in labels)
+        ):
             matched.append(r)
     return matched
 
@@ -684,13 +744,20 @@ def sync_runner_labels(
     opener: Callable[..., Any] | None = None,
 ) -> list[str]:
     """Ensure every governed runner has (target_idle=True) or lacks (target_idle=False) idle_label."""
+    validate_target_scope(config)
     endpoint = _runners_base_endpoint(config)
     idle_lbl = config.idle_label.strip()
     actions: list[str] = []
 
     if dry_run:
         verb = "ADD" if target_idle else "REMOVE"
-        actions.append(f"[dry-run] {verb} '{idle_lbl}' on runners matching {config.runner_names or config.match_label} at {endpoint}")
+        scope_desc = (
+            config.runner_ids
+            or config.runner_names
+            or config.host_label
+            or config.match_label
+        )
+        actions.append(f"[dry-run] {verb} '{idle_lbl}' on runners matching {scope_desc} at {endpoint}")
         return actions
 
     if not token or not token.strip():
@@ -756,7 +823,9 @@ def load_config_file(path: str | Path | None) -> GovernorConfig:
         idle_samples=int(data.get("idle_samples", base.idle_samples)),
         reconcile_seconds=float(data.get("reconcile_seconds", base.reconcile_seconds)),
         idle_label=str(data.get("idle_label", base.idle_label)),
+        host_label=str(data.get("host_label", base.host_label)),
         match_label=str(data.get("match_label", base.match_label)),
+        runner_ids=tuple(int(x) for x in data.get("runner_ids", base.runner_ids)),
         runner_names=tuple(str(x) for x in data.get("runner_names", base.runner_names)),
         scope=str(data.get("scope", base.scope)),
         repository=str(data.get("repository", base.repository)),
@@ -836,7 +905,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--repository", default="", help="Override repository owner/name.")
     p_watch.add_argument("--scope", choices=("repo", "org"), default="", help="Override scope.")
     p_watch.add_argument("--org", default="", help="Override org name for --scope org.")
+    p_watch.add_argument("--runner-names", default="", help="Comma-separated runner names managed by this host.")
+    p_watch.add_argument("--runner-ids", default="", help="Comma-separated numeric runner IDs managed by this host.")
+    p_watch.add_argument("--host-label", default="", help="Unique per-host label bound to this machine only.")
+    p_watch.add_argument("--token-file", default="", help="Optional path to ACL-protected file containing governor token.")
     return parser
+
+
+def load_governor_token(token_file: str = "") -> str:
+    if token_file and token_file.strip():
+        return Path(token_file).expanduser().read_text(encoding="utf-8").strip()
+    return os.environ.get("RUNNER_GOVERNOR_TOKEN", "").strip()
+
+
+def _parse_csv_names(raw: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+def _parse_csv_ids(raw: str) -> tuple[int, ...]:
+    items: list[int] = []
+    for part in raw.split(","):
+        cleaned = part.strip()
+        if not cleaned:
+            continue
+        if not cleaned.isdigit() or int(cleaned) <= 0:
+            raise ValueError(f"Invalid runner ID '{cleaned}'; expected positive integers.")
+        items.append(int(cleaned))
+    return tuple(items)
 
 
 def _apply_watch_overrides(
@@ -845,6 +940,9 @@ def _apply_watch_overrides(
     repository: str = "",
     scope: str = "",
     org: str = "",
+    runner_names: tuple[str, ...] = (),
+    runner_ids: tuple[int, ...] = (),
+    host_label: str = "",
 ) -> GovernorConfig:
     overrides: dict[str, Any] = {}
     if repository:
@@ -853,6 +951,12 @@ def _apply_watch_overrides(
         overrides["scope"] = scope
     if org:
         overrides["org"] = org
+    if runner_names:
+        overrides["runner_names"] = runner_names
+    if runner_ids:
+        overrides["runner_ids"] = runner_ids
+    if host_label:
+        overrides["host_label"] = host_label
     return replace(config, **overrides) if overrides else config
 
 
@@ -884,9 +988,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         repository=args.repository,
         scope=args.scope,
         org=args.org,
+        runner_names=_parse_csv_names(args.runner_names),
+        runner_ids=_parse_csv_ids(args.runner_ids),
+        host_label=args.host_label.strip(),
     )
+    validate_target_scope(config)
 
-    token = os.environ.get("RUNNER_GOVERNOR_TOKEN", "")
+    token = load_governor_token(args.token_file)
     state = GovernorState()
     stop_flag = {"stop": False}
 

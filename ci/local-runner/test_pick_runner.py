@@ -352,6 +352,85 @@ class PickRunnerTests(unittest.TestCase):
             fetcher=lambda *a, **k: ([win_host_busy, LINUX_RUNNER_ONLINE], "ok"),
         )
         self.assertTrue(d_disabled.use_local_win)
+        self.assertNotIn("host-idle", d_disabled.win_runs_on)
+
+    def test_two_host_pool_emits_idle_label_in_runs_on(self) -> None:
+        host_a_idle = _runner(
+            name="linux-host-a",
+            status="online",
+            busy=False,
+            labels=["self-hosted", "linux", "x64", "local-ci", "host-idle"],
+        )
+        host_b_paused = _runner(
+            name="linux-host-b",
+            status="online",
+            busy=False,
+            labels=["self-hosted", "linux", "x64", "local-ci"],
+        )
+        decision = pr.route_runners(
+            _make_config(idle_label="host-idle"),
+            fetcher=lambda *a, **k: ([host_a_idle, host_b_paused], "ok"),
+        )
+        self.assertTrue(decision.use_local_linux)
+        self.assertEqual(
+            decision.linux_runs_on,
+            ("self-hosted", "linux", "local-ci", "host-idle"),
+        )
+        # No duplicate when local labels already include the idle label
+        decision_dup = pr.route_runners(
+            _make_config(
+                idle_label="host-idle",
+                local_linux_labels=("self-hosted", "linux", "local-ci", "host-idle"),
+            ),
+            fetcher=lambda *a, **k: ([host_a_idle, host_b_paused], "ok"),
+        )
+        self.assertEqual(
+            decision_dup.linux_runs_on,
+            ("self-hosted", "linux", "local-ci", "host-idle"),
+        )
+        # Empty idle_label omits the constraint
+        decision_no_idle = pr.route_runners(
+            _make_config(idle_label=""),
+            fetcher=lambda *a, **k: ([host_a_idle, host_b_paused], "ok"),
+        )
+        self.assertEqual(
+            decision_no_idle.linux_runs_on,
+            ("self-hosted", "linux", "local-ci"),
+        )
+
+    def test_scope_org_runner_group_endpoint(self) -> None:
+        seen_urls: list[str] = []
+
+        def fake_opener(req: object, timeout: float = 5.0) -> _FakeResponse:
+            seen_urls.append(getattr(req, "full_url"))
+            payload = json.dumps(
+                {"total_count": 1, "runners": [LINUX_RUNNER_ONLINE]}
+            ).encode("utf-8")
+            return _FakeResponse(payload)
+
+        runners, reason = pr.fetch_runners(
+            "acme/demo-repo",
+            "fake-token",
+            scope="org",
+            org="acme-org",
+            org_runner_group_id="42",
+            opener=fake_opener,
+        )
+        self.assertEqual(reason, "ok")
+        assert runners is not None
+        self.assertEqual(len(runners), 1)
+        self.assertIn("/orgs/acme-org/actions/runner-groups/42/runners", seen_urls[0])
+
+        bad_runners, bad_reason = pr.fetch_runners(
+            "acme/demo-repo",
+            "fake-token",
+            scope="org",
+            org="acme-org",
+            org_runner_group_id="not-a-number",
+            opener=fake_opener,
+        )
+        self.assertIsNone(bad_runners)
+        self.assertEqual(bad_reason, "invalid_org_runner_group_id")
 
     def test_label_gated_mode(self) -> None:
         cfg_missing = _make_config(require_label="local-ci", pr_labels=("ci", "docs"))

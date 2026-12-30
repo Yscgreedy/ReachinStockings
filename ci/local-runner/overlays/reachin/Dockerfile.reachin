@@ -39,8 +39,9 @@ RUN case "$(uname -m)" in \
         arm64|aarch64) NODE_ARCH=arm64; NODE_SHA256="${NODE_SHA256_ARM64}" ;; \
         *) echo "Unsupported architecture for Node.js: $(uname -m)" >&2; exit 1 ;; \
     esac \
+    && NODE_BASE="${NODE_DIST_URL:-https://nodejs.org/dist}" \
     && curl -fsSL --retry 3 --retry-delay 2 -o /tmp/node.tar.xz \
-        "${NODE_DIST_URL%/}/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" \
+        "${NODE_BASE%/}/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" \
     && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
     && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
     && rm -f /tmp/node.tar.xz \

@@ -50,8 +50,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Run pick_runner unit tests
-        run: python3 -m unittest discover -s ci/local-runner -p 'test_pick_runner.py' -v
+      - name: Run local-runner unit tests
+        run: python3 -m unittest discover -s ci/local-runner -p 'test_*.py' -v
 
       - name: Probe local self-hosted runner availability (dry-run)
         id: pick
@@ -64,6 +64,7 @@ jobs:
           LOCAL_RUNNER_IDLE_LABEL: ${{ vars.LOCAL_RUNNER_IDLE_LABEL || 'host-idle' }}
           LOCAL_RUNNER_SCOPE: ${{ vars.LOCAL_RUNNER_SCOPE || 'repo' }}
           LOCAL_RUNNER_ORG: ${{ vars.LOCAL_RUNNER_ORG }}
+          LOCAL_RUNNER_ORG_GROUP_ID: ${{ vars.LOCAL_RUNNER_ORG_GROUP_ID }}
           EVENT_NAME: ${{ inputs.simulated_event }}
           HEAD_REPO: ${{ inputs.simulated_head_repo }}
           BUSY_POLICY: ${{ inputs.busy_policy }}

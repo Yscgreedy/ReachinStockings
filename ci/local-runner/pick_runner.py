@@ -10,6 +10,16 @@ cleanly falls back to GitHub-hosted cloud runners when:
 - the GitHub API errors, times out, returns invalid JSON, or shows no eligible
   online runner (respecting the configured --busy-policy).
 
+Routing is a point-in-time snapshot, NOT an atomic reservation: if a host loses
+its idle label or goes offline between this probe and job pickup, GitHub Actions
+does not automatically re-route to cloud mid-flight. Runner labels and PR labels
+are scheduling selectors only, never a permission or security boundary.
+
+When --scope org is used, probing requires org-level `Self-hosted runners:
+Read-only` permission and `GET /orgs/{org}/actions/runners` does NOT filter by
+repository runner-group ACLs unless scoped via --org-runner-group-id or unique
+per-group labels.
+
 Stdlib only — zero third-party dependencies, zero repo-specific hardcoding.
 """
 
@@ -59,6 +69,7 @@ class RouterConfig:
     trust_mode: str = DEFAULT_TRUST_MODE
     scope: str = "repo"
     org: str = ""
+    org_runner_group_id: str = ""
     allowed_push_refs: tuple[str, ...] = DEFAULT_ALLOWED_PUSH_REFS
     require_label: str | None = None
     cloud_win: tuple[str, ...] = DEFAULT_CLOUD_WIN
@@ -296,12 +307,15 @@ def fetch_runners(
     *,
     scope: str = "repo",
     org: str = "",
+    org_runner_group_id: str = "",
     api_base: str = DEFAULT_API_BASE,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     opener: Callable[..., Any] | None = None,
 ) -> tuple[list[dict[str, Any]] | None, str]:
     """Fetch self-hosted runners from GitHub REST API (repo or org scope).
 
+    In org scope, optionally narrows the query to a specific runner group via
+    `org_runner_group_id` (`/orgs/{org}/actions/runner-groups/{id}/runners`).
     Returns (runners, status_reason). On any error, returns (None, reason).
     """
     if not token or not token.strip():
@@ -318,7 +332,13 @@ def fetch_runners(
         target_org = org.strip() or (repository.split("/", 1)[0] if REPO_RE.match(repository) else "")
         if not target_org or not ORG_RE.match(target_org):
             return None, "invalid_org"
-        endpoint = f"{base}/orgs/{target_org}/actions/runners"
+        group_id = org_runner_group_id.strip()
+        if group_id:
+            if not group_id.isdigit():
+                return None, "invalid_org_runner_group_id"
+            endpoint = f"{base}/orgs/{target_org}/actions/runner-groups/{group_id}/runners"
+        else:
+            endpoint = f"{base}/orgs/{target_org}/actions/runners"
 
     runners: list[dict[str, Any]] = []
     for page in range(1, MAX_API_PAGES + 1):
@@ -392,6 +412,16 @@ def select_target(
     return False, "busy"
 
 
+def _with_idle_label(labels: tuple[str, ...], idle_label: str) -> tuple[str, ...]:
+    """Ensure the emitted runs-on selector enforces the checked idle label."""
+    want = idle_label.strip()
+    if not want:
+        return labels
+    if any(lbl.strip().lower() == want.lower() for lbl in labels):
+        return labels
+    return (*labels, want)
+
+
 def route_runners(
     config: RouterConfig,
     *,
@@ -410,6 +440,7 @@ def route_runners(
         config.token,
         scope=config.scope,
         org=config.org,
+        org_runner_group_id=config.org_runner_group_id,
         api_base=config.api_base,
         timeout_seconds=config.timeout_seconds,
     )
@@ -429,8 +460,16 @@ def route_runners(
         idle_label=config.idle_label,
     )
 
-    win_runs_on = config.local_win_labels if use_win else config.cloud_win
-    linux_runs_on = config.local_linux_labels if use_linux else config.cloud_linux
+    win_runs_on = (
+        _with_idle_label(config.local_win_labels, config.idle_label)
+        if use_win
+        else config.cloud_win
+    )
+    linux_runs_on = (
+        _with_idle_label(config.local_linux_labels, config.idle_label)
+        if use_linux
+        else config.cloud_linux
+    )
     win_tag = "local" if use_win else "cloud"
     linux_tag = "local" if use_linux else "cloud"
     reason = f"win={win_tag}:{win_reason};linux={linux_tag}:{linux_reason}"
@@ -518,6 +557,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Organization name for --scope org (defaults to repository owner).",
     )
     parser.add_argument(
+        "--org-runner-group-id",
+        default=os.environ.get("LOCAL_RUNNER_ORG_GROUP_ID", ""),
+        help="Optional numeric runner group ID to narrow --scope org queries.",
+    )
+    parser.add_argument(
         "--allowed-push-refs",
         default=os.environ.get("LOCAL_RUNNER_ALLOWED_PUSH_REFS", ",".join(DEFAULT_ALLOWED_PUSH_REFS)),
         help="Comma-separated allowed refs for push events (default: refs/heads/main).",
@@ -592,6 +636,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         trust_mode=args.trust_mode,
         scope=args.scope,
         org=args.org.strip(),
+        org_runner_group_id=args.org_runner_group_id.strip(),
         allowed_push_refs=_parse_csv(args.allowed_push_refs) or DEFAULT_ALLOWED_PUSH_REFS,
         require_label=args.require_label.strip() or None,
         cloud_win=_parse_csv(args.cloud_win) or DEFAULT_CLOUD_WIN,

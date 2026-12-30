@@ -17,6 +17,10 @@
 .PARAMETER LockPath
     Path to carrier.lock.json. Default: <repo>\ci\blender\carrier.lock.json
 
+.PARAMETER ReleaseLockPath
+    Path to release-5.3.0-linux-x64.json for full archive name/SHA-256 verification.
+    Default: <repo>\ci\blender\release-5.3.0-linux-x64.json
+
 .PARAMETER VolumeName
     Docker named volume mounted read-only at /cache/blender-carrier in the runner container.
     Default: linux-docker_reachin-blender-carrier-cache
@@ -34,6 +38,7 @@
 [CmdletBinding()]
 param(
     [string]$LockPath = (Join-Path -Path $PSScriptRoot -ChildPath '..\..\..\blender\carrier.lock.json'),
+    [string]$ReleaseLockPath = (Join-Path -Path $PSScriptRoot -ChildPath '..\..\..\blender\release-5.3.0-linux-x64.json'),
     [string]$VolumeName = 'linux-docker_reachin-blender-carrier-cache',
     [string]$GhcrToken = '',
     [string]$GhcrUser = '',
@@ -48,6 +53,20 @@ $Lock = Get-Content -LiteralPath $ResolvedLock -Raw | ConvertFrom-Json
 if (-not $Lock.enabled) {
     throw "Carrier lock is not enabled in $ResolvedLock"
 }
+$ResolvedRelease = (Resolve-Path -LiteralPath $ReleaseLockPath).Path
+$Release = Get-Content -LiteralPath $ResolvedRelease -Raw | ConvertFrom-Json
+if ([string]$Release.version -ne [string]$Lock.version) {
+    throw "Release version mismatch: release=$($Release.version) lock=$($Lock.version)"
+}
+$ArchiveName = [string]$Release.archive
+$ArchiveSha256 = [string]$Release.archive_sha256
+if (-not $ArchiveName -or $ArchiveSha256 -ne [string]$Lock.archive_sha256) {
+    throw "Release archive/SHA-256 mismatch against carrier lock in $ResolvedRelease"
+}
+if ($ArchiveSha256 -notmatch '^[a-f0-9]{64}$') {
+    throw "Unexpected archive_sha256 format: $ArchiveSha256"
+}
+$PublishScriptPath = (Resolve-Path -LiteralPath (Join-Path -Path $PSScriptRoot -ChildPath 'publish-cache-entry.sh')).Path
 $Image = [string]$Lock.image
 $ManifestDigest = [string]$Lock.manifest_digest
 if ($ManifestDigest -notmatch '^sha256:([a-f0-9]{64})$') {
@@ -71,9 +90,11 @@ $BaseTemp = if ($env:LOCALAPPDATA) { Join-Path -Path $env:LOCALAPPDATA -ChildPat
 if (-not (Test-Path -LiteralPath $BaseTemp)) {
     New-Item -ItemType Directory -Path $BaseTemp -Force | Out-Null
 }
-$TempRoot = Join-Path -Path $BaseTemp -ChildPath ("reachin-blender-seed-" + [Guid]::NewGuid().ToString('N'))
+$RunId = [Guid]::NewGuid().ToString('N')
+$TempRoot = Join-Path -Path $BaseTemp -ChildPath ("reachin-blender-seed-" + $RunId)
 $DockerConfigDir = Join-Path -Path $TempRoot -ChildPath 'docker-config'
 $StageDir = Join-Path -Path $TempRoot -ChildPath 'stage'
+$VolumeStaging = "/cache/.staging-$DigestHex-$RunId"
 New-Item -ItemType Directory -Path $DockerConfigDir, $StageDir -Force | Out-Null
 
 $OldDockerConfig = $env:DOCKER_CONFIG
@@ -141,31 +162,35 @@ try {
         }
     }
 
+    $PublishLfPath = Join-Path -Path $TempRoot -ChildPath 'publish-cache-entry.sh'
+    $PublishLfBody = [System.IO.File]::ReadAllText($PublishScriptPath).Replace("`r`n", "`n")
+    [System.IO.File]::WriteAllText($PublishLfPath, $PublishLfBody, [System.Text.UTF8Encoding]::new($false))
+
     $PullCid = (docker create $Ref /never-run).Trim()
     if ($LASTEXITCODE -ne 0 -or -not $PullCid) {
         throw "docker create failed for $Ref"
     }
-    $CopyCid = (docker create -v "${VolumeName}:/cache" $HelperImage /bin/sh -c "mkdir -p /cache/$DigestHex/carrier && rm -rf /cache/$DigestHex/carrier/*").Trim()
+    $CopyCid = (docker create -v "${VolumeName}:/cache" $HelperImage /bin/sh -c "mkdir -p '$VolumeStaging/carrier'").Trim()
     if ($LASTEXITCODE -ne 0 -or -not $CopyCid) {
-        throw 'Failed to create helper container for volume seeding'
+        throw 'Failed to create helper container for volume staging'
     }
     docker start -a $CopyCid | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        throw 'Failed to prepare cache entry directory inside volume'
+        throw 'Failed to prepare same-volume staging directory'
     }
 
-    # Copy tiny metadata files from user-owned temp dir
-    docker cp "$StageDir/." "${CopyCid}:/cache/$DigestHex/"
+    # Copy metadata files into same-volume staging (never touching existing verified entry)
+    docker cp "$StageDir/." "${CopyCid}:$VolumeStaging/"
     if ($LASTEXITCODE -ne 0) {
-        throw 'Failed to copy metadata files into volume'
+        throw 'Failed to copy metadata files into staging directory'
     }
 
     # Stream /carrier/. directly container-to-container via cmd.exe binary pipe
     # (avoids Windows NTFS ACL issues on C:\WINDOWS\TEMP and avoids PowerShell text-pipe corruption)
-    Write-Host '[seed] Streaming /carrier/. directly into Docker volume ...'
-    & cmd.exe /d /c "docker cp ${PullCid}:/carrier/. - | docker cp - ${CopyCid}:/cache/$DigestHex/carrier"
+    Write-Host "[seed] Streaming /carrier/. into same-volume staging ($VolumeStaging) ..."
+    & cmd.exe /d /c "docker cp ${PullCid}:/carrier/. - | docker cp - ${CopyCid}:$VolumeStaging/carrier"
     if ($LASTEXITCODE -ne 0) {
-        throw 'Failed to stream /carrier/. into volume'
+        throw 'Failed to stream /carrier/. into staging directory'
     }
 
     docker rm $PullCid | Out-Null
@@ -173,16 +198,19 @@ try {
     docker rm $CopyCid | Out-Null
     $CopyCid = ''
 
-    docker run --rm -v "${VolumeName}:/cache" $HelperImage /bin/sh -c "chmod -R a+rX /cache/$DigestHex && test -f /cache/$DigestHex/matched-ref.txt && test -f /cache/$DigestHex/labels.json && test -f /cache/$DigestHex/carrier/receipt.json && test -f /cache/$DigestHex/carrier/licenses.json && ls -la /cache/$DigestHex /cache/$DigestHex/carrier"
+    # Verify full archive SHA-256 + metadata and atomically swap into /cache/$DigestHex
+    docker run --rm -v "${VolumeName}:/cache" -v "${PublishLfPath}:/tmp/publish-cache-entry.sh:ro" $HelperImage /bin/sh /tmp/publish-cache-entry.sh /cache $DigestHex $Ref $VolumeStaging $ArchiveName $ArchiveSha256
     if ($LASTEXITCODE -ne 0) {
-        throw 'Failed to verify permissions/files on seeded cache entry'
+        throw 'Failed to verify and atomically publish staged cache entry'
     }
 
-    Write-Host "[seed] Successfully seeded $VolumeName/$DigestHex/"
+    Write-Host "[seed] Successfully verified and published $VolumeName/$DigestHex/"
     Write-Host '[seed] Remember: downstream ci/blender/consume.py install still verifies full SHA-256, labels, receipt, and licenses.'
 } finally {
     if ($PullCid) { docker rm $PullCid *> $null }
     if ($CopyCid) { docker rm $CopyCid *> $null }
+    # Always remove abandoned same-volume staging dir without touching the verified cache entry
+    docker run --rm -v "${VolumeName}:/cache" $HelperImage /bin/sh -c "rm -rf '$VolumeStaging'" *> $null
     if (Test-Path -LiteralPath $DockerConfigDir) {
         $env:DOCKER_CONFIG = $DockerConfigDir
         docker logout ghcr.io *> $null

@@ -44,10 +44,17 @@ flowchart TD
 | **`write_collaborator`** | 动态查询 `GET /repos/{owner}/{repo}/collaborators/{actor}/permission`，仅放行 `admin` / `maintain` / `write` | `Metadata: Read` + `Administration: Read` | 组织/开源项目按协作者权限动态放行 |
 
 此外支持：
-- `--scope repo|org`（默认 `repo`；设为 `org` 时探测 `GET /orgs/{org}/actions/runners`，配合 `--org` 使用）。
+- `--scope repo|org`（默认 `repo`；设为 `org` 时探测 `GET /orgs/{org}/actions/runners` 或指定 `--org-runner-group-id` 探测 `/orgs/{org}/actions/runner-groups/{id}/runners`）。
+  - **Org 模式注意**：组织级探测需要 `Self-hosted runners: Read-only` 权限，且不带 `--org-runner-group-id` / 唯一组标签时，`GET /orgs/{org}/actions/runners` **不会**按仓库 runner group ACL 自动过滤。
 - `--allowed-push-refs`（逗号分隔，默认 `refs/heads/main`）。
 - `--require-label`（可选 PR 标签门控，留空表示自动路由）。
 - `--busy-policy idle_only|allow_busy`（默认 `idle_only`，忙碌即回退云端不排队）。
+
+### 快照路由与标签失效边界（重要）
+
+- `pick_runner.py` 命中本机时，会在输出的 `runs-on` 中**强制保留**非空的 `--idle-label`（默认 `host-idle`），避免同池中“已暂停机器”接走任务。
+- **快照不是原子预留**：从 `pick-runner` 查 API 到目标 Job 实际被拾取之间，若本机突然摘除 `host-idle` 或离线，GitHub Actions **不会**自动把已排队的 Job 改派回云端。
+- **标签不是安全边界**：PR 标签与 Runner 标签仅作为调度选择器，真正的信任判断必须来自固定默认分支上的 `pick_runner.py`。
 
 ### Fine-Grained PAT 配置（`RUNNER_PROBE_TOKEN`）
 
@@ -60,16 +67,17 @@ flowchart TD
 
 [`host_governor.py`](host_governor.py)（纯标准库，跨 Windows/Linux）在宿主机后台采集 CPU 功耗/占用/温度、GPU 温度/功耗/显存、可用内存、AC 供电状态与手动暂停文件，通过**滞回（hysteresis）+ 连续采样防抖（debounce）**动态管理匹配 Runner 的 `host-idle` 标签：
 
-- 本机空闲（连续 `idle_samples=4` 次达标）→ 给所有匹配的 Windows / Linux Runner **加上** `host-idle` 标签。
-- 本机繁忙（连续 `busy_samples=2` 次触发；或手动暂停 / 电池供电 / 显存超阈值立即触发）→ **移除** `host-idle` 标签，`pick_runner.py` 返回 `host_busy` 并立刻回退云端。
-- Governor 进程优雅退出（`SIGINT`/`SIGTERM`）时自动移除 `host-idle`（fail-closed）。
-- 单一 Governor 可同时管控同一台机器上的 Windows 与 Linux Docker 两个 Runner，防止双端争抢。
+- 本机空闲（连续 `idle_samples=4` 次达标）→ 仅给**显式绑定本机**的 Runner（`--runner-names` / `--runner-ids` / 唯一 `--host-label`）**加上** `host-idle` 标签。脚本会拒绝空作用域或 `local-ci` / `self-hosted` / `windows` / `linux` 等共享池标签，防止误改其他机器。
+- 本机繁忙（连续 `busy_samples=2` 次触发；或手动暂停 / 电池供电 / 显存超阈值 / 缺少核心容量或电源遥测立即触发）→ **移除** `host-idle` 标签，`pick_runner.py` 返回 `host_busy` 并回退云端。
+- 核心遥测（`cpu_util_pct`、`free_ram_gb`，以及启用 `require_ac_power` 时的 `ac_online`）缺失时一律 fail-closed 判为不可用；可选传感器（CPU/GPU 温度、功耗、VRAM）仍允许为空。
+- **故障边界说明**：Governor 优雅退出（`SIGINT`/`SIGTERM`）时的删标签清理是 **best-effort**；若遇 `SIGKILL`、断电或 `DELETE` API 失败，旧 `host-idle` 标签可能短暂残留，直到进程重启对账（`reconcile_seconds=120`）或 GitHub 判定机器离线。
 
-**权限隔离（重要）：**
-- GitHub Actions 里的 `RUNNER_PROBE_TOKEN` **保持只读**（`Administration: Read-only`）。
-- 本机 Governor 使用独立的环境变量 `RUNNER_GOVERNOR_TOKEN`（**仅保存在本机，切勿上传到 Actions Secrets**）：
+**凭据与执行身份隔离（重要）：**
+- GitHub Actions 里的 `RUNNER_PROBE_TOKEN` **保持只读**（Repo：`Administration: Read-only`；Org：`Self-hosted runners: Read-only`）。
+- 本机 Governor 使用独立的管理凭据（**仅保存在本机，切勿上传到 Actions Secrets**）：
   - Repo 级：Fine-grained PAT → `Administration: Read and write`
   - Org 级：Fine-grained PAT → `Self-hosted runners: Read and write`
+- **不要让 CI Job 进程与 Governor 共享同一个高权限 Windows 用户凭据**：仅在 `start-runner.ps1` 中清空当前进程环境变量**不足以**隔离同用户下的凭据或文件。生产用法应将 CI Runner 放在独立的非管理员账号下，并将 Governor 及其 PAT（通过 ACL 受保护的 `--token-file` 或独立账号凭据存储）放在单独身份中运行。
 
 ```powershell
 # 1. 实时探测本机传感器与判定（不调用 GitHub API）
@@ -82,12 +90,11 @@ python ci\local-runner\host_governor.py pause --duration 2h --reason "gaming"
 python ci\local-runner\host_governor.py resume
 python ci\local-runner\host_governor.py status
 
-# 4. 前台干跑观察（不调 API，打印预期标签操作）
-python ci\local-runner\host_governor.py watch --dry-run
+# 4. 前台干跑观察（不调 API，显式绑定本机 runner 名称或唯一 host-label）
+python ci\local-runner\host_governor.py watch --runner-names "win-myhost-myrepo,linux-myhost-myrepo" --dry-run
 
-# 5. 正式运行（也可通过 setup-runner.ps1 -InstallGovernorTask 注册登录自启）
-$env:RUNNER_GOVERNOR_TOKEN = "<LOCAL_ONLY_PAT>"
-python ci\local-runner\host_governor.py watch --config ci\local-runner\governor.config.example.json
+# 5. 正式运行（推荐使用 ACL 受保护的 --token-file）
+python ci\local-runner\host_governor.py watch --repository "<owner>/<repo>" --runner-names "win-myhost-myrepo,linux-myhost-myrepo" --token-file "C:\path\to\governor.token"
 ```
 
 **高 TDP 笔记本阈值调优建议：**
@@ -160,14 +167,18 @@ jobs:
       use_local_win: ${{ steps.pick.outputs.use_local_win }}
       use_local_linux: ${{ steps.pick.outputs.use_local_linux }}
     steps:
+      # Always check out the trusted default branch for routing decisions —
+      # NEVER execute pick_runner.py from an untrusted candidate PR checkout.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - id: pick
         env:
           RUNNER_PROBE_TOKEN: ${{ secrets.RUNNER_PROBE_TOKEN }}
           LOCAL_RUNNER_ALLOWLIST: ${{ vars.LOCAL_RUNNER_ALLOWLIST }}
           LOCAL_RUNNER_TRUST_MODE: ${{ vars.LOCAL_RUNNER_TRUST_MODE || 'owner_or_allowlist' }}
+          LOCAL_RUNNER_ORG_GROUP_ID: ${{ vars.LOCAL_RUNNER_ORG_GROUP_ID }}
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |

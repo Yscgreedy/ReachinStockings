@@ -47,6 +47,15 @@
 .PARAMETER GovernorConfigPath
     Optional path to governor JSON config file used with -InstallGovernorTask.
 
+.PARAMETER GovernorRunnerNames
+    Comma-separated runner names managed by the governor task (defaults to -RunnerName).
+
+.PARAMETER GovernorHostLabel
+    Optional unique per-host label managed by the governor task (must not be a shared pool label).
+
+.PARAMETER GovernorTokenFile
+    Optional path to an ACL-protected file containing the governor PAT (preferred over shared user env).
+
 .PARAMETER VisibleWindow
     When set, launches the runner and governor in visible console windows instead of silent
     background mode (default: silent via wscript.exe logging to <WorkDir>\logs\).
@@ -69,6 +78,9 @@ param(
     [switch]$SkipStartupTask,
     [switch]$InstallGovernorTask,
     [string]$GovernorConfigPath = '',
+    [string]$GovernorRunnerNames = '',
+    [string]$GovernorHostLabel = '',
+    [string]$GovernorTokenFile = '',
     [switch]$VisibleWindow
 )
 
@@ -390,8 +402,20 @@ if ($InstallGovernorTask) {
         throw 'Could not locate a Python 3 executable for host_governor.py (install Python 3 or add it to PATH).'
     }
     $GovArgs = "`"$GovScript`" watch --repository `"$($RepoUrl -replace '^https://github\.com/', '')`""
+    if ($GovernorHostLabel) {
+        $GovArgs += " --host-label `"$GovernorHostLabel`""
+    } else {
+        $EffectiveGovRunners = if ($GovernorRunnerNames) { $GovernorRunnerNames } else { $RunnerName }
+        $GovArgs += " --runner-names `"$EffectiveGovRunners`""
+    }
+    if ($GovernorTokenFile) {
+        $GovArgs += " --token-file `"$GovernorTokenFile`""
+    }
     if ($GovernorConfigPath) {
         $GovArgs += " --config `"$GovernorConfigPath`""
+    }
+    if (-not $SkipStartupTask) {
+        Write-Warning '[setup] SECURITY: Installing both runner and governor under the same Windows user does not isolate CI jobs from user-scoped admin credentials. For production isolation, run jobs under a dedicated non-admin account and store the governor PAT under a separate identity or ACL-protected --token-file.'
     }
     $GovTaskName = "LocalCIGovernor-$Slug"
     $GovLog = Join-Path -Path $LogsDir -ChildPath 'governor.log'
@@ -407,7 +431,8 @@ if ($InstallGovernorTask) {
             Register-LogonTask -Name $GovTaskName -Execute $WscriptExe -Arguments "//B //Nologo `"$GovVbsPath`"" -WorkingDirectory $GovWorkDir
             Write-Host "[setup] Governor runs silently (log: $GovLog)."
         }
-        Write-Host "[setup] Governor configured with Python: $PyExe (expects RUNNER_GOVERNOR_TOKEN in user env)."
+        $TokenHint = if ($GovernorTokenFile) { "token-file: $GovernorTokenFile" } else { 'expects RUNNER_GOVERNOR_TOKEN in dedicated governor env' }
+        Write-Host "[setup] Governor configured with Python: $PyExe ($TokenHint)."
     }
 }
 

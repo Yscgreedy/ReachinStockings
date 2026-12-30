@@ -104,6 +104,16 @@ if (-not $DisableIncremental) {
     $env:CARGO_INCREMENTAL = '1'
 }
 
+# Scrub any governor admin credential from the runner process environment.
+# Note: clearing process env alone does NOT isolate CI jobs from user-scoped
+# env vars when runner and governor share the same Windows user account.
+Remove-Item -Path 'Env:\RUNNER_GOVERNOR_TOKEN' -ErrorAction SilentlyContinue
+$userGovToken = [Environment]::GetEnvironmentVariable('RUNNER_GOVERNOR_TOKEN', 'User')
+if (-not [string]::IsNullOrWhiteSpace($userGovToken)) {
+    Write-Warning '[start] SECURITY WARNING: RUNNER_GOVERNOR_TOKEN is set in this same Windows user account. Clearing process env alone does not isolate CI jobs; use a dedicated non-admin runner account or ACL-protected --token-file for the governor.'
+}
+$userGovToken = ''
+
 $isHuacnleeCargo = $false
 $cargoCmd = Get-Command -Name 'cargo.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($null -ne $cargoCmd) {

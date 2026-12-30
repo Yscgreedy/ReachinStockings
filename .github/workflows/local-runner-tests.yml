@@ -1,0 +1,70 @@
+name: Local runner unit and config tests
+
+on:
+  pull_request:
+    paths:
+      - 'ci/local-runner/**'
+      - 'ci/blender/pull-carrier.sh'
+      - '.github/workflows/local-runner-tests.yml'
+      - '.github/workflows/local-runner-probe.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'ci/local-runner/**'
+      - 'ci/blender/pull-carrier.sh'
+      - '.github/workflows/local-runner-tests.yml'
+      - '.github/workflows/local-runner-probe.yml'
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  local-runner-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Run pick_runner, host_governor, and Docker overlay tests
+        run: python3 -m unittest discover -s ci/local-runner -p 'test_*.py' -v
+
+      - name: Run Reachin Blender cache and atomic publish tests
+        run: python3 -m unittest discover -s ci/local-runner/overlays/reachin -p 'test_*.py' -v
+
+      - name: Verify docker compose overlay defaults and explicit override
+        run: |
+          set -euo pipefail
+          default_cfg="$(env -u NODE_DIST_URL docker compose --env-file /dev/null \
+            -f ci/local-runner/linux-docker/docker-compose.yml \
+            -f ci/local-runner/overlays/reachin/docker-compose.reachin.yml config)"
+          printf '%s\n' "$default_cfg" | grep -q 'NODE_DIST_URL: https://nodejs.org/dist'
+
+          override_cfg="$(NODE_DIST_URL=https://npmmirror.com/mirrors/node docker compose --env-file /dev/null \
+            -f ci/local-runner/linux-docker/docker-compose.yml \
+            -f ci/local-runner/overlays/reachin/docker-compose.reachin.yml config)"
+          printf '%s\n' "$override_cfg" | grep -q 'NODE_DIST_URL: https://npmmirror.com/mirrors/node'
+
+      - name: Smoke check missing-telemetry governor fail-closed and unscoped rejection
+        run: |
+          python3 - <<'PY'
+          import sys
+          sys.path.insert(0, "ci/local-runner")
+          import host_governor as hg
+
+          cfg = hg.GovernorConfig(idle_samples=4)
+          sample = hg.HostSample(timestamp=1.0)
+          state = hg.GovernorState()
+          verdicts = [hg.step_state(state, sample, cfg)[0] for _ in range(4)]
+          assert verdicts == [False, False, False, False], verdicts
+
+          try:
+              hg.validate_target_scope(hg.GovernorConfig(match_label="local-ci"))
+              raise AssertionError("Expected ValueError for broad shared pool label")
+          except ValueError:
+              pass
+          print("OK: fail-closed missing telemetry and strict host scope verified")
+          PY

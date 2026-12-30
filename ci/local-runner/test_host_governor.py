@@ -79,8 +79,8 @@ class HostGovernorTests(unittest.TestCase):
                 self.assertIn(rule_name, ev.active_rules)
                 self.assertEqual(ev.immediate_busy, expect_immediate)
 
-    def test_missing_sensors_gracefully_ignored(self) -> None:
-        cfg = hg.GovernorConfig()
+    def test_missing_required_telemetry_fails_closed_unavailable(self) -> None:
+        cfg = hg.GovernorConfig(idle_samples=4)
         sample = hg.HostSample(
             timestamp=1000.0,
             cpu_util_pct=None,
@@ -93,8 +93,41 @@ class HostGovernorTests(unittest.TestCase):
             vram_used_mib=None,
         )
         ev = hg.evaluate_sample(sample, cfg)
+        self.assertTrue(ev.sample_busy)
+        self.assertTrue(ev.immediate_busy)
+        self.assertIn("telemetry_unavailable:cpu_util_pct", ev.active_rules)
+        self.assertIn("telemetry_unavailable:free_ram_gb", ev.active_rules)
+        self.assertIn("telemetry_unavailable:ac_online", ev.active_rules)
+
+        state = hg.GovernorState()
+        results = [hg.step_state(state, sample, cfg)[0] for _ in range(4)]
+        self.assertEqual(results, [False, False, False, False])
+
+    def test_optional_sensors_may_be_missing_when_core_telemetry_present(self) -> None:
+        cfg = hg.GovernorConfig(require_ac_power=True)
+        sample = hg.HostSample(
+            timestamp=1000.0,
+            cpu_util_pct=12.0,
+            cpu_power_w=None,
+            cpu_temp_c=None,
+            free_ram_gb=16.0,
+            ac_online=True,
+            gpu_temp_c=None,
+            gpu_power_w=None,
+            vram_used_mib=None,
+        )
+        ev = hg.evaluate_sample(sample, cfg)
         self.assertFalse(ev.sample_busy)
         self.assertEqual(ev.reasons, ())
+
+        cfg_no_ac = hg.GovernorConfig(require_ac_power=False)
+        sample_no_ac = hg.HostSample(
+            timestamp=1000.0,
+            cpu_util_pct=12.0,
+            free_ram_gb=16.0,
+            ac_online=None,
+        )
+        self.assertFalse(hg.evaluate_sample(sample_no_ac, cfg_no_ac).sample_busy)
 
     def test_hysteresis_band_prevents_flapping(self) -> None:
         cfg = hg.GovernorConfig()
@@ -167,10 +200,33 @@ class HostGovernorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             hg.parse_duration("abc")
 
+    def test_governor_scope_rejects_broad_pool_and_isolates_host(self) -> None:
+        three_hosts = [
+            {"id": 10, "name": "host-a-win", "labels": [{"name": "self-hosted"}, {"name": "local-ci"}, {"name": "host-a"}]},
+            {"id": 20, "name": "host-b-win", "labels": [{"name": "self-hosted"}, {"name": "local-ci"}, {"name": "host-b"}]},
+            {"id": 30, "name": "host-c-linux", "labels": [{"name": "self-hosted"}, {"name": "local-ci"}, {"name": "host-c"}]},
+        ]
+        # Empty scope rejected
+        with self.assertRaises(ValueError):
+            hg.match_governed_runners(three_hosts, hg.GovernorConfig())
+        # Broad shared pool labels rejected
+        for bad_lbl in ("local-ci", "self-hosted", "windows", "linux"):
+            with self.assertRaises(ValueError):
+                hg.match_governed_runners(three_hosts, hg.GovernorConfig(match_label=bad_lbl))
+            with self.assertRaises(ValueError):
+                hg.match_governed_runners(three_hosts, hg.GovernorConfig(host_label=bad_lbl))
+        # Explicit runner_names / runner_ids / unique host_label isolate only host A
+        by_name = hg.match_governed_runners(three_hosts, hg.GovernorConfig(runner_names=("host-a-win",)))
+        self.assertEqual([r["name"] for r in by_name], ["host-a-win"])
+        by_id = hg.match_governed_runners(three_hosts, hg.GovernorConfig(runner_ids=(10,)))
+        self.assertEqual([r["id"] for r in by_id], [10])
+        by_host_lbl = hg.match_governed_runners(three_hosts, hg.GovernorConfig(host_label="host-a"))
+        self.assertEqual([r["name"] for r in by_host_lbl], ["host-a-win"])
+
     def test_sync_runner_labels_add_remove_multi_and_ignore_404(self) -> None:
         cfg = hg.GovernorConfig(
             repository="acme/demo-repo",
-            match_label="local-ci",
+            runner_names=("win-devbox", "linux-devbox"),
             idle_label="host-idle",
         )
         calls: list[tuple[str, str]] = []
@@ -216,10 +272,16 @@ class HostGovernorTests(unittest.TestCase):
         self.assertTrue(any(m == "DELETE" and "/runners/20/labels/host-idle" in u for m, u in calls))
 
     def test_sync_runner_labels_dry_run_skips_api(self) -> None:
-        cfg = hg.GovernorConfig(repository="acme/demo-repo")
+        cfg = hg.GovernorConfig(repository="acme/demo-repo", runner_names=("win-devbox",))
         actions = hg.sync_runner_labels(cfg, "", True, dry_run=True)
         self.assertEqual(len(actions), 1)
         self.assertIn("[dry-run] ADD 'host-idle'", actions[0])
+
+    def test_load_token_from_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tok_file = Path(tmp) / "governor.token"
+            tok_file.write_text("  fake-governor-token-value \n", encoding="utf-8")
+            self.assertEqual(hg.load_governor_token(str(tok_file)), "fake-governor-token-value")
 
     def test_load_config_file_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
