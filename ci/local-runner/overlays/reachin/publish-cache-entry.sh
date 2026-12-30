@@ -1,11 +1,24 @@
 #!/bin/sh
-# Verifies a staged Blender carrier cache entry in-place and atomically publishes
-# it into <cache_root>/<digest_hex> on the same filesystem without disturbing any
-# previously verified cache entry on error or interruption.
+# Content-addressed Blender carrier cache publisher (POSIX sh, Alpine/Ubuntu/Git Bash).
+#
+# Guarantees zero disruption for already-verified entries:
+#   - Acquires an exclusive same-volume lock directory before inspecting/publishing.
+#   - If <cache_root>/<digest_hex> already exists and passes full verification,
+#     removes staging and exits 0 (strict no-op; never renames or disturbs live entry).
+#   - If <cache_root>/<digest_hex> already exists and is corrupted, refuses live
+#     replacement unless --repair is explicitly passed (maintenance window).
+#   - For first-time publish, verifies staging completely before a single atomic
+#     same-filesystem rename into <cache_root>/<digest_hex>.
 set -eu
 
+REPAIR=0
+if [ "${1:-}" = "--repair" ]; then
+  REPAIR=1
+  shift
+fi
+
 if [ "$#" -ne 6 ]; then
-  echo "Usage: publish-cache-entry.sh <cache_root> <digest_hex> <expected_ref> <staging_dir> <expected_archive_name> <expected_archive_sha256>" >&2
+  echo "Usage: publish-cache-entry.sh [--repair] <cache_root> <digest_hex> <expected_ref> <staging_dir> <expected_archive_name> <expected_archive_sha256>" >&2
   exit 2
 fi
 
@@ -17,57 +30,108 @@ ARCHIVE_NAME="$5"
 ARCHIVE_SHA256="$6"
 
 DEST="${CACHE_ROOT%/}/${DIGEST_HEX}"
-BACKUP="${CACHE_ROOT%/}/.backup-${DIGEST_HEX}-$$"
+LOCK_DIR="${CACHE_ROOT%/}/.lock-${DIGEST_HEX}"
+CORRUPT_BACKUP="${CACHE_ROOT%/}/.corrupt-${DIGEST_HEX}-$$"
+HAVE_LOCK=0
 
-cleanup_staging() {
+cleanup() {
   if [ -d "$STAGING_DIR" ]; then
     rm -rf "$STAGING_DIR"
   fi
+  if [ "$HAVE_LOCK" -eq 1 ] && [ -d "$LOCK_DIR" ]; then
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+# Exclusive same-volume lock (prevents concurrent seeders racing on one digest)
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  echo "Cache publish locked: another seeder holds ${LOCK_DIR}" >&2
+  exit 1
+fi
+HAVE_LOCK=1
+
+is_json_object_file() {
+  _jf="$1"
+  [ -s "$_jf" ] || return 1
+  if command -v jq >/dev/null 2>&1; then
+    jq -e 'type == "object"' "$_jf" >/dev/null 2>&1
+    return $?
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); assert isinstance(d, dict)' "$_jf" >/dev/null 2>&1
+    return $?
+  fi
+  # Minimal POSIX fallback (e.g. minimal Alpine without jq/python3)
+  _compact="$(tr -d ' \t\r\n' < "$_jf")"
+  case "$_compact" in
+    \{*\}) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
-# Verify required metadata files
-for f in matched-ref.txt labels.json carrier/receipt.json carrier/licenses.json "carrier/${ARCHIVE_NAME}"; do
-  if [ ! -s "${STAGING_DIR}/${f}" ]; then
-    echo "Cache staging verification failed: missing or empty ${f}" >&2
-    cleanup_staging
-    exit 1
+verify_entry() {
+  _dir="$1"
+  for _f in matched-ref.txt labels.json carrier/receipt.json carrier/licenses.json "carrier/${ARCHIVE_NAME}"; do
+    if [ ! -s "${_dir}/${_f}" ]; then
+      echo "Verification failed (${_dir}): missing or empty ${_f}" >&2
+      return 1
+    fi
+  done
+
+  for _jf in labels.json carrier/receipt.json carrier/licenses.json; do
+    if ! is_json_object_file "${_dir}/${_jf}"; then
+      echo "Verification failed (${_dir}): invalid JSON object in ${_jf}" >&2
+      return 1
+    fi
+  done
+
+  _actual_ref="$(tr -d '\r\n' < "${_dir}/matched-ref.txt")"
+  if [ "$_actual_ref" != "$EXPECTED_REF" ]; then
+    echo "Verification failed (${_dir}): ref mismatch (${_actual_ref} != ${EXPECTED_REF})" >&2
+    return 1
   fi
-done
 
-ACTUAL_REF="$(tr -d '\r\n' < "${STAGING_DIR}/matched-ref.txt")"
-if [ "$ACTUAL_REF" != "$EXPECTED_REF" ]; then
-  echo "Cache staging verification failed: ref mismatch (${ACTUAL_REF} != ${EXPECTED_REF})" >&2
-  cleanup_staging
-  exit 1
-fi
+  _actual_sha="$(sha256sum "${_dir}/carrier/${ARCHIVE_NAME}" | awk '{print tolower($1)}')"
+  _expected_sha="$(printf '%s' "$ARCHIVE_SHA256" | tr '[:upper:]' '[:lower:]')"
+  if [ "$_actual_sha" != "$_expected_sha" ]; then
+    echo "Verification failed (${_dir}): archive SHA-256 mismatch (${_actual_sha} != ${_expected_sha})" >&2
+    return 1
+  fi
+  return 0
+}
 
-ACTUAL_SHA="$(sha256sum "${STAGING_DIR}/carrier/${ARCHIVE_NAME}" | awk '{print tolower($1)}')"
-EXPECTED_SHA="$(printf '%s' "$ARCHIVE_SHA256" | tr '[:upper:]' '[:lower:]')"
-if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
-  echo "Cache staging verification failed: archive SHA-256 mismatch (${ACTUAL_SHA} != ${EXPECTED_SHA})" >&2
-  cleanup_staging
-  exit 1
-fi
-
-chmod -R a+rX "$STAGING_DIR"
-
-# Same-volume atomic swap preserving previous verified entry on failure
 if [ -e "$DEST" ]; then
-  rm -rf "$BACKUP"
-  mv "$DEST" "$BACKUP"
-  if ! mv "$STAGING_DIR" "$DEST"; then
-    mv "$BACKUP" "$DEST" || true
-    cleanup_staging
-    echo "Cache publish failed; restored previous verified entry at ${DEST}" >&2
+  if verify_entry "$DEST"; then
+    echo "Verified existing cache entry at ${DEST}; no-op."
+    exit 0
+  fi
+  if [ "$REPAIR" -ne 1 ]; then
+    echo "Existing cache entry at ${DEST} is corrupted; refusing live replacement without --repair during a maintenance window." >&2
     exit 1
   fi
-  rm -rf "$BACKUP"
-else
-  if ! mv "$STAGING_DIR" "$DEST"; then
-    cleanup_staging
-    echo "Cache publish failed moving ${STAGING_DIR} -> ${DEST}" >&2
+  # Explicit maintenance-window repair: verify replacement completely BEFORE touching DEST
+  if ! verify_entry "$STAGING_DIR"; then
+    echo "Repair aborted: staged replacement failed verification; leaving ${DEST} unchanged." >&2
     exit 1
   fi
+  chmod -R a+rX "$STAGING_DIR"
+  rm -rf "$CORRUPT_BACKUP"
+  mv "$DEST" "$CORRUPT_BACKUP"
+  if ! mv "$STAGING_DIR" "$DEST"; then
+    mv "$CORRUPT_BACKUP" "$DEST" || true
+    echo "Repair publish failed; restored ${DEST}." >&2
+    exit 1
+  fi
+  rm -rf "$CORRUPT_BACKUP"
+  echo "Repaired verified cache entry at ${DEST}"
+  exit 0
 fi
 
+# First-time publish: verify staging completely, then single atomic same-volume rename
+if ! verify_entry "$STAGING_DIR"; then
+  exit 1
+fi
+chmod -R a+rX "$STAGING_DIR"
+mv "$STAGING_DIR" "$DEST"
 echo "Published verified cache entry at ${DEST}"

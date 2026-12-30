@@ -145,7 +145,8 @@ docker compose up -d --build
 # 1. 在宿主机一次性填充 Blender 5.3 carrier 本地只读缓存卷
 .\ci\local-runner\overlays\reachin\seed-blender-cache.ps1
 
-# 2. 使用通用 compose + Reachin overlay 启动
+# 2. 两阶段构建并启动（兼容所有 Docker Compose v2+ 版本）
+docker compose -f ci/local-runner/linux-docker/docker-compose.yml build
 docker compose `
   -f ci/local-runner/linux-docker/docker-compose.yml `
   -f ci/local-runner/overlays/reachin/docker-compose.reachin.yml `

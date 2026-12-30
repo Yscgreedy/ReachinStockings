@@ -281,7 +281,51 @@ class HostGovernorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tok_file = Path(tmp) / "governor.token"
             tok_file.write_text("  fake-governor-token-value \n", encoding="utf-8")
+            try:
+                tok_file.chmod(0o600)
+            except OSError:
+                pass
             self.assertEqual(hg.load_governor_token(str(tok_file)), "fake-governor-token-value")
+
+    def test_load_token_from_file_rejects_world_readable_on_posix(self) -> None:
+        import os
+
+        if os.name != "posix":
+            self.skipTest("POSIX mode check applies only on POSIX hosts")
+        with tempfile.TemporaryDirectory() as tmp:
+            tok_file = Path(tmp) / "governor.token"
+            tok_file.write_text("fake-token\n", encoding="utf-8")
+            tok_file.chmod(0o644)
+            with self.assertRaises(PermissionError):
+                hg.load_governor_token(str(tok_file))
+
+    def test_validate_config_finite_ranges_and_selector_union(self) -> None:
+        hg.validate_config(hg.GovernorConfig())
+        with self.assertRaises(ValueError):
+            hg.validate_config(hg.GovernorConfig(poll_seconds=float("nan")))
+        with self.assertRaises(ValueError):
+            hg.validate_config(hg.GovernorConfig(poll_seconds=0.0))
+        with self.assertRaises(ValueError):
+            hg.validate_config(hg.GovernorConfig(cpu_util_pct=hg.Threshold(120.0, 50.0, "high")))
+        with self.assertRaises(ValueError):
+            hg.validate_config(hg.GovernorConfig(cpu_power_w=hg.Threshold(40.0, 50.0, "high")))
+        with self.assertRaises(ValueError):
+            hg.validate_config(hg.GovernorConfig(free_ram_gb=hg.Threshold(8.0, 6.0, "low")))
+        # Ambiguous host_label + match_label rejected
+        with self.assertRaises(ValueError):
+            hg.validate_target_scope(hg.GovernorConfig(host_label="host-a", match_label="custom-a"))
+        # Explicit union (OR) of runner_ids + runner_names + host_label
+        pool = [
+            {"id": 10, "name": "host-a-win", "labels": [{"name": "self-hosted"}, {"name": "local-ci"}]},
+            {"id": 20, "name": "host-a-linux", "labels": [{"name": "self-hosted"}, {"name": "local-ci"}]},
+            {"id": 30, "name": "host-a-gpu", "labels": [{"name": "self-hosted"}, {"name": "host-a"}]},
+            {"id": 40, "name": "host-b-win", "labels": [{"name": "self-hosted"}, {"name": "local-ci"}]},
+        ]
+        matched = hg.match_governed_runners(
+            pool,
+            hg.GovernorConfig(runner_ids=(10,), runner_names=("host-a-linux",), host_label="host-a"),
+        )
+        self.assertEqual([r["id"] for r in matched], [10, 20, 30])
 
     def test_load_config_file_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

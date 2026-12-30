@@ -24,6 +24,10 @@
 .PARAMETER IsolateCargoHome
     Ignore any host CARGO_HOME environment variable and isolate cargo cache under <WorkDir>\cargo-home.
 
+.PARAMETER AllowSharedUserGovernorToken
+    Explicit opt-in when RUNNER_GOVERNOR_TOKEN is present in the same Windows user account
+    (single-user personal workstation only; NOT isolated for untrusted CI workloads).
+
 .EXAMPLE
     .\start-runner.ps1
     .\start-runner.ps1 -WorkDir D:\ci-runners\demo-repo -BuildJobs 12
@@ -35,7 +39,8 @@ param(
     [int]$BuildJobs = 0,
     [switch]$DisableLld,
     [switch]$DisableIncremental,
-    [switch]$IsolateCargoHome
+    [switch]$IsolateCargoHome,
+    [switch]$AllowSharedUserGovernorToken
 )
 
 Set-StrictMode -Version Latest
@@ -104,14 +109,19 @@ if (-not $DisableIncremental) {
     $env:CARGO_INCREMENTAL = '1'
 }
 
-# Scrub any governor admin credential from the runner process environment.
-# Note: clearing process env alone does NOT isolate CI jobs from user-scoped
-# env vars when runner and governor share the same Windows user account.
-Remove-Item -Path 'Env:\RUNNER_GOVERNOR_TOKEN' -ErrorAction SilentlyContinue
+# Enforce identity separation: fail closed if governor admin token is visible to this runner identity.
+$procGovToken = $env:RUNNER_GOVERNOR_TOKEN
 $userGovToken = [Environment]::GetEnvironmentVariable('RUNNER_GOVERNOR_TOKEN', 'User')
-if (-not [string]::IsNullOrWhiteSpace($userGovToken)) {
-    Write-Warning '[start] SECURITY WARNING: RUNNER_GOVERNOR_TOKEN is set in this same Windows user account. Clearing process env alone does not isolate CI jobs; use a dedicated non-admin runner account or ACL-protected --token-file for the governor.'
+if ((-not [string]::IsNullOrWhiteSpace($procGovToken)) -or (-not [string]::IsNullOrWhiteSpace($userGovToken))) {
+    if (-not $AllowSharedUserGovernorToken) {
+        $procGovToken = ''
+        $userGovToken = ''
+        throw 'Refusing to start CI runner: RUNNER_GOVERNOR_TOKEN is present in this Windows user/process environment. Clearing process env alone does not isolate CI jobs from same-user credentials. Move the runner to a dedicated non-admin account (preferred) or pass -AllowSharedUserGovernorToken on a personal single-user workstation.'
+    }
+    Remove-Item -Path 'Env:\RUNNER_GOVERNOR_TOKEN' -ErrorAction SilentlyContinue
+    Write-Warning '[start] UNSAFE OPT-IN (-AllowSharedUserGovernorToken): RUNNER_GOVERNOR_TOKEN is set in this same Windows user account; process env scrubbed, but CI jobs still share user-level identity.'
 }
+$procGovToken = ''
 $userGovToken = ''
 
 $isHuacnleeCargo = $false

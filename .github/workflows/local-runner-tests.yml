@@ -48,6 +48,17 @@ jobs:
             -f ci/local-runner/overlays/reachin/docker-compose.reachin.yml config)"
           printf '%s\n' "$override_cfg" | grep -q 'NODE_DIST_URL: https://npmmirror.com/mirrors/node'
 
+      - name: Build base and Reachin overlay images (no runner registration)
+        run: |
+          set -euo pipefail
+          docker compose --env-file /dev/null \
+            -f ci/local-runner/linux-docker/docker-compose.yml build
+          docker compose --env-file /dev/null \
+            -f ci/local-runner/linux-docker/docker-compose.yml \
+            -f ci/local-runner/overlays/reachin/docker-compose.reachin.yml build linux-runner
+          docker run --rm --entrypoint /bin/sh reachin-local-runner:ubuntu24.04 -c \
+            "rustc --version && cargo --version && node -v && npm -v && python3 -c 'import numpy, OpenEXR, jsonschema, PIL; print(\"QA venv OK\")'"
+
       - name: Smoke check missing-telemetry governor fail-closed and unscoped rejection
         run: |
           python3 - <<'PY'

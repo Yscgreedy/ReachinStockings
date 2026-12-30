@@ -91,6 +91,9 @@ class DockerOverlayConfigTests(unittest.TestCase):
         )
         self.assertEqual(default_proc.returncode, 0, msg=default_proc.stderr)
         self.assertIn("NODE_DIST_URL: https://nodejs.org/dist", default_proc.stdout)
+        self.assertIn("BASE_IMAGE: hybrid-local-runner:ubuntu24.04", default_proc.stdout)
+        self.assertNotIn("additional_contexts", default_proc.stdout)
+        self.assertNotIn("runner-base", default_proc.stdout)
 
         override_url = "https://npmmirror.com/mirrors/node"
         override_proc = subprocess.run(

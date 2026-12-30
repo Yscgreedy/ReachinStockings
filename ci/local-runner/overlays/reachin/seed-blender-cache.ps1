@@ -34,6 +34,11 @@
 .PARAMETER HelperImage
     Lightweight Linux image used to copy staged bytes into the named volume.
     Default: alpine:3.20
+
+.PARAMETER Repair
+    Explicit maintenance-window switch allowing replacement of a corrupted existing entry
+    for the same digest. Without -Repair, valid entries are a strict no-op and corrupted
+    entries refuse live replacement.
 #>
 [CmdletBinding()]
 param(
@@ -42,7 +47,8 @@ param(
     [string]$VolumeName = 'linux-docker_reachin-blender-carrier-cache',
     [string]$GhcrToken = '',
     [string]$GhcrUser = '',
-    [string]$HelperImage = 'alpine:3.20'
+    [string]$HelperImage = 'alpine:3.20',
+    [switch]$Repair
 )
 
 Set-StrictMode -Version Latest
@@ -198,8 +204,10 @@ try {
     docker rm $CopyCid | Out-Null
     $CopyCid = ''
 
-    # Verify full archive SHA-256 + metadata and atomically swap into /cache/$DigestHex
-    docker run --rm -v "${VolumeName}:/cache" -v "${PublishLfPath}:/tmp/publish-cache-entry.sh:ro" $HelperImage /bin/sh /tmp/publish-cache-entry.sh /cache $DigestHex $Ref $VolumeStaging $ArchiveName $ArchiveSha256
+    # Verify full archive SHA-256 + metadata and publish atomically (strict no-op if already valid)
+    $RepairArgs = @()
+    if ($Repair) { $RepairArgs += '--repair' }
+    docker run --rm -v "${VolumeName}:/cache" -v "${PublishLfPath}:/tmp/publish-cache-entry.sh:ro" $HelperImage /bin/sh /tmp/publish-cache-entry.sh @RepairArgs /cache $DigestHex $Ref $VolumeStaging $ArchiveName $ArchiveSha256
     if ($LASTEXITCODE -ne 0) {
         throw 'Failed to verify and atomically publish staged cache entry'
     }

@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -687,13 +689,61 @@ def _runner_label_set(runner: dict[str, Any]) -> set[str]:
     return result
 
 
+def validate_config(config: GovernorConfig) -> None:
+    """Validate finite numeric bounds and hysteresis ordering for all thresholds."""
+    if not math.isfinite(config.poll_seconds) or config.poll_seconds <= 0:
+        raise ValueError(f"poll_seconds must be finite and > 0 (got {config.poll_seconds}).")
+    if not math.isfinite(config.timeout_seconds) or config.timeout_seconds <= 0:
+        raise ValueError(f"timeout_seconds must be finite and > 0 (got {config.timeout_seconds}).")
+    if not math.isfinite(config.reconcile_seconds) or config.reconcile_seconds < 0:
+        raise ValueError(f"reconcile_seconds must be finite and >= 0 (got {config.reconcile_seconds}).")
+    if config.busy_samples < 1 or config.idle_samples < 1:
+        raise ValueError("busy_samples and idle_samples must be >= 1.")
+
+    thresholds = (
+        ("vram_used_mib", config.vram_used_mib, None),
+        ("gpu_temp_c", config.gpu_temp_c, None),
+        ("gpu_power_w", config.gpu_power_w, None),
+        ("cpu_power_w", config.cpu_power_w, None),
+        ("cpu_temp_c", config.cpu_temp_c, None),
+        ("cpu_util_pct", config.cpu_util_pct, 100.0),
+        ("free_ram_gb", config.free_ram_gb, None),
+    )
+    for name, th, upper in thresholds:
+        if not (math.isfinite(th.busy) and math.isfinite(th.recover)):
+            raise ValueError(f"Threshold '{name}' values must be finite.")
+        if th.busy < 0 or th.recover < 0:
+            raise ValueError(f"Threshold '{name}' values must be >= 0.")
+        if upper is not None and (th.busy > upper or th.recover > upper):
+            raise ValueError(f"Threshold '{name}' values must be <= {upper}.")
+        if th.direction not in ("high", "low"):
+            raise ValueError(f"Threshold '{name}' direction must be 'high' or 'low'.")
+        if th.direction == "high" and th.recover > th.busy:
+            raise ValueError(
+                f"Threshold '{name}' (high): recover ({th.recover}) must be <= busy ({th.busy})."
+            )
+        if th.direction == "low" and th.recover < th.busy:
+            raise ValueError(
+                f"Threshold '{name}' (low): recover ({th.recover}) must be >= busy ({th.busy})."
+            )
+
+
 def validate_target_scope(config: GovernorConfig) -> None:
-    """Require explicit host-scoped runner targeting; reject broad shared pool labels."""
+    """Require explicit host-scoped runner targeting; reject broad shared pool labels.
+
+    Selector union semantics: `runner_ids`, `runner_names`, and `host_label` (or
+    its legacy alias `match_label`) are combined with logical OR. Specifying both
+    `host_label` and `match_label` simultaneously is rejected as ambiguous.
+    """
     has_ids = any(isinstance(i, int) and i > 0 for i in config.runner_ids)
     has_names = any(n.strip() for n in config.runner_names)
     host_lbl = config.host_label.strip().lower()
     match_lbl = config.match_label.strip().lower()
 
+    if host_lbl and match_lbl:
+        raise ValueError(
+            "Specify either host_label or match_label, not both (ambiguous selector)."
+        )
     if host_lbl in DISALLOWED_SHARED_MATCH_LABELS:
         raise ValueError(
             f"Refusing broad shared pool label '{config.host_label}' for host_label; "
@@ -715,6 +765,7 @@ def match_governed_runners(
     runners: Sequence[dict[str, Any]],
     config: GovernorConfig,
 ) -> list[dict[str, Any]]:
+    validate_config(config)
     validate_target_scope(config)
     ids = {int(i) for i in config.runner_ids if int(i) > 0}
     names = {n.strip().lower() for n in config.runner_names if n.strip()}
@@ -744,6 +795,7 @@ def sync_runner_labels(
     opener: Callable[..., Any] | None = None,
 ) -> list[str]:
     """Ensure every governed runner has (target_idle=True) or lacks (target_idle=False) idle_label."""
+    validate_config(config)
     validate_target_scope(config)
     endpoint = _runners_base_endpoint(config)
     idle_lbl = config.idle_label.strip()
@@ -817,7 +869,7 @@ def load_config_file(path: str | Path | None) -> GovernorConfig:
         )
 
     base = GovernorConfig()
-    return GovernorConfig(
+    cfg = GovernorConfig(
         poll_seconds=float(data.get("poll_seconds", base.poll_seconds)),
         busy_samples=int(data.get("busy_samples", base.busy_samples)),
         idle_samples=int(data.get("idle_samples", base.idle_samples)),
@@ -843,6 +895,8 @@ def load_config_file(path: str | Path | None) -> GovernorConfig:
         cpu_util_pct=_thresh("cpu_util_pct", base.cpu_util_pct),
         free_ram_gb=_thresh("free_ram_gb", base.free_ram_gb),
     )
+    validate_config(cfg)
+    return cfg
 
 
 def _format_val(val: Any, unit: str = "") -> str:
@@ -914,7 +968,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def load_governor_token(token_file: str = "") -> str:
     if token_file and token_file.strip():
-        return Path(token_file).expanduser().read_text(encoding="utf-8").strip()
+        path = Path(token_file).expanduser()
+        if os.name == "posix":
+            mode = stat.S_IMODE(path.stat().st_mode)
+            if mode & 0o077:
+                raise PermissionError(
+                    f"Governor token file '{path}' is too permissive ({oct(mode)}); run 'chmod 600' first."
+                )
+        return path.read_text(encoding="utf-8").strip()
     return os.environ.get("RUNNER_GOVERNOR_TOKEN", "").strip()
 
 
@@ -992,6 +1053,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         runner_ids=_parse_csv_ids(args.runner_ids),
         host_label=args.host_label.strip(),
     )
+    validate_config(config)
     validate_target_scope(config)
 
     token = load_governor_token(args.token_file)

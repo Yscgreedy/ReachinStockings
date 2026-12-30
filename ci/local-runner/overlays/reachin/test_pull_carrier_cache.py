@@ -159,36 +159,57 @@ class PullCarrierCacheTests(unittest.TestCase):
             self.assertIn("seed-blender-cache.ps1", proc.stderr)
             self.assertFalse(out_dir.exists())
 
+    def _write_entry(
+        self,
+        entry_dir: Path,
+        *,
+        payload: bytes,
+        ref: str = TEST_REF,
+        labels: str = '{"ok":true}\n',
+        receipt: str = '{"r":1}\n',
+        licenses: str = '{"l":1}\n',
+    ) -> str:
+        (entry_dir / "carrier").mkdir(parents=True, exist_ok=True)
+        (entry_dir / "matched-ref.txt").write_text(f"{ref}\n", encoding="utf-8")
+        (entry_dir / "labels.json").write_text(labels, encoding="utf-8")
+        (entry_dir / "carrier" / "receipt.json").write_text(receipt, encoding="utf-8")
+        (entry_dir / "carrier" / "licenses.json").write_text(licenses, encoding="utf-8")
+        (entry_dir / "carrier" / "blender-5.3.0-linux-x64.tar.xz").write_bytes(payload)
+        return hashlib.sha256(payload).hexdigest()
+
+    def _run_publish(
+        self,
+        cache_root: Path,
+        staging: Path,
+        expected_sha: str,
+        *,
+        repair: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
+        cmd = [self.bash, _posix_path(PUBLISH_SCRIPT)]  # type: ignore[list-item]
+        if repair:
+            cmd.append("--repair")
+        cmd.extend(
+            [
+                _posix_path(cache_root),
+                TEST_DIGEST,
+                TEST_REF,
+                _posix_path(staging),
+                "blender-5.3.0-linux-x64.tar.xz",
+                expected_sha,
+            ]
+        )
+        return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
     def test_publish_cache_entry_verifies_sha256_and_publishes_atomically(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cache_root = root / "cache"
             cache_root.mkdir()
             staging = cache_root / f".staging-{TEST_DIGEST}-1"
-            (staging / "carrier").mkdir(parents=True)
             payload = b"verified-blender-archive-bytes"
-            expected_sha = hashlib.sha256(payload).hexdigest()
-            (staging / "matched-ref.txt").write_text(f"{TEST_REF}\n", encoding="utf-8")
-            (staging / "labels.json").write_text('{"ok":true}\n', encoding="utf-8")
-            (staging / "carrier" / "receipt.json").write_text('{"r":1}\n', encoding="utf-8")
-            (staging / "carrier" / "licenses.json").write_text('{"l":1}\n', encoding="utf-8")
-            (staging / "carrier" / "blender-5.3.0-linux-x64.tar.xz").write_bytes(payload)
+            expected_sha = self._write_entry(staging, payload=payload)
 
-            proc = subprocess.run(
-                [
-                    self.bash,  # type: ignore[list-item]
-                    _posix_path(PUBLISH_SCRIPT),
-                    _posix_path(cache_root),
-                    TEST_DIGEST,
-                    TEST_REF,
-                    _posix_path(staging),
-                    "blender-5.3.0-linux-x64.tar.xz",
-                    expected_sha,
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            proc = self._run_publish(cache_root, staging, expected_sha)
             self.assertEqual(proc.returncode, 0, msg=proc.stderr)
             self.assertFalse(staging.exists())
             dest = cache_root / TEST_DIGEST
@@ -197,52 +218,88 @@ class PullCarrierCacheTests(unittest.TestCase):
                 payload,
             )
 
-    def test_publish_cache_entry_failure_preserves_previous_verified_cache(self) -> None:
+    def test_publish_cache_entry_existing_valid_is_noop(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cache_root = root / "cache"
             dest = cache_root / TEST_DIGEST
-            (dest / "carrier").mkdir(parents=True)
-            good_payload = b"good-previous-blender-archive"
-            good_sha = hashlib.sha256(good_payload).hexdigest()
-            (dest / "matched-ref.txt").write_text(f"{TEST_REF}\n", encoding="utf-8")
-            (dest / "labels.json").write_text('{"version":"good"}\n', encoding="utf-8")
-            (dest / "carrier" / "receipt.json").write_text('{"ok":true}\n', encoding="utf-8")
-            (dest / "carrier" / "licenses.json").write_text('{"ok":true}\n', encoding="utf-8")
-            (dest / "carrier" / "blender-5.3.0-linux-x64.tar.xz").write_bytes(good_payload)
+            good_payload = b"already-verified-archive"
+            good_sha = self._write_entry(dest, payload=good_payload)
+            orig_stat = dest.stat()
 
-            # Stage a corrupt/interrupted candidate with mismatched archive SHA-256
-            staging = cache_root / f".staging-{TEST_DIGEST}-bad"
-            (staging / "carrier").mkdir(parents=True)
-            (staging / "matched-ref.txt").write_text(f"{TEST_REF}\n", encoding="utf-8")
-            (staging / "labels.json").write_text('{"version":"bad"}\n', encoding="utf-8")
-            (staging / "carrier" / "receipt.json").write_text('{"ok":false}\n', encoding="utf-8")
-            (staging / "carrier" / "licenses.json").write_text('{"ok":false}\n', encoding="utf-8")
-            (staging / "carrier" / "blender-5.3.0-linux-x64.tar.xz").write_bytes(b"corrupt")
+            staging = cache_root / f".staging-{TEST_DIGEST}-dup"
+            self._write_entry(staging, payload=b"different-staging-ignored", labels='{"ignored":true}\n')
 
-            proc = subprocess.run(
-                [
-                    self.bash,  # type: ignore[list-item]
-                    _posix_path(PUBLISH_SCRIPT),
-                    _posix_path(cache_root),
-                    TEST_DIGEST,
-                    TEST_REF,
-                    _posix_path(staging),
-                    "blender-5.3.0-linux-x64.tar.xz",
-                    good_sha,
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
+            proc = self._run_publish(cache_root, staging, good_sha)
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertIn("no-op", proc.stdout)
+            self.assertFalse(staging.exists())
+            self.assertEqual(dest.stat().st_ino, orig_stat.st_ino)
+            self.assertEqual(
+                (dest / "carrier" / "blender-5.3.0-linux-x64.tar.xz").read_bytes(),
+                good_payload,
             )
+
+    def test_publish_cache_entry_rejects_bad_metadata_and_cleans_staging(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache_root = root / "cache"
+            cache_root.mkdir()
+            staging = cache_root / f".staging-{TEST_DIGEST}-badjson"
+            payload = b"valid-payload-bad-json"
+            expected_sha = self._write_entry(staging, payload=payload, labels="{not-valid-json")
+
+            proc = self._run_publish(cache_root, staging, expected_sha)
             self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("SHA-256 mismatch", proc.stderr)
+            self.assertIn("invalid JSON", proc.stderr)
+            self.assertFalse(staging.exists())
+            self.assertFalse((cache_root / TEST_DIGEST).exists())
+
+    def test_publish_cache_entry_lock_blocks_concurrent_seeder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache_root = root / "cache"
+            cache_root.mkdir()
+            lock_dir = cache_root / f".lock-{TEST_DIGEST}"
+            lock_dir.mkdir()
+            staging = cache_root / f".staging-{TEST_DIGEST}-locked"
+            expected_sha = self._write_entry(staging, payload=b"locked-payload")
+
+            proc = self._run_publish(cache_root, staging, expected_sha)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("locked", proc.stderr)
+            self.assertFalse(staging.exists())
+            self.assertTrue(lock_dir.exists())
+
+    def test_publish_cache_entry_corrupt_existing_requires_repair_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache_root = root / "cache"
+            dest = cache_root / TEST_DIGEST
+            good_payload = b"good-repaired-archive"
+            good_sha = hashlib.sha256(good_payload).hexdigest()
+            self._write_entry(dest, payload=b"corrupted-existing-bytes")
+
+            staging = cache_root / f".staging-{TEST_DIGEST}-fix"
+            self._write_entry(staging, payload=good_payload)
+
+            refused = self._run_publish(cache_root, staging, good_sha, repair=False)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("--repair", refused.stderr)
+            self.assertEqual(
+                (dest / "carrier" / "blender-5.3.0-linux-x64.tar.xz").read_bytes(),
+                b"corrupted-existing-bytes",
+            )
+
+            # Re-stage and repair explicitly in maintenance window
+            self._write_entry(staging, payload=good_payload)
+            repaired = self._run_publish(cache_root, staging, good_sha, repair=True)
+            self.assertEqual(repaired.returncode, 0, msg=repaired.stderr)
             self.assertFalse(staging.exists())
             self.assertEqual(
                 (dest / "carrier" / "blender-5.3.0-linux-x64.tar.xz").read_bytes(),
                 good_payload,
             )
-            self.assertEqual((dest / "labels.json").read_text(encoding="utf-8"), '{"version":"good"}\n')
 
     def test_unset_cache_dir_passes_through_to_docker_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

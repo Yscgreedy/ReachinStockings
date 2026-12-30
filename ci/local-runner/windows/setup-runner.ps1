@@ -56,6 +56,10 @@
 .PARAMETER GovernorTokenFile
     Optional path to an ACL-protected file containing the governor PAT (preferred over shared user env).
 
+.PARAMETER AllowUnsafeSingleUserWorkstation
+    Explicit opt-in to install both runner and governor under the same Windows user account
+    on a personal workstation (NOT isolated for untrusted CI workloads).
+
 .PARAMETER VisibleWindow
     When set, launches the runner and governor in visible console windows instead of silent
     background mode (default: silent via wscript.exe logging to <WorkDir>\logs\).
@@ -81,6 +85,7 @@ param(
     [string]$GovernorRunnerNames = '',
     [string]$GovernorHostLabel = '',
     [string]$GovernorTokenFile = '',
+    [switch]$AllowUnsafeSingleUserWorkstation,
     [switch]$VisibleWindow
 )
 
@@ -368,6 +373,40 @@ function Write-HiddenLauncherVbs {
     Set-Content -LiteralPath $VbsPath -Value $VbsContent -Encoding ASCII
 }
 
+function Assert-TokenFileAcl {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Governor token file does not exist: $Path"
+    }
+    $acl = Get-Acl -LiteralPath $Path
+    $broadIdentities = @(
+        'Everyone',
+        'BUILTIN\Users',
+        'NT AUTHORITY\Authenticated Users',
+        'Users'
+    )
+    foreach ($rule in $acl.Access) {
+        if ($rule.AccessControlType -ne 'Allow') { continue }
+        $id = $rule.IdentityReference.Value
+        foreach ($broad in $broadIdentities) {
+            if ($id -ieq $broad) {
+                throw "Governor token file '$Path' grants Allow access to broad identity '$id'. Restrict ACL to the dedicated governor account only (icacls `"$Path`" /inheritance:r /grant:r `"%USERDOMAIN%\%USERNAME%:R`")."
+            }
+        }
+    }
+}
+
+# Enforce strict credential & execution identity separation by default
+if ($InstallGovernorTask -and (-not $SkipStartupTask) -and (-not $AllowUnsafeSingleUserWorkstation)) {
+    throw 'Refusing to install both CI runner and Host Load Governor under the same Windows user account. Run the CI runner under a dedicated non-admin account, and install the governor separately with -SkipStartupTask -InstallGovernorTask -GovernorTokenFile "<ACL-protected-path>". On a personal single-user workstation, pass -AllowUnsafeSingleUserWorkstation explicitly.'
+}
+if ($InstallGovernorTask -and (-not $GovernorTokenFile) -and (-not $AllowUnsafeSingleUserWorkstation)) {
+    throw 'Refusing to install Governor task without -GovernorTokenFile (required for ACL-protected credential storage). Pass -GovernorTokenFile "<path>" or explicitly opt in with -AllowUnsafeSingleUserWorkstation.'
+}
+if ($GovernorTokenFile) {
+    Assert-TokenFileAcl -Path $GovernorTokenFile
+}
+
 # 5. Windows Scheduled Task (enabled by default; pass -SkipStartupTask to opt out)
 if (-not $SkipStartupTask) {
     $StartScript = Join-Path -Path $PSScriptRoot -ChildPath 'start-runner.ps1'
@@ -376,14 +415,18 @@ if (-not $SkipStartupTask) {
     }
     $PwshExe = (Get-Command -Name 'powershell.exe').Source
     $RunnerLog = Join-Path -Path $LogsDir -ChildPath 'runner.log'
+    $ExtraStartArgs = ''
+    if ($AllowUnsafeSingleUserWorkstation) {
+        $ExtraStartArgs = ' -AllowSharedUserGovernorToken'
+    }
     if ($PSCmdlet.ShouldProcess($TaskName, 'Register AtLogOn Scheduled Task')) {
         if ($VisibleWindow) {
-            $ActionArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$StartScript`" -WorkDir `"$WorkDir`""
+            $ActionArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$StartScript`" -WorkDir `"$WorkDir`"$ExtraStartArgs"
             Register-LogonTask -Name $TaskName -Execute $PwshExe -Arguments $ActionArgs -WorkingDirectory $RunnerDir
         } else {
             $WscriptExe = (Get-Command -Name 'wscript.exe').Source
             $VbsPath = Join-Path -Path $WorkDir -ChildPath 'launch-runner.vbs'
-            $CmdLine = "`"$PwshExe`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$StartScript`" -WorkDir `"$WorkDir`""
+            $CmdLine = "`"$PwshExe`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$StartScript`" -WorkDir `"$WorkDir`"$ExtraStartArgs"
             Write-HiddenLauncherVbs -VbsPath $VbsPath -CommandLine $CmdLine -LogPath $RunnerLog
             Register-LogonTask -Name $TaskName -Execute $WscriptExe -Arguments "//B //Nologo `"$VbsPath`"" -WorkingDirectory $RunnerDir
             Write-Host "[setup] Runner runs silently (log: $RunnerLog)."
