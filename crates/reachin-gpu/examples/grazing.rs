@@ -37,9 +37,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shader = device.create_shader_module(w::ShaderModuleDescriptor {
         label: Some("Studio grazing"),
         source: w::ShaderSource::Wgsl(
-            concat!(
+            format!(
+                "{}\n{}",
                 reachin_gpu::STOCKING_WGSL,
-                "\n",
                 include_str!("grazing.wgsl")
             )
             .into(),

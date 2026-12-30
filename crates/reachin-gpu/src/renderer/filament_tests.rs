@@ -29,9 +29,9 @@ pub(super) fn dispatch_sweep(
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("filament coupon"),
         source: wgpu::ShaderSource::Wgsl(
-            concat!(
+            format!(
+                "{}\n{}",
                 crate::shaders::STOCKING_WGSL,
-                "\n",
                 include_str!("../shaders/filament_probe.wgsl")
             )
             .into(),
