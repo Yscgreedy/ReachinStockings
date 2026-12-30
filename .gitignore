@@ -1,5 +1,6 @@
 /target
 /apps/reachin-studio/target
+/apps/reachin-studio/.nsh
 /exports
 /local_mannequins
 .DS_Store

@@ -7,7 +7,7 @@ use reachin_core::{
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct BodyInputDraft {
+pub struct BodyInputDraft {
     pub orientation: Option<BodyInputOrientation>,
     pub units: Option<BodyInputUnits>,
 }
@@ -61,22 +61,22 @@ impl BodyInputDraft {
     }
 }
 
-pub(crate) fn has_external_path(recipe: &Recipe) -> bool {
+pub fn has_external_path(recipe: &Recipe) -> bool {
     recipe
         .body_mesh_path
         .as_deref()
         .is_some_and(|p| !p.trim().is_empty())
 }
 
-pub(crate) fn external_selected(recipe: &Recipe) -> bool {
+pub fn external_selected(recipe: &Recipe) -> bool {
     recipe.body_mesh_path.is_some() || recipe.body_mesh_required || recipe.body_input.is_some()
 }
 
-pub(crate) fn set_external_path(recipe: &mut Recipe, path: String) {
+pub fn set_external_path(recipe: &mut Recipe, path: String) {
     recipe.body_mesh_path = Some(path);
 }
 
-pub(crate) fn select_builtin(recipe: &mut Recipe, mannequin: BuiltinMannequin) {
+pub fn select_builtin(recipe: &mut Recipe, mannequin: BuiltinMannequin) {
     recipe.pose.mannequin = mannequin;
     recipe.body_mesh_path = None;
     recipe.body_mesh_required = false;
@@ -85,7 +85,7 @@ pub(crate) fn select_builtin(recipe: &mut Recipe, mannequin: BuiltinMannequin) {
 
 /// Scan gitignored `local_mannequins/` folders (CWD and next to executable)
 /// for locally exported UE 5.9 / Blender `.glb` or `.obj` mannequins.
-pub(crate) fn scan_local_mannequins() -> Vec<PathBuf> {
+pub fn scan_local_mannequins() -> Vec<PathBuf> {
     let mut dirs = vec![PathBuf::from("local_mannequins")];
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()
