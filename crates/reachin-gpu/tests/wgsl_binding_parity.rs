@@ -185,7 +185,7 @@ fn check_layout(wgsl: &str, renderer: &str, bundle: &str) -> Result<(), String> 
             .collect();
         let expected_rust: String = fields
             .iter()
-            .map(|(name, shape)| format!("{name}:{},", shape.rust()))
+            .map(|(name, shape)| format!("pub(super){name}:{},", shape.rust()))
             .collect();
         exact(
             between(wgsl, &format!("struct{name}{{"), "};")?,
@@ -195,7 +195,7 @@ fn check_layout(wgsl: &str, renderer: &str, bundle: &str) -> Result<(), String> 
         exact(
             between(
                 renderer,
-                &format!("#[repr(C)]#[derive(Debug,Clone,Copy,Pod,Zeroable)]struct{name}{{"),
+                &format!("#[repr(C)]#[derive(Debug,Clone,Copy,Pod,Zeroable)]pub(super)struct{name}{{"),
                 "}",
             )?,
             &expected_rust,
@@ -390,8 +390,14 @@ fn check_bindings(wgsl: &str, renderer: &str) -> Result<(), String> {
 
 fn sources() -> (String, String, String) {
     (
-        compact(include_str!("../src/shaders/stocking.wgsl")),
-        compact(include_str!("../src/renderer.rs")),
+        compact(reachin_gpu::STOCKING_WGSL),
+        compact(&format!(
+            "{}\n{}\n{}\n{}",
+            include_str!("../src/renderer/types.rs"),
+            include_str!("../src/renderer/prepare.rs"),
+            include_str!("../src/renderer/pipelines.rs"),
+            include_str!("../src/renderer/resources.rs")
+        )),
         compact(include_str!("../src/bundle.rs")),
     )
 }
@@ -436,13 +442,16 @@ fn uniform_contract_rejects_array_type_order_and_alias_drift() {
     }
     for (before, after) in [
         (
-            "pbr_spec:[f32;4],pbr_coat:[f32;4],",
-            "pbr_coat:[f32;4],pbr_spec:[f32;4],",
+            "pub(super)pbr_spec:[f32;4],pub(super)pbr_coat:[f32;4],",
+            "pub(super)pbr_coat:[f32;4],pub(super)pbr_spec:[f32;4],",
         ),
-        ("mannequin_flags:[u32;4],", "mannequin_flags:[f32;4],"),
         (
-            "#[repr(C)]#[derive(Debug,Clone,Copy,Pod,Zeroable)]structRenderExt{",
-            "#[derive(Debug,Clone,Copy,Pod,Zeroable)]structRenderExt{",
+            "pub(super)mannequin_flags:[u32;4],",
+            "pub(super)mannequin_flags:[f32;4],",
+        ),
+        (
+            "#[repr(C)]#[derive(Debug,Clone,Copy,Pod,Zeroable)]pub(super)structRenderExt{",
+            "#[derive(Debug,Clone,Copy,Pod,Zeroable)]pub(super)structRenderExt{",
         ),
     ] {
         assert!(

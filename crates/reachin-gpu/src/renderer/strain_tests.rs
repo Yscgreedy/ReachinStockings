@@ -25,7 +25,7 @@ fn pre_posed_optical_area_follows_the_current_fabric_chart() {
 
     // Keep geometry on screen fixed, but supply an analytic solved chart.
     // The legacy scalar remains pinned at 1.7 in every case.
-    let source = include_str!("../shaders/stocking.wgsl")
+    let source = crate::shaders::STOCKING_WGSL
         .replace(
             "out.s_param = in.s_param;",
             "out.s_param = in.s_param;
@@ -107,7 +107,7 @@ fn kinematic_optical_area_follows_relative_chart_deformation() {
 
     // Use a known chart and keep the garment's clip-space raster unchanged.
     // Rest compatibility bias is 0.35 * (1.70 - 1.35).
-    let source = include_str!("../shaders/stocking.wgsl")
+    let source = crate::shaders::STOCKING_WGSL
         .replace(
             "fn eval_vertex(in: VertexIn) -> VertexOut {",
             "fn eval_vertex(vertex: VertexIn) -> VertexOut {

@@ -1,6 +1,6 @@
 //! Structural contract parity checks across:
 //! 1. `crates/reachin-ffi/include/reachin_ffi.h`
-//! 2. `crates/reachin-ffi/src/{lib.rs,charted_pair.rs,native_attachment.rs}`
+//! 2. `crates/reachin-ffi/src/{lib.rs,types.rs,handle.rs,multi_item.rs,charted_pair.rs,native_attachment.rs}`
 //! 3. `plugins/blender/reachin_stockings/{abi.py,multi_item_abi.py}`
 //!
 //! Checks literal shared struct field names/types/order (including arrays and
@@ -538,9 +538,15 @@ fn parse_py_reachin_symbols(source: &str) -> BTreeSet<String> {
     symbols
 }
 
-fn read_rust_sources(dir: &Path) -> [(&'static str, String); 3] {
+fn read_rust_sources(dir: &Path) -> [(&'static str, String); 6] {
     [
         ("src/lib.rs", read_file(&dir.join("src/lib.rs"))),
+        ("src/types.rs", read_file(&dir.join("src/types.rs"))),
+        ("src/handle.rs", read_file(&dir.join("src/handle.rs"))),
+        (
+            "src/multi_item.rs",
+            read_file(&dir.join("src/multi_item.rs")),
+        ),
         (
             "src/charted_pair.rs",
             read_file(&dir.join("src/charted_pair.rs")),
@@ -694,7 +700,7 @@ fn ffi_mutation_boundary_preserves_non_crlf_characters() {
 
 fn assert_source_parity_and_mutations(
     header: &str,
-    rust_sources: &[(&str, String); 3],
+    rust_sources: &[(&str, String); 6],
     abi_py: &str,
     multi_py: &str,
 ) {
@@ -750,7 +756,11 @@ fn assert_source_parity_and_mutations(
         ),
     ] {
         let mut changed = (*rust_sources).clone();
-        changed[0].1 = mutate_once(&changed[0].1, old, new);
+        let target = changed
+            .iter_mut()
+            .find(|(_, src)| normalize_crlf(src).contains(old))
+            .unwrap_or_else(|| panic!("missing Rust mutation target for {label}"));
+        target.1 = mutate_once(&target.1, old, new);
         assert_rejected(label, || {
             assert_struct_parity(header, &changed, abi_py, multi_py)
         });

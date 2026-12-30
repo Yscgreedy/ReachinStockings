@@ -15,7 +15,7 @@ use wgpu::util::DeviceExt;
 const SIZE: usize = 512;
 const RECIPE: &str = include_str!("../../../../validation/asset-v1/black.rsk.json");
 const EXPECTED: &str = include_str!("../../../../validation/asset-v1/expected.json");
-const SHADER: &str = include_str!("../shaders/stocking.wgsl");
+const SHADER: &str = crate::shaders::STOCKING_WGSL;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

@@ -603,7 +603,7 @@ fn run_gpu_compute_probe(
 ) -> Result<Vec<Vec<LinearPoint>>, String> {
     let source = format!(
         "{}\n{}",
-        include_str!("../src/shaders/stocking.wgsl"),
+        reachin_gpu::STOCKING_WGSL,
         PARITY_COMPUTE_WGSL
     );
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {

@@ -5,6 +5,7 @@ pub mod camera;
 pub mod bundle;
 pub mod ibl;
 pub mod renderer;
+pub mod shaders;
 
 use std::sync::{Arc, Mutex};
 
@@ -44,6 +45,7 @@ fn dynamic_inputs(
 
 pub use camera::OrbitCamera;
 pub use renderer::StockingRenderer;
+pub use shaders::STOCKING_WGSL;
 
 /// Live mesh budget stats reported back to the UI HUD.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
