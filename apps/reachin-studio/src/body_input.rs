@@ -4,7 +4,9 @@ use reachin_core::{
     BodyInputOrientation, BodyInputUnits, BuiltinMannequin, ExternalBodyInput, Recipe,
 };
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct BodyInputDraft {
     pub orientation: Option<BodyInputOrientation>,
     pub units: Option<BodyInputUnits>,

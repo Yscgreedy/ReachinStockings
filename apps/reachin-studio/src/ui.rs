@@ -1,32 +1,35 @@
 use std::{
-    path::Path,
+    cell::RefCell,
+    path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use nsh_core::{element::input, prelude::*};
 use nsh_gpu::GpuViewExt;
 use reachin_core::{
-    AccessoryKit, BodyInputOrientation, BodyInputUnits, BuiltinMannequin, CutType, DebugViewMode,
-    ExportFitBasis, ExportProfile, ExternalBodyInput, GarmentCutTemplate, LightingPreset,
-    MannequinFinish, NormalConvention, OpenPbrSurface, PRESETS, PatternType, PosePreset,
-    PresetCutDefaults, Recipe, StyleProfile, WeaveType, create_design, create_design_for_body,
-    render_budget::RenderTriangleBudget,
+    AccessoryItem, AccessoryKind, AccessoryKit, BodyInputOrientation, BodyInputUnits,
+    BuiltinMannequin, CutType, DebugViewMode, ExportFitBasis, ExternalBodyInput,
+    GarmentCutTemplate, LightingPreset, MannequinFinish, NormalConvention, PRESETS, PatternType,
+    PosePreset, Recipe, StyleProfile, WeaveType, render_budget::RenderTriangleBudget,
 };
-use reachin_export::{DisplayCamera, export_package_with_camera, validate_optics_v1_resolution};
-use reachin_gpu::{SharedViewportState, ViewportState};
+#[cfg(test)]
+use reachin_core::{ExportProfile, PresetCutDefaults, create_design};
+use reachin_export::{export_package_with_camera, validate_optics_v1_resolution};
+use reachin_gpu::SharedViewportState;
 
 use crate::accessories_ui::build_accessories_tab;
-use crate::body_input::{
-    BodyInputDraft, external_selected, has_external_path, scan_local_mannequins, select_builtin,
-    set_external_path,
+use crate::body_input::{BodyInputDraft, external_selected, has_external_path};
+use crate::controller::{
+    BundlePreview, CAMERA_VIEWPOINTS, OpenPbrOverrideField, StudioController, ViewportWaker,
+    YARN_CLOSEUP_CAMERA_INDEX,
+    body_export::{EXPORT_RESOLUTIONS, optics_export_hint},
+    charts::{OpenPbrSnapshot, color_close, linear_channel, srgb_byte},
+    range_fraction,
 };
 use crate::export_budget;
 use crate::industrial::Draft;
-use crate::viewport::{
-    BundlePreview, NshStockingAdapter, SharedBundlePreview, WakerHandle, edit_viewport_recipe,
-};
+use crate::viewport::NshStockingAdapter;
 
 // ── Refined Studio Dark Palette ───────────────────────────────────────────────
 
@@ -201,15 +204,7 @@ fn format_denier(v: f32) -> String {
     format!("{v:.0}D · {tier}")
 }
 
-fn format_compact_tris(tris: usize) -> String {
-    if tris >= 1000 {
-        format!("{:.1}k", tris as f32 / 1000.0)
-    } else {
-        tris.to_string()
-    }
-}
-
-// ── Inspector Tabs & Camera Presets ───────────────────────────────────────────
+// ── Inspector Tabs ────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum InspectorTab {
@@ -240,53 +235,6 @@ impl InspectorTab {
     }
 }
 
-#[derive(Clone, Copy)]
-struct CameraViewpoint {
-    label: &'static str,
-    yaw: f32,
-    pitch: f32,
-    distance: f32,
-    target: [f32; 3],
-}
-
-const CAMERA_VIEWPOINTS: [CameraViewpoint; 5] = [
-    CameraViewpoint {
-        label: "正面",
-        yaw: 0.0,
-        pitch: 0.10,
-        distance: 1.52,
-        target: [0.0, 0.50, 0.02],
-    },
-    CameraViewpoint {
-        label: "3/4",
-        yaw: 0.55,
-        pitch: 0.14,
-        distance: 1.52,
-        target: [0.0, 0.50, 0.02],
-    },
-    CameraViewpoint {
-        label: "侧面",
-        yaw: std::f32::consts::FRAC_PI_2,
-        pitch: 0.10,
-        distance: 1.52,
-        target: [0.0, 0.50, 0.02],
-    },
-    CameraViewpoint {
-        label: "背面",
-        yaw: std::f32::consts::PI,
-        pitch: 0.10,
-        distance: 1.52,
-        target: [0.0, 0.50, 0.02],
-    },
-    CameraViewpoint {
-        label: "特写",
-        yaw: 0.28,
-        pitch: 0.06,
-        distance: 0.78,
-        target: [0.0, 0.58, 0.02],
-    },
-];
-
 const YARN_COLORS: [(&str, [f32; 3]); 5] = [
     ("黑", [0.055, 0.05, 0.062]),
     ("咖", [0.16, 0.10, 0.08]),
@@ -302,38 +250,19 @@ const SKIN_TONES: [(&str, u32, [f32; 3]); 4] = [
     ("深肤", 0x6b402a, [0.16, 0.065, 0.032]),
 ];
 
-const EXPORT_RESOLUTIONS: [u32; 5] = [256, 512, 1024, 2048, 4096];
-
-fn color_close(a: [f32; 3], b: [f32; 3]) -> bool {
-    (a[0] - b[0]).abs() < 0.02 && (a[1] - b[1]).abs() < 0.02 && (a[2] - b[2]).abs() < 0.02
-}
-
-fn apply_viewpoint(shared: &SharedViewportState, waker: &WakerHandle, vp: CameraViewpoint) {
-    {
-        let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
-        guard.camera.yaw = vp.yaw;
-        guard.camera.pitch = vp.pitch;
-        guard.camera.distance = vp.distance;
-        guard.camera.target.x = vp.target[0];
-        guard.camera.target.y = vp.target[1];
-        guard.camera.target.z = vp.target[2];
-        guard.camera_revision = guard.camera_revision.wrapping_add(1);
-    }
-    waker.wake();
-}
-
-// ── Shared Studio Context ─────────────────────────────────────────────────────
+// ── Shared Studio Context (Thin Reactive Mirror over Pure-Rust StudioController) ──
 
 #[derive(Clone)]
 pub(super) struct StudioCtx {
+    ctrl: Rc<RefCell<StudioController>>,
     wear: wear::Panel,
-    bundle: SharedBundlePreview,
     bundle_ui: Signal<BundlePreview>,
     pub(super) shared: SharedViewportState,
-    pub(super) waker: WakerHandle,
+    pub(super) waker: ViewportWaker,
     pub(super) recipe: Signal<Recipe>,
-    pub(super) active_preset: Signal<Option<&'static str>>,
+    pub(super) active_preset: Signal<Option<String>>,
     pub(super) active_tab: Signal<InspectorTab>,
+    pub(super) active_camera: Signal<Option<usize>>,
     pub(super) keep_accessories_on_preset: Signal<bool>,
     pub(super) selected_accessory: Signal<Option<String>>,
     pub(super) stats_compact: Signal<String>,
@@ -348,101 +277,122 @@ pub(super) struct StudioCtx {
     pub(super) exporting: Signal<bool>,
     render_budget_target: Signal<String>,
     render_budget_error: Signal<Option<String>>,
+    local_mannequins: Signal<Vec<PathBuf>>,
+}
+
+fn sync_sig<T: Clone + PartialEq + 'static>(sig: Signal<T>, next: &T) {
+    if &sig.get() != next {
+        sig.set(next.clone());
+    }
 }
 
 impl StudioCtx {
-    fn new(initial: Recipe) -> Self {
-        let shared: SharedViewportState = Arc::new(Mutex::new(ViewportState::new(initial.clone())));
-        let waker = WakerHandle::default();
+    fn from_controller(controller: StudioController) -> Self {
+        let shared = controller.shared();
+        let waker = controller.waker();
+        let bundle_ui = signal(controller.bundle_ui);
+        let recipe = signal(controller.recipe.clone());
+        let active_preset = signal(controller.active_preset.clone());
+        let active_camera = signal(controller.active_camera);
+        let keep_accessories_on_preset = signal(controller.keep_accessories_on_preset);
+        let selected_accessory = signal(controller.selected_accessory.clone());
+        let stats_compact = signal(controller.stats_compact.clone());
+        let stats_detail = signal(controller.stats_detail.clone());
+        let body_mesh_error = signal(controller.body_mesh_error.clone());
+        let body_mesh_pending = signal(controller.body_mesh_pending);
+        let hdri_name = signal(controller.hdri_name.clone());
+        let body_input_draft = signal(controller.body_input_draft);
+        let industrial_draft = signal(controller.industrial_draft.clone());
+        let denier_linked = signal(controller.denier_linked);
+        let export_status = signal(controller.export_status.clone());
+        let exporting = signal(controller.exporting);
+        let render_budget_target = signal(controller.render_budget_target.clone());
+        let render_budget_error = signal(controller.render_budget_error.clone());
+        let local_mannequins = signal(controller.local_mannequins.clone());
 
-        let (init_compact, init_detail) = {
-            let s = shared.lock().unwrap_or_else(|e| e.into_inner()).stats;
-            (
-                format!("LOD0 {}", format_compact_tris(s.lod0_tris)),
-                format!(
-                    "LOD0: {} tris ({} quads)  ·  LOD1: {}  ·  LOD2: {}",
-                    s.lod0_tris, s.lod0_quads, s.lod1_tris, s.lod2_tris
-                ),
-            )
-        };
+        let ctrl = Rc::new(RefCell::new(controller));
+        let wear = wear::Panel::new(ctrl.clone());
 
-        let bundle = BundlePreview::from_env();
-        let draft_initial = BodyInputDraft::from_recipe(&initial);
-        let budget_target = export_budget::custom_target_text(initial.export.render_triangle_budget);
         Self {
+            ctrl,
+            wear,
+            bundle_ui,
             shared,
             waker,
-            wear: wear::Panel::new(),
-            bundle: Arc::new(Mutex::new(bundle)),
-            bundle_ui: signal(bundle),
-            industrial_draft: signal(Draft::new(&initial.industrial)),
-            denier_linked: signal(true),
-            recipe: signal(initial),
-            active_preset: signal(Some("sheer_20d_black")),
+            recipe,
+            active_preset,
             active_tab: signal(InspectorTab::Style),
-            keep_accessories_on_preset: signal(true),
-            selected_accessory: signal(None),
-            stats_compact: signal(init_compact),
-            stats_detail: signal(init_detail),
-            body_mesh_error: signal(None),
-            body_mesh_pending: signal(true),
-            hdri_name: signal(None),
-            body_input_draft: signal(draft_initial),
-            export_status: signal("就绪：选择文件夹后一键导出工程资产。".to_string()),
-            exporting: signal(false),
-            render_budget_target: signal(budget_target),
-            render_budget_error: signal(None),
+            active_camera,
+            keep_accessories_on_preset,
+            selected_accessory,
+            stats_compact,
+            stats_detail,
+            body_mesh_error,
+            body_mesh_pending,
+            hdri_name,
+            body_input_draft,
+            industrial_draft,
+            denier_linked,
+            export_status,
+            exporting,
+            render_budget_target,
+            render_budget_error,
+            local_mannequins,
         }
     }
 
-    fn toggle_bundle(&self, filter: bool) {
-        let mut next = self.bundle_ui.get();
-        if filter {
-            next.filter = !next.filter;
-        } else {
-            next.enabled = !next.enabled;
-        }
-        next.status = None;
-        *self.bundle.lock().unwrap_or_else(|e| e.into_inner()) = next;
-        self.bundle_ui.set(next);
-        self.waker.wake();
+    #[cfg(test)]
+    fn new(initial: Recipe) -> Self {
+        Self::from_controller(StudioController::new(initial))
     }
 
-    fn sync_stats(&self) {
-        let (preview, s, body_mesh_error, body_mesh_pending) = {
-            let guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            let preview = *self.bundle.lock().unwrap_or_else(|e| e.into_inner());
-            (
-                preview,
-                guard.stats,
-                guard.body_mesh_error.clone(),
-                guard.body_mesh_pending,
-            )
+    fn new_default() -> Self {
+        Self::from_controller(StudioController::new_default())
+    }
+
+    fn sync_signals(&self) {
+        let c = self.ctrl.borrow();
+        sync_sig(self.bundle_ui, &c.bundle_ui);
+        sync_sig(self.recipe, &c.recipe);
+        sync_sig(self.active_preset, &c.active_preset);
+        sync_sig(self.active_camera, &c.active_camera);
+        sync_sig(self.keep_accessories_on_preset, &c.keep_accessories_on_preset);
+        sync_sig(self.selected_accessory, &c.selected_accessory);
+        sync_sig(self.stats_compact, &c.stats_compact);
+        sync_sig(self.stats_detail, &c.stats_detail);
+        sync_sig(self.body_mesh_error, &c.body_mesh_error);
+        sync_sig(self.body_mesh_pending, &c.body_mesh_pending);
+        sync_sig(self.hdri_name, &c.hdri_name);
+        sync_sig(self.body_input_draft, &c.body_input_draft);
+        sync_sig(self.industrial_draft, &c.industrial_draft);
+        sync_sig(self.denier_linked, &c.denier_linked);
+        sync_sig(self.export_status, &c.export_status);
+        sync_sig(self.exporting, &c.exporting);
+        sync_sig(self.render_budget_target, &c.render_budget_target);
+        sync_sig(self.render_budget_error, &c.render_budget_error);
+        sync_sig(self.local_mannequins, &c.local_mannequins);
+    }
+
+    fn exec<R>(&self, f: impl FnOnce(&mut StudioController) -> R) -> R {
+        let rev_before = self
+            .shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .recipe_revision;
+        let out = {
+            let mut guard = self.ctrl.borrow_mut();
+            f(&mut guard)
         };
-        if self.bundle_ui.get() != preview {
-            self.bundle_ui.set(preview);
+        self.sync_signals();
+        let rev_after = self
+            .shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .recipe_revision;
+        if rev_after != rev_before {
+            self.schedule_stats_refresh();
         }
-        self.body_mesh_pending.set(body_mesh_pending);
-        self.body_mesh_error.set(body_mesh_error.clone());
-        if body_mesh_pending {
-            self.stats_compact.set("网格更新中…".to_string());
-            self.stats_detail.set("等待当前网格生成".to_string());
-        } else if body_mesh_error.is_some() {
-            self.stats_compact.set("人台未加载".to_string());
-            self.stats_detail.set("人台加载失败，请检查人台面板".to_string());
-        } else {
-            let acc_suffix = if s.accessory_tris > 0 {
-                format!(" + 配饰 {}", format_compact_tris(s.accessory_tris))
-            } else {
-                String::new()
-            };
-            self.stats_compact
-                .set(format!("LOD0 {}{}", format_compact_tris(s.lod0_tris), acc_suffix));
-            self.stats_detail.set(format!(
-                "LOD0: {} tris ({} quads)  ·  配饰: {} tris  ·  LOD1: {}  ·  LOD2: {}",
-                s.lod0_tris, s.lod0_quads, s.accessory_tris, s.lod1_tris, s.lod2_tris
-            ));
-        }
+        out
     }
 
     fn schedule_stats_refresh(&self) {
@@ -453,78 +403,128 @@ impl StudioCtx {
         });
     }
 
+    fn toggle_bundle(&self, filter: bool) {
+        self.exec(|c| c.toggle_bundle(filter));
+    }
+
+    fn sync_stats(&self) {
+        self.exec(|c| {
+            c.sync_stats();
+        });
+    }
+
     pub(super) fn mutate(&self, f: impl FnMut(&mut Recipe)) {
-        let next = edit_viewport_recipe(&self.shared, &self.bundle, |state| state.update_recipe(f));
-        self.sync_stats();
-        self.active_preset.set(None);
-        self.recipe.set(next);
-        self.waker.wake();
-        self.schedule_stats_refresh();
+        self.exec(|c| {
+            c.mutate(f);
+        });
     }
 
     fn set_render_budget(&self, budget: Option<RenderTriangleBudget>) {
-        if self.exporting.get() {
-            self.render_budget_error.set(Some("正在导出；请在当前资产包完成后修改预算。".into()));
-            return;
-        }
-        let next = {
-            let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            guard
-                .set_export_render_triangle_budget(budget)
-                .then(|| guard.recipe.clone())
-        };
-        if let Some(next) = next {
-            self.recipe.set(next);
-        }
-        if matches!(budget, Some(RenderTriangleBudget::Custom { .. })) {
-            self.render_budget_target
-                .set(export_budget::custom_target_text(budget));
-        }
-        self.render_budget_error.set(None);
+        self.exec(|c| {
+            c.set_render_budget(budget);
+        });
+    }
+
+    fn set_render_budget_target(&self, target: String) {
+        self.exec(|c| c.set_render_budget_target(target));
     }
 
     fn apply_custom_render_budget(&self, target: &str) {
-        match export_budget::parse_custom_target(target) {
-            Ok(budget) => self.set_render_budget(Some(budget)),
-            Err(err) => self.render_budget_error.set(Some(err)),
-        }
-    }
-
-    fn set_loaded_recipe(&self, recipe: Recipe) {
-        let next = edit_viewport_recipe(&self.shared, &self.bundle, |state| state.set_recipe(recipe));
-        self.sync_stats();
-        self.active_preset.set(None);
-        self.body_input_draft.set(BodyInputDraft::from_recipe(&next));
-        self.industrial_draft.set(Draft::new(&next.industrial));
-        self.render_budget_target
-            .set(export_budget::custom_target_text(next.export.render_triangle_budget));
-        self.render_budget_error.set(None);
-        self.recipe.set(next);
-        self.waker.wake();
-        self.schedule_stats_refresh();
+        self.exec(|c| {
+            let _ = c.apply_custom_render_budget(target);
+        });
     }
 
     pub(super) fn select_accessory(&self, id: Option<String>) {
-        self.selected_accessory.set(id.clone());
-        {
-            let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            guard.set_selected_accessory(id);
-        }
-        self.waker.wake();
+        self.exec(|c| c.select_accessory(id));
     }
 
-    fn apply_preset(&self, id: &'static str) {
-        let current = self.recipe.get();
-        if let Some(mut r) = create_design_for_body(id, &current) {
-            if self.keep_accessories_on_preset.get() {
-                r.accessories = current.accessories;
-            } else {
-                self.select_accessory(None);
-            }
-            self.denier_linked.set(true);
-            self.set_loaded_recipe(r);
-            self.active_preset.set(Some(id));
-        }
+    pub(super) fn set_keep_accessories_on_preset(&self, keep: bool) {
+        self.exec(|c| c.set_keep_accessories_on_preset(keep));
+    }
+
+    pub(super) fn apply_accessory_kit(&self, id: &str) {
+        self.exec(|c| {
+            c.apply_accessory_kit(id);
+        });
+    }
+
+    pub(super) fn clear_accessories(&self) {
+        self.exec(|c| c.clear_accessories());
+    }
+
+    pub(super) fn add_accessory(&self, kind: AccessoryKind, name: &str) {
+        self.exec(|c| {
+            c.add_accessory(kind, name);
+        });
+    }
+
+    pub(super) fn duplicate_accessory(&self, id: &str) {
+        self.exec(|c| {
+            c.duplicate_accessory(id);
+        });
+    }
+
+    pub(super) fn delete_accessory(&self, id: &str) {
+        self.exec(|c| {
+            c.delete_accessory(id);
+        });
+    }
+
+    pub(super) fn update_accessory(&self, id: &str, f: impl FnMut(&mut AccessoryItem)) {
+        self.exec(|c| c.update_accessory(id, f));
+    }
+
+    pub(super) fn stage_industrial_draft(&self, draft: Draft) {
+        self.exec(|c| c.stage_industrial_draft(draft));
+    }
+
+    pub(super) fn commit_industrial_draft(&self, draft: Draft) {
+        self.exec(|c| {
+            let _ = c.commit_industrial_draft(draft);
+        });
+    }
+
+    pub(super) fn commit_staged_industrial_draft(&self) {
+        self.exec(|c| {
+            let _ = c.commit_staged_industrial_draft();
+        });
+    }
+
+    pub(super) fn apply_industrial_sample(&self) {
+        self.exec(|c| c.apply_industrial_sample());
+    }
+
+    pub(super) fn reset_industrial_weave_default(&self) {
+        self.exec(|c| c.reset_industrial_weave_default());
+    }
+
+    pub(super) fn sync_wales_from_machine(&self) {
+        self.exec(|c| {
+            c.sync_wales_from_machine();
+        });
+    }
+
+    pub(super) fn toggle_static_contact(&self) {
+        self.exec(|c| c.toggle_static_contact());
+    }
+
+    pub(super) fn play_dynamic_sequence(&self) {
+        self.exec(|c| c.play_dynamic_sequence());
+    }
+
+    pub(super) fn toggle_dynamic_pause(&self) {
+        self.exec(|c| c.toggle_dynamic_pause());
+    }
+
+    pub(super) fn reset_dynamic_simulation(&self) {
+        self.exec(|c| c.reset_dynamic_simulation());
+    }
+
+    fn apply_preset(&self, id: &str) {
+        self.exec(|c| {
+            c.apply_preset(id);
+        });
     }
 
     pub(super) fn open_accessory_kit_dialog(&self) {
@@ -543,25 +543,20 @@ impl StudioCtx {
                     })
                     .await;
                     match read_res {
-                        Ok(Ok((path, content))) => match AccessoryKit::from_json(&content) {
-                            Ok(kit) => {
-                                let first = kit.accessories.first().map(|a| a.id.clone());
-                                c.mutate(move |rc| rc.accessories = kit.accessories.clone());
-                                c.select_accessory(first);
-                                let name = path
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("kit");
-                                c.export_status.set(format!("已加载配饰方案：{name}"));
-                            }
-                            Err(err) => c.export_status.set(format!("配饰方案格式错误：{err}")),
-                        },
-                        Ok(Err(err)) => c.export_status.set(format!("读取失败：{err}")),
-                        Err(err) => c.export_status.set(format!("任务失败：{err:?}")),
+                        Ok(Ok((path, content))) => {
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("kit")
+                                .to_owned();
+                            let _ = c.exec(|ctrl| ctrl.load_accessory_kit_json(&name, &content));
+                        }
+                        Ok(Err(err)) => c.exec(|ctrl| ctrl.set_export_status(format!("读取失败：{err}"))),
+                        Err(err) => c.exec(|ctrl| ctrl.set_export_status(format!("任务失败：{err:?}"))),
                     }
                 }
                 Ok(None) => {}
-                Err(err) => c.export_status.set(format!("打开对话框失败：{err}")),
+                Err(err) => c.exec(|ctrl| ctrl.set_export_status(format!("打开对话框失败：{err}"))),
             }
         });
     }
@@ -591,54 +586,38 @@ impl StudioCtx {
                                 .file_name()
                                 .and_then(|n| n.to_str())
                                 .unwrap_or("kit");
-                            c.export_status.set(format!("已保存配饰方案：{name}"));
+                            c.exec(|ctrl| ctrl.set_export_status(format!("已保存配饰方案：{name}")));
                         }
-                        Ok(Err(err)) => c.export_status.set(format!("保存失败：{err}")),
-                        Err(err) => c.export_status.set(format!("任务失败：{err:?}")),
+                        Ok(Err(err)) => c.exec(|ctrl| ctrl.set_export_status(format!("保存失败：{err}"))),
+                        Err(err) => c.exec(|ctrl| ctrl.set_export_status(format!("任务失败：{err:?}"))),
                     }
                 }
                 Ok(None) => {}
-                Err(err) => c.export_status.set(format!("保存对话框失败：{err}")),
+                Err(err) => c.exec(|ctrl| ctrl.set_export_status(format!("保存对话框失败：{err}"))),
             }
         });
     }
 
     fn choose_builtin(&self, mannequin: BuiltinMannequin) {
-        let mut recipe = self.recipe.get();
-        select_builtin(&mut recipe, mannequin);
-        self.set_loaded_recipe(recipe);
-        self.export_status
-            .set(format!("已选择 {} 内置人台", mannequin.short_label()));
+        self.exec(|c| c.choose_builtin(mannequin));
     }
 
     fn stage_body_orientation(&self, orientation: Option<BodyInputOrientation>) {
-        if has_external_path(&self.recipe.get()) {
-            self.body_input_draft
-                .set(self.body_input_draft.get().choose_orientation(orientation));
-        }
+        self.exec(|c| c.stage_body_orientation(orientation));
     }
 
     fn stage_body_units(&self, units: BodyInputUnits) {
-        if has_external_path(&self.recipe.get()) {
-            self.body_input_draft
-                .set(self.body_input_draft.get().choose_units(units));
-        }
+        self.exec(|c| c.stage_body_units(units));
     }
 
     fn apply_body_input(&self) {
-        let mut recipe = self.recipe.get();
-        match self.body_input_draft.get().apply(&mut recipe) {
-            Ok(()) => {
-                self.set_loaded_recipe(recipe);
-                self.export_status.set("坐标与单位已写入配方，载入结果见人台面板".to_string());
-            }
-            Err(error) => self.export_status.set(error.to_string()),
-        }
+        self.exec(|c| {
+            let _ = c.apply_body_input();
+        });
     }
 
     fn cancel_body_input_draft(&self) {
-        self.body_input_draft
-            .set(BodyInputDraft::from_recipe(&self.recipe.get()));
+        self.exec(|c| c.cancel_body_input_draft());
     }
 
     fn open_body_import_dialog(&self) {
@@ -651,22 +630,9 @@ impl StudioCtx {
                 .open_file()
                 .await
             {
-                Ok(Some(path)) => {
-                    let path_str = path.to_string_lossy().to_string();
-                    let name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("body")
-                        .to_string();
-                    let mut recipe = c.recipe.get();
-                    let explicit = recipe.body_input.is_some();
-                    set_external_path(&mut recipe, path_str);
-                    c.set_loaded_recipe(recipe);
-                    let note = if explicit { "（保留配方指定的坐标与单位）" } else { "" };
-                    c.export_status.set(format!("已选外部人台：{name}{note}"));
-                }
+                Ok(Some(path)) => c.exec(|ctrl| ctrl.import_external_body(&path)),
                 Ok(None) => {}
-                Err(err) => c.export_status.set(format!("选择文件失败：{err}")),
+                Err(err) => c.exec(|ctrl| ctrl.set_export_status(format!("选择文件失败：{err}"))),
             }
         });
     }
@@ -687,46 +653,24 @@ impl StudioCtx {
                         .and_then(|n| n.to_str())
                         .unwrap_or("HDRI")
                         .to_owned();
-                    let selection = c.shared.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .begin_hdri_selection();
-                    c.hdri_name.set(None);
-                    c.export_status.set("正在读取 HDRI（临时显示内置影棚）".to_owned());
-                    c.waker.wake();
+                    let selection = c.exec(|ctrl| ctrl.begin_hdri_load());
                     let decoded = blocking(move || reachin_gpu::ibl::ExternalHdri::load(&path)).await;
-                    let (image, error) = match decoded {
-                        Ok(Ok(image)) => (Some(image), None),
-                        Ok(Err(err)) => (None, Some(err)),
-                        Err(_) => (None, Some("读取 HDRI 失败".to_owned())),
+                    let result = match decoded {
+                        Ok(res) => res,
+                        Err(_) => Err("读取 HDRI 失败".to_owned()),
                     };
-                    let accepted = c.shared.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .finish_hdri_selection(selection, image);
-                    if !accepted {
-                        return; // Newer selection or clear superseded this read.
-                    }
-                    if let Some(err) = error {
-                        c.hdri_name.set(None);
-                        c.export_status.set(format!("HDRI 加载失败，已恢复内置影棚：{err}"));
-                    } else {
-                        c.hdri_name.set(Some(name.clone()));
-                        c.export_status.set(format!("已读取 HDRI，启用本地预览：{name}"));
-                    }
-                    c.waker.wake();
+                    c.exec(|ctrl| {
+                        ctrl.finish_hdri_load(selection, &name, result);
+                    });
                 }
                 Ok(None) => {}
-                Err(_) => c.export_status.set("选择 HDRI 失败".to_owned()),
+                Err(_) => c.exec(|ctrl| ctrl.set_export_status("选择 HDRI 失败".to_owned())),
             }
         });
     }
 
     fn clear_local_hdri(&self) {
-        self.shared.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear_hdri_selection();
-        self.hdri_name.set(None);
-        self.export_status.set("已恢复内置影棚 IBL".to_owned());
-        self.waker.wake();
+        self.exec(|c| c.clear_local_hdri());
     }
 
     fn open_recipe_dialog(&self) {
@@ -745,26 +689,20 @@ impl StudioCtx {
                     })
                     .await;
                     match read_res {
-                        Ok(Ok((path, content))) => match Recipe::from_json(&content) {
-                            Ok(r) => {
-                                // Preserve a saved optical override independently of the previous design.
-                                c.denier_linked.set(r.industrial.estimated_denier()
-                                    .is_some_and(|d| (d - r.textile.denier).abs() < 1e-4));
-                                c.set_loaded_recipe(r);
-                                let name = path
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("recipe");
-                                c.export_status.set(format!("已加载配方：{name}"));
-                            }
-                            Err(err) => c.export_status.set(format!("配方格式错误：{err}")),
-                        },
-                        Ok(Err(err)) => c.export_status.set(format!("读取失败：{err}")),
-                        Err(err) => c.export_status.set(format!("任务失败：{err:?}")),
+                        Ok(Ok((path, content))) => {
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("recipe")
+                                .to_owned();
+                            let _ = c.exec(|ctrl| ctrl.load_recipe_json(&name, &content));
+                        }
+                        Ok(Err(err)) => c.exec(|ctrl| ctrl.set_export_status(format!("读取失败：{err}"))),
+                        Err(err) => c.exec(|ctrl| ctrl.set_export_status(format!("任务失败：{err:?}"))),
                     }
                 }
                 Ok(None) => {}
-                Err(err) => c.export_status.set(format!("打开对话框失败：{err}")),
+                Err(err) => c.exec(|ctrl| ctrl.set_export_status(format!("打开对话框失败：{err}"))),
             }
         });
     }
@@ -794,14 +732,45 @@ impl StudioCtx {
                                 .file_name()
                                 .and_then(|n| n.to_str())
                                 .unwrap_or("recipe");
-                            c.export_status.set(format!("已保存配方：{name}"));
+                            c.exec(|ctrl| ctrl.set_export_status(format!("已保存配方：{name}")));
                         }
-                        Ok(Err(err)) => c.export_status.set(format!("保存失败：{err}")),
-                        Err(err) => c.export_status.set(format!("任务失败：{err:?}")),
+                        Ok(Err(err)) => c.exec(|ctrl| ctrl.set_export_status(format!("保存失败：{err}"))),
+                        Err(err) => c.exec(|ctrl| ctrl.set_export_status(format!("任务失败：{err:?}"))),
                     }
                 }
                 Ok(None) => {}
-                Err(err) => c.export_status.set(format!("保存对话框失败：{err}")),
+                Err(err) => c.exec(|ctrl| ctrl.set_export_status(format!("保存对话框失败：{err}"))),
+            }
+        });
+    }
+
+    fn open_export_dialog(&self) {
+        let Ok(req) = self.exec(|c| c.prepare_export()) else {
+            return;
+        };
+        let c = self.clone();
+        spawn(async move {
+            match file_dialog()
+                .title("选择导出文件夹")
+                .button_label("导出")
+                .open_folder()
+                .await
+            {
+                Ok(Some(folder)) => {
+                    c.exec(|ctrl| ctrl.begin_export());
+                    let recipe = req.recipe;
+                    let camera = req.camera;
+                    let res = blocking(move || export_package_with_camera(&recipe, &folder, camera))
+                        .await;
+                    let formatted = match res {
+                        Ok(Ok(report)) => Ok(report),
+                        Ok(Err(err)) => Err(err.to_string()),
+                        Err(err) => Err(format!("任务失败：{err:?}")),
+                    };
+                    c.exec(|ctrl| ctrl.finish_export(req.requested_budget, formatted));
+                }
+                Ok(None) => {}
+                Err(err) => c.exec(|ctrl| ctrl.set_export_status(format!("对话框错误：{err}"))),
             }
         });
     }
@@ -1241,18 +1210,6 @@ fn skin_swatch(label: &'static str, hex: u32, linear: [f32; 3], ctx: StudioCtx) 
 
 // ── Inspector Tab Panels ──────────────────────────────────────────────────────
 
-fn range_value([min, max]: [f32; 2], fraction: f32) -> f32 {
-    min + (max - min) * fraction.clamp(0.0, 1.0)
-}
-
-fn range_fraction([min, max]: [f32; 2], value: f32) -> f32 {
-    if min == max {
-        0.0
-    } else {
-        ((value - min) / (max - min)).clamp(0.0, 1.0)
-    }
-}
-
 fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement {
     let mut panel = view().flex_col().gap(px(10.0));
 
@@ -1266,11 +1223,12 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
         preset_grid = preset_grid.child(preset_chip(
             label,
             dot_hex,
-            move || active_sig.get() == Some(id),
+            move || active_sig.get().as_deref() == Some(id),
             move || c.apply_preset(id),
         ));
     }
     let keep_on_preset = ctx.keep_accessories_on_preset;
+    let c_keep = ctx.clone();
     panel = panel.child(
         card()
             .child(
@@ -1301,7 +1259,7 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
                             })
                             .cursor_pointer()
                             .on_press(move |_: &PressEvent| {
-                                keep_on_preset.set(!keep_on_preset.get());
+                                c_keep.set_keep_accessories_on_preset(!keep_on_preset.get());
                             })
                             .child(
                                 text(move || {
@@ -1338,7 +1296,7 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
                 .child(action_button(
                     "只移除装饰",
                     || false,
-                    move || c.mutate(Recipe::clear_legacy_decoration),
+                    move || c.exec(|ctrl| ctrl.clear_legacy_decoration()),
                 ))
         },
     ));
@@ -1351,12 +1309,7 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
         cut_seg = cut_seg.child(seg_item(
             cut_label(cut),
             move || c1.recipe.get().silhouette.cut_type == cut,
-            move || {
-                c2.mutate(|r| {
-                    r.silhouette.cut_type = cut;
-                    r.silhouette.s_end = r.default_s_end_for_cut(cut);
-                });
-            },
+            move || c2.exec(|ctrl| ctrl.set_cut_type(cut)),
         ));
     }
     let c_s_start = ctx.clone();
@@ -1391,12 +1344,7 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
                         move |_| {
                             format!("{:.1}%", r_s_start.get().silhouette.coverage_bounds()[0] * 100.0)
                         },
-                        move |t| {
-                            c.mutate(|rc| {
-                                let sil = &mut rc.silhouette;
-                                sil.set_coverage_start(range_value(sil.coverage_start_edit_bounds(), t));
-                            });
-                        },
+                        move |t| c.exec(|ctrl| ctrl.set_coverage_start_fraction(t)),
                     )
                 },
             ))
@@ -1425,12 +1373,7 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
                     range_fraction(sil.coverage_end_edit_bounds(), sil.coverage_bounds()[1])
                 },
                 move |_| format!("{:.1}%", r_s_end.get().silhouette.coverage_bounds()[1] * 100.0),
-                move |t| {
-                    c_s_end.mutate(|rc| {
-                        let sil = &mut rc.silhouette;
-                        sil.set_coverage_end(range_value(sil.coverage_end_edit_bounds(), t));
-                    });
-                },
+                move |t| c_s_end.exec(|ctrl| ctrl.set_coverage_end_fraction(t)),
             ))
             .child(when(
                 move || r_welt_check.get().silhouette.has_welt(),
@@ -1522,29 +1465,10 @@ fn build_style_tab(ctx: StudioCtx, reinf_open: Signal<bool>) -> impl IntoElement
     panel
 }
 
-// Edit in display sRGB while keeping the recipe and shading inputs linear.
-pub(super) fn srgb_byte(linear: f32) -> u8 {
-    let v = if linear <= 0.003_130_8 {
-        12.92 * linear
-    } else {
-        1.055 * linear.powf(1.0 / 2.4) - 0.055
-    };
-    (255.0 * v).round() as u8
-}
-
-fn linear_channel(byte: f32) -> f32 {
-    let v = byte.round() / 255.0;
-    if v <= 0.04045 {
-        v / 12.92
-    } else {
-        ((v + 0.055) / 1.055).powf(2.4)
-    }
-}
-
 fn rgb_editor(
     ctx: StudioCtx,
     get: impl Fn(&Recipe) -> [f32; 3] + Copy + 'static,
-    set: impl Fn(&mut Recipe, [f32; 3]) + Copy + 'static,
+    set: impl Fn(&StudioCtx, [f32; 3]) + Copy + 'static,
 ) -> impl IntoElement {
     let recipe = ctx.recipe;
     let mut row = view().flex_row().items_center().gap(px(8.0)).child(
@@ -1568,11 +1492,9 @@ fn rgb_editor(
             move || srgb_byte(get(&recipe.get())[i]) as f32,
             |v| format!("{v:.0}"),
             move |v| {
-                edit.mutate(|rc| {
-                    let mut color = get(rc);
-                    color[i] = linear_channel(v);
-                    set(rc, color);
-                })
+                let mut color = get(&edit.recipe.get());
+                color[i] = linear_channel(v);
+                set(&edit, color);
             },
         )));
     }
@@ -1583,28 +1505,19 @@ fn optional_color(
     ctx: StudioCtx,
     label: &'static str,
     get: fn(&Recipe) -> Option<[f32; 3]>,
-    set: fn(&mut Recipe, Option<[f32; 3]>),
+    on_toggle: fn(&mut StudioController),
+    on_set: fn(&mut StudioController, [f32; 3]),
     initial: [f32; 3],
 ) -> impl IntoElement {
     let recipe = ctx.recipe;
     let toggle = ctx.clone();
-    let last_color = signal(initial);
     view()
         .flex_col()
         .gap(px(5.0))
         .child(switch_row(
             label,
             move || get(&recipe.get()).is_some(),
-            move || {
-                toggle.mutate(|rc| {
-                    if let Some(color) = get(rc) {
-                        last_color.set(color);
-                        set(rc, None);
-                    } else {
-                        set(rc, Some(last_color.get()));
-                    }
-                })
-            },
+            move || toggle.exec(on_toggle),
         ))
         .child(when(
             move || get(&recipe.get()).is_some(),
@@ -1612,7 +1525,7 @@ fn optional_color(
                 rgb_editor(
                     ctx.clone(),
                     move |rc| get(rc).unwrap_or(initial),
-                    move |rc, color| set(rc, Some(color)),
+                    move |c, color| c.exec(|ctrl| on_set(ctrl, color)),
                 )
             },
         ))
@@ -1651,8 +1564,8 @@ impl MaterialSubTab {
 fn highlight_control(
     ctx: &StudioCtx,
     label: &'static str,
-    field: fn(&mut Recipe) -> &mut Option<f32>,
-    automatic: fn(&Recipe) -> f32,
+    field: OpenPbrOverrideField,
+    get: fn(&Recipe) -> Option<f32>,
     degrees: bool,
 ) -> impl IntoElement {
     let recipe = ctx.recipe;
@@ -1662,17 +1575,11 @@ fn highlight_control(
         .flex_col()
         .child(switch_row(
             label,
-            move || field(&mut recipe.get()).is_some(),
-            move || {
-                toggle.mutate(|rc| {
-                    let initial = automatic(rc);
-                    let value = field(rc);
-                    *value = value.is_none().then_some(initial);
-                });
-            },
+            move || get(&recipe.get()).is_some(),
+            move || toggle.exec(|ctrl| ctrl.toggle_openpbr_override(field)),
         ))
         .child(when(
-            move || field(&mut recipe.get()).is_some(),
+            move || get(&recipe.get()).is_some(),
             move || {
                 let edit = slider.clone();
                 components::stepper_slider(
@@ -1681,7 +1588,7 @@ fn highlight_control(
                     0.0,
                     1.0,
                     0.01,
-                    move || field(&mut recipe.get()).unwrap_or_default(),
+                    move || get(&recipe.get()).unwrap_or_default(),
                     move |v| {
                         if degrees {
                             format!("{:.1}°", v * 180.0)
@@ -1689,13 +1596,7 @@ fn highlight_control(
                             format!("{:.0}%", v * 100.0)
                         }
                     },
-                    move |v| {
-                        edit.mutate(|rc| {
-                            if let Some(value) = field(rc) {
-                                *value = v;
-                            }
-                        })
-                    },
+                    move |v| edit.exec(|ctrl| ctrl.set_openpbr_override(field, v)),
                 )
             },
         ))
@@ -1732,25 +1633,7 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
             weave_seg = weave_seg.child(seg_item(
                 weave_label(w),
                 move || c1.recipe.get().textile.weave_type == w,
-                move || {
-                    let mut changed = false;
-                    let linked = c2.denier_linked.get();
-                    c2.mutate(|rc| {
-                        if rc.textile.weave_type != w {
-                            rc.textile.weave_type = w;
-                            rc.industrial =
-                                reachin_core::industrial::IndustrialSpec::for_weave_default(w);
-                            if linked {
-                                rc.sync_denier_from_industrial();
-                            }
-                            changed = true;
-                        }
-                    });
-                    if changed {
-                        c2.industrial_draft
-                            .set(Draft::new(&c2.recipe.get().industrial));
-                    }
-                },
+                move || c2.exec(|ctrl| ctrl.set_weave_type(w)),
             ));
         }
 
@@ -1762,24 +1645,9 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                 view()
                     .tooltip(components::tip_box(preset.summary))
                     .child(action_button(preset.label, || false, move || {
-                        if let Some((weave, spec, denier, oil, sheen)) =
-                            crate::industrial::build_yarn_craft_preset(id)
-                        {
-                            let linked = c_p.denier_linked.get();
-                            c_p.mutate(|rc| {
-                                rc.textile.weave_type = weave;
-                                rc.industrial = spec.clone();
-                                rc.textile.oiliness = oil;
-                                rc.textile.sheen = sheen;
-                                if linked {
-                                    rc.sync_denier_from_industrial();
-                                } else {
-                                    rc.textile.denier = denier;
-                                }
-                            });
-                            c_p.industrial_draft
-                                .set(Draft::new(&c_p.recipe.get().industrial));
-                        }
+                        c_p.exec(|ctrl| {
+                            ctrl.apply_yarn_craft_preset(id);
+                        });
                     })),
             );
         }
@@ -1792,11 +1660,9 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                 view()
                     .tooltip(components::tip_box(preset.summary))
                     .child(action_button(preset.label, || false, move || {
-                        c_r.mutate(|rc| {
-                            crate::industrial::apply_reference_look(id, rc);
+                        c_r.exec(|ctrl| {
+                            ctrl.apply_reference_look_preset(id);
                         });
-                        c_r.industrial_draft
-                            .set(Draft::new(&c_r.recipe.get().industrial));
                     })),
             );
         }
@@ -1893,8 +1759,9 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                                     ctx_pc,
                                     "自定义花型纱线色",
                                     |rc| rc.textile.pattern_color,
-                                    |rc, color| rc.textile.pattern_color = color,
-                                    [0.12, 0.10, 0.11],
+                                    StudioController::toggle_pattern_color,
+                                    StudioController::set_pattern_color,
+                                    crate::controller::DEFAULT_PATTERN_COLOR,
                                 ))
                         },
                     )),
@@ -1907,14 +1774,15 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                     .child(rgb_editor(
                         ctx.clone(),
                         |rc| rc.textile.base_color,
-                        |rc, color| rc.textile.base_color = color,
+                        |c, color| c.mutate(|rc| rc.textile.base_color = color),
                     ))
                     .child(optional_color(
                         ctx.clone(),
                         "渐变至袜口颜色",
                         |rc| rc.textile.top_color,
-                        |rc, color| rc.textile.top_color = color,
-                        [0.22, 0.055, 0.085],
+                        StudioController::toggle_top_color,
+                        StudioController::set_top_color,
+                        crate::controller::DEFAULT_TOP_COLOR,
                     ))
                     .child(subtle_label("人台肤色"))
                     .child(skin_row),
@@ -1927,10 +1795,7 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                         move || d_linked.get(),
                         move || {
                             let next = !d_linked.get();
-                            d_linked.set(next);
-                            if next {
-                                c_link.mutate(|rc| rc.sync_denier_from_industrial());
-                            }
+                            c_link.exec(|ctrl| ctrl.set_denier_linked(next));
                         },
                     ))
                     .child(components::stepper_slider(
@@ -1941,10 +1806,7 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                         1.0,
                         move || r_d.get().textile.denier,
                         format_denier,
-                        move |v| {
-                            d_linked.set(false);
-                            c_d.mutate(|rc| rc.textile.denier = v);
-                        },
+                        move |v| c_d.exec(|ctrl| ctrl.set_manual_denier(v)),
                     ))
                     .child(
                         text(move || {
@@ -2153,18 +2015,10 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                                     .flex_row()
                                     .gap(px(4.0))
                                     .child(action_button("开启电影棚效", || false, move || {
-                                        c_fx_on.mutate(|rc| {
-                                            rc.style.macro_dof = 0.40;
-                                            rc.style.bloom_strength = 0.20;
-                                            rc.style.flyaway_fuzz = 0.45;
-                                        });
+                                        c_fx_on.exec(|ctrl| ctrl.set_movie_post_fx(true));
                                     }))
                                     .child(action_button("关闭后处理", || false, move || {
-                                        c_fx_off.mutate(|rc| {
-                                            rc.style.macro_dof = 0.0;
-                                            rc.style.bloom_strength = 0.0;
-                                            rc.style.flyaway_fuzz = 0.0;
-                                        });
+                                        c_fx_off.exec(|ctrl| ctrl.set_movie_post_fx(false));
                                     })),
                             ),
                     )
@@ -2265,13 +2119,8 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                         "独立基础 PBR 涂层",
                         move || r_coat.get().textile.coat_weight_override.is_some(),
                         move || {
-                            c_coat_mode.mutate(|rc| {
-                                rc.textile.coat_weight_override =
-                                    if rc.textile.coat_weight_override.is_some() {
-                                        None
-                                    } else {
-                                        Some(OpenPbrSurface::from_recipe(rc).coat_weight)
-                                    };
+                            c_coat_mode.exec(|ctrl| {
+                                ctrl.toggle_openpbr_override(OpenPbrOverrideField::CoatWeight)
                             });
                         },
                     ))
@@ -2289,11 +2138,12 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                                 move || r_coat.get().textile.coat_weight_override.unwrap_or_default(),
                                 |v| format!("{:.0}%", v * 100.0),
                                 move |v| {
-                                    edit.mutate(|rc| {
-                                        if let Some(weight) = &mut rc.textile.coat_weight_override {
-                                            *weight = v;
-                                        }
-                                    })
+                                    edit.exec(|ctrl| {
+                                        ctrl.set_openpbr_override(
+                                            OpenPbrOverrideField::CoatWeight,
+                                            v,
+                                        )
+                                    });
                                 },
                             )
                         },
@@ -2302,13 +2152,8 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                         "独立涂层粗糙度",
                         move || r_coat.get().textile.coat_roughness_override.is_some(),
                         move || {
-                            c_coat_roughness_mode.mutate(|rc| {
-                                rc.textile.coat_roughness_override =
-                                    if rc.textile.coat_roughness_override.is_some() {
-                                        None
-                                    } else {
-                                        Some(OpenPbrSurface::from_recipe(rc).coat_roughness)
-                                    };
+                            c_coat_roughness_mode.exec(|ctrl| {
+                                ctrl.toggle_openpbr_override(OpenPbrOverrideField::CoatRoughness)
                             });
                         },
                     ))
@@ -2325,11 +2170,12 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                                 move || r_coat.get().textile.coat_roughness_override.unwrap_or_default(),
                                 |v| format!("{v:.2}"),
                                 move |v| {
-                                    edit.mutate(|rc| {
-                                        if let Some(value) = &mut rc.textile.coat_roughness_override {
-                                            *value = v;
-                                        }
-                                    })
+                                    edit.exec(|ctrl| {
+                                        ctrl.set_openpbr_override(
+                                            OpenPbrOverrideField::CoatRoughness,
+                                            v,
+                                        )
+                                    });
                                 },
                             )
                         },
@@ -2342,13 +2188,10 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                         "独立主高光粗糙度",
                         move || r_roughness.get().textile.specular_roughness_override.is_some(),
                         move || {
-                            c_roughness_mode.mutate(|rc| {
-                                rc.textile.specular_roughness_override =
-                                    if rc.textile.specular_roughness_override.is_some() {
-                                        None
-                                    } else {
-                                        Some(OpenPbrSurface::from_recipe(rc).specular_roughness)
-                                    };
+                            c_roughness_mode.exec(|ctrl| {
+                                ctrl.toggle_openpbr_override(
+                                    OpenPbrOverrideField::SpecularRoughness,
+                                )
                             });
                         },
                     ))
@@ -2364,16 +2207,20 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                                 1.0,
                                 0.02,
                                 move || {
-                                    r_roughness.get().textile.specular_roughness_override
+                                    r_roughness
+                                        .get()
+                                        .textile
+                                        .specular_roughness_override
                                         .unwrap_or_default()
                                 },
                                 |v| format!("{v:.2}"),
                                 move |v| {
-                                    edit.mutate(|rc| {
-                                        if let Some(value) = &mut rc.textile.specular_roughness_override {
-                                            *value = v;
-                                        }
-                                    })
+                                    edit.exec(|ctrl| {
+                                        ctrl.set_openpbr_override(
+                                            OpenPbrOverrideField::SpecularRoughness,
+                                            v,
+                                        )
+                                    });
                                 },
                             )
                         },
@@ -2386,13 +2233,8 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                         "独立主镜面反射权重",
                         move || r_specular.get().textile.specular_weight_override.is_some(),
                         move || {
-                            c_specular_mode.mutate(|rc| {
-                                rc.textile.specular_weight_override =
-                                    if rc.textile.specular_weight_override.is_some() {
-                                        None
-                                    } else {
-                                        Some(OpenPbrSurface::from_recipe(rc).specular_weight)
-                                    };
+                            c_specular_mode.exec(|ctrl| {
+                                ctrl.toggle_openpbr_override(OpenPbrOverrideField::SpecularWeight)
                             });
                         },
                     ))
@@ -2410,11 +2252,12 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                                 move || r_specular.get().textile.specular_weight_override.unwrap_or(1.0),
                                 |v| format!("{:.0}%", v * 100.0),
                                 move |v| {
-                                    edit.mutate(|rc| {
-                                        if let Some(weight) = &mut rc.textile.specular_weight_override {
-                                            *weight = v;
-                                        }
-                                    })
+                                    edit.exec(|ctrl| {
+                                        ctrl.set_openpbr_override(
+                                            OpenPbrOverrideField::SpecularWeight,
+                                            v,
+                                        )
+                                    });
                                 },
                             )
                         },
@@ -2423,11 +2266,34 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
             .child(
                 card()
                     .child(card_title("主高光与微结构"))
-                    .child(highlight_control(&ctx, "各向异性", |r| &mut r.textile.anisotropy_override,
-                        |r| OpenPbrSurface::from_recipe(r).specular_roughness_anisotropy, false))
-                    .child(highlight_control(&ctx, "纤维轴旋转", |r| &mut r.textile.axis_rotation_override, |_| 0.0, true))
-                    .child(highlight_control(&ctx, "微法线强度", |r| &mut r.textile.micro_normal_override, |_| 1.0, false))
-                    .child(highlight_control(&ctx, "粗糙度变化", |r| &mut r.textile.roughness_variation_override, |_| 1.0, false))
+                    .child(highlight_control(
+                        &ctx,
+                        "各向异性",
+                        OpenPbrOverrideField::Anisotropy,
+                        |r| r.textile.anisotropy_override,
+                        false,
+                    ))
+                    .child(highlight_control(
+                        &ctx,
+                        "纤维轴旋转",
+                        OpenPbrOverrideField::AxisRotation,
+                        |r| r.textile.axis_rotation_override,
+                        true,
+                    ))
+                    .child(highlight_control(
+                        &ctx,
+                        "微法线强度",
+                        OpenPbrOverrideField::MicroNormal,
+                        |r| r.textile.micro_normal_override,
+                        false,
+                    ))
+                    .child(highlight_control(
+                        &ctx,
+                        "粗糙度变化",
+                        OpenPbrOverrideField::RoughnessVariation,
+                        |r| r.textile.roughness_variation_override,
+                        false,
+                    ))
                     .child(subtle_label("关闭恢复自动值。Blender 旋转需开启针织方向并提供有效切线。")),
             )
             .child(
@@ -2436,23 +2302,23 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                     .child(openpbr_row("Base Roughness", move || {
                         format!(
                             "{:.2}",
-                            OpenPbrSurface::from_recipe(&r1.get()).base_diffuse_roughness
+                            OpenPbrSnapshot::from_recipe(&r1.get()).base_diffuse_roughness
                         )
                     }))
                     .child(openpbr_row("Spec Rough / Aniso", move || {
-                        let m = OpenPbrSurface::from_recipe(&r2.get());
+                        let m = OpenPbrSnapshot::from_recipe(&r2.get());
                         format!("{:.2} / {:.2}", m.specular_roughness, m.specular_roughness_anisotropy)
                     }))
                     .child(openpbr_row("Coat / Darkening", move || {
-                        let m = OpenPbrSurface::from_recipe(&r3.get());
+                        let m = OpenPbrSnapshot::from_recipe(&r3.get());
                         format!("{:.2} / {:.2}", m.coat_weight, m.coat_darkening)
                     }))
                     .child(openpbr_row("Fuzz / Roughness", move || {
-                        let m = OpenPbrSurface::from_recipe(&r4.get());
+                        let m = OpenPbrSnapshot::from_recipe(&r4.get());
                         format!("{:.2} / {:.2}", m.fuzz_weight, m.fuzz_roughness)
                     }))
                     .child(openpbr_row("Yarn IOR / Thin-Walled", move || {
-                        let m = OpenPbrSurface::from_recipe(&r5.get());
+                        let m = OpenPbrSnapshot::from_recipe(&r5.get());
                         format!(
                             "{:.2} / {}",
                             m.specular_ior,
@@ -2462,15 +2328,12 @@ fn build_material_tab(ctx: StudioCtx, _openpbr_open: Signal<bool>) -> impl IntoE
                     .child(openpbr_row("Opacity", move || {
                         format!(
                             "{:.0}%",
-                            OpenPbrSurface::from_recipe(&r6.get()).geometry_opacity * 100.0
+                            OpenPbrSnapshot::from_recipe(&r6.get()).geometry_opacity * 100.0
                         )
                     }))
                     .child(openpbr_row("Beer-Lambert k / β", move || {
-                        let m = OpenPbrSurface::from_recipe(&r7.get());
-                        format!(
-                            "{:.3} / {:.2}",
-                            m.stocking_ext.absorption_k, m.stocking_ext.fresnel_beta
-                        )
+                        let m = OpenPbrSnapshot::from_recipe(&r7.get());
+                        format!("{:.3} / {:.2}", m.absorption_k, m.fresnel_beta)
                     })),
             )
     };
@@ -2649,7 +2512,8 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
     let body_mesh_pending = ctx.body_mesh_pending;
     let external_controls = ctx.clone();
     let external_recipe = ctx.recipe;
-    let local_files = signal(scan_local_mannequins());
+    let local_files = ctx.local_mannequins;
+    let c_refresh_local = ctx.clone();
     let c_local = ctx.clone();
 
     panel = panel.child(
@@ -2705,7 +2569,9 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
                             .justify_between()
                             .child(subtle_label("本地快速切换 (local_mannequins/)"))
                             .child(action_button("刷新", || false, move || {
-                                local_files.set(scan_local_mannequins());
+                                c_refresh_local.exec(|ctrl| {
+                                    ctrl.refresh_local_mannequins();
+                                });
                             })),
                     )
                     .child(dynamic(move || {
@@ -2727,18 +2593,12 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
                                 .unwrap_or("body")
                                 .to_string();
                             let p_match = path_str.clone();
-                            let p_set = path_str.clone();
-                            let name_status = name.clone();
+                            let p_set = p.clone();
                             let c_pick = c_local.clone();
                             grid = grid.child(action_button(
                                 name,
                                 move || c_local.recipe.get().body_mesh_path.as_deref() == Some(p_match.as_str()),
-                                move || {
-                                    let mut recipe = c_pick.recipe.get();
-                                    set_external_path(&mut recipe, p_set.clone());
-                                    c_pick.set_loaded_recipe(recipe);
-                                    c_pick.export_status.set(format!("已切换本地人台：{name_status}"));
-                                },
+                                move || c_pick.exec(|ctrl| ctrl.select_local_mannequin(&p_set)),
                             ));
                         }
                         grid
@@ -2837,11 +2697,7 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
                         move || {
                             let cz = c_zero.clone();
                             action_button("归零", || false, move || {
-                                cz.mutate(|rc| {
-                                    rc.pose.knee_bend = 0.0;
-                                    rc.pose.hip_shift = 0.0;
-                                    rc.pose.heel_arch = 0.0;
-                                });
+                                cz.exec(|ctrl| ctrl.zero_pose_joints());
                             })
                         },
                     )),
@@ -2875,20 +2731,6 @@ fn build_body_tab(ctx: StudioCtx) -> impl IntoElement {
     panel.child(ctx.wear.view())
 }
 
-fn optics_export_hint(profile: &ExportProfile) -> String {
-    if validate_optics_v1_resolution(profile).is_err() {
-        format!(
-            "当前分辨率 {} 超出 Optics V1 的 256–1024 范围。请手动选择 256、512、1024 或关闭 Optics V1；设置不会自动修改。",
-            profile.macro_resolution
-        )
-    } else if profile.optics_v1 {
-        "Optics V1（256–1024）新增线性遮挡贴图；Blender 自动接入，UE 需手动接线。GLB 保留静态透明度。"
-            .to_string()
-    } else {
-        "默认静态透明度。Optics V1 支持 256–1024，启用后可随视角变化遮挡。".to_string()
-    }
-}
-
 fn build_render_budget_controls(ctx: StudioCtx) -> impl IntoElement {
     let recipe = ctx.recipe;
     let mut modes = segmented_well().w_full();
@@ -2907,6 +2749,7 @@ fn build_render_budget_controls(ctx: StudioCtx) -> impl IntoElement {
     }
     let target = ctx.render_budget_target;
     let error = ctx.render_budget_error;
+    let change = ctx.clone();
     let submit = ctx.clone();
     let apply = ctx.clone();
 
@@ -2936,8 +2779,7 @@ fn build_render_budget_controls(ctx: StudioCtx) -> impl IntoElement {
                                 .text_color(text_primary())
                                 .value(move || target.get())
                                 .on_change(move |txt: &str| {
-                                    target.set(txt.to_owned());
-                                    error.set(None);
+                                    change.set_render_budget_target(txt.to_owned());
                                 })
                                 .on_submit(move |txt: &str| submit.apply_custom_render_budget(txt)),
                         ),
@@ -3160,88 +3002,7 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .on_press(move |_: &PressEvent| {
-                        if c_exp.exporting.get() {
-                            return;
-                        }
-                        let recipe = c_exp.recipe.get();
-                        let requested_budget = recipe.export.render_triangle_budget;
-                        let st = c_exp.export_status;
-                        if validate_optics_v1_resolution(&recipe.export).is_err() {
-                            st.set(format!("导出失败：{}", optics_export_hint(&recipe.export)));
-                            return;
-                        }
-                        let camera = {
-                            let guard = c_exp.shared.lock().unwrap_or_else(|e| e.into_inner());
-                            DisplayCamera {
-                                eye_m: guard.camera.eye_position().to_array(),
-                                target_m: guard.camera.target.to_array(),
-                            }
-                        };
-                        let flag = c_exp.exporting;
-                        spawn(async move {
-                            match file_dialog()
-                                .title("选择导出文件夹")
-                                .button_label("导出")
-                                .open_folder()
-                                .await
-                            {
-                                Ok(Some(folder)) => {
-                                    flag.set(true);
-                                    st.set("正在导出 GLB + PBR 资产包…".to_string());
-                                    let res = blocking(move || {
-                                        export_package_with_camera(&recipe, &folder, camera)
-                                    }).await;
-                                    flag.set(false);
-                                    match res {
-                                        Ok(Ok(report)) => {
-                                            let mut message = format!(
-                                                "导出成功：{} 个文件（LOD0 {} tris）",
-                                                report.files.len(),
-                                                report.lod0_tris
-                                            );
-                                            match export_budget::checked_receipt_summary(
-                                                requested_budget,
-                                                report.lod0_tris,
-                                                report.render_triangle_budget,
-                                            ) {
-                                                Ok(Some(summary)) => {
-                                                    message.push('\n');
-                                                    message.push_str(&summary);
-                                                }
-                                                Ok(None) => {}
-                                                Err(err) => {
-                                                    st.set(format!(
-                                                        "资产已写出，但面数预算回执校验失败：{err}；请勿将其视为预算验收。"
-                                                    ));
-                                                    return;
-                                                }
-                                            }
-                                            if let Some(warning) = report.topology_warnings.first() {
-                                                message.push_str(&format!(
-                                                    "\n版型拓扑提示：{}（{} 项，完整记录见 manifest.json）",
-                                                    warning,
-                                                    report.topology_warnings.len()
-                                                ));
-                                            }
-                                            if let Some(warning) = report.tangent_warnings.first() {
-                                                message.push_str(&format!(
-                                                    "\nGLB 切线提示：{}（{} 项，完整记录见 manifest.json）",
-                                                    warning,
-                                                    report.tangent_warnings.len()
-                                                ));
-                                            }
-                                            st.set(message);
-                                        }
-                                        Ok(Err(err)) => st.set(format!("导出失败：{err}")),
-                                        Err(err) => st.set(format!("任务失败：{err:?}")),
-                                    }
-                                }
-                                Ok(None) => {}
-                                Err(err) => st.set(format!("对话框错误：{err}")),
-                            }
-                        });
-                    })
+                    .on_press(move |_: &PressEvent| c_exp.open_export_dialog())
                     .child(
                         text(move || {
                             if exporting.get() {
@@ -3344,19 +3105,9 @@ fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
 
 #[component]
 pub fn StudioApp() -> impl IntoElement {
-    let mut initial = create_design(
-        Some("sheer_20d_black"),
-        PresetCutDefaults::BundledCc0,
-    )
-    .expect("built-in startup preset");
-    initial.style.macro_dof = 0.35;
-    initial.style.bloom_strength = 0.16;
-    initial.style.flyaway_fuzz = 0.35;
-    let ctx = StudioCtx::new(initial);
-    let shared = ctx.shared.clone();
-    let waker = ctx.waker.clone();
+    let ctx = StudioCtx::new_default();
+    let active_camera = ctx.active_camera;
 
-    let active_camera: Signal<Option<usize>> = signal(Some(1));
     let reinf_open = signal(false);
     let openpbr_open = signal(false);
     let mat_slot_hardware = signal(false);
@@ -3373,41 +3124,25 @@ pub fn StudioApp() -> impl IntoElement {
         ctx_stats_tick.sync_stats();
     });
 
-    // Build keyboard handler clones.
+    // Build keyboard handler clone.
     let kb_ctx = ctx.clone();
-    let kb_shared = shared.clone();
-    let kb_waker = waker.clone();
 
     // Build header camera controls.
     let mut cam_seg = segmented_well();
     for (idx, vp) in CAMERA_VIEWPOINTS.iter().copied().enumerate() {
-        let s = shared.clone();
-        let w = waker.clone();
+        let c = ctx.clone();
         cam_seg = cam_seg.child(compact_seg_item(
             vp.label,
             move || active_camera.get() == Some(idx),
-            move || {
-                active_camera.set(Some(idx));
-                apply_viewpoint(&s, &w, vp);
-            },
+            move || c.exec(|ctrl| ctrl.set_camera_viewpoint(idx)),
         ));
     }
 
-    let detail_shared = shared.clone();
-    let detail_waker = waker.clone();
+    let c_detail = ctx.clone();
     cam_seg = cam_seg.child(compact_seg_item(
         "纱线",
-        move || active_camera.get() == Some(CAMERA_VIEWPOINTS.len()),
-        move || {
-            active_camera.set(Some(CAMERA_VIEWPOINTS.len()));
-            let mut guard = detail_shared.lock().unwrap_or_else(|e| e.into_inner());
-            let start = guard.recipe.silhouette.s_start;
-            let end = guard.recipe.silhouette.s_end;
-            guard.camera.set_yarn_closeup(start, end);
-            guard.camera_revision = guard.camera_revision.wrapping_add(1);
-            drop(guard);
-            detail_waker.wake();
-        },
+        move || active_camera.get() == Some(YARN_CLOSEUP_CAMERA_INDEX),
+        move || c_detail.exec(|ctrl| ctrl.set_camera_viewpoint(YARN_CLOSEUP_CAMERA_INDEX)),
     ));
 
     // Build bottom dock pose & lighting segmented bars.
@@ -3449,13 +3184,11 @@ pub fn StudioApp() -> impl IntoElement {
     }
 
     // Viewport interaction clones.
-    let vp_shared_move = shared.clone();
-    let vp_shared_wheel = shared.clone();
-    let vp_waker_move = waker.clone();
-    let vp_waker_wheel = waker.clone();
-    let gpu_shared = shared.clone();
-    let gpu_waker = waker.clone();
-    let gpu_bundle = ctx.bundle.clone();
+    let vp_ctx_move = ctx.clone();
+    let vp_ctx_wheel = ctx.clone();
+    let gpu_shared = ctx.shared.clone();
+    let gpu_waker = ctx.waker.clone();
+    let gpu_bundle = ctx.ctrl.borrow().bundle();
 
     let ctx_hdr_import = ctx.clone();
     let r_hdr_body = ctx.recipe;
@@ -3464,10 +3197,8 @@ pub fn StudioApp() -> impl IntoElement {
     let ctx_hdr_export = ctx.clone();
     let stats_hdr = ctx.stats_compact;
 
-    let s_reset = shared.clone();
-    let w_reset = waker.clone();
-    let s_spin = shared.clone();
-    let w_spin = waker.clone();
+    let c_reset = ctx.clone();
+    let c_spin = ctx.clone();
 
     let c_walk1 = ctx.clone();
     let c_walk2 = ctx.clone();
@@ -3488,35 +3219,13 @@ pub fn StudioApp() -> impl IntoElement {
                 return;
             }
             match e.key.as_ref() {
-                "r" | "R" => {
-                    kb_shared
-                        .lock()
-                        .unwrap_or_else(|err| err.into_inner())
-                        .reset_camera();
-                    active_camera.set(Some(1));
-                    kb_waker.wake();
-                }
-                "1" => kb_ctx.mutate(|rc| rc.style.profile = StyleProfile::PhotorealPbr),
-                "2" => kb_ctx.mutate(|rc| rc.style.profile = StyleProfile::StylizedPbr),
-                "3" => kb_ctx.mutate(|rc| rc.style.profile = StyleProfile::AnimeNpr),
-                "w" | "W" => kb_ctx.mutate(|rc| {
-                    rc.style.debug_view = if rc.style.debug_view == DebugViewMode::QuadWireframe {
-                        DebugViewMode::Shaded
-                    } else {
-                        DebugViewMode::QuadWireframe
-                    };
-                }),
-                "p" | "P" => kb_ctx.mutate(|rc| {
-                    let idx = PosePreset::ALL
-                        .iter()
-                        .position(|p| *p == rc.pose.preset)
-                        .unwrap_or(0);
-                    rc.pose.animate_walk = false;
-                    rc.pose.preset = PosePreset::ALL[(idx + 1) % PosePreset::ALL.len()];
-                }),
-                " " => kb_ctx.mutate(|rc| {
-                    rc.pose.animate_walk = !rc.pose.animate_walk;
-                }),
+                "r" | "R" => kb_ctx.exec(|ctrl| ctrl.reset_camera()),
+                "1" => kb_ctx.exec(|ctrl| ctrl.set_style_profile(StyleProfile::PhotorealPbr)),
+                "2" => kb_ctx.exec(|ctrl| ctrl.set_style_profile(StyleProfile::StylizedPbr)),
+                "3" => kb_ctx.exec(|ctrl| ctrl.set_style_profile(StyleProfile::AnimeNpr)),
+                "w" | "W" => kb_ctx.exec(|ctrl| ctrl.toggle_wireframe()),
+                "p" | "P" => kb_ctx.exec(|ctrl| ctrl.cycle_pose_preset()),
+                " " => kb_ctx.exec(|ctrl| ctrl.toggle_walk()),
                 _ => {}
             }
         })
@@ -3594,12 +3303,7 @@ pub fn StudioApp() -> impl IntoElement {
                                 .gap(px(5.0))
                                 .child(cam_seg)
                                 .child(action_button("重置", || false, move || {
-                                    s_reset
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .reset_camera();
-                                    active_camera.set(Some(1));
-                                    w_reset.wake();
+                                    c_reset.exec(|ctrl| ctrl.reset_camera());
                                 }))
                                 .child(action_button(
                                     "旋转",
@@ -3610,8 +3314,7 @@ pub fn StudioApp() -> impl IntoElement {
                                         turntable_gen.set(next_gen);
                                         turntable_on.set(next);
                                         if next {
-                                            let s = s_spin.clone();
-                                            let w = w_spin.clone();
+                                            let c = c_spin.clone();
                                             spawn(async move {
                                                 loop {
                                                     timer(Duration::from_millis(33)).await;
@@ -3620,15 +3323,7 @@ pub fn StudioApp() -> impl IntoElement {
                                                     {
                                                         break;
                                                     }
-                                                    {
-                                                        let mut guard = s
-                                                            .lock()
-                                                            .unwrap_or_else(|e| e.into_inner());
-                                                        guard.camera.yaw += 0.014;
-                                                        guard.camera_revision =
-                                                            guard.camera_revision.wrapping_add(1);
-                                                    }
-                                                    w.wake();
+                                                    c.exec(|ctrl| ctrl.step_turntable(0.014));
                                                 }
                                             });
                                         }
@@ -3685,21 +3380,14 @@ pub fn StudioApp() -> impl IntoElement {
                                 let dx = nx - lx;
                                 let dy = ny - ly;
                                 last_pos.set((nx, ny));
-                                if dx.abs() < 120.0 && dy.abs() < 120.0 {
-                                    let mut guard = vp_shared_move
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner());
-                                    if e.modifiers.shift {
-                                        guard.camera.target.y =
-                                            (guard.camera.target.y + dy * 0.0022).clamp(0.10, 0.95);
-                                        guard.camera_revision =
-                                            guard.camera_revision.wrapping_add(1);
-                                    } else {
-                                        guard.orbit(dx, dy);
-                                    }
-                                    drop(guard);
-                                    active_camera.set(None);
-                                    vp_waker_move.wake();
+                                if e.modifiers.shift {
+                                    vp_ctx_move.exec(|ctrl| {
+                                        ctrl.pan_vertical(dx, dy);
+                                    });
+                                } else {
+                                    vp_ctx_move.exec(|ctrl| {
+                                        ctrl.orbit(dx, dy);
+                                    });
                                 }
                             }
                         })
@@ -3710,11 +3398,7 @@ pub fn StudioApp() -> impl IntoElement {
                                 WheelDelta::Points(p) => p.y.0,
                                 WheelDelta::Lines(p) => p.y * 18.0,
                             };
-                            vp_shared_wheel
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .zoom(dy);
-                            vp_waker_wheel.wake();
+                            vp_ctx_wheel.exec(|ctrl| ctrl.zoom(dy));
                         })
                         .child({
                             let stats_ctx = ctx.clone();
