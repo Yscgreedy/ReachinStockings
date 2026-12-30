@@ -1,6 +1,6 @@
 # 湿态数据契约、光学与力学参考（#234、#235、#238、#184）
 
-[数据契约](../crates/reachin-core/src/wetness.rs) · [光学参考](../crates/reachin-textile/src/optics/wetness.rs) · [力学耦合](../crates/reachin-core/src/wetness_mechanics.rs) · [集成测试](../crates/reachin-textile/tests/wetness_integration.rs)
+[数据契约](../crates/reachin-core/src/wetness.rs) · [光学参考](../crates/reachin-textile/src/optics/wetness.rs) · [力学耦合](../crates/reachin-core/src/wetness_mechanics.rs) · [集成测试](../crates/reachin-textile/tests/all/wetness_integration.rs)
 
 本文说明独立的 CPU 湿态参考链路。所有内置参数、样片与干燥轨迹均为**合成（`synthetic`）**输入，未经过实物标定，不得宣称为 `measured` 或用于预测真实穿着压/摩擦。
 
@@ -11,7 +11,7 @@
 | `#234` | `reachin_core::wetness` | 穿着实例级湿态数据契约、材料坐标采样、干燥轨迹与确定性会话 `WetnessSession` |
 | `#235` | `reachin_textile::optics::wetness` | 能量守恒的四通道解耦 CPU 光学参考 `evaluate_wet_optics` |
 | `#238` | `reachin_core::wetness_mechanics` | 基于 `ThicknessProfile` 与库仑摩擦的材料点两通道力学耦合 `WetMechanicsSession` |
-| `#184` | `crates/reachin-textile/tests/wetness_integration.rs` | 端到端合成样片矩阵集成测试（光学与力学复用同一初始湿态定义和规定时间轴） |
+| `#184` | `crates/reachin-textile/tests/all/wetness_integration.rs` | 端到端合成样片矩阵集成测试（光学与力学复用同一初始湿态定义和规定时间轴） |
 
 该链路作为独立可选模块存在，不修改 `Product`、`Yarn`、`Recipe` 或 `ThicknessProfile` 资产定义。
 
@@ -75,6 +75,6 @@
 ## 复验命令
 
 ```sh
-cargo test --locked -p reachin-core --test wetness_contract --test wetness_mechanics
-cargo test --locked -p reachin-textile --test wetness_optics --test wetness_integration
+cargo test --locked -p reachin-core --test all -- wetness_contract:: wetness_mechanics::
+cargo test --locked -p reachin-textile --test all -- wetness_optics:: wetness_integration::
 ```

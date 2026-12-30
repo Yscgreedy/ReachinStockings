@@ -1,6 +1,6 @@
 # 有限短纤直纱样片 V1（#208）
 
-仓库根目录运行 `cargo test --locked --offline --release -p reachin-core --test staple -- --nocapture`。
+仓库根目录运行 `cargo test --locked --offline --release -p reachin-core --test all staple:: -- --nocapture`。
 入口为 `staple::generate(&fabric, &profile, seed, material_id)`。旧 Fabric、Spun、Recipe 及默认路径无需此输入。
 
 ## 来源与适用范围

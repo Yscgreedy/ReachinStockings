@@ -1,6 +1,6 @@
 # 织物压缩与 LOD0 厚度包络（#249、#250）
 
-[材料模型](../crates/reachin-core/src/thickness.rs) · [几何交接](../crates/reachin-geometry/src/envelope.rs) · [样片测试](../crates/reachin-core/tests/thickness.rs) · [人体测试](../crates/reachin-geometry/src/envelope/tests.rs)
+[材料模型](../crates/reachin-core/src/thickness.rs) · [几何交接](../crates/reachin-geometry/src/envelope.rs) · [样片测试](../crates/reachin-core/tests/all/thickness.rs) · [人体测试](../crates/reachin-geometry/src/envelope/tests.rs)
 
 ## 固定材料域
 
@@ -54,10 +54,10 @@ Reference::posed 只接收可确定来源的单腿开趾 LOD0。chart() 保留�
 ## 复验
 
 ```sh
-cargo test -p reachin-core --test thickness --test mass_ledger --test regional_strain --test product_zones -- --nocapture
+cargo test -p reachin-core --test all -- thickness:: mass_ledger:: regional_strain:: product_zones:: --nocapture
 cargo test --locked -p reachin-geometry --lib envelope::tests -- --nocapture
 cargo test --locked --release -p reachin-geometry --lib dynamics::guarded::tests -- --include-ignored --show-output
-cargo test --locked -p reachin-export --test thickness_isolation
+cargo test --locked -p reachin-export --test all thickness_isolation::
 ```
 
 平板、25 mm 半径圆筒与 1.2 倍半厚半径的弯折使用 0、1、10 kPa。0.99 倍半厚半径为塌陷负例。人体测试采用左侧及膝开趾袜、0.2 mm 支撑距离、0.01 mm 空气隙、0.1 mm 激活缓冲和最低来源点下方 3 mm 的刚性板。下表为首轮实际复验中零压下通过硬间隙和包络检查的样片数，每项共四种，并非固定跨平台通过数门槛。屈膝使用 knee_bend=0.35，另测深蹲。

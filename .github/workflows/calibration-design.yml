@@ -51,11 +51,11 @@ jobs:
         run: |
           set -euo pipefail
           receipt="$RUNNER_TEMP/inverse-coupon-release.log"
-          cargo test --locked --release -p reachin-textile --example inverse_coupon --test optics 2>&1 | tee "$receipt"
+          cargo test --locked --release -p reachin-textile --example inverse_coupon 2>&1 | tee "$receipt"
+          cargo test --locked --release -p reachin-textile --test all optics:: -- --skip ordered_wear_optics:: --skip wetness_optics:: 2>&1 | tee -a "$receipt"
           grep -Fxq 'test tests::recovers_both_references_but_transmission_cannot_resolve_roughness ... ok' "$receipt"
-          for count in 1 5; do
-            test "$(grep -Fc "test result: ok. $count passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;" "$receipt")" -eq 1
-          done
+          test "$(grep -Fc 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;' "$receipt")" -eq 1
+          test "$(grep -Ec '^test result: ok\. 5 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "$receipt")" -eq 1
       - name: Exercise synthetic coupon input and held-out diagnostics
         run: python3 tools/check_inverse_coupon.py "$RUNNER_TEMP/inverse-fit"
       - name: Verify synthetic-only calibration tests and Rust reference replay

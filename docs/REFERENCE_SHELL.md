@@ -66,7 +66,7 @@ energy is **not** permission to accept a simulation step.
 ## 复现固定样片
 
 ```sh
-cargo test --locked --release -p reachin-geometry --test reference_shell -- --show-output
+cargo test --locked --release -p reachin-geometry --test all reference_shell:: -- --show-output
 ```
 
 The release suite uses a 100 × 20 mm reference strip, longitudinal grid
@@ -145,7 +145,7 @@ calculation, or time integrator. In particular:
 
 ```sh
 cargo test --locked --release -p reachin-geometry --lib reference_shell::periodic_source::tests -- --nocapture
-cargo test --locked --release -p reachin-geometry --test reference_shell --test periodic_wrinkle
+cargo test --locked --release -p reachin-geometry --test all -- reference_shell:: periodic_wrinkle::
 ```
 
 The real open-toe Athletic LOD0 neutral frozen fixture builds without a

@@ -60,7 +60,7 @@ f64 roundoff guard (1e-10 m), so marginal configurations can be rejected.
 ## 复现步骤
 
 ```sh
-cargo test --locked --release -p reachin-geometry --test continuous_contact -- --nocapture
+cargo test --locked --release -p reachin-geometry --test all continuous_contact:: -- --nocapture
 ```
 
 The integer oracle uses 0.1, 0.15, 0.6, 1.2 and 2 mm pair thicknesses, two

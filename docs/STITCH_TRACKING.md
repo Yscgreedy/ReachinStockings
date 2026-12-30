@@ -2,7 +2,7 @@
 
 [局部图表](../crates/reachin-core/src/stitch_chart/patch.rs) ·
 [蒙皮与保留面](../crates/reachin-geometry/src/stitch_tracking.rs) ·
-[实际网格回归](../crates/reachin-geometry/tests/stitch_tracking.rs)
+[实际网格回归](../crates/reachin-geometry/tests/all/stitch_tracking.rs)
 
 ## 材料归属
 
@@ -52,7 +52,7 @@ Relaxed、Squat、SeatedCrossed × LOD0/1/2 × 四个材料点共 36 次回查�
 现有 CLI 图表文件、默认导出和渲染路径保持不变。
 
 ```sh
-cargo test -p reachin-geometry --test stitch_tracking -- --nocapture
+cargo test -p reachin-geometry --test all stitch_tracking:: -- --nocapture
 cargo test -p reachin-core
 python -m unittest discover -s tools -p test_stitch_chart_fixture.py
 ```

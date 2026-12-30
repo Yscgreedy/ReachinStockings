@@ -1,7 +1,7 @@
 # 双件有序叠穿光学 CPU 参考（#204）
 
 [接口](../crates/reachin-textile/src/optics/ordered_wear.rs) ·
-[实际 Rust 测试](../crates/reachin-textile/tests/ordered_wear_optics.rs) ·
+[实际 Rust 测试](../crates/reachin-textile/tests/all/ordered_wear_optics.rs) ·
 [独立数值 oracle](../tools/check_ordered_wear_optics.py) ·
 [#62 单件参考](OPTICAL_REFERENCE.md)
 
@@ -88,7 +88,7 @@ residual/可选 directional 数值，检查原 f32 预算闭合，
 ## 实际复验与边界
 
 ```sh
-cargo test --locked -p reachin-textile --test ordered_wear_optics -- --nocapture
+cargo test --locked -p reachin-textile --test all ordered_wear_optics:: -- --nocapture
 python3 tools/check_ordered_wear_optics.py
 ```
 
@@ -182,7 +182,7 @@ u = wrap(wrap(material_cycles_at_center) + wrap(phase_cycles) + local_delta_cycl
 
 ```sh
 cargo test --locked --release -p reachin-textile --lib optics::ordered_wear::footprint::tests -- --show-output
-cargo test --locked --release -p reachin-textile --test ordered_wear_optics -- --show-output
+cargo test --locked --release -p reachin-textile --test all ordered_wear_optics:: -- --show-output
 ```
 
 实际 Linux Release 定向验收：50% 条纹对齐/反相/90° 旋转分别为
