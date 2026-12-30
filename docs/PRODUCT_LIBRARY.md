@@ -130,8 +130,8 @@ catalog is included.
 Run from the repository root with cached dependencies.
 
 ```sh
-cargo test --locked --offline -p reachin-core --test product_library
-cargo test --locked --offline -p reachin-cli --test product_library --test product_library_commands
+cargo test --locked --offline -p reachin-core --test all product_library::
+cargo test --locked --offline -p reachin-cli --test all -- product_library:: product_library_commands::
 ```
 
 The CLI test drops the original library, reads the snapshot from disk, exports

@@ -118,7 +118,7 @@ cargo run --locked -p reachin-cli -- pattern-layers \
   --copy accent dup --order '["dup","accent","dots"]' --out swatch
 cargo run --locked -p reachin-cli -- pattern-layers \
   --input swatch/layers.json --out replay
-cargo test --locked -p reachin-cli --test pattern_layers
+cargo test --locked -p reachin-cli --test all pattern_layers::
 ```
 
 - 按参数顺序执行操作。`--copy 原ID 新ID` 在原层后插入副本，
@@ -198,7 +198,7 @@ diff -r swatch replay
 
 ```sh
 cargo test --locked --release -p reachin-core --lib pattern_layer
-cargo test --locked --release -p reachin-cli --test pattern_layers
+cargo test --locked --release -p reachin-cli --test all pattern_layers::
 cargo build --locked --release -p reachin-cli
 python3 tools/compare_pattern_exports.py /path/to/base-cli target/release/reachin-cli
 ```

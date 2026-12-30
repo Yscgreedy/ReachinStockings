@@ -5,7 +5,7 @@
 ```sh
 cargo run --locked -p reachin-cli --example damage -- target/damage
 cargo run --locked -p reachin-cli --example damage -- target/replay target/damage/Calf.json
-cargo test --locked -p reachin-cli --test damage -- --nocapture
+cargo test --locked -p reachin-cli --test all damage:: -- --nocapture
 ```
 
 第一条命令输出三个可编辑图层和 `comparison.png`。左列为原样，右列为损伤。自上而下分别为 20D 黑色小腿抽丝、勾丝和十级脱圈，膝盖斜向破洞，白色罗纹足部局部磨薄。足部样片用指定位置模拟足跟区域，未从人体解剖定位，也没有标定棉纱。图像使用固定底色、烘焙透明度和切线法线作诊断显示，非光照参考。第二条命令只替换对应区域，其他两行保持示例默认值。可编辑 `marks` 后在新目录重放。

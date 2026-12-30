@@ -177,8 +177,8 @@ d=session-demo
 
 ```sh
 cargo test --locked -p reachin-body -- --test-threads=1
-cargo test --locked -p reachin-export --test static_assets
-cargo test --locked -p reachin-ffi --test ffi_lifecycle asset_v1_fixture_matches_through_c_abi
+cargo test --locked -p reachin-export --test all static_assets::
+cargo test --locked -p reachin-ffi --test all ffi_lifecycle::asset_v1_fixture_matches_through_c_abi
 ```
 
 `cc0_witnesses.json` fixes actual source surface vertices from the repository's

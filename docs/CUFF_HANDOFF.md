@@ -54,7 +54,7 @@ a body path from the recipe; only the explicitly supplied mesh file is read.
 
 Tests:
 
-    cargo test --locked -p reachin-export --test cuff_handoff
+    cargo test --locked -p reachin-export --test all cuff_handoff::
 
 For the Blender selected-body fit safeguard and its native, pre-indented-body
 negative control, see the [Blender cuff fixture](../plugins/blender/README.md#袜口与已塑形人体49).

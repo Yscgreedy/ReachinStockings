@@ -1,6 +1,6 @@
 # 版本化 C ABI（v1.0.0）
 
-[头文件](../crates/reachin-ffi/include/reachin_ffi.h) · [实现](../crates/reachin-ffi/src/lib.rs) · [生命周期测试](../crates/reachin-ffi/tests/ffi_lifecycle.rs) · [C++17 客户端](../crates/reachin-ffi/clients/cpp_client.cpp) · [Python 客户端](../crates/reachin-ffi/clients/python_client.py)
+[头文件](../crates/reachin-ffi/include/reachin_ffi.h) · [实现](../crates/reachin-ffi/src/lib.rs) · [生命周期测试](../crates/reachin-ffi/tests/all/ffi_lifecycle.rs) · [C++17 客户端](../crates/reachin-ffi/clients/cpp_client.cpp) · [Python 客户端](../crates/reachin-ffi/clients/python_client.py)
 
 `reachin-ffi` 在 [Rust 静态资产接口](STATIC_ASSETS.md) 与 [CPU 光学参考](OPTICAL_REFERENCE.md) 之上提供薄 C ABI 共享库（`cdylib` + `rlib`），供 Blender（Python `ctypes`）与 Unreal Engine（C++）在同一进程内调用。该库不包含 `wgpu`、`nsh-*` 或任何宿主 SDK 依赖。
 

@@ -2,7 +2,7 @@
 
 运行独立 Release 集成测试。输出包含各站点的实测几何高度（米），不写入袜体或渲染资产。
 
-    cargo +stable test --locked --release -p reachin-geometry --test knee_section -- --show-output
+    cargo +stable test --locked --release -p reachin-geometry --test all knee_section:: -- --show-output
 
 ## 取样和边界
 
@@ -59,7 +59,7 @@ g = ∇E − ∇L (h·∇E)/(h·∇L) 计入尺度的隐式导数。用起始点
 
 ## 有符号续接与穿透反例
 
-    cargo +stable test --locked --release -p reachin-geometry --test knee_section continuation -- --show-output
+    cargo +stable test --locked --release -p reachin-geometry --test all knee_section::continuation:: -- --show-output
 
 第二项实验直接使用同一 LOD0 膝后的 23 个原始顶点、28 个三角形。
 裁切 U=0.5、V=0.41…0.47 的材料线，在每个源面内按重心坐标插值，

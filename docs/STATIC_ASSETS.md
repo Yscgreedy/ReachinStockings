@@ -1,6 +1,6 @@
 # Rust 静态资产接口
 
-[实现](../crates/reachin-export/src/static_assets.rs) · [无文件测试](../crates/reachin-export/tests/static_assets.rs) · [资产契约 V1](../validation/asset-v1/README.md)
+[实现](../crates/reachin-export/src/static_assets.rs) · [无文件测试](../crates/reachin-export/tests/all/static_assets.rs) · [资产契约 V1](../validation/asset-v1/README.md)
 
 `reachin_export::generate_static_assets` 在当前进程内完成绑定姿势的生成和烘焙。只需 Rust CPU 依赖，不启动 Studio，不读取人体文件，也不编码 GLB 或 PNG。此接口返回 Rust 所有权类型，跨语言生命周期由后续 [#63](https://github.com/Yscgreedy/ReachinStockings/issues/63) 处理。
 
@@ -42,7 +42,7 @@ fn build(mut recipe: Recipe, positions: &[[f32; 3]], indices: &[u32])
 [文件导出](../crates/reachin-export/src/lib.rs)加载人体并检查展示相机后，调用同一 CPU 编译流程，再负责编码、展示姿态和写盘。[Studio 导出](../apps/reachin-studio/src/ui.rs)也走该路径。[实时预览](../crates/reachin-gpu/src/renderer.rs)仍直接调用 `generate_stocking_assets_for_body`，随后使用 GPU 着色，避免每次交互都烘焙整套纹理。静态接口不包含灯光、相机或动画缓存。
 
 ```sh
-cargo test --locked -p reachin-export --test static_assets
+cargo test --locked -p reachin-export --test all static_assets::
 cargo tree --locked -p reachin-export -e normal
 ```
 

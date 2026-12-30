@@ -35,7 +35,8 @@ Both LOD0 and subdivision transfer validate numerical policy limits before use: 
 ```sh
 export CARGO_TARGET_DIR=/tmp/rs-native220-release
 cargo build --locked --offline --release -j2 -p reachin-geometry --example blender_native_source
-cargo test --locked --offline --release -j2 -p reachin-body --test host_rig -p reachin-geometry --test rig_transfer
+cargo test --locked --offline --release -j2 -p reachin-body --test all host_rig::
+cargo test --locked --offline --release -j2 -p reachin-geometry --test all rig_transfer::
 "$BLENDER" -b --factory-startup -t 2 --python-exit-code 1 -P plugins/blender/test_native_source.py -- "$CARGO_TARGET_DIR/release/examples/blender_native_source"
 ```
 

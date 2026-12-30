@@ -3,12 +3,12 @@
 [组织编译](../crates/reachin-core/src/knit_structure/local.rs) ·
 [几何与账本](../crates/reachin-core/src/knit_structure/swatch.rs) ·
 [CPU 光学诊断](../crates/reachin-textile/src/optics/local_stitch.rs) ·
-[固定样片](../crates/reachin-textile/tests/local_stitch.rs)
+[固定样片](../crates/reachin-textile/tests/all/local_stitch.rs)
 
 在仓库根目录执行以下命令复算四组对照和七个观察角。
 
 ```sh
-cargo test -p reachin-textile --test local_stitch -- --nocapture
+cargo test -p reachin-textile --test all local_stitch:: -- --nocapture
 cargo test -p reachin-core -p reachin-textile
 ```
 

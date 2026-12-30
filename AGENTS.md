@@ -36,8 +36,8 @@ Core geometry uses right-handed Y-up coordinates in meters. Host adapters (`plug
 | Modify GLB / PBR / static export | `crates/reachin-export/src/`, `docs/EXPORT.md` | `cargo test --locked -p reachin-export` + the Node validator invocation in `cpu-asset-checks.yml` on a generated package |
 | Change C ABI header or exports | `crates/reachin-ffi/include/reachin_ffi.h`, `crates/reachin-ffi/src/`, `docs/C_ABI.md` | C11 `-fsyntax-only` check + `cargo test --locked -p reachin-ffi` |
 | Add or update CLI subcommand | `crates/reachin-cli/src/main.rs`, `docs/CLI_REFERENCE.md` | `cargo test --locked -p reachin-cli` |
-| Pattern assets / product library | `crates/reachin-cli/src/pattern_layers/`, `crates/reachin-cli/src/product_commands/`, `validation/pattern-layer-v1/README.md`, `docs/PRODUCT_LIBRARY.md` | `cargo test --locked -p reachin-cli --test pattern_layers --test product_library_commands` |
-| Wardrobe replay / cache | `crates/reachin-core/src/wardrobe_replay.rs`, `crates/reachin-geometry/src/bin/reachin-wardrobe.rs`, `validation/wardrobe-v1/README.md` | `cargo test --locked -p reachin-core --test wardrobe_replay` + `cargo test --locked -p reachin-geometry --test wardrobe_cache --test wardrobe_cli` |
+| Pattern assets / product library | `crates/reachin-cli/src/pattern_layers/`, `crates/reachin-cli/src/product_commands/`, `validation/pattern-layer-v1/README.md`, `docs/PRODUCT_LIBRARY.md` | `cargo test --locked -p reachin-cli --test all -- pattern_layers:: product_library_commands::` |
+| Wardrobe replay / cache | `crates/reachin-core/src/wardrobe_replay.rs`, `crates/reachin-geometry/src/bin/reachin-wardrobe.rs`, `validation/wardrobe-v1/README.md` | `cargo test --locked -p reachin-core --test all wardrobe_replay::` + `cargo test --locked -p reachin-geometry --test all -- wardrobe_cache:: wardrobe_cli::` |
 | Update docs or `tools/` scripts | `docs/README.md`, `tools/README.md`, `.github/workflows/` | `python3 tools/check_hosiery_samples.py` + `tools/check_openpbr_mapping_catalog.py` |
 
 ## Verification Commands

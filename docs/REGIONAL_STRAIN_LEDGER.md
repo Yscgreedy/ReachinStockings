@@ -1,7 +1,7 @@
 # 局部分区应变和未分配材料账本（#218，独立契约）
 
 [接口](../crates/reachin-core/src/regional_strain.rs) ·
-[集成测试](../crates/reachin-core/tests/regional_strain.rs) ·
+[集成测试](../crates/reachin-core/tests/all/regional_strain.rs) ·
 [独立数值 oracle](../tools/check_regional_strain.py) ·
 [#199 固定尺码表](../validation/sizing-v1/chart.json) ·
 [#202 材料账本](YARN_MASS_LEDGER.md)
@@ -100,7 +100,7 @@ RelaxedMaterial，不是人体或投影面积）。完整覆盖或无覆盖时�
 这不是实测 GSM、实物线圈闭合、压力或真实体型的性能证明。
 
 ```sh
-cargo test --locked -p reachin-core --test regional_strain -- --nocapture
+cargo test --locked -p reachin-core --test all regional_strain:: -- --nocapture
 python3 tools/check_regional_strain.py
 ```
 

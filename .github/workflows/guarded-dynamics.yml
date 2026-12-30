@@ -99,7 +99,7 @@ jobs:
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/nominal-friction.log"
-          cargo +stable test --locked --release -p reachin-geometry --test nominal_friction \
+          cargo +stable test --locked --release -p reachin-geometry --test all nominal_friction:: \
             -- --include-ignored --show-output | tee "$log"
           for test in \
             compression_loop_is_separate_from_friction \
@@ -112,7 +112,7 @@ jobs:
             self_fold_and_invalid_inputs \
             threshold_bracket
           do
-            grep -Fx "test $test ... ok" "$log"
+            grep -Fx "test nominal_friction::$test ... ok" "$log"
           done
       - name: Verify source-backed fixed-body inertial shell
         shell: bash

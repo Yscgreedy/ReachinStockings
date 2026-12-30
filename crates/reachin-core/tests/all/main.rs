@@ -1,0 +1,17 @@
+mod fabric;
+mod fabric_legacy;
+mod knit_structure;
+mod leg_override;
+mod mass_ledger;
+mod product;
+mod product_compiler;
+mod product_library;
+mod product_zones;
+mod regional_strain;
+mod sizing;
+mod staple;
+mod thickness;
+mod wardrobe;
+mod wardrobe_replay;
+mod wetness_contract;
+mod wetness_mechanics;

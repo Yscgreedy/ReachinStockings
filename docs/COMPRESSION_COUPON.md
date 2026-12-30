@@ -51,7 +51,7 @@ call it.
 ## Engineering validation
 
 ```sh
-cargo test --locked --release -p reachin-geometry --test compression_coupon -- --nocapture
+cargo test --locked --release -p reachin-geometry --test all compression_coupon:: -- --nocapture
 cargo test --locked --release -p reachin-geometry --lib compression_coupon::tests
 ```
 

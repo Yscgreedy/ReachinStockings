@@ -1,0 +1,10 @@
+mod compression_coupon;
+mod continuous_contact;
+mod knee_section;
+mod nominal_friction;
+mod periodic_wrinkle;
+mod reference_shell;
+mod rig_transfer;
+mod stitch_tracking;
+mod wardrobe_cache;
+mod wardrobe_cli;

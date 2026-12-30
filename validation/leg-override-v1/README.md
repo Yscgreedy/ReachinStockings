@@ -87,7 +87,7 @@ original checked snapshot.
 ## 测试方法
 
 ```sh
-cargo test --locked -p reachin-core --test leg_override
+cargo test --locked -p reachin-core --test all leg_override::
 ```
 
 The integration tests use the existing frozen black legacy asset, a synthetic
