@@ -24,7 +24,7 @@ let solver_input = restored.into_recipe()?;
 `to_recipe_json` 生成规范化旧快照，保留名称、旧人台开关和已退役的 `filament_optics` 标记。默认值省略、旧别名、字段顺序和空白可以变化。`into_recipe` 仅还原求解输入，名称与已退役的光学开关不属于 Rust Recipe。旧配方的求解默认值和资产门禁未更改。
 
 ```sh
-cargo test --locked -p reachin-core --test product
+cargo test --locked -p reachin-core --test all product::
 ```
 
 测试覆盖全部内置预设的两种初始裁剪、六份旧配方、标称样例和错误输入。直接构造或编辑 Rust 文档也必须通过同一数据契约：拒绝非有限数、超出既有字段定义的覆盖值，以及保存后会改变的值。不改变旧 Recipe 独立读写行为或额外钳制可无损往返的有限值。静态资产复验见 [Asset V1](../asset-v1/README.md)。
@@ -39,4 +39,4 @@ cargo test --locked -p reachin-core --test product
 - 每股 `source` 标记纱支、构造和组分的共同来源，密度 `density` 单独记录 kg/m³ 和来源。可用 nominal、measured、legacy 或 unknown。未给密度或短纤长度时省略或写 null，`Fabric::unknown_properties()` 返回缺值路径。材料名称只用于标识，不触发默认密度。
 - `Material::fabric_uses()` 可按同一结构读取三种材料。旧配方的每个工业组分按原单丝数和标签投影，密度仅取显式工艺值。完整工艺、层光学和退役字段仍由原文档保存。往返时使用 `ProductDocument::to_recipe_json()`，单独的用纱列表不含完整工艺。
 
-在仓库根目录运行 `cargo test --locked -p reachin-core --test fabric --test fabric_legacy` 复验。
+在仓库根目录运行 `cargo test --locked -p reachin-core --test all -- fabric:: fabric_legacy::` 复验。

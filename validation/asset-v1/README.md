@@ -57,7 +57,7 @@ diagonal choices used by the input fixtures. It includes the f32 centimetre
 round trip of an Unreal Engine 5.9 source mesh, but requires neither Unreal nor
 Blender, a posed display mesh, user reference imagery or an external asset.
 
-`cargo test --release -p reachin-export --test tangent_precision`
+`cargo test --release -p reachin-export --test all tangent_precision::`
 
 The MIST 55D fixture (position/index CRC32 `4ba76cbc`) reproduced the shared
 C ABI 1.0 status 5 with `Stocking_LOD1: ... invalid tangent frame`. The zero

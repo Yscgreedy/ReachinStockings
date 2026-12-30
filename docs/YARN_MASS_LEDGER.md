@@ -92,7 +92,7 @@ tex 的量纲是 g/km，故记录质量 g = tex × 有效长度 m / 1000。
 ## 复跑与证据
 
 ```sh
-cargo test --locked -p reachin-core --test mass_ledger -- --nocapture
+cargo test --locked -p reachin-core --test all mass_ledger:: -- --nocapture
 python3 tools/check_yarn_mass_ledger.py
 ```
 

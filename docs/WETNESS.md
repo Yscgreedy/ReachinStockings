@@ -75,6 +75,6 @@
 ## 复验命令
 
 ```sh
-cargo test --locked -p reachin-core --test wetness_contract --test wetness_mechanics
-cargo test --locked -p reachin-textile --test wetness_optics --test wetness_integration
+cargo test --locked -p reachin-core --test all -- wetness_contract:: wetness_mechanics::
+cargo test --locked -p reachin-textile --test all -- wetness_optics:: wetness_integration::
 ```

@@ -42,7 +42,7 @@ fn build(mut recipe: Recipe, positions: &[[f32; 3]], indices: &[u32])
 [文件导出](../crates/reachin-export/src/lib.rs)加载人体并检查展示相机后，调用同一 CPU 编译流程，再负责编码、展示姿态和写盘。[Studio 导出](../apps/reachin-studio/src/ui.rs)也走该路径。[实时预览](../crates/reachin-gpu/src/renderer.rs)仍直接调用 `generate_stocking_assets_for_body`，随后使用 GPU 着色，避免每次交互都烘焙整套纹理。静态接口不包含灯光、相机或动画缓存。
 
 ```sh
-cargo test --locked -p reachin-export --test static_assets
+cargo test --locked -p reachin-export --test all static_assets::
 cargo tree --locked -p reachin-export -e normal
 ```
 

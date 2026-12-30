@@ -4,7 +4,8 @@ Run from the workspace root with a new output directory. Existing destination pa
 
 ```sh
 cargo run --locked --release -p reachin-textile --example inverse_coupon -- ../inverse-output
-cargo test --locked --release -p reachin-textile --example inverse_coupon --test optics
+cargo test --locked --release -p reachin-textile --example inverse_coupon
+cargo test --locked --release -p reachin-textile --test all optics:: -- --skip ordered_wear_optics:: --skip wetness_optics::
 ```
 
 This checks whether a finite search can recover two known inputs to the same CPU forward model. It uses no photos, scene renderer or camera calibration. The independent observations are synthetic scalar channels. They do not represent image pixels or measured material properties.

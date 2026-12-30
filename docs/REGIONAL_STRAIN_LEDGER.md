@@ -100,7 +100,7 @@ RelaxedMaterial，不是人体或投影面积）。完整覆盖或无覆盖时�
 这不是实测 GSM、实物线圈闭合、压力或真实体型的性能证明。
 
 ```sh
-cargo test --locked -p reachin-core --test regional_strain -- --nocapture
+cargo test --locked -p reachin-core --test all regional_strain:: -- --nocapture
 python3 tools/check_regional_strain.py
 ```
 

@@ -12,7 +12,7 @@
 
 ```sh
 cargo test -p reachin-core --lib knit_structure
-cargo test -p reachin-core --test knit_structure -- --nocapture
+cargo test -p reachin-core --test all knit_structure:: -- --nocapture
 ```
 
 ## 组织关系

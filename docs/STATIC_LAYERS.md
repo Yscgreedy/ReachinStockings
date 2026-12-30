@@ -26,7 +26,7 @@
 
 ```sh
 cargo test --locked -p reachin-geometry --lib static_layers -- --nocapture
-cargo test --locked -p reachin-export --test thickness_isolation
+cargo test --locked -p reachin-export --test all thickness_isolation::
 ```
 
 ## #253 单侧同款双件的 LOD0 回归

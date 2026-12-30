@@ -34,7 +34,7 @@ target/release/reachin-wardrobe single-recipe black.wardrobe-replay.json > resto
 工具最多读取 2 MiB UTF-8 JSON，历史最多 128 条命令，预览每步最多 16 件（含隐藏件）。
 `single-recipe` 只导出能由旧配方表示的末态设计，无法保留历史；复制后即使隐藏副本也会拒绝。
 导出沿用主线配方序列化规则，可能调整字段顺序并补写默认的 `pose.use_cc0_mannequin`，不保留原始 JSON 排版。
-运行 `cargo test --release --locked -p reachin-geometry --test wardrobe_cli -- --nocapture`
+运行 `cargo test --release --locked -p reachin-geometry --test all wardrobe_cli:: -- --nocapture`
 可查看真实子进程回放证据。
 
 ## 数据与身份
@@ -62,7 +62,7 @@ let restored = Wardrobe::from_json(&outfit.to_json_pretty()?)?;
 assert_eq!(restored, outfit);
 ```
 
-仓库根目录运行 `cargo test --locked -p reachin-core --test wardrobe`。固定样例覆盖黑白换序、左右异款、同款多件、肉丝内搭渔网、四套附件和旧配方。
+仓库根目录运行 `cargo test --locked -p reachin-core --test all wardrobe::`。固定样例覆盖黑白换序、左右异款、同款多件、肉丝内搭渔网、四套附件和旧配方。
 
 ## 组合命令与缓存键（#212）
 
@@ -82,7 +82,7 @@ assert_eq!(restored, outfit);
 `composition` 仅记录顺序及显隐，使用合成结果时还需结合可见件的侧别键和场景。
 静态目标另见 [穿着回放](../../docs/STATIC_WEAR_TARGETS.md) 的 `wear_key`。
 这里提供失效判断，不存储 GPU 或求解网格。运行
-`cargo test --locked -p reachin-core --test wardrobe_replay --test wardrobe --test leg_override`。
+`cargo test --locked -p reachin-core --test all -- wardrobe_replay:: wardrobe:: leg_override::`。
 
 ### 可选 CPU 预览缓存（#212）
 
@@ -115,5 +115,5 @@ CPU 缓存以排序 JSON 的完整结构字节作为相等条件，而不是 `ca
 以下命令打印每个状态的首次、重开热缓存和重开冷缓存证据。
 
 ```sh
-cargo test --release --offline --locked -p reachin-geometry --test wardrobe_cache -- --nocapture --test-threads=1
+cargo test --release --offline --locked -p reachin-geometry --test all wardrobe_cache:: -- --nocapture --test-threads=1
 ```

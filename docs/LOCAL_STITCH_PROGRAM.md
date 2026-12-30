@@ -8,7 +8,7 @@
 在仓库根目录执行以下命令复算四组对照和七个观察角。
 
 ```sh
-cargo test -p reachin-textile --test local_stitch -- --nocapture
+cargo test -p reachin-textile --test all local_stitch:: -- --nocapture
 cargo test -p reachin-core -p reachin-textile
 ```
 

@@ -81,7 +81,7 @@ U 允许跨缝，全周无横向衰减。V 不回绕。按针格中心到内边�
 方向与 16 位工艺图的权重。以上测试不涉及整袜生成或实物标定。
 
 ```sh
-cargo test -p reachin-core --test product_zones -- --nocapture
+cargo test -p reachin-core --test all product_zones:: -- --nocapture
 cargo test -p reachin-textile craft_regions
 cargo test -p reachin-export --example craft_region_map
 ```
@@ -123,4 +123,4 @@ reachin-cli single-leg --wardrobe wardrobe.json --overrides leg_overrides.json -
 直接通过标准 glTF 导入器打开 zone_lod0.glb、zone_lod1.glb、zone_lod2.glb 查看粗糙度效果。现有 Blender 托管单腿包导入器会拒绝此 opt-in 目录的扩展字段；如需托管导入，请省略 `--zone-bands` 并导出至另一新目录。按原序切分索引，共用原 BIN，省略原单材料 extras。原 stocking 文件与图表诊断仍在，清单另链 zone_bands.json 和 zone_receipt.json。回执中的棉平针样片只用于名义编译计量，不改变实际纱线、纹理或物理参数，不代表解剖定位、实测标定或真实针织结构。
 
 既有 CPU CI 的 reachin-cli 测试包含此用例。独立复核可执行
-`cargo test --locked -p reachin-cli --test zone_bands -- --nocapture`。
+`cargo test --locked -p reachin-cli --test all zone_bands:: -- --nocapture`。

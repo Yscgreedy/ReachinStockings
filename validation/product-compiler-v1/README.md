@@ -37,7 +37,7 @@ match compile_product(&document)? {
 结构摘要不同意味着相应输入域发生变化；摘要相同不是输出等价证明。尤其旧编织物烘焙受松弛尺码和实际拟合拉伸影响，OpenPBR 和附件着色受 style profile 影响，人体资产可能在相同路径被替换，导出设置也参与生成。不得把单个结构或绑定摘要用于实际资产缓存，不宣称已减少重建。真实缓存、完整输出身份、跨宿主和几何能力待后续任务。
 
 ```sh
-cargo test --locked -p reachin-core --test product_compiler
+cargo test --locked -p reachin-core --test all product_compiler::
 cargo test --locked -p reachin-core --lib product_compiler
 ```
 
@@ -73,7 +73,7 @@ target/release/reachin-cli export-product --document external.product.json --ext
 - 成功时 `route` 为 `legacy_recipe_external_body`。原始 `compiler_input` 仍报告需要外部人体。`external_body_sha256` 是本次实际解析的文件字节摘要，不含坐标解释和求解参数，不能单独作为缓存键。`effective_recipe_changed` 比较绑定及覆盖后的求解输入与原配方。包内快照沿用旧导出器的隐私处理，清除本机路径并设置 `body_mesh_required`。再次导出须重新提供网格。
 
 ```sh
-cargo test --locked -p reachin-cli --test product_commands
+cargo test --locked -p reachin-cli --test all product_commands::
 python3 -m unittest discover -s tools -p test_check_product_export.py
 ```
 

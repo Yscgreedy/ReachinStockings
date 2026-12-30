@@ -85,7 +85,7 @@ unrepresentable spectra are rejected.
 ## 验收样例
 
 ```sh
-cargo test --locked --release -p reachin-geometry --test periodic_wrinkle -- --show-output
+cargo test --locked --release -p reachin-geometry --test all periodic_wrinkle:: -- --show-output
 ```
 
 - (L=0.20\,m), (B=10^{-5}\,N·m),
