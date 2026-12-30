@@ -184,7 +184,7 @@ jobs:
           head_repo: ${{ github.event.pull_request.head.repo.full_name }}
           repository: ${{ github.repository }}
           ref: ${{ github.ref }}
-          ghcr_token: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '' || secrets.GITHUB_TOKEN }}
+          ghcr_token: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GITHUB_TOKEN || '' }}
       - name: Verify Blender 5.3 native source against Rust HostRigV1
         shell: bash
         timeout-minutes: 5
@@ -452,7 +452,7 @@ jobs:
           head_repo: ${{ github.event.pull_request.head.repo.full_name }}
           repository: ${{ github.repository }}
           ref: ${{ github.ref }}
-          ghcr_token: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '' || secrets.GITHUB_TOKEN }}
+          ghcr_token: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GITHUB_TOKEN || '' }}
       - name: Verify native Blender 5.3 OpenPBR socket mapping and optical controls
         shell: bash
         run: |
@@ -672,7 +672,7 @@ jobs:
           head_repo: ${{ github.event.pull_request.head.repo.full_name }}
           repository: ${{ github.repository }}
           ref: ${{ github.ref }}
-          ghcr_token: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '' || secrets.GITHUB_TOKEN }}
+          ghcr_token: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GITHUB_TOKEN || '' }}
       - name: Verify standard glTF selected-leg chart handoff in Blender 5.3
         timeout-minutes: 5
         shell: bash
@@ -875,7 +875,7 @@ jobs:
           head_repo: ${{ github.event.pull_request.head.repo.full_name }}
           repository: ${{ github.repository }}
           ref: ${{ github.ref }}
-          ghcr_token: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '' || secrets.GITHUB_TOKEN }}
+          ghcr_token: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GITHUB_TOKEN || '' }}
       - name: Prepare shared Python QA environment (numpy and OpenEXR)
         shell: bash
         run: |

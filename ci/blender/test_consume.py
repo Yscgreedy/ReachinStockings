@@ -236,8 +236,25 @@ esac
         self.assertIn('uses: ./.github/actions/install-blender-carrier',native_body)
         self.assertEqual(native_body.count('head_repo: ${{ github.event.pull_request.head.repo.full_name }}'),4)
         self.assertEqual(native_body.count('uses: ./.github/actions/install-blender-carrier'),4)
+        expected_token_expr = "ghcr_token: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GITHUB_TOKEN || '' }}"
+        self.assertEqual(native_body.count(expected_token_expr),4)
         wrinkle_body=(repo/'.github/workflows/wrinkle-handoff.yml').read_text(encoding='utf-8')
         self._assert_carrier_steps(wrinkle_body,'      - name: ','github.event.pull_request.head.repo.full_name')
+
+    def test_blender_native_ghcr_token_expression_trust_cases(self):
+        repo=Path(consume.__file__).resolve().parents[2]
+        native_body=(repo/'.github/workflows/blender-native.yml').read_text(encoding='utf-8')
+        token_expr = "(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GITHUB_TOKEN || ''"
+        self.assertEqual(native_body.count(f"ghcr_token: ${{{{ {token_expr} }}}}"),4)
+
+        def eval_expr(event_name, head_repo, repository, token='tok-secret'):
+            trusted = (event_name != 'pull_request') or (head_repo == repository)
+            return (trusted and token) or ''
+
+        base_repo = 'Yscgreedy/ReachinStockings'
+        self.assertEqual(eval_expr('pull_request', 'external/ReachinStockings', base_repo), '')
+        self.assertEqual(eval_expr('pull_request', base_repo, base_repo), 'tok-secret')
+        self.assertEqual(eval_expr('merge_group', '', base_repo), 'tok-secret')
 
 
 if __name__=='__main__':unittest.main()
