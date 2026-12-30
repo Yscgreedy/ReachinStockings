@@ -44,7 +44,8 @@ fn assert_budget_conserved(
             (sum - 1.0).abs() <= 1e-9,
             "{label}: f64 channel_sum({c}) = {sum} deviates from 1.0"
         );
-        let sum_f32 = sum as f32;
+        // Test rounded receipt component accumulation, not a separate f32 optical model.
+        let sum_f32 = terms.iter().map(|(_, rgb)| rgb[c] as f32).sum::<f32>();
         assert!(
             (sum_f32 - 1.0_f32).abs() <= 1e-6,
             "{label}: f32 channel_sum({c}) = {sum_f32} deviates from 1.0"
@@ -432,6 +433,7 @@ fn energy_conservation_grid_over_1000_states() {
                 roughness: 0.45,
                 fuzz_fraction: 0.2,
                 fuzz_reflectance_rgb: [0.3, 0.25, 0.2],
+                provenance: WetnessProvenance::Synthetic,
             };
             for &w in &wetness_vals {
                 for &fc in &film_covs {
@@ -490,7 +492,7 @@ fn moisture_ratio_not_guessed_without_explicit_scale() {
         None,
     )
     .unwrap();
-    assert_eq!(res_no_scale.provenance, WetnessProvenance::Measured);
+    assert_eq!(res_no_scale.provenance, WetnessProvenance::Synthetic);
     assert_rgb_close(
         res_no_scale.budget.yarn_through,
         dry_ref.budget.yarn_through,
@@ -518,8 +520,7 @@ fn moisture_ratio_not_guessed_without_explicit_scale() {
         None,
     )
     .unwrap();
-    // Conservative provenance: Measured + Derived -> Derived.
-    assert_eq!(res_scaled.provenance, WetnessProvenance::Derived);
+    assert_eq!(res_scaled.provenance, WetnessProvenance::Synthetic);
     assert!(res_scaled.budget.yarn_through[0] < dry_ref.budget.yarn_through[0]);
     assert!(res_scaled.budget.fuzz_reflected[0] < dry_ref.budget.fuzz_reflected[0]);
 }
@@ -588,5 +589,39 @@ fn negative_controls_return_errors() {
             evaluate_wet_optics(&coupon, &sample, &table, WetOpticsChannels::all(), 0.5, Some(bad_bg)).is_err(),
             "expected Err for backing_rgb = {bad_bg:?}"
         );
+    }
+}
+
+#[test]
+fn optical_provenance_includes_dry_coupon_wet_sample_and_response_table() {
+    use WetnessProvenance::{Derived, Measured, Synthetic};
+    // Synthetic numerical values with controlled input labels to isolate each contributor.
+    for (dry, wet, table, expected) in [
+        (Synthetic, Measured, Measured, Synthetic),
+        (Measured, Synthetic, Measured, Synthetic),
+        (Measured, Measured, Synthetic, Synthetic),
+        (Derived, Measured, Measured, Derived),
+        (Measured, Derived, Measured, Derived),
+        (Measured, Measured, Derived, Derived),
+        (Measured, Measured, Measured, Measured),
+    ] {
+        let coupon = DryCouponOptics {
+            provenance: dry,
+            ..DryCouponOptics::plain_cotton()
+        };
+        let table = WetOpticsResponseTable {
+            provenance: table,
+            ..WetOpticsResponseTable::synthetic_v1()
+        };
+        for sample in [WetnessSample::dry(), wet_sample(0.5, 0.4)] {
+            let sample = WetnessSample {
+                provenance: wet,
+                ..sample
+            };
+            let response =
+                evaluate_wet_optics(&coupon, &sample, &table, WetOpticsChannels::all(), 0.8, None)
+                    .unwrap();
+            assert_eq!(response.provenance, expected);
+        }
     }
 }

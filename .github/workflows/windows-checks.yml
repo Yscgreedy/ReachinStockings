@@ -151,6 +151,14 @@ jobs:
           renderer::kinematic_area::tests::
           renderer::tests::uniforms_struct_is_16_byte_aligned
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
+      - name: Verify stocking WGSL source binding and uniform layout contract
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $receipt = Join-Path $env:RUNNER_TEMP 'wgsl-binding-parity.log'
+          cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --test wgsl_binding_parity -- --test-threads=1 2>&1 | Tee-Object -FilePath $receipt
+          if ($LASTEXITCODE -ne 0) { throw 'WGSL source contract tests failed' }
+          if (@(Select-String -LiteralPath $receipt -Pattern '^test result: ok\. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;').Count -ne 1) { throw 'All four WGSL source contract tests must run' }
       - name: Verify frozen static chart and knit sampling
         env:
           REACHIN_REQUIRE_GPU_TESTS: "1"

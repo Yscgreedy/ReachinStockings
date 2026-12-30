@@ -257,10 +257,9 @@ fn assert_mechanics_invariants(
         receipt.solid_thickness_m
     );
     assert!(
-        receipt.compression_dissipation_j_m2.is_finite()
-            && receipt.compression_dissipation_j_m2 >= 0.0,
-        "{label}: negative/non-finite compression_dissipation_j_m2 {}",
-        receipt.compression_dissipation_j_m2
+        receipt.compression_net_work_j_m2.is_finite(),
+        "{label}: non-finite compression_net_work_j_m2 {}",
+        receipt.compression_net_work_j_m2
     );
     assert!(
         receipt.friction_dissipation_j.is_finite() && receipt.friction_dissipation_j >= 0.0,
@@ -379,12 +378,12 @@ fn end_to_end_coupon_lifecycle_optics_and_mechanics() {
         assert_mechanics_invariants(&r2_slip, dry_mass_kg, &format!("{}/t20_slip", case.name));
 
         // Phase 3: t = 40.0 & 60.0 (Prescribed drying; mechanical history preserved)
-        let mut prev_comp_diss = r2_slip.compression_dissipation_j_m2;
+        let prev_comp_work = r2_slip.compression_net_work_j_m2;
         let prev_slip = r2_slip.cumulative_slip_m;
         let prev_fric_diss = r2_slip.friction_dissipation_j;
         let prev_residual = r2_slip.residual_m;
 
-        for (idx, t_dry) in [40.0, 60.0].into_iter().enumerate() {
+        for t_dry in [40.0, 60.0] {
             session.advance_to(t_dry).expect("advance drying");
             let sd = session.sample(spot_coord).expect("sample drying");
             assert_eq!(sd.regime, WetnessRegime::Drying);
@@ -418,12 +417,11 @@ fn end_to_end_coupon_lifecycle_optics_and_mechanics() {
                 "{}: residual history dropped at t={t_dry}",
                 case.name
             );
-            assert!(
-                rd.compression_dissipation_j_m2 >= prev_comp_diss,
-                "{}: compression dissipation dropped at step {idx}",
+            assert_eq!(
+                rd.compression_net_work_j_m2, prev_comp_work,
+                "{}: compression work changed without a control at t={t_dry}",
                 case.name
             );
-            prev_comp_diss = rd.compression_dissipation_j_m2;
             assert_mechanics_invariants(&rd, dry_mass_kg, &format!("{}/t{t_dry}", case.name));
         }
 
@@ -453,7 +451,7 @@ fn end_to_end_coupon_lifecycle_optics_and_mechanics() {
         assert_eq!(r_reset.time_s, 0.0);
         assert_eq!(r_reset.cumulative_slip_m, 0.0);
         assert_eq!(r_reset.friction_dissipation_j, 0.0);
-        assert_eq!(r_reset.compression_dissipation_j_m2, 0.0);
+        assert_eq!(r_reset.compression_net_work_j_m2, 0.0);
         assert!(!r_reset.history_preserved);
         assert_eq!(r_reset.effective_mu_static, baseline_receipt.effective_mu_static);
         assert_eq!(

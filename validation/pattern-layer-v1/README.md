@@ -252,5 +252,6 @@ diff -r diamond-swatch diamond-reopen
   source-over 叠加 alpha，每步四舍五入至千分位，四点平均后四舍五入为
   UNORM8。再按上文 PNG 的近邻和寻址规则采样。此固定网格不随缩放重绘。
 - XML 声明、实体、注释、脚本、外链、样式、组、描边、曲线、渐变、
-  引用、动画和其他未列出的属性或节点均拒绝。只接入 `pattern-layers`；
-  Studio、单腿导出和其他宿主仍未支持此 SVG 包。
+  引用、动画和其他未列出的属性或节点均拒绝。可用于 `pattern-layers`、
+  [单腿染色](../single-leg-v1/README.md) 和 [Blender 原生染色绑定](../../plugins/blender/README.md)。
+  单腿染色要求显式染色和零工艺强度。Studio 未接入。

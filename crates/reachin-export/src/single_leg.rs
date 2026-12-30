@@ -68,19 +68,19 @@ pub(crate) fn resolve_recipe(wardrobe: &Wardrobe, overrides: &LegOverrides) -> R
 /// it is exported separately as a neutral preview OBJ, not a garment mesh.
 /// The destination must not exist. Invalid inputs fail before any writes.
 pub fn export_single_leg_package(wardrobe: &Wardrobe, overrides: &LegOverrides, out: &Path) -> Result<(), String> {
-    export_single_leg_package_inner(wardrobe, overrides, out, None, false, None)
+    export_single_leg_package_inner(wardrobe, overrides, out, None, false, None, None)
 }
 
 /// Opt-in actual LOD0 source/corner chart diagnostics. Chart addresses are
 /// explicit nominal authoring, not inferred anatomy or applied material UVs.
 pub fn export_single_leg_package_with_chart_map(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:&str)->Result<(),String>{
-    export_single_leg_package_inner(wardrobe,overrides,out,Some(ChartMap::parse(chart_map)?),false,None)
+    export_single_leg_package_inner(wardrobe,overrides,out,Some(ChartMap::parse(chart_map)?),false,None, None)
 }
 
 /// Keep the existing V1 chart_samples.json unchanged and additionally report
 /// exact ordered face retention for LOD1/2. Requires an authored chart map.
 pub fn export_single_leg_package_with_retained_lods(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:&str)->Result<(),String>{
-    export_single_leg_package_inner(wardrobe,overrides,out,Some(ChartMap::parse(chart_map)?),true,None)
+    export_single_leg_package_inner(wardrobe,overrides,out,Some(ChartMap::parse(chart_map)?),true,None, None)
 }
 
 /// Consume a retained PatternLayer document in the actual selected-leg bake.
@@ -91,7 +91,7 @@ pub fn export_single_leg_package_with_dye_layers(
     out: &Path,
     layers: &Path,
 ) -> Result<(), String> {
-    export_single_leg_package_inner(wardrobe, overrides, out, None, false, Some((layers, dye_layers::Filter::Center)))
+    export_single_leg_package_inner(wardrobe, overrides, out, None, false, Some((layers, dye_layers::Filter::Center)), None)
 }
 
 /// Integrate the composited retained dye over each production texel. Accepts
@@ -103,7 +103,7 @@ pub fn export_single_leg_package_with_area_filtered_dye(
     out: &Path,
     layers: &Path,
 ) -> Result<(), String> {
-    export_single_leg_package_inner(wardrobe, overrides, out, None, false, Some((layers, dye_layers::Filter::Area)))
+    export_single_leg_package_inner(wardrobe, overrides, out, None, false, Some((layers, dye_layers::Filter::Area)), None)
 }
 
 /// Independently validate and retain the authored sparse LOD0 chart observations
@@ -117,10 +117,17 @@ pub fn export_single_leg_package_with_chart_and_dye(
     area_filter: bool,
 ) -> Result<(), String> {
     let filter = if area_filter { dye_layers::Filter::Area } else { dye_layers::Filter::Center };
-    export_single_leg_package_inner(wardrobe, overrides, out, Some(ChartMap::parse(chart_map)?), false, Some((layers, filter)))
+    export_single_leg_package_inner(wardrobe, overrides, out, Some(ChartMap::parse(chart_map)?), false, Some((layers, filter)), None)
 }
 
-fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:Option<ChartMap>, retained_lods:bool, dye_layers:Option<(&Path, dye_layers::Filter)>)->Result<(),String>{
+/// Emit additional material variants only for exact retained chart faces.
+pub fn export_single_leg_package_with_zone_bands(
+    wardrobe: &Wardrobe, overrides: &LegOverrides, out: &Path, chart_map: &str, bands: &[u8],
+) -> Result<(), String> {
+    export_single_leg_package_inner(wardrobe, overrides, out, Some(ChartMap::parse(chart_map)?), true, None, Some(bands))
+}
+
+fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, out:&Path, chart_map:Option<ChartMap>, retained_lods:bool, dye_layers:Option<(&Path, dye_layers::Filter)>, zone_input:Option<&[u8]>)->Result<(),String>{
     match fs::symlink_metadata(out) {
         Ok(_) => return Err("single-leg output directory already exists".into()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
@@ -131,6 +138,12 @@ fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, 
     let piece = wardrobe.piece(&overrides.input().piece_id).ok_or("unknown piece")?;
     let template = wardrobe.template(&piece.product).ok_or("unresolved template")?;
     if let Some(map)=&chart_map { map.validate_binding(piece,template,side)?; }
+    if let Some(input) = zone_input {
+        if input.len() > 65536 { return Err("zone input exceeds 64 KiB".into()); }
+        if recipe.pose.mannequin != reachin_core::BuiltinMannequin::Cc0FemaleStandard || !recipe.silhouette.open_toe {
+            return Err("zone bands require Standard open-toe".into());
+        }
+    }
     let dye = dye_layers
         .map(|(path, filter)| dye_layers::Delivery::compile(path, &piece.id, piece.scope, side, &recipe, filter))
         .transpose().map_err(|err| err.to_string())?;
@@ -139,6 +152,14 @@ fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, 
     } else {
         compile_single_leg(&recipe, side, chart_map.as_ref(), retained_lods)?
     };
+    let zones = if let Some(input) = zone_input {
+        Some(crate::glb::zone_bands::Plan::compile(
+            input, &piece.product, chart_map.as_ref().ok_or("missing chart")?,
+            faces.as_deref().ok_or("missing source references")?,
+            retained.as_ref().ok_or("missing retained LOD references")?,
+        )?)
+    } else { None };
+    let mut variants = Vec::new();
     let bc = encode_png(&compiled.textures.base_color)?;
     let orm = encode_png(&compiled.textures.orm)?;
     if recipe.export.normal_convention == NormalConvention::DirectX {
@@ -159,7 +180,12 @@ fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, 
         let glb = lod.prepared.document_with_accessories(&compiled.skeleton, &compiled.pbr, sheen,
             &bc, &normal, &orm, &[])
             .with_material_delivery(&compiled.pbr, &recipe, compiled.reference.as_ref(), &micro, optics.as_deref())
-            .with_single_leg_identity(identity).pack();
+            .with_single_leg_identity(identity);
+        if let Some(plan) = &zones {
+            let filename = ["zone_lod0.glb", "zone_lod1.glb", "zone_lod2.glb"][i];
+            variants.push((filename, plan.pack(i, &glb)?));
+        }
+        let glb = glb.pack();
         let raw = [&compiled.assets.lod0, &compiled.assets.lod1, &compiled.assets.lod2][i];
         lod_reports.push(json!({"lod":i, "file":lod.filename, "side":side,
             "source_vertices":raw.vertex_count(), "source_triangles":raw.tri_count(),
@@ -214,6 +240,15 @@ fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, 
         files.push(("chart_map.json",map_bytes));
         files.push(("chart_samples.json",samples.into_bytes()));
     } else if chart_map.is_some() { return Err("chart observation missing from compiled garment".into()); }
+    if let (Some(plan), Some(input)) = (zones, zone_input) {
+        let mut receipt = plan.receipt;
+        receipt["outputs"] = json!(variants.iter().map(|(file, bytes)|
+            json!({"file":file, "sha256":crate::regional_fit::sha(bytes)})).collect::<Vec<_>>());
+        manifest["zone_bands"] = json!({"input":"zone_bands.json", "receipt":"zone_receipt.json"});
+        files.extend(variants);
+        files.push(("zone_bands.json", input.to_vec()));
+        files.push(("zone_receipt.json", serde_json::to_vec_pretty(&receipt).map_err(|e|e.to_string())?));
+    }
     if let Some(dye) = &dye {
         let mut receipt = dye.manifest();
         receipt["base_color_png_sha256"] = json!(crate::regional_fit::sha(&bc));
@@ -230,7 +265,7 @@ fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, 
     let mut written = Vec::new();
     for (name, bytes) in fixed.chain(dye_files) {
         let path = out.join(&name);
-        let result = if dye.is_some() {
+        let result = if dye.is_some() || zone_input.is_some() {
             use std::io::Write as _;
             fs::File::create_new(&path).and_then(|mut file| {
                 written.push(path);
@@ -240,7 +275,7 @@ fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, 
             fs::write(path, bytes)
         };
         if let Err(err) = result {
-            if dye.is_some() {
+            if dye.is_some() || zone_input.is_some() {
                 for path in written {
                     let _ = fs::remove_file(path);
                 }

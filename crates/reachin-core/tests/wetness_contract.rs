@@ -139,9 +139,13 @@ fn dry_axial_spot_saturated_film_only_and_session_reset() {
         ],
     };
     let mut session = WetnessSession::new(base_state(sat_field.clone(), Some(traj))).unwrap();
+    let instance_saturated = WetnessSample {
+        provenance: WetnessProvenance::Synthetic,
+        ..saturated
+    };
     assert_eq!(session.current_time_s(), 0.0);
     assert_eq!(session.step_count(), 0);
-    assert_eq!(session.sample(coord(0.5, 0.5)).unwrap(), saturated);
+    assert_eq!(session.sample(coord(0.5, 0.5)).unwrap(), instance_saturated);
 
     session.advance_to(10.0).unwrap();
     assert_eq!(session.current_time_s(), 10.0);
@@ -164,7 +168,7 @@ fn dry_axial_spot_saturated_film_only_and_session_reset() {
     assert_eq!(session.current_time_s(), 0.0);
     assert_eq!(session.step_count(), 0);
     assert_eq!(session.current_field(), &sat_field);
-    assert_eq!(session.sample(coord(0.5, 0.5)).unwrap(), saturated);
+    assert_eq!(session.sample(coord(0.5, 0.5)).unwrap(), instance_saturated);
 }
 
 #[test]
@@ -429,4 +433,108 @@ fn negative_controls_return_errors() {
         driver_id: "".to_string(),
     };
     assert!(bad_driver.validate().is_err());
+}
+
+#[test]
+fn instance_provenance_is_combined_with_field_provenance() {
+    use WetnessProvenance::{Derived, Measured, Synthetic};
+
+    // Labels below are controlled inputs, not real measurements.
+    for (instance, field, expected) in [
+        (Synthetic, Measured, Synthetic),
+        (Measured, Synthetic, Synthetic),
+        (Derived, Measured, Derived),
+        (Measured, Derived, Derived),
+        (Measured, Measured, Measured),
+    ] {
+        let mut state = base_state(
+            WetnessField::Uniform {
+                sample: WetnessSample {
+                    provenance: field,
+                    ..sample_damp(0.5, None, 0.2, None)
+                },
+            },
+            None,
+        );
+        state.provenance = instance;
+        let c = coord(0.5, 0.5);
+        let optional = WetnessInstanceState::eval_optional(Some(&state), c, 0.0).unwrap();
+        let mut session = WetnessSession::new(state).unwrap();
+        assert_eq!(optional.provenance, expected);
+        assert_eq!(optional, session.sample(c).unwrap());
+
+        session.apply_external_field(1.0, WetnessField::Dry).unwrap();
+        assert_eq!(session.sample(c).unwrap(), WetnessSample::dry());
+        session.reset();
+        assert_eq!(session.sample(c).unwrap(), optional);
+    }
+}
+
+#[test]
+fn extreme_finite_grid_quantities_remain_convex_and_known() {
+    let max = f64::MAX;
+    let max_sample = WetnessSample {
+        regime: WetnessRegime::Saturated,
+        artistic_wetness: None,
+        moisture_ratio_kg_per_kg: Some(max),
+        film: SurfaceFilm {
+            coverage: 1.0,
+            thickness_m: Some(max),
+        },
+        provenance: WetnessProvenance::Synthetic,
+    };
+    let grid = |cells| WetnessField::Grid {
+        width: 2,
+        height: 2,
+        wrap_u: WrapMode::Periodic,
+        wrap_v: WrapMode::Clamped,
+        cells,
+    };
+    // The old four-term sum overflowed here despite every input being finite.
+    let c = coord(0.005, 0.18);
+    let constant = grid(vec![max_sample; 4]);
+    let sample = constant.sample(c).unwrap();
+    sample.validate().unwrap();
+    assert_eq!(sample.moisture_ratio_kg_per_kg, Some(max));
+    assert_eq!(sample.film.thickness_m, Some(max));
+
+    let next_down = f64::from_bits(max.to_bits() - 1);
+    let mixed = grid(vec![
+        max_sample,
+        WetnessSample {
+            moisture_ratio_kg_per_kg: Some(next_down),
+            film: SurfaceFilm {
+                thickness_m: Some(next_down),
+                ..max_sample.film
+            },
+            ..max_sample
+        },
+        max_sample,
+        max_sample,
+    ]);
+    let sample = mixed.sample(c).unwrap();
+    sample.validate().unwrap();
+    for value in [sample.moisture_ratio_kg_per_kg, sample.film.thickness_m] {
+        assert!((next_down..=max).contains(&value.unwrap()));
+    }
+
+    let unknown = grid(vec![
+        max_sample,
+        WetnessSample {
+            moisture_ratio_kg_per_kg: None,
+            ..max_sample
+        },
+        WetnessSample {
+            film: SurfaceFilm {
+                thickness_m: None,
+                ..max_sample.film
+            },
+            ..max_sample
+        },
+        max_sample,
+    ]);
+    let sample = unknown.sample(c).unwrap();
+    assert_eq!(sample.moisture_ratio_kg_per_kg, None);
+    assert_eq!(sample.film.thickness_m, None);
+    assert_eq!(unknown.sample(coord(0.0, 0.0)).unwrap(), max_sample);
 }

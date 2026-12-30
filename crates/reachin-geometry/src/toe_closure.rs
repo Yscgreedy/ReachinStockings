@@ -1,7 +1,35 @@
 //! Optional source-index provenance for the existing conformal toe-cap ridge.
 //! Not an anatomical seam, manufacturing path, or geometry modification.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+#[derive(Default)]
+pub(crate) struct CapMap {
+    // (constructor id, side index) per retained cap vertex. Cut loop excluded.
+    pub(crate) levels: [BTreeMap<u32, (u32, usize)>; 3],
+}
+impl CapMap {
+    pub(crate) fn capture(&mut self, trace: &BuildTrace, maps: [&[Option<LodDestination>]; 2]) {
+        for (i, origin) in trace.clip_origins.iter().enumerate() {
+            let ClipOrigin::Original {
+                source_vertex: id, ..
+            } = *origin
+            else {
+                continue;
+            };
+            let Some(r) = trace.ridges.iter().find(|r| r.cap_vertices.contains(&id)) else {
+                continue;
+            };
+            let owner = (id, usize::from(r.side == ConstructorSide::NegativeX));
+            self.levels[0].insert(i as u32, owner);
+            for (lod, map) in maps.iter().enumerate() {
+                if let Some(d) = map[i].filter(|d| d.exact) {
+                    self.levels[lod + 1].insert(d.vertex, owner);
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConstructorSide {

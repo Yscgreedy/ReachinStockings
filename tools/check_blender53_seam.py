@@ -9,11 +9,6 @@ from pathlib import Path
 import bpy
 from mathutils import Vector
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/blender"))
-import reachin_stockings as addon
-from reachin_stockings import geometry, materials
-
-
 def require(ok, detail):
     if not ok:
         raise ValueError(detail)
@@ -29,12 +24,70 @@ def alpha(raw, uv):
                for dy, wy in enumerate((1 - (y-j), y-j)))
 
 
-def instrument(obj, raw):
-    _, caps = materials.build_or_update_stocking_material(
-        obj, {}, {"texture_resolution": 256},
-        {"base_color": dict(width=256, height=256, channels=4, bytes=raw)},
-        has_tangents=False)
-    require(caps["optics_mode"] == "static_alpha_fallback", caps)
+def install(archive, library):
+    import os
+    os.environ.pop("REACHIN_FFI_LIB", None)
+    require("FINISHED" in bpy.ops.preferences.addon_install(filepath=str(archive)), "install")
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    require("FINISHED" in bpy.ops.preferences.addon_enable(module="reachin_stockings"), "enable")
+    from reachin_stockings import abi
+    bpy.context.preferences.addons["reachin_stockings"].preferences.library_path = ""
+    lib, used, _ = abi.load_library()
+    package = Path(abi.__file__).resolve().parent
+    require(package.is_relative_to(Path(os.environ["BLENDER_USER_RESOURCES"]).resolve())
+            and used.resolve() == package / "lib" / Path(*abi.platform_lib_subpath())
+            and used.read_bytes() == library.read_bytes(), "wrong installed ABI")
+    return lib
+
+
+def generate(root, data, lib):
+    from reachin_stockings import abi
+    settings = bpy.context.scene.reachin_stockings
+    settings.body_mode = "BUNDLED_MANNEQUIN"
+    settings.rebuild_material = True
+    face, ids = data["source"]
+    lod = data["lods"][0]
+    result = []
+    for enabled in (False, True):
+        recipe = json.loads(json.dumps(data["recipe"]))
+        recipe["silhouette"]["back_seam"] = enabled
+        name = str(enabled).lower()
+        path = root / f"{name}.rsk.json"
+        path.write_text(json.dumps(recipe))
+        require("FINISHED" in bpy.ops.reachin.load_recipe_json(filepath=str(path)), "load recipe")
+        settings.use_exact_recipe_json = True
+        require("FINISHED" in bpy.ops.reachin.generate_stocking(), "generate")
+        stock = settings.generated_bundled_object
+        require(json.loads(stock.reachin_stockings.recipe_json) == recipe, "operator recipe")
+        mesh = stock.data
+        loops = list(mesh.polygons[face].loop_indices)
+        actual = [mesh.loops[i].vertex_index for i in loops]
+        for i, j, (x,y,z) in zip(loops, ids, data["original_xyz"], strict=True):
+            require((mesh.vertices[mesh.loops[i].vertex_index].co - Vector((x,-z,y))).length < 1e-6,
+                    "operator corner position mismatch")
+            require(list(mesh.uv_layers["UVMap"].uv[i].vector) == lod["uvs"][j],
+                    "operator corner UV mismatch")
+        print("Installed ordered corners", name, face, actual)
+        with abi.generate_static_assets(lib, path.read_text()) as handle:
+            tex = handle.texture_u8(abi.REACHIN_TEXTURE_BASE_COLOR)
+            require((tex["width"], tex["height"], tex["channels"]) == (256, 256, 4), "ABI size")
+            (root / f"seam-{name}.rgba").write_bytes(tex["bytes"])
+        result.append(stock.active_material.copy())
+    bpy.ops.object.select_all(action="DESELECT")
+    return result
+
+
+def instrument(obj, raw, managed=None):
+    if managed is not None:
+        obj.data.materials.clear()
+        obj.data.materials.append(managed.copy())
+        obj.active_material_index = 0
+    else:
+        _, caps = materials.build_or_update_stocking_material(
+            obj, {}, {"texture_resolution": 256},
+            {"base_color": dict(width=256, height=256, channels=4, bytes=raw)},
+            has_tangents=False)
+        require(caps["optics_mode"] == "static_alpha_fallback", caps)
     tree = obj.active_material.node_tree
     nodes, link = tree.nodes, tree.links.new
     output, = (n for n in nodes if n.type == "OUTPUT_MATERIAL")
@@ -138,7 +191,7 @@ def metrics(rows):
             for x in range(6, 51, 2):
                 off, on = [index[lod, pose, s, x] for s in range(2)]
                 increase = on["alpha"] - off["alpha"]
-                if x == 36:
+                if x == (32 if athletic else 36):
                     require(increase > 100, "missing seam")
                     contrast.append(increase)
                 if x in (6, 50):
@@ -164,7 +217,8 @@ def metrics(rows):
 
 def run(root):
     require(bpy.app.version[:2] == (5, 3), bpy.app.version)
-    addon.register()
+    if not athletic:
+        addon.register()
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
@@ -172,10 +226,11 @@ def run(root):
     bpy.ops.object.select_all(action="DESELECT")
     transform, _ = geometry.core_to_blender_transform("BUNDLED", None, (1, 1, 1))
     data = json.loads((root / "source.json").read_text())
-    require(data["source"] == [341, [244, 258, 271]], "wrong source")
-    require(data["recipe"]["pose"]["mannequin"] == "cc0_female_standard" and
+    require(data["source"] == ([1343, [740, 782, 784]] if athletic else [341, [244, 258, 271]]), "wrong source")
+    require(data["recipe"]["pose"]["mannequin"] == ("cc0_female_athletic" if athletic else "cc0_female_standard") and
             data["recipe"]["silhouette"]["back_seam"], "wrong recipe")
     require(data["lods"][0]["endpoints"][0]["output"] == data["source"], "source order")
+    managed = generate(root, data, lib) if athletic else [None, None]
     textures = [(root / f"seam-{state}.rgba").read_bytes() for state in ("false", "true")]
     rows = []
     baseline = {}
@@ -184,7 +239,7 @@ def run(root):
         require(lod["level"] == f"Lod{level}", "LOD order")
         obj, key = build(lod, transform)
         for enabled, raw in enumerate(textures):
-            target = instrument(obj, raw)
+            target = instrument(obj, raw, managed[enabled])
             for pose, endpoint in enumerate(lod["endpoints"]):
                 key.value = pose
                 bpy.context.view_layer.update()
@@ -201,7 +256,7 @@ def run(root):
                     expected = transform @ Vector(s["xyz"])
                     require((current-expected).length < 5e-7, "posed position")
                     address = s["address"]["address"]
-                    require(address["chart"]["side"] == "right" and s["address"]["u_winding"] == 0,
+                    require(address["chart"]["side"] == ("left" if athletic else "right") and s["address"]["u_winding"] == 0,
                             "wrong side or winding")
                     for axis, value in zip(("needle", "course"), s["uv"], strict=True):
                         part = address[axis]
@@ -220,10 +275,18 @@ def run(root):
 
 
 if __name__ == "__main__":
-    executable, work = map(Path, sys.argv[sys.argv.index("--") + 1:])
+    executable, work, *extra = map(Path, sys.argv[sys.argv.index("--") + 1:])
+    athletic = bool(extra)
+    if athletic:
+        archive, library = [p.resolve(strict=True) for p in extra]
+        lib = install(archive, library)
+    else:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins/blender"))
+    import reachin_stockings as addon
+    from reachin_stockings import geometry, materials
     work.mkdir()
     root = work / "input"
-    subprocess.run([str(executable.resolve(strict=True)), str(root)], check=True, timeout=120)
+    subprocess.run([str(executable.resolve(strict=True)), str(root)] + (["--athletic-left"] if athletic else []), check=True, timeout=120)
     rows, shifted = run(root)
     (root.parent/"readback.json").write_text(json.dumps(rows, allow_nan=False))
     report = metrics(rows)
@@ -249,6 +312,6 @@ if __name__ == "__main__":
     report["build"] = bpy.app.build_hash.decode()
     report["sha256"] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in
                         [executable, root/"source.json", root/"seam-true.rgba", root/"seam-false.rgba",
-                         root.parent/"readback.json"]}
+                         root.parent/"readback.json", *extra]}
     (root.parent/"report.json").write_text(json.dumps(report, indent=2, sort_keys=True)+"\n")
     print("PASS", json.dumps(report, sort_keys=True))

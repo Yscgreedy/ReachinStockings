@@ -196,7 +196,7 @@ pub fn solve(mesh: &mut GeneratedMesh, r: Reference, table: &Table) -> Option<Co
     for (v, p) in mesh.vertices.iter_mut().zip(positions) {
         v.position = p.into();
     }
-    crate::mesher::recompute_smooth_normals(mesh);
+    crate::mesh_types::recompute_smooth_normals(mesh);
     Some(result)
 }
 

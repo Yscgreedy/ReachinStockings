@@ -17,6 +17,7 @@ from .recipe import compute_micro_normal_scale, parse_recipe_json
 MANIFEST_SCHEMA = "reachin-blender-bind.v1"
 LOCAL_MANIFEST_SCHEMA = "reachin-blender-local-bind.v1"
 DYED_MANIFEST_SCHEMA = "reachin-blender-dyed-bind.v1"
+LOCAL_DYED_MANIFEST_SCHEMA = "reachin-blender-local-dyed-bind.v1"
 DYED_RECEIPT_SCHEMA = "reachin-native-dyed-attachment.v1"
 ATTACHMENT_SCHEMA = "reachin-native-attachment.v1"
 MAX_MANIFEST_BYTES = 1024 * 1024
@@ -56,8 +57,9 @@ def _load_manifest(filepath, *, dyed, allow_local=False):
     schema = DYED_MANIFEST_SCHEMA if dyed else MANIFEST_SCHEMA
     if dyed:
         expected |= {"wardrobe", "leg_overrides", "dye"}
-    elif allow_local and isinstance(document, dict) and document.get("schema") == LOCAL_MANIFEST_SCHEMA:
-        schema = LOCAL_MANIFEST_SCHEMA
+    local_schema = LOCAL_DYED_MANIFEST_SCHEMA if dyed else LOCAL_MANIFEST_SCHEMA
+    if allow_local and isinstance(document, dict) and document.get("schema") == local_schema:
+        schema = local_schema
         expected.add("placement")
         require(isinstance(document.get("placement"), dict), "expected neutral placement")
     require(isinstance(document, dict) and set(document) == expected and document["schema"] == schema,
@@ -77,6 +79,10 @@ def load_manifest(filepath):
 
 def load_dyed_manifest(filepath, knit_axis):
     path, document, semantic, manifest = _load_manifest(filepath, dyed=True)
+    return semantic, manifest, _dyed_request(path, document, knit_axis)
+
+
+def _dyed_request(path, document, knit_axis):
     dye = document["dye"]
     require(isinstance(dye, dict) and set(dye) == {"document", "document_sha256", "filter"}
             and dye["filter"] in ("center", "area"), "invalid retained dye declaration")
@@ -88,7 +94,7 @@ def load_dyed_manifest(filepath, knit_axis):
             and all(c in "0123456789abcdef" for c in digest), "invalid retained dye SHA-256")
     require(isinstance(document["wardrobe"], dict) and isinstance(document["leg_overrides"], dict),
             "expected explicit wardrobe and leg overrides")
-    request = {
+    return {
         "version": 1,
         "wardrobe": document["wardrobe"],
         "leg_overrides": document["leg_overrides"],
@@ -97,7 +103,6 @@ def load_dyed_manifest(filepath, knit_axis):
         "dye_filter": dye["filter"],
         "knit_axis": bool(knit_axis),
     }
-    return semantic, manifest, request
 
 
 def selected_pair(context):
@@ -135,6 +140,55 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def validate_dye_sources(dye, request):
+    # Resolve only filenames derived from the bound document. Rust produces
+    # coverage; the host never evaluates SVG or resolves its references.
+    path = Path(request["dye_layers_path"])
+    require(not path.is_symlink() and path.is_file(), "Expected a regular retained document")
+    with path.open("rb") as f:
+        raw = f.read((2 << 20) + 1)
+    require(len(raw) <= 2 << 20 and _sha(raw) == request["dye_layers_sha256"],
+            "Changed retained dye document")
+    doc = json.loads(raw.decode(), object_pairs_hook=_unique_fields, parse_constant=_bad_constant)
+    if not any(a["kind"] == "svg_mask" for a in doc["assets"]):
+        return
+    files = retained_resources(doc)
+    records = dye["resources"]
+    require(dye["mask_sampler"] == "png-mask-v1+rgb-luminance-v1+svg-mask-v1"
+            and len(files) == len(records) and set(files) == {r["file"] for r in records},
+            "Invalid retained SVG resource set")
+    for record in records:
+        name = record["file"]
+        limit, digest = files[name]
+        source = path.with_name(name)
+        require(not source.is_symlink() and source.is_file(), "Expected a regular retained mask")
+        with source.open("rb") as f:
+            data = f.read(limit + 1)
+        require(len(data) <= limit and _sha(data) == digest == record["sha256"],
+                "Invalid retained mask SHA-256")
+        if name.endswith(".svg"):
+            coverage = record["coverage_u8_sha256"]
+            require(record["rasterizer"] == "svg-mask-v1"
+                    and record["encoding"] == "linear_coverage"
+                    and record["coverage_grid"] == [64, 64]
+                    and isinstance(coverage, str) and len(coverage) == 64
+                    and all(c in "0123456789abcdef" for c in coverage), "Invalid SVG coverage receipt")
+
+
+def retained_resources(doc):
+    files = {}
+    for asset in doc["assets"]:
+        digest = asset["content_sha256"]
+        require(isinstance(digest, str) and len(digest) == 64
+                and all(c in "0123456789abcdef" for c in digest), "Invalid retained digest")
+        if asset["kind"] == "svg_mask" and asset["encoding"] == "linear_coverage":
+            files[f"svg-mask-v1-{digest}.svg"] = (64 << 10, digest)
+        else:
+            require(asset["kind"] == "png_mask", "Unsupported retained mask")
+            files[f"png-mask-v1-{digest}.png"] = (4 << 20, digest)
+    return files
+
+
 def _validate_dyed_input(receipt, request, side, info, textures):
     dyed = receipt.get("dyed")
     require(isinstance(dyed, dict) and dyed.get("schema") == DYED_RECEIPT_SCHEMA
@@ -156,6 +210,7 @@ def _validate_dyed_input(receipt, request, side, info, textures):
             and len(base["bytes"]) == base["width"] * base["height"] * 4
             and _sha(base["bytes"]) == dye["base_color_rgba8_sha256"],
             "invalid retained dye BaseColor resource receipt")
+    validate_dye_sources(dye, request)
     recipe = parse_recipe_json(json.dumps(dyed["recipe"], allow_nan=False))
     axis_digest = dyed["micro_knit_axis_rgba8_sha256"]
     if request["knit_axis"]:
@@ -259,15 +314,14 @@ def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False, dyed=F
     require(not any(obj.get(SOURCE_PROP) == body and obj.get("reachin_attachment_side") == side
                     for obj in context.scene.objects),
             "a native attachment already exists for this source and side")
-    request = placement = None
     if dyed:
         require(recipe_json is None, "dyed native attachment uses its declared product recipe")
         if knit_axis:
             require(context.scene.render.engine == "CYCLES", "dyed native knit axis requires Cycles")
-        semantic, manifest, request = load_dyed_manifest(filepath, knit_axis)
-    else:
-        _, document, semantic, manifest = _load_manifest(filepath, dyed=False, allow_local=True)
-        placement = document.get("placement")
+    path, document, semantic, manifest = _load_manifest(filepath, dyed=dyed, allow_local=True)
+    placement = document.get("placement")
+    if dyed:
+        request = _dyed_request(path, document, knit_axis)
     context.view_layer.update()
     probe, _observed = sample(context, body, arm, semantic, manifest, placement=placement)
     probe["version"] = 1
@@ -308,7 +362,7 @@ def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False, dyed=F
             # object's placement, never its mesh deformation a second time.
             obj.parent = body
             obj["reachin_local_bind"] = json.dumps(
-                {"schema": LOCAL_MANIFEST_SCHEMA, "placement": placement}, allow_nan=False)
+                {"schema": document["schema"], "placement": placement}, allow_nan=False)
         _install_rig(obj, body, arm, lod0, binding["vertices"], side)
         materials.on_stocking_generated(
             obj, material_data, info, textures, True,

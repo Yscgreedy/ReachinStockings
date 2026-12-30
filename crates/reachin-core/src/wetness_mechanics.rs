@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::fabric::Source;
 use crate::thickness::{self, Control, Knot, ThicknessProfile};
 use crate::wetness::{MaterialCoord, WetnessProvenance, WetnessSample, WetnessSession};
 
@@ -197,7 +198,7 @@ pub struct WetCompressionTable {
     /// Pressure knots scale as `1.0 - softening_factor * w`.
     pub softening_factor: f64,
     /// Additional unloading retention factor in `[0.0, 0.5]`.
-    /// Preserves strict monotonicity and non-negative dissipation.
+    /// Preserves strictly increasing unloading closure with pressure.
     pub hysteresis_retention_delta: f64,
     /// Provenance classification for the compression table.
     pub provenance: WetnessProvenance,
@@ -298,7 +299,8 @@ pub struct WetMechanicsReceipt {
     pub thickness_m: f64,
     /// Current closure below free thickness in meters.
     pub closure_m: f64,
-    /// Residual closure at zero load on the active unloading branch in meters.
+    /// Residual closure on the current unloading branch at zero load, in meters.
+    /// Curve remapping may change this value; it is not permanent residual history.
     pub residual_m: f64,
     /// Rebound from peak closure to current closure in meters.
     pub rebound_m: f64,
@@ -312,17 +314,22 @@ pub struct WetMechanicsReceipt {
     pub effective_mu_static: f64,
     /// Effective kinetic friction coefficient used at the current state.
     pub effective_mu_kinetic: f64,
-    /// Accumulated compression dissipation per unit area in `J/m^2` (`>= 0.0`).
-    pub compression_dissipation_j_m2: f64,
+    /// Signed net compression work per unit area (positive for loading, J/m²).
+    /// Does not estimate irreversible dissipation or work due solely to wetness changes.
+    pub compression_net_work_j_m2: f64,
     /// Accumulated frictional dissipation in `J` (`>= 0.0`).
     pub friction_dissipation_j: f64,
     /// `true` once drying has advanced while preserving prior mechanical history.
     pub history_preserved: bool,
-    /// Conservative merged provenance of inputs contributing to this receipt.
+    /// Conservative input provenance, including earlier steps in its history.
+    /// The receipt itself is a model prediction, not a measurement.
     pub provenance: WetnessProvenance,
 }
 
 /// Stateful material-point session coupling wetness, compression, and contact slip.
+///
+/// The session owns its wetness input and advances its own clock. It does not
+/// observe external field changes applied to a separate WetnessSession.
 #[derive(Clone, Debug)]
 pub struct WetMechanicsSession {
     dry_profile: ThicknessProfile,
@@ -353,10 +360,7 @@ impl WetMechanicsSession {
         let compression_session =
             thickness::Session::new(profile.clone(), stretch).map_err(str::to_string)?;
         let accepted = compression_session.accepted();
-        let initial_provenance = merge_provenance(
-            wetness.initial_state().provenance,
-            merge_provenance(friction.provenance, compression.provenance),
-        );
+        let initial_provenance = initial_provenance(&profile, &friction, &compression, &wetness);
 
         let receipt = WetMechanicsReceipt {
             time_s: wetness.current_time_s(),
@@ -371,7 +375,7 @@ impl WetMechanicsSession {
             slipped_last_step: false,
             effective_mu_static: friction.dry_mu_static,
             effective_mu_kinetic: friction.dry_mu_kinetic,
-            compression_dissipation_j_m2: 0.0,
+            compression_net_work_j_m2: 0.0,
             friction_dissipation_j: 0.0,
             history_preserved: false,
             provenance: initial_provenance,
@@ -417,8 +421,8 @@ impl WetMechanicsSession {
     /// Advances wetness monotonically to `time_s`, samples at `coord`, and applies
     /// a compression control step.
     ///
-    /// When `channels.compression_recovery` is `false` or the sampled state is dry,
-    /// matches dry `thickness::Session` to `<= 1e-12`.
+    /// With compression coupling disabled or a wholly dry history, follows the
+    /// dry [thickness session](thickness::Session). Returning to dry preserves past work.
     pub fn step_compression(
         &mut self,
         time_s: f64,
@@ -434,8 +438,6 @@ impl WetMechanicsSession {
         };
 
         let mut next_comp = self.compression_session.clone();
-        let mut next_dissipation = self.receipt.compression_dissipation_j_m2;
-        let prev_residual = self.receipt.residual_m;
 
         if (target_w - self.active_compression_wetness).abs() > 0.0 {
             let old = next_comp.accepted();
@@ -453,28 +455,22 @@ impl WetMechanicsSession {
                     .apply(Control::PressurePa(peak))
                     .map_err(str::to_string)?;
             }
-            if old.pressure_pa > 0.0 {
+            if old.pressure_pa > 0.0 || old.unloading {
                 let cur_p = old.pressure_pa.min(max_pa);
                 rebuilt
                     .apply(Control::PressurePa(cur_p))
                     .map_err(str::to_string)?;
             }
-            let replay_work = rebuilt.accepted().work_j_m2;
-            let after = rebuilt.apply(control).map_err(str::to_string)?;
-            let delta_work = after.work_j_m2 - replay_work;
-            next_dissipation = (next_dissipation + delta_work).max(0.0);
             next_comp = rebuilt;
-        } else {
-            let after = next_comp.apply(control).map_err(str::to_string)?;
-            next_dissipation = after.work_j_m2.max(0.0);
         }
 
-        let after = next_comp.accepted();
-        let residual_m = if target_w == 0.0 && self.active_compression_wetness == 0.0 {
-            after.residual_m
-        } else {
-            after.residual_m.max(prev_residual)
-        };
+        let before_work = next_comp.accepted().work_j_m2;
+        let after = next_comp.apply(control).map_err(str::to_string)?;
+        // Account only for the requested control. Replaying history to change
+        // constitutive curves must neither create work nor erase prior work.
+        let delta_work = after.work_j_m2 - before_work;
+        let next_work = self.receipt.compression_net_work_j_m2 + delta_work;
+        validate_finite("compression_net_work_j_m2", next_work)?;
 
         self.wetness = preview_wetness;
         self.compression_session = next_comp;
@@ -484,12 +480,12 @@ impl WetMechanicsSession {
         self.receipt.solid_thickness_m = self.base_solid_thickness_m;
         self.receipt.thickness_m = after.thickness_m.max(self.base_solid_thickness_m);
         self.receipt.closure_m = after.closure_m;
-        self.receipt.residual_m = residual_m;
+        self.receipt.residual_m = after.residual_m;
         self.receipt.rebound_m = after.rebound_m;
         self.receipt.pressure_pa = after.pressure_pa;
         self.receipt.effective_mu_static = mu_s;
         self.receipt.effective_mu_kinetic = mu_k;
-        self.receipt.compression_dissipation_j_m2 = next_dissipation;
+        self.receipt.compression_net_work_j_m2 = next_work;
         self.receipt.provenance = self.merged_provenance(sample.provenance);
         Ok(self.receipt)
     }
@@ -512,17 +508,20 @@ impl WetMechanicsSession {
         let (mu_s, mu_k) = self.friction.evaluate(&sample, self.channels.friction)?;
 
         let threshold = mu_s * normal_load_n;
+        validate_finite("static friction threshold", threshold)?;
         let slipped = tangential_force_n.abs() > threshold;
+        let mut cumulative_slip_m = self.receipt.cumulative_slip_m;
+        let mut friction_dissipation_j = self.receipt.friction_dissipation_j;
         if slipped {
-            let delta_diss = mu_k * normal_load_n * imposed_displacement_m;
-            if !delta_diss.is_finite() || delta_diss < 0.0 {
-                return Err("friction dissipation overflow or negative".to_string());
-            }
-            self.receipt.cumulative_slip_m += imposed_displacement_m;
-            self.receipt.friction_dissipation_j += delta_diss;
+            cumulative_slip_m += imposed_displacement_m;
+            friction_dissipation_j += mu_k * normal_load_n * imposed_displacement_m;
+            validate_non_negative("cumulative_slip_m", cumulative_slip_m)?;
+            validate_non_negative("friction_dissipation_j", friction_dissipation_j)?;
         }
 
         self.wetness = preview_wetness;
+        self.receipt.cumulative_slip_m = cumulative_slip_m;
+        self.receipt.friction_dissipation_j = friction_dissipation_j;
         self.receipt.time_s = time_s;
         self.receipt.dry_mass_kg = self.base_dry_mass_kg;
         self.receipt.solid_thickness_m = self.base_solid_thickness_m;
@@ -534,7 +533,7 @@ impl WetMechanicsSession {
     }
 
     /// Advances wetness monotonically along a drying trajectory while preserving
-    /// accumulated slip, residual, and dissipation history.
+    /// accumulated slip, residual, compression work, and friction dissipation.
     pub fn advance_drying(
         &mut self,
         time_s: f64,
@@ -556,9 +555,10 @@ impl WetMechanicsSession {
 
     /// Restores both wetness and mechanical history cleanly to the initial state.
     pub fn reset(&mut self) -> Result<WetMechanicsReceipt, String> {
-        self.wetness.reset();
-        self.compression_session =
+        let compression_session =
             thickness::Session::new(self.dry_profile.clone(), self.stretch).map_err(str::to_string)?;
+        self.wetness.reset();
+        self.compression_session = compression_session;
         let accepted = self.compression_session.accepted();
         self.active_compression_wetness = 0.0;
         self.base_dry_mass_kg = accepted.mass_kg;
@@ -576,10 +576,15 @@ impl WetMechanicsSession {
             slipped_last_step: false,
             effective_mu_static: self.friction.dry_mu_static,
             effective_mu_kinetic: self.friction.dry_mu_kinetic,
-            compression_dissipation_j_m2: 0.0,
+            compression_net_work_j_m2: 0.0,
             friction_dissipation_j: 0.0,
             history_preserved: false,
-            provenance: self.merged_provenance(self.wetness.initial_state().provenance),
+            provenance: initial_provenance(
+                &self.dry_profile,
+                &self.friction,
+                &self.compression,
+                &self.wetness,
+            ),
         };
         Ok(self.receipt)
     }
@@ -596,10 +601,7 @@ impl WetMechanicsSession {
     }
 
     fn merged_provenance(&self, sample_provenance: WetnessProvenance) -> WetnessProvenance {
-        merge_provenance(
-            sample_provenance,
-            merge_provenance(self.friction.provenance, self.compression.provenance),
-        )
+        self.receipt.provenance.conservative_with(sample_provenance)
     }
 }
 
@@ -631,11 +633,18 @@ fn validate_non_negative(name: &str, value: f64) -> Result<(), String> {
     Ok(())
 }
 
-fn merge_provenance(a: WetnessProvenance, b: WetnessProvenance) -> WetnessProvenance {
-    use WetnessProvenance::{Derived, Measured, Synthetic};
-    match (a, b) {
-        (Synthetic, _) | (_, Synthetic) => Synthetic,
-        (Derived, _) | (_, Derived) => Derived,
-        (Measured, Measured) => Measured,
-    }
+fn initial_provenance(
+    profile: &ThicknessProfile,
+    friction: &WetFrictionTable,
+    compression: &WetCompressionTable,
+    wetness: &WetnessSession,
+) -> WetnessProvenance {
+    let dry_profile = match profile.source {
+        Source::Measured => WetnessProvenance::Measured,
+        Source::Nominal | Source::Legacy | Source::Unknown => WetnessProvenance::Synthetic,
+    };
+    dry_profile
+        .conservative_with(friction.provenance)
+        .conservative_with(compression.provenance)
+        .conservative_with(wetness.initial_state().provenance)
 }

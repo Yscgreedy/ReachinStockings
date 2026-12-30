@@ -127,20 +127,7 @@ pub struct MappingDiagnostics {
     pub warnings: Vec<String>,
 }
 
-/// Immutable per-frame physical state captured from `LocalDynamicSolver`.
-#[derive(Debug, Clone)]
-pub struct PhysicalFrameSnapshot {
-    pub time_sec: f32,
-    pub total_substeps: u32,
-    pub indices: Vec<u32>,
-    pub positions: Vec<[f32; 3]>,
-    pub gaps_m: Vec<f32>,
-    pub penetrations_m: Vec<f32>,
-    pub slips_m: Vec<f32>,
-    pub strain_metrics: Vec<[f32; 4]>,
-    pub free_mask: Vec<bool>,
-    pub state_digest_sha256: String,
-}
+pub use crate::dynamics::PhysicalFrameSnapshot;
 
 /// Per-frame output channels transferred from a `PhysicalFrameSnapshot`.
 #[derive(Debug, Clone)]
@@ -764,7 +751,7 @@ impl RenderSurfaceBinding {
             for (v, &p) in out_mesh.vertices.iter_mut().zip(&frame.positions) {
                 v.position = p;
             }
-            crate::mesher::recompute_smooth_normals(out_mesh);
+            crate::mesh_types::recompute_smooth_normals(out_mesh);
             diagnostics.max_seam_gap_mm = self.measure_seam_gap_mm(out_mesh);
             return Ok(TransferredRenderFrame {
                 gaps_m: frame.gaps_m.clone(),
@@ -861,7 +848,7 @@ impl RenderSurfaceBinding {
             }
         }
 
-        crate::mesher::recompute_smooth_normals(out_mesh);
+        crate::mesh_types::recompute_smooth_normals(out_mesh);
 
         if diagnostics.degenerate_physical_faces > 0 {
             diagnostics.warnings.push(format!(
@@ -925,7 +912,7 @@ impl RenderSurfaceBinding {
         for (v, &position) in out_mesh.vertices.iter_mut().zip(&frame.positions) {
             v.position = position;
         }
-        crate::mesher::recompute_smooth_normals(out_mesh);
+        crate::mesh_types::recompute_smooth_normals(out_mesh);
 
         diagnostics.valid = false;
         diagnostics.same_mesh_path = true;

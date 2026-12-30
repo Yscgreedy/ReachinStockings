@@ -30,6 +30,8 @@ pub struct DryCouponOptics {
     pub fuzz_fraction: f64,
     /// Dry fuzz reflectance per RGB channel in `[0.0, 1.0]`.
     pub fuzz_reflectance_rgb: [f64; 3],
+    /// Provenance of the dry optical parameters, not of predicted radiance.
+    pub provenance: WetnessProvenance,
 }
 
 impl DryCouponOptics {
@@ -42,6 +44,7 @@ impl DryCouponOptics {
             roughness: 0.28,
             fuzz_fraction: 0.06,
             fuzz_reflectance_rgb: [0.18, 0.17, 0.16],
+            provenance: WetnessProvenance::Synthetic,
         }
     }
 
@@ -54,6 +57,7 @@ impl DryCouponOptics {
             roughness: 0.65,
             fuzz_fraction: 0.22,
             fuzz_reflectance_rgb: [0.32, 0.30, 0.28],
+            provenance: WetnessProvenance::Synthetic,
         }
     }
 
@@ -66,6 +70,7 @@ impl DryCouponOptics {
             roughness: 0.82,
             fuzz_fraction: 0.40,
             fuzz_reflectance_rgb: [0.38, 0.36, 0.33],
+            provenance: WetnessProvenance::Synthetic,
         }
     }
 
@@ -261,7 +266,8 @@ pub struct WetOpticalResponse {
     pub effective_roughness: f64,
     /// Optional unit-illumination radiance observed over `backing_rgb`.
     pub backing_radiance_rgb: Option<[f64; 3]>,
-    /// Conservative merged provenance (`Synthetic` > `Derived` > `Measured`).
+    /// Conservative provenance of dry parameters, wet sample, and response table.
+    /// Predicted energy and radiance are numerical model outputs, not measurements.
     pub provenance: WetnessProvenance,
     /// Capability status for the evaluated state.
     pub capability: CapabilityStatus,
@@ -270,7 +276,7 @@ pub struct WetOpticalResponse {
 /// Evaluates the decoupled wet/dry optical reference at viewing cosine `ndotv`.
 ///
 /// Guarantees:
-/// - Strict dry A/B/A parity when `wetness.is_dry()` or `channels == WetOpticsChannels::none()`.
+/// - Numeric dry A/B/A parity within this reference when `wetness.is_dry()` or `channels == WetOpticsChannels::none()`.
 /// - Internal wetness `w` is never fabricated from `moisture_ratio_kg_per_kg` without an
 ///   explicit `table.use_measured_moisture_scale`.
 /// - All budget terms are finite, non-negative, and sum to `1.0` per channel.
@@ -427,7 +433,10 @@ pub fn evaluate_wet_optics(
         budget,
         effective_roughness,
         backing_radiance_rgb,
-        provenance: merge_provenance(wetness.provenance, table.provenance),
+        provenance: dry
+            .provenance
+            .conservative_with(wetness.provenance)
+            .conservative_with(table.provenance),
         capability: CapabilityStatus::Supported,
     })
 }
@@ -449,15 +458,6 @@ fn dielectric_fresnel(mu: f64, n1: f64, n2: f64) -> (f64, f64) {
     let rp = (eta * mu - mu_t) / (eta * mu + mu_t).max(1e-12);
     let f = (0.5 * (rs * rs + rp * rp)).clamp(0.0, 1.0);
     (f, mu_t)
-}
-
-fn merge_provenance(a: WetnessProvenance, b: WetnessProvenance) -> WetnessProvenance {
-    use WetnessProvenance::{Derived, Measured, Synthetic};
-    match (a, b) {
-        (Synthetic, _) | (_, Synthetic) => Synthetic,
-        (Derived, _) | (_, Derived) => Derived,
-        (Measured, Measured) => Measured,
-    }
 }
 
 fn validate_unit_interval(name: &str, value: f64) -> Result<(), String> {

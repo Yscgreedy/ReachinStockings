@@ -105,7 +105,7 @@ fn three_coupons_compression_cycle_and_slip_threshold() {
             .expect("unload step");
         assert!(unloaded.rebound_m > 0.0);
         assert!(unloaded.residual_m >= 0.0);
-        assert!(unloaded.compression_dissipation_j_m2 > 0.0);
+        assert!(unloaded.compression_net_work_j_m2 > 0.0);
         assert!(unloaded.thickness_m >= init.solid_thickness_m);
         assert_eq!(unloaded.dry_mass_kg, init.dry_mass_kg);
 
@@ -198,7 +198,7 @@ fn dry_vs_wet_drying_preserves_history_and_reset_restores() {
         .expect("wet slip");
 
     assert!(wet_unload.residual_m >= 0.0);
-    assert!(wet_unload.compression_dissipation_j_m2 > 0.0);
+    assert!(wet_unload.compression_net_work_j_m2 > 0.0);
     assert!(wet_slip.cumulative_slip_m > 0.0);
     assert!(wet_slip.friction_dissipation_j > 0.0);
 
@@ -209,8 +209,8 @@ fn dry_vs_wet_drying_preserves_history_and_reset_restores() {
     assert_eq!(mid_dry.cumulative_slip_m, wet_slip.cumulative_slip_m);
     assert_eq!(mid_dry.residual_m, wet_unload.residual_m);
     assert_eq!(
-        mid_dry.compression_dissipation_j_m2,
-        wet_unload.compression_dissipation_j_m2
+        mid_dry.compression_net_work_j_m2,
+        wet_unload.compression_net_work_j_m2
     );
     assert_eq!(mid_dry.friction_dissipation_j, wet_slip.friction_dissipation_j);
 
@@ -222,8 +222,8 @@ fn dry_vs_wet_drying_preserves_history_and_reset_restores() {
     assert_eq!(full_dry.cumulative_slip_m, wet_slip.cumulative_slip_m);
     assert_eq!(full_dry.residual_m, wet_unload.residual_m);
     assert_eq!(
-        full_dry.compression_dissipation_j_m2,
-        wet_unload.compression_dissipation_j_m2
+        full_dry.compression_net_work_j_m2,
+        wet_unload.compression_net_work_j_m2
     );
     assert_eq!(full_dry.friction_dissipation_j, wet_slip.friction_dissipation_j);
     assert_eq!(full_dry.dry_mass_kg, init_wet.dry_mass_kg);
@@ -233,7 +233,7 @@ fn dry_vs_wet_drying_preserves_history_and_reset_restores() {
     assert_eq!(reset.time_s, 0.0);
     assert_eq!(reset.cumulative_slip_m, 0.0);
     assert_eq!(reset.residual_m, 0.0);
-    assert_eq!(reset.compression_dissipation_j_m2, 0.0);
+    assert_eq!(reset.compression_net_work_j_m2, 0.0);
     assert_eq!(reset.friction_dissipation_j, 0.0);
     assert!(!reset.slipped_last_step);
     assert!(!reset.history_preserved);
@@ -290,7 +290,7 @@ fn zero_coupling_and_dry_aba_parity_with_thickness_session() {
             assert!((r.residual_m - r_ref.residual_m).abs() <= 1e-12);
             assert!((r.rebound_m - r_ref.rebound_m).abs() <= 1e-12);
             assert!((r.pressure_pa - r_ref.pressure_pa).abs() <= 1e-12);
-            assert!((r.compression_dissipation_j_m2 - r_ref.work_j_m2).abs() <= 1e-12);
+            assert!((r.compression_net_work_j_m2 - r_ref.work_j_m2).abs() <= 1e-12);
             assert_eq!(r.effective_mu_static, table.dry_mu_static);
             assert_eq!(r.effective_mu_kinetic, table.dry_mu_kinetic);
         }
@@ -334,7 +334,7 @@ fn strict_invariants_and_film_lubrication_independence() {
         assert_eq!(r.dry_mass_kg, init.dry_mass_kg);
         assert_eq!(r.solid_thickness_m, init.solid_thickness_m);
         assert!(r.thickness_m >= r.solid_thickness_m);
-        assert!(r.compression_dissipation_j_m2 >= 0.0);
+        assert!(r.compression_net_work_j_m2.is_finite());
         assert!(r.friction_dissipation_j >= 0.0);
     }
 }
@@ -453,4 +453,235 @@ fn negative_controls_reject_invalid_inputs() {
     session.advance_drying(2.0, c).expect("advance to 2.0");
     assert!(session.advance_drying(1.5, c).is_err());
     assert!(session.step_compression(1.0, c, Control::PressurePa(100.0)).is_err());
+}
+
+#[test]
+fn cumulative_contact_overflow_rejects_without_advancing_session() {
+    let c = coord(0.5, 0.5);
+    let make_session = || {
+        WetMechanicsSession::for_coupon(
+            WetCouponKind::ThinSilk,
+            [1.0, 1.0],
+            WetMechanicsChannels::all(),
+            session_with_field(WetnessField::Dry, None, true),
+        )
+        .unwrap()
+    };
+
+    for (normal, force, displacement, expected_error) in [
+        (1.0, 1.0, 1e308, "cumulative_slip_m"),
+        (1e154, 1e154, 5e154, "friction_dissipation_j"),
+    ] {
+        let mut session = make_session();
+        let first = session
+            .step_contact_slip(1.0, c, normal, force, displacement)
+            .unwrap();
+        assert_eq!(first.cumulative_slip_m, displacement);
+        assert!(first.friction_dissipation_j.is_finite() && first.friction_dissipation_j > 0.0);
+        let mut untouched = session.clone();
+
+        let error = session
+            .step_contact_slip(2.0, c, normal, force, displacement)
+            .unwrap_err();
+        assert!(error.contains(expected_error), "{error}");
+        assert_eq!(session.receipt(), first);
+        // Time 1.5 is admissible only if time 2.0 was not accepted.
+        assert_eq!(
+            session.step_contact_slip(1.5, c, 1.0, 0.0, 0.0).unwrap(),
+            untouched.step_contact_slip(1.5, c, 1.0, 0.0, 0.0).unwrap(),
+        );
+    }
+}
+
+#[test]
+fn compression_control_work_is_preserved_across_wetness_replays() {
+    let c = coord(0.5, 0.5);
+    let mut session = WetMechanicsSession::for_coupon(
+        WetCouponKind::ThinSilk,
+        [1.0, 1.0],
+        WetMechanicsChannels::all(),
+        session_with_field(
+            WetnessField::Uniform {
+                sample: damp_sample(1.0, 0.0),
+            },
+            Some(DryingTrajectory {
+                keyframes: [(0.0, 0.0), (1.0, 1.0), (2.0, 1.0), (3.0, 0.0)]
+                    .into_iter()
+                    .map(|(time_s, moisture_scale)| DryingKeyframe {
+                        time_s,
+                        moisture_scale,
+                        film_scale: 0.0,
+                    })
+                    .collect(),
+            }),
+            true,
+        ),
+    )
+    .unwrap();
+    let apply_held_load = |session: &mut WetMechanicsSession, time_s| {
+        session
+            .step_compression(time_s, c, Control::PressurePa(1000.0))
+            .unwrap()
+    };
+    let dry = apply_held_load(&mut session, 0.0);
+    assert!((dry.compression_net_work_j_m2 - 0.015).abs() <= 1e-12);
+    let wet = apply_held_load(&mut session, 1.0);
+    assert!(wet.closure_m > dry.closure_m);
+    assert_eq!(wet.compression_net_work_j_m2, dry.compression_net_work_j_m2);
+    let unchanged_wet = apply_held_load(&mut session, 2.0);
+    assert_eq!(
+        unchanged_wet.compression_net_work_j_m2,
+        dry.compression_net_work_j_m2,
+    );
+    let dried = apply_held_load(&mut session, 3.0);
+    assert!((dried.closure_m - dry.closure_m).abs() <= 1e-12);
+    assert_eq!(dried.compression_net_work_j_m2, dry.compression_net_work_j_m2);
+    assert_eq!(
+        apply_held_load(&mut session, 4.0).compression_net_work_j_m2,
+        dry.compression_net_work_j_m2,
+    );
+}
+
+#[test]
+fn elastic_loading_work_is_recoverable_not_dissipation() {
+    let kind = WetCouponKind::ThinSilk;
+    let mut session = WetMechanicsSession::new(
+        thickness::ThicknessProfile::coupons(false)[0].clone(),
+        [1.0, 1.0],
+        WetFrictionTable::for_coupon(kind),
+        WetCompressionTable::for_coupon(kind),
+        WetMechanicsChannels::all(),
+        session_with_field(WetnessField::Dry, None, true),
+    )
+    .unwrap();
+    let c = coord(0.5, 0.5);
+    let loaded = session
+        .step_compression(1.0, c, Control::PressurePa(1000.0))
+        .unwrap();
+    assert!(loaded.compression_net_work_j_m2 > 0.0);
+    let unloaded = session
+        .step_compression(2.0, c, Control::PressurePa(0.0))
+        .unwrap();
+    assert!(unloaded.compression_net_work_j_m2.abs() <= 1e-12);
+    assert_eq!(unloaded.friction_dissipation_j, 0.0);
+}
+
+#[test]
+fn mechanics_records_dry_profile_instance_and_history_provenance() {
+    use reachin_core::fabric::Source;
+    use WetnessProvenance::{Derived, Measured, Synthetic};
+
+    let c = coord(0.5, 0.5);
+    let kind = WetCouponKind::ThinSilk;
+    let mut friction = WetFrictionTable::for_coupon(kind);
+    let mut compression = WetCompressionTable::for_coupon(kind);
+    // Test labels only; the mock dry profile and table values stay synthetic controls.
+    friction.provenance = Measured;
+    compression.provenance = Measured;
+    let mut state = session_with_field(
+        WetnessField::AxialBand {
+            v_min: 0.4,
+            v_max: 0.6,
+            transition_v: 0.0,
+            inside: WetnessSample {
+                provenance: Measured,
+                ..damp_sample(0.5, 0.0)
+            },
+            outside: WetnessSample {
+                provenance: Synthetic,
+                ..damp_sample(0.5, 0.0)
+            },
+        },
+        None,
+        true,
+    )
+    .initial_state()
+    .clone();
+
+    for (source, instance, expected) in [
+        (Source::Nominal, Measured, Synthetic),
+        (Source::Measured, Derived, Derived),
+        (Source::Measured, Measured, Measured),
+    ] {
+        let mut profile = kind.thickness_profile();
+        profile.source = source;
+        state.provenance = instance;
+        let mut session = WetMechanicsSession::new(
+            profile,
+            [1.0, 1.0],
+            friction.clone(),
+            compression.clone(),
+            WetMechanicsChannels::all(),
+            WetnessSession::new(state.clone()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(session.receipt().provenance, expected);
+        let first = session.step_contact_slip(1.0, c, 1.0, 1.0, 0.01).unwrap();
+        assert_eq!(first.provenance, expected);
+        let outside = session
+            .step_contact_slip(2.0, coord(0.5, 0.9), 1.0, 1.0, 0.01)
+            .unwrap();
+        assert_eq!(outside.provenance, Synthetic);
+        assert_eq!(session.advance_drying(3.0, c).unwrap().provenance, Synthetic);
+        assert_eq!(session.reset().unwrap().provenance, expected);
+    }
+}
+
+#[test]
+fn remapped_unloading_branch_reports_its_own_residual() {
+    let kind = WetCouponKind::ThinSilk;
+    let mut profile = kind.thickness_profile();
+    profile.curve[0].unload = 0.1;
+    let mut session = WetMechanicsSession::new(
+        profile,
+        [1.0, 1.0],
+        WetFrictionTable::for_coupon(kind),
+        WetCompressionTable::for_coupon(kind),
+        WetMechanicsChannels::all(),
+        session_with_field(
+            WetnessField::Uniform {
+                sample: damp_sample(1.0, 0.0),
+            },
+            Some(DryingTrajectory {
+                keyframes: [(0.0, 1.0), (1.0, 1.0), (2.0, 0.0)]
+                    .into_iter()
+                    .map(|(time_s, moisture_scale)| DryingKeyframe {
+                        time_s,
+                        moisture_scale,
+                        film_scale: 0.0,
+                    })
+                    .collect(),
+            }),
+            true,
+        ),
+    )
+    .unwrap();
+    let c = coord(0.5, 0.5);
+    session
+        .step_compression(0.0, c, Control::PressurePa(1000.0))
+        .unwrap();
+    let wet = session
+        .step_compression(1.0, c, Control::PressurePa(0.0))
+        .unwrap();
+    assert!((wet.residual_m - 6.176470588235294e-6).abs() <= 1e-12);
+    assert_eq!(wet.closure_m, wet.residual_m);
+
+    let remapped = session
+        .step_compression(2.0, c, Control::PressurePa(0.0))
+        .unwrap();
+    assert!((remapped.residual_m - 6e-6).abs() <= 1e-12);
+    assert_eq!(remapped.closure_m, remapped.residual_m);
+    assert_eq!(
+        remapped.compression_net_work_j_m2,
+        wet.compression_net_work_j_m2,
+    );
+    let repeated = session
+        .step_compression(3.0, c, Control::PressurePa(0.0))
+        .unwrap();
+    assert_eq!(repeated.residual_m, remapped.residual_m);
+    assert_eq!(repeated.closure_m, remapped.closure_m);
+    assert_eq!(
+        repeated.compression_net_work_j_m2,
+        remapped.compression_net_work_j_m2,
+    );
 }

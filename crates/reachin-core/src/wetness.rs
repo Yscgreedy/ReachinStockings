@@ -24,6 +24,17 @@ pub enum WetnessProvenance {
     Measured,
 }
 
+impl WetnessProvenance {
+    /// Combines input sources without promoting synthetic or derived data to measured.
+    pub fn conservative_with(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Synthetic, _) | (_, Self::Synthetic) => Self::Synthetic,
+            (Self::Derived, _) | (_, Self::Derived) => Self::Derived,
+            (Self::Measured, Self::Measured) => Self::Measured,
+        }
+    }
+}
+
 /// Qualitative wetness regime describing the state at a material location.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -333,14 +344,14 @@ impl WetnessField {
     /// Evaluates the field at `coord` after validating both the field and coordinate.
     pub fn sample(&self, coord: MaterialCoord) -> Result<WetnessSample, String> {
         self.validate()?;
-        match self {
+        let sampled = match self {
             Self::Dry => {
                 coord.validate()?;
-                Ok(WetnessSample::dry())
+                WetnessSample::dry()
             }
             Self::Uniform { sample } => {
                 coord.validate()?;
-                Ok(*sample)
+                *sample
             }
             Self::AxialBand {
                 v_min,
@@ -351,7 +362,7 @@ impl WetnessField {
             } => {
                 let (_, v) = coord.resolve(WrapMode::Periodic, WrapMode::Clamped)?;
                 let t = axial_band_weight(v, *v_min, *v_max, *transition_v);
-                Ok(blend_two(*outside, *inside, t))
+                blend_two(*outside, *inside, t)
             }
             Self::LocalSpot {
                 center_u,
@@ -367,7 +378,7 @@ impl WetnessField {
                 let dv = v - *center_v;
                 let norm_r = ((du / *radius_u).powi(2) + (dv / *radius_v).powi(2)).sqrt();
                 let t = radial_weight(norm_r, *falloff);
-                Ok(blend_two(*outside, *inside, t))
+                blend_two(*outside, *inside, t)
             }
             Self::Grid {
                 width,
@@ -389,9 +400,11 @@ impl WetnessField {
                     (c01, (1.0 - tx) * ty),
                     (c11, tx * ty),
                 ];
-                Ok(blend_weighted(&weights))
+                blend_weighted(&weights)
             }
-        }
+        };
+        sampled.validate()?;
+        Ok(sampled)
     }
 
     /// Evaluates the field, falling back to [`WetnessSample::dry()`] with an error
@@ -550,13 +563,23 @@ impl WetnessInstanceState {
         }
         state.validate()?;
         validate_non_negative("time_s", time_s)?;
-        let sample = state.field.sample(coord)?;
-        if let Some(trajectory) = &state.trajectory {
+        state.sample_field(&state.field, coord, time_s)
+    }
+
+    fn sample_field(
+        &self,
+        field: &WetnessField,
+        coord: MaterialCoord,
+        time_s: f64,
+    ) -> Result<WetnessSample, String> {
+        let mut sample = field.sample(coord)?;
+        sample.provenance = self.provenance.conservative_with(sample.provenance);
+        if let Some(trajectory) = &self.trajectory {
             let (moisture_scale, film_scale) = trajectory.scales_at(time_s)?;
-            Ok(apply_drying_scales(sample, moisture_scale, film_scale))
-        } else {
-            Ok(sample)
+            sample = apply_drying_scales(sample, moisture_scale, film_scale);
         }
+        sample.validate()?;
+        Ok(sample)
     }
 }
 
@@ -629,13 +652,8 @@ impl WetnessSession {
         if !self.initial_state.enabled {
             return Ok(WetnessSample::dry());
         }
-        let sample = self.current_field.sample(coord)?;
-        if let Some(trajectory) = &self.initial_state.trajectory {
-            let (moisture_scale, film_scale) = trajectory.scales_at(self.current_time_s)?;
-            Ok(apply_drying_scales(sample, moisture_scale, film_scale))
-        } else {
-            Ok(sample)
-        }
+        self.initial_state
+            .sample_field(&self.current_field, coord, self.current_time_s)
     }
 
     /// Restores the pristine initial field, `current_time_s = 0.0`, and `step_count = 0`.
@@ -753,15 +771,6 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
-fn merge_provenance(a: WetnessProvenance, b: WetnessProvenance) -> WetnessProvenance {
-    use WetnessProvenance::{Derived, Measured, Synthetic};
-    match (a, b) {
-        (Synthetic, _) | (_, Synthetic) => Synthetic,
-        (Derived, _) | (_, Derived) => Derived,
-        (Measured, Measured) => Measured,
-    }
-}
-
 fn blend_two(outside: WetnessSample, inside: WetnessSample, t: f64) -> WetnessSample {
     let t = t.clamp(0.0, 1.0);
     if t <= 0.0 {
@@ -795,39 +804,22 @@ fn blend_weighted(items: &[(WetnessSample, f64)]) -> WetnessSample {
         None
     };
 
-    let moisture_ratio_kg_per_kg = if active
-        .iter()
-        .all(|(s, _)| s.moisture_ratio_kg_per_kg.is_some())
-    {
-        let sum: f64 = active
-            .iter()
-            .map(|(s, w)| s.moisture_ratio_kg_per_kg.unwrap_or(0.0) * *w)
-            .sum();
-        Some((sum * inv_w).max(0.0))
-    } else {
-        None
-    };
+    let moisture_ratio_kg_per_kg =
+        blend_optional_nonnegative(&active, inv_w, |s| s.moisture_ratio_kg_per_kg);
 
     let film_coverage = {
         let sum: f64 = active.iter().map(|(s, w)| s.film.coverage * *w).sum();
         (sum * inv_w).clamp(0.0, 1.0)
     };
 
-    let film_thickness_m = if active.iter().all(|(s, _)| s.film.thickness_m.is_some()) {
-        let sum: f64 = active
-            .iter()
-            .map(|(s, w)| s.film.thickness_m.unwrap_or(0.0) * *w)
-            .sum();
-        Some((sum * inv_w).max(0.0))
-    } else {
-        None
-    };
+    let film_thickness_m =
+        blend_optional_nonnegative(&active, inv_w, |s| s.film.thickness_m);
 
     let provenance = active
         .iter()
         .skip(1)
         .fold(active[0].0.provenance, |acc, (s, _)| {
-            merge_provenance(acc, s.provenance)
+            acc.conservative_with(s.provenance)
         });
 
     let mut blended = WetnessSample {
@@ -855,6 +847,40 @@ fn blend_weighted(items: &[(WetnessSample, f64)]) -> WetnessSample {
     };
 
     blended
+}
+
+/// Convex average of a validated, non-negative quantity. Unknown contributors
+/// stay unknown; a constant field stays exact, even at f64::MAX.
+fn blend_optional_nonnegative(
+    active: &[(WetnessSample, f64)],
+    inv_w: f64,
+    quantity: impl Fn(&WetnessSample) -> Option<f64>,
+) -> Option<f64> {
+    let mut lo = f64::INFINITY;
+    let mut hi: f64 = 0.0;
+    let mut sum = 0.0;
+    for (sample, weight) in active {
+        let value = quantity(sample)?;
+        lo = lo.min(value);
+        hi = hi.max(value);
+        sum += value * *weight;
+    }
+    if lo == hi {
+        return Some(hi);
+    }
+
+    let direct = sum * inv_w;
+    if direct.is_finite() {
+        return Some(direct.clamp(lo, hi));
+    }
+
+    // The exact average cannot exceed the greatest input. If roundoff near
+    // f64::MAX overflowed the ordinary sum, average normalized values instead.
+    let mut scaled = 0.0;
+    for (sample, weight) in active {
+        scaled += (quantity(sample)? / hi) * *weight;
+    }
+    Some(((scaled * inv_w).clamp(0.0, 1.0) * hi).clamp(lo, hi))
 }
 
 fn apply_drying_scales(sample: WetnessSample, moisture_scale: f64, film_scale: f64) -> WetnessSample {
