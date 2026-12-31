@@ -1,26 +1,45 @@
 import { cleanup, effect, linkedSignal, signal, Text, View } from "nsh";
 import { Button, Input, Slider } from "nsh/base";
-import { createMaterialSliderGesture } from "../MaterialPanel";
 import { THEME } from "../theme";
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function parseStrictFiniteDecimal(text: string): number | null {
-  const raw = text.trim();
-  if (!/^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(raw)) {
-    return null;
-  }
-  const value = Number(raw);
-  return Number.isFinite(value) ? value : null;
+/** A gesture is valid only against the same authored value AND semantic range.
+ * A cancelled drag cannot adopt a new base until its old release arrives. */
+export function createStepperSliderGesture() {
+  let base: string | null = null;
+  let cancelled = false;
+  const invalidate = () => {
+    if (base !== null) { base = null; cancelled = true; }
+  };
+  return {
+    invalidate,
+    change(current: string): boolean {
+      if (cancelled) return false;
+      if (base !== null && base !== current) { invalidate(); return false; }
+      if (base === null) base = current;
+      return true;
+    },
+    release(current: string): boolean {
+      const accepted = !cancelled && base !== null && base === current;
+      base = null;
+      cancelled = false;
+      return accepted;
+    },
+  };
 }
 
-function formatEditableDefault(value: number, step: number): string {
-  if (step >= 1) return String(Math.round(value));
-  if (step >= 0.1) return value.toFixed(1);
-  if (step >= 0.01) return value.toFixed(2);
-  return value.toFixed(4);
+export function stepperGestureToken(value: number, min: number, max: number, key?: string): string {
+  return JSON.stringify([value, min, max, key ?? null]);
+}
+
+function parseStrictFiniteDecimal(raw: string): number | null {
+  const text = raw.trim();
+  if (!/^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(text)) return null;
+  const value = Number(text);
+  return Number.isFinite(value) ? value : null;
 }
 
 export function StepperSlider(props: {
@@ -31,81 +50,102 @@ export function StepperSlider(props: {
   max: number;
   step?: number;
   buttonStep?: number;
+  /** Stable semantic key for normalized values whose physical meaning can change. */
+  gestureKey?: string;
   integer?: boolean;
+  /** Legacy filament-count UI clamps finite integer input; other editors refuse. */
+  clampTyped?: boolean;
   editable?: boolean;
   formatValue?: (value: number) => string;
-  formatEditValue?: (value: number) => string;
   onCommit?: (next: number) => void;
-  onStage?: (next: number) => void;
-  onStageCommit?: () => void;
+  onStage?: (next: number, begin: boolean) => boolean;
+  onStageCommit?: () => boolean;
+  onStageCancel?: () => void;
   showStepper?: boolean;
   accessibilityLabel?: string;
 }) {
-  const preview = linkedSignal(() => props.value);
+  const token = () => stepperGestureToken(props.value, props.min, props.max, props.gestureKey);
+  const preview = linkedSignal(() => { token(); return props.value; });
   const editing = signal(false);
   const editText = signal("");
   const inputError = signal<string | null>(null);
-  let lastNative = props.value;
-  let deferredDragging = false;
-  const gesture = createMaterialSliderGesture();
+  let editToken = "";
+  let lastNative = token();
+  const gesture = createStepperSliderGesture();
   let disposed = false;
+  let deferredDragging = false;
+  let deferredCancelled = false;
+  const cancelDeferred = () => {
+    if (deferredDragging) {
+      deferredDragging = false;
+      deferredCancelled = true;
+      props.onStageCancel?.();
+    }
+  };
 
   cleanup(() => {
     disposed = true;
-    deferredDragging = false;
     gesture.invalidate();
+    cancelDeferred();
   });
 
   effect(() => {
-    const next = props.value;
+    const next = token();
     if (next !== lastNative) {
       lastNative = next;
-      if (!props.onStage) {
-        gesture.invalidate();
-      }
+      if (!props.onStage) gesture.invalidate();
     }
   });
 
   const step = () => props.step ?? 0.01;
   const buttonStep = () => props.buttonStep ?? step();
-  const normalize = (raw: number) => {
-    const clamped = clamp(raw, props.min, props.max);
-    return props.integer ? Math.round(clamped) : clamped;
-  };
-
   const commit = (raw: number) => {
     if (disposed || !Number.isFinite(raw)) return;
     gesture.invalidate();
-    deferredDragging = false;
-    const next = normalize(raw);
+    const clamped = clamp(raw, props.min, props.max);
+    const next = props.integer ? Math.round(clamped) : clamped;
+    // A shared slider can edit native f64 industrial values; do not compare
+    // through f32 or quantize an unchanged exact decimal on opening.
     if (props.onStage) {
-      props.onStage(next);
-      props.onStageCommit?.();
-    } else if (Math.fround(next) !== Math.fround(props.value)) {
-      props.onCommit?.(next);
-    }
+      cancelDeferred();
+      if (next !== props.value && props.onStage(next, true)) {
+        if (!props.onStageCommit?.()) props.onStageCancel?.();
+      } else {
+        props.onStageCancel?.();
+      }
+    } else if (next !== props.value) props.onCommit?.(next);
     preview.set(props.value);
   };
 
   const openEditor = () => {
-    if (!props.editable) return;
-    const initial = props.formatEditValue
-      ? props.formatEditValue(props.value)
-      : formatEditableDefault(props.value, step());
-    editText.set(initial);
+    if (!props.editable || disposed) return;
+    gesture.invalidate();
+    cancelDeferred();
+    editToken = token();
+    editText.set(String(props.value));
     inputError.set(null);
     editing.set(true);
   };
 
-  const submitEditor = (rawText: string) => {
+  const submitEditor = (text: string) => {
     if (disposed) return;
-    const parsed = parseStrictFiniteDecimal(rawText);
-    if (parsed === null) {
-      inputError.set("请输入有效数值");
+    if (editToken !== token()) {
+      editToken = token();
+      editText.set(String(props.value));
+      inputError.set("参数已变化，请重新输入");
+      return;
+    }
+    const parsed = parseStrictFiniteDecimal(text);
+    if (parsed === null || (!props.clampTyped && (parsed < props.min || parsed > props.max)) ||
+        (props.integer && parsed !== props.value && !Number.isInteger(parsed))) {
+      inputError.set("请输入有效数值（范围内的有限十进制数）");
       return;
     }
     inputError.set(null);
     editing.set(false);
+    // An explicit unchanged submit is a no-op even for a fractional native
+    // value in a control that normally offers integer steps.
+    if (parsed === props.value) return;
     commit(parsed);
   };
 
@@ -129,68 +169,33 @@ export function StepperSlider(props: {
               <Input
                 testID={props.testID ? `${props.testID}-input` : undefined}
                 accessibilityLabel={`${props.label} numeric input`}
-                value={editText()}
-                maxLength={32}
-                autoCorrect={false}
-                autoCapitalize="none"
+                value={editText()} maxLength={64} autoCorrect={false} autoCapitalize="none"
                 autoFocus
-                onChange={({ value }) => {
-                  editText.set(value);
-                  inputError.set(null);
-                }}
+                onChange={({ value }) => { editText.set(value); inputError.set(null); }}
                 onSubmit={({ text }) => submitEditor(text)}
-                style={{
-                  width: 58,
-                  height: 20,
-                  paddingHorizontal: 4,
-                  borderRadius: 4,
-                  borderWidth: 1,
-                  borderColor: THEME.bgAccent,
-                  backgroundColor: THEME.bgAccentSoft,
-                  color: THEME.textPrimary,
-                  fontSize: 10.5,
-                }}
+                style={{ width: 84, height: 24, paddingHorizontal: 4, borderRadius: 4,
+                  borderWidth: 1, borderColor: THEME.bgAccent,
+                  backgroundColor: THEME.bgAccentSoft, color: THEME.textPrimary, fontSize: 10.5 }}
               />
-              <Button
-                testID={props.testID ? `${props.testID}-apply` : undefined}
-                accessibilityLabel={`${props.label} apply`}
+              <Button testID={props.testID ? `${props.testID}-apply` : undefined}
                 onPress={() => submitEditor(editText())}
-                style={{
-                  paddingHorizontal: 5,
-                  paddingVertical: 1.5,
-                  borderRadius: 4,
-                  backgroundColor: THEME.bgAccent,
-                }}
-                activeStyle={{ opacity: 0.78 }}
-              >
+                style={{ paddingHorizontal: 5, paddingVertical: 3, borderRadius: 4, backgroundColor: THEME.bgAccent }}>
                 <Text style={{ fontSize: 10, color: THEME.textWhite }}>确定</Text>
               </Button>
             </View>
           ) : props.editable ? (
-            <Button
-              testID={props.testID ? `${props.testID}-value-btn` : undefined}
+            <Button testID={props.testID ? `${props.testID}-value-btn` : undefined}
               accessibilityLabel={`${props.label} edit value`}
               onPress={openEditor}
-              style={{
-                paddingHorizontal: 4,
-                paddingVertical: 1,
-                borderRadius: 4,
-                backgroundColor: THEME.bgWell,
-              }}
-              activeStyle={{ opacity: 0.78 }}
-            >
-              <Text
-                testID={props.testID ? `${props.testID}-value` : undefined}
-                style={{ fontSize: 10.5, fontWeight: "500", color: THEME.textSecondary }}
-              >
+              style={{ paddingHorizontal: 4, paddingVertical: 2, borderRadius: 4, backgroundColor: THEME.bgWell }}>
+              <Text testID={props.testID ? `${props.testID}-value` : undefined}
+                style={{ fontSize: 10.5, fontWeight: "500", color: THEME.textSecondary }}>
                 {formatted()}
               </Text>
             </Button>
           ) : (
-            <Text
-              testID={props.testID ? `${props.testID}-value` : undefined}
-              style={{ fontSize: 10.5, fontWeight: "500", color: THEME.textSecondary }}
-            >
+            <Text testID={props.testID ? `${props.testID}-value` : undefined}
+              style={{ fontSize: 10.5, fontWeight: "500", color: THEME.textSecondary }}>
               {formatted()}
             </Text>
           )}
@@ -233,15 +238,8 @@ export function StepperSlider(props: {
         </View>
       </View>
 
-      {inputError() && (
-        <Text
-          testID={props.testID ? `${props.testID}-input-error` : undefined}
-          style={{ fontSize: 10, color: THEME.error }}
-        >
-          {inputError()}
-        </Text>
-      )}
-
+      {inputError() && <Text testID={props.testID ? `${props.testID}-input-error` : undefined}
+        style={{ fontSize: 10, color: THEME.error }}>{inputError()}</Text>}
       <Slider
         testID={props.testID ? `${props.testID}-slider` : undefined}
         accessibilityLabel={props.accessibilityLabel ?? props.label}
@@ -268,33 +266,45 @@ export function StepperSlider(props: {
         onChange={({ value }) => {
           if (disposed || typeof value !== "number") return;
           if (props.onStage) {
+            if (deferredCancelled) return;
+            const next = props.integer ? Math.round(clamp(value, props.min, props.max)) : clamp(value, props.min, props.max);
+            const begin = !deferredDragging;
             deferredDragging = true;
-            const next = normalize(value);
+            // Even the first unchanged move obtains the guarded draft receipt.
+            // A failed stage cancels this entire pointer sequence until release.
+            if (!props.onStage(next, begin)) {
+              cancelDeferred();
+              preview.set(props.value);
+              return;
+            }
             preview.set(next);
-            props.onStage(next);
             return;
           }
-          if (!gesture.change(props.value)) {
-            return;
-          }
+          if (!gesture.change(token())) return;
           preview.set(value);
         }}
         onChangeEnd={({ value }) => {
           if (disposed) return;
           if (props.onStage) {
-            const wasDragging = deferredDragging;
+            const accepted = deferredDragging && !deferredCancelled && typeof value === "number";
             deferredDragging = false;
-            if (typeof value !== "number" || !wasDragging) {
-              preview.set(props.value);
-              return;
+            deferredCancelled = false;
+            if (accepted && typeof value === "number") {
+              const next = props.integer ? Math.round(clamp(value, props.min, props.max)) : clamp(value, props.min, props.max);
+              // Final native stage must succeed (also checks stale guard),
+              // then only its latest valid changed lease may commit.
+              if (props.onStage(next, false)) {
+                if (!props.onStageCommit?.()) props.onStageCancel?.();
+              } else {
+                props.onStageCancel?.();
+              }
+            } else {
+              props.onStageCancel?.();
             }
-            const next = normalize(value);
-            props.onStage(next);
-            props.onStageCommit?.();
             preview.set(props.value);
             return;
           }
-          const accepted = gesture.release(props.value);
+          const accepted = gesture.release(token());
           if (typeof value !== "number" || !accepted) {
             preview.set(props.value);
             return;

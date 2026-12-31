@@ -10,6 +10,8 @@ export type ShortcutBridge = Pick<
  * Mirrors legacy `apps/reachin-studio/src/ui.rs` keyboard shortcuts:
  * `R` reset camera, `1/2/3` style profile, `W` wireframe, `P` cycle pose, `Space` walk.
  * Ignores key auto-repeats, IME composition, and modifier shortcuts.
+ * Retained as a parity helper; App does not bind it globally until a
+ * focus-safe native viewport path is verified.
  */
 export function dispatchStudioShortcut(
   e: Pick<KeyEvent, "key" | "repeat" | "isComposing" | "modifiers">,

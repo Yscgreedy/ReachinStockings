@@ -1,6 +1,6 @@
 use reachin_core::{
     ACCESSORY_KITS, AccessoryMaterialPreset, CharmShape, HardwareShape, ParentSocket, StrapProfile,
-    SymmetryMode,
+    Recipe, SymmetryMode,
 };
 use reachin_studio::bridge::StudioBridge;
 use serde_json::{Value, json};
@@ -123,6 +123,9 @@ fn accessories_bridge_kits_primitives_layer_ops_and_anchors() {
         assert_eq!(find_acc(&s, added_id)["kind"]["type"], json!(kind));
     }
 
+    // Pure selection changes neither recipe bytes nor recipe revision.
+    let selection_recipe = bridge.snapshot().unwrap()["recipe"].clone();
+    let selection_rev = bridge.recipe_revision();
     // Select, visibility, reorder, duplicate, delete.
     let sel_none = bridge
         .accessories_dispatch(json!({"op": "select", "id": null}))
@@ -133,6 +136,8 @@ fn accessories_bridge_kits_primitives_layer_ops_and_anchors() {
         .accessories_dispatch(json!({"op": "select", "id": bow_id}))
         .unwrap();
     assert_eq!(sel_bow["selected_accessory"], json!(bow_id));
+    assert_eq!(sel_bow["recipe"], selection_recipe);
+    assert_eq!(bridge.recipe_revision(), selection_rev);
 
     let disabled = bridge
         .accessories_dispatch(json!({"op": "set_enabled", "id": bow_id, "enabled": false}))
@@ -348,6 +353,13 @@ fn accessories_bridge_all_eight_shape_variants_materials_and_atomic_refusals() {
         .unwrap();
     let belt_id = belt_snap["selected_accessory"].as_str().unwrap().to_owned();
 
+    // Material-only changes preserve the actual native geometry cache key.
+    // This is a key invariant, not a claim about observed GPU rebuild counts.
+    let geometry_key = |snapshot: &Value| {
+        serde_json::from_value::<Recipe>(snapshot["recipe"].clone())
+            .unwrap().accessories_geometry_key()
+    };
+    let geometry_before = geometry_key(&belt_snap);
     for hardware in [false, true] {
         let p = bridge
             .accessories_dispatch(json!({
@@ -365,6 +377,8 @@ fn accessories_bridge_all_eight_shape_variants_materials_and_atomic_refusals() {
                 "rgb": [0.24, 0.045, 0.075]
             }))
             .unwrap();
+        assert_eq!(geometry_key(&p), geometry_before);
+        assert_eq!(geometry_key(&c), geometry_before);
         for (field, val) in [
             ("metalness", 0.65),
             ("roughness", 0.32),
@@ -386,6 +400,7 @@ fn accessories_bridge_all_eight_shape_variants_materials_and_atomic_refusals() {
                 &find_acc(&s, &belt_id)["material"]
             };
             assert!((slot[field].as_f64().unwrap() - val).abs() < 1e-5);
+            assert_eq!(geometry_key(&s), geometry_before);
         }
         assert!(p["recipe"]["accessories"].is_array());
         assert!(c["recipe"]["accessories"].is_array());

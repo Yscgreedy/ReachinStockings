@@ -7,6 +7,7 @@ import { THEME } from "../theme";
 import type {
   DynamicRegion,
   MaterialCommand,
+  DeferredDraftControls,
   StudioSnapshot,
   TensionCurveData,
 } from "../types";
@@ -45,7 +46,8 @@ export function MaterialMechanicsSubtab(props: {
   snapshot: StudioSnapshot;
   tensionCurve: TensionCurveData;
   expertMode: boolean;
-  dispatchMaterial: (command: MaterialCommand) => void;
+  dispatchMaterial: (command: MaterialCommand) => boolean;
+  deferred: DeferredDraftControls;
 }) {
   const draft = () => props.snapshot.industrial_draft;
   const staticContactOn = () => draft().profile?.contact === true;
@@ -186,16 +188,15 @@ export function MaterialMechanicsSubtab(props: {
               editable
               value={parseField(draft().response[param.index], param.fallback)}
               formatValue={param.format}
-              onStage={(value) =>
-                props.dispatchMaterial({
+              onStage={(value, begin) =>
+                props.deferred.stage(`tension-${param.index}`, {
                   op: "stage_tension_param",
                   index: param.index,
                   value,
-                })
+                }, begin)
               }
-              onStageCommit={() =>
-                props.dispatchMaterial({ op: "commit_staged_industrial_draft" })
-              }
+              onStageCommit={() => props.deferred.commit(`tension-${param.index}`)}
+              onStageCancel={() => props.deferred.cancel(`tension-${param.index}`)}
             />
           ))}
         </Card>

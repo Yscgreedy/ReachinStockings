@@ -101,6 +101,11 @@ export interface TensionCurveData {
 
 export type SceneCut = "ankle" | "knee_high" | "over_knee" | "thigh_high" | "pantyhose";
 export type SceneLighting = "fashion_softbox" | "warm_rim" | "high_key" | "dramatic_dark" | "anime_key" | "studio_cobalt";
+export type SceneWeave = "plain_sheer_nylon" | "micro_rib" | "fishnet" | "opaque_velvet";
+export type ScenePattern = "none" | "top_stripes" | "polka_dot" | "argyle" | "heart_motif" | "diamond_jacquard" | "eyelet_lace";
+export type SceneStyleProfile = "photoreal_pbr" | "stylized_pbr" | "anime_npr";
+export type ScenePose = "a_pose" | "relaxed" | "contrapposto" | "seated" | "seated_crossed" | "squat";
+export type ScenePoseAdjustment = "knee_bend" | "hip_shift" | "heel_arch" | "transition_duration";
 export type BuiltinAccessoryKit = "french_garter" | "tech_harness_chain" | "lolita_frill_bow" | "ballet_lacing";
 export type PosePreset =
   | "relaxed" | "contrapposto" | "high_heel" | "walk_stride"
@@ -108,16 +113,14 @@ export type PosePreset =
 export type ReinforcedZone = "toe" | "heel" | "gusset";
 export type InspectorTabId = "style" | "material" | "accessories" | "body" | "export";
 
-export type WeaveType = "plain_sheer_nylon" | "micro_rib" | "fishnet" | "opaque_velvet";
-export type PatternType =
-  | "none" | "top_stripes" | "polka_dot" | "argyle"
-  | "heart_motif" | "diamond_jacquard" | "eyelet_lace";
+export type WeaveType = SceneWeave;
+export type PatternType = ScenePattern;
 export type Covering = "Plain" | "SCY" | "DCY" | "ACY";
 export type FabricSource = "nominal" | "measured";
 export type YarnUnit = "D" | "dtex";
 export type TwistHand = "S" | "Z";
 export type DynamicRegion = "knee" | "ankle";
-export type StyleProfile = "photoreal_pbr" | "stylized_pbr" | "anime_npr";
+export type StyleProfile = SceneStyleProfile;
 export type DebugViewMode =
   | "shaded" | "uv_grid" | "quad_wireframe" | "hoop_stretch"
   | "axial_stretch" | "shear" | "area_ratio" | "gap" | "contact";
@@ -125,6 +128,7 @@ export type MaterialSubTabId = "look" | "yarn" | "mechanics" | "render";
 
 export interface IndustrialUiMeta {
   component_summaries: string[];
+  component_densities: number[];
   covering_count: number;
   has_needle_count: boolean;
   machine_gauge_label: string;
@@ -135,6 +139,7 @@ export interface YarnDraftSnapshot {
   density: string;
   filaments: string;
   unit: YarnUnit;
+  original: [number, YarnUnit] | null;
 }
 
 export interface IndustrialDraftSnapshot {
@@ -162,6 +167,21 @@ export interface IndustrialDraftSnapshot {
     [key: string]: unknown;
   };
   dynamics_fields: [string, string, string];
+  had_dynamics: boolean;
+}
+
+export interface DeferredDraftGuard {
+  recipe_revision: number;
+  draft: IndustrialDraftSnapshot;
+}
+export type DeferredStageCommand =
+  | { op: "stage_fabric_deferred"; index: number; value: number; expected?: DeferredDraftGuard }
+  | { op: "stage_tension_param"; index: number; value: number; expected?: DeferredDraftGuard };
+export interface DeferredDraftControls {
+  stage: (owner: string, command: DeferredStageCommand, begin: boolean) => boolean;
+  commit: (owner: string) => boolean;
+  cancel: (owner: string) => void;
+  cancelActive: () => void;
 }
 
 export type MaterialCommand =
@@ -193,7 +213,7 @@ export type MaterialCommand =
   | { op: "set_cover_enabled"; kind: Covering; enabled: boolean }
   | { op: "set_cover_hand"; kind: Covering; layer: number; hand: TwistHand }
   | { op: "set_cover_param"; kind: Covering; index: number; value: number }
-  | { op: "stage_fabric_deferred"; index: number; value: number }
+  | DeferredStageCommand
   | { op: "set_fabric_param"; index: number; value: number }
   | { op: "set_machine_needles"; count: number | null }
   | { op: "set_machine_cylinder"; diameter_in: number | null }
@@ -208,8 +228,9 @@ export type MaterialCommand =
   | { op: "play_dynamic_sequence" }
   | { op: "toggle_dynamic_pause" }
   | { op: "reset_dynamic_simulation" }
-  | { op: "stage_tension_param"; index: number; value: number }
-  | { op: "commit_staged_industrial_draft" }
+  | { op: "commit_staged_industrial_draft"; expected?: DeferredDraftGuard }
+  | { op: "cancel_staged_industrial_draft"; expected: DeferredDraftGuard;
+      restore: IndustrialDraftSnapshot; committed: Record<string, unknown> }
   | { op: "toggle_bundle"; filter: boolean }
   | { op: "set_style_profile"; profile: StyleProfile }
   | { op: "set_npr_steps"; value: number }
@@ -253,6 +274,13 @@ export type SceneCommand =
   | { op: "choose_builtin"; mannequin: BuiltinMannequin }
   | { op: "set_cut"; cut: SceneCut }
   | { op: "set_lighting"; lighting: SceneLighting }
+  | { op: "set_weave"; weave: SceneWeave }
+  | { op: "set_pattern"; pattern: ScenePattern }
+  | { op: "set_style_profile"; profile: SceneStyleProfile }
+  | { op: "set_pose_preset"; preset: ScenePose }
+  | { op: "set_pose_adjustment"; field: ScenePoseAdjustment; value: number }
+  | { op: "set_walk"; enabled: boolean }
+  | { op: "zero_pose_joints" }
   | { op: "apply_kit"; id: BuiltinAccessoryKit }
   | { op: "clear_accessories" };
 
@@ -543,10 +571,10 @@ export interface RecipeSnapshot {
     mannequin: BuiltinMannequin;
     mannequin_finish: MannequinFinish;
     animate_walk: boolean;
-    transition_duration: number;
     knee_bend: number;
     hip_shift: number;
     heel_arch: number;
+    transition_duration: number;
     [key: string]: unknown;
   };
   export: {

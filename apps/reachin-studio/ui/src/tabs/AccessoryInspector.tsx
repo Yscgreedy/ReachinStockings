@@ -94,6 +94,19 @@ export function AccessoryInspector(props: {
       ? props.meta.effective_hardware_material
       : props.item.material;
 
+  // The same scalar/range may describe a different selected accessory,
+  // anchor coordinate frame, parent/socket or material slot. Keep that
+  // identity in every pointer/editor token; late releases cannot adopt it.
+  const anchorGestureKey = () => {
+    const anchor = props.item.anchor;
+    return JSON.stringify([props.item.id, anchor.mode,
+      anchor.mode === "attach_to" ? anchor.parent_id : null,
+      anchor.mode === "attach_to" ? anchor.socket : null,
+      props.item.symmetry]);
+  };
+  const materialGestureKey = () => JSON.stringify([
+    props.item.id, props.item.kind.type, useHardware(), activeMaterial().preset,
+  ]);
   const sCfg = () => anchorSConfig(props.item.anchor);
   const candidateParents = () =>
     props.allItems.filter((candidate) => candidate.id !== props.item.id);
@@ -165,6 +178,8 @@ export function AccessoryInspector(props: {
 
         <StepperSlider
           testID="acc-anchor-s"
+          gestureKey={anchorGestureKey()}
+          editable
           label="高度 / 偏移 (s)"
           min={sCfg().min}
           max={sCfg().max}
@@ -183,6 +198,8 @@ export function AccessoryInspector(props: {
 
         <StepperSlider
           testID="acc-anchor-theta"
+          gestureKey={anchorGestureKey()}
+          editable
           label="环绕角度 (θ)"
           min={-180}
           max={180}
@@ -200,6 +217,8 @@ export function AccessoryInspector(props: {
 
         <StepperSlider
           testID="acc-anchor-normal"
+          gestureKey={anchorGestureKey()}
+          editable
           label="贴合微距"
           min={-0.004}
           max={0.020}
@@ -234,6 +253,7 @@ export function AccessoryInspector(props: {
 
       {/* Shape Parameters Card */}
       <AccessoryShapeCard
+        itemId={props.item.id}
         kind={props.item.kind}
         onChangeParam={(param) =>
           props.dispatchAccessories({
@@ -294,6 +314,8 @@ export function AccessoryInspector(props: {
 
         <StepperSlider
           testID="acc-mat-metalness"
+          gestureKey={materialGestureKey()}
+          editable
           label="金属度"
           min={0.0}
           max={1.0}
@@ -314,6 +336,8 @@ export function AccessoryInspector(props: {
 
         <StepperSlider
           testID="acc-mat-roughness"
+          gestureKey={materialGestureKey()}
+          editable
           label="粗糙度"
           min={0.04}
           max={1.0}
@@ -334,6 +358,8 @@ export function AccessoryInspector(props: {
 
         <StepperSlider
           testID="acc-mat-coat"
+          gestureKey={materialGestureKey()}
+          editable
           label="清漆光泽"
           min={0.0}
           max={1.0}
@@ -354,6 +380,8 @@ export function AccessoryInspector(props: {
 
         <StepperSlider
           testID="acc-mat-fuzz"
+          gestureKey={materialGestureKey()}
+          editable
           label="丝绒柔光"
           min={0.0}
           max={1.0}
@@ -381,7 +409,7 @@ export function AccessoryInspector(props: {
           }}
         >
           <Text style={{ fontSize: 9.5, color: THEME.textMuted }}>
-            改色 / 改光泽即时生效，无需重建网格
+            改色 / 改光泽不改变配饰形态参数
           </Text>
         </View>
       </Card>

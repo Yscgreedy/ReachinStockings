@@ -56,6 +56,55 @@ test("mounted TSX BodyTab controls mannequins, finish, animation, joints, and co
     await app.press("id:body-local-refresh");
     expect(bridge.recipeRevision).toBe(revBeforeRefresh);
 
+    // Hosted stages a byte-verified copy of an existing CC0 OBJ into the
+    // gitignored local list. This proves actual mounted path/coordinate/unit
+    // staging and applied recipe receipt, not GPU body mesh loading.
+    const fixtureName = "reachin-qa-cc0-female-lower.obj";
+    const localIndex = snap().local_mannequins.findIndex((entry) => entry.name === fixtureName);
+    expect(localIndex >= 0).toBe(true);
+    const local = snap().local_mannequins[localIndex];
+    expect(local.path.replace(/\\/g, "/")).toBe(`local_mannequins/${fixtureName}`);
+    await app.press(`id:body-local-${localIndex}`);
+    expect(snap().recipe.body_mesh_path).toBe(local.path);
+    expect(snap().body_ui.external_selected).toBe(true);
+    expect(snap().body_ui.has_external_path).toBe(true);
+    expect(app.shows("外部人台坐标与单位")).toBe(true);
+    const externalRev = bridge.recipeRevision;
+    const externalRecipe = snap().recipe;
+    const externalWear = snap().wear;
+    const externalCam = bridge.cameraRevision;
+    await app.press("id:body-ori-z_up_positive_y");
+    expect(snap().body_input_draft.orientation).toBe("z_up_positive_y");
+    expect(snap().body_input_can_apply).toBe(false);
+    expect(snap().body_input_dirty).toBe(true);
+    expect(app.layout("id:body-draft-apply")).toBe(null);
+    await app.press("id:body-unit-mm");
+    expect(snap().body_input_draft.units).toBe("mm");
+    expect(snap().body_input_can_apply).toBe(true);
+    expect(bridge.recipeRevision).toBe(externalRev);
+    expect(snap().recipe).toEqual(externalRecipe);
+    await app.press("id:body-draft-cancel");
+    expect(snap().body_input_dirty).toBe(false);
+    expect(snap().body_input_draft.orientation).toBe(null);
+    expect(bridge.recipeRevision).toBe(externalRev);
+
+    await app.press("id:body-ori-y_up_positive_z");
+    await app.press("id:body-unit-m");
+    expect(bridge.recipeRevision).toBe(externalRev);
+    await app.press("id:body-draft-apply");
+    expect(bridge.recipeRevision).toBe(externalRev + 1);
+    expect(snap().recipe.body_input).toEqual({ orientation: "y_up_positive_z", units: "m" });
+    expect(snap().body_input_dirty).toBe(false);
+    expect(snap().body_ui.body_input_label).toBe("Y 上 / +Z 前 · m");
+    expect(snap().wear).toEqual(externalWear);
+    expect(bridge.cameraRevision).toBe(externalCam);
+    await app.press("id:body-reset-builtin");
+    expect(snap().body_ui.external_selected).toBe(false);
+    expect(snap().body_ui.has_external_path).toBe(false);
+    expect(snap().recipe.body_mesh_path).toBe(null);
+    expect(snap().recipe.body_input).toBeUndefined();
+    expect(app.shows("外部人台坐标与单位")).toBe(false);
+
     // 2. Animation & transition duration.
     expect(snap().recipe.pose.animate_walk).toBe(false);
     await app.press("id:body-animate-walk");

@@ -31,6 +31,44 @@ test("mounted TSX MaterialTab enforces all 4 industrial_panel invariants", async
     await app.press("id:material-subtab-yarn");
     await app.press("id:yarn-apply-sample");
 
+    // Two components deliberately have equal displayed/numerical values.
+    // A still-open editor authored for one cannot write into the other after
+    // switching tabs; a fresh explicit action can edit the new component.
+    for (const index of [0, 1]) {
+      await app.press(`id:yarn-comp-tab-${index}`);
+      await app.press("id:yarn-unit-D");
+      await enterSliderNumber("yarn-density", "20");
+      await enterSliderNumber("yarn-filaments", "24");
+    }
+    const componentValues = () => (snap().recipe.industrial as Record<string, unknown>)
+      .components as Array<{ linear_density: number; filaments: number; unit: string }>;
+    expect(componentValues().map((c) => c.linear_density)).toEqual([20, 20]);
+    expect(componentValues().map((c) => c.filaments)).toEqual([24, 24]);
+    for (const [slider, property, edited, original] of [
+      ["yarn-density", "linear_density", 31, 20],
+      ["yarn-filaments", "filaments", 9, 24],
+    ] as const) {
+      await app.press("id:yarn-comp-tab-0");
+      await app.press(`id:${slider}-value-btn`);
+      await app.clear(`id:${slider}-input`);
+      await app.paste(`id:${slider}-input`, { text: String(edited) });
+      const before = snap();
+      const rev = bridge.recipeRevision;
+      await app.press("id:yarn-comp-tab-1");
+      await app.submit(`id:${slider}-input`);
+      expect(text(`${slider}-input-error`).includes("参数已变化")).toBe(true);
+      expect(bridge.recipeRevision).toBe(rev);
+      expect(snap().recipe.industrial).toEqual(before.recipe.industrial);
+      expect(snap().industrial_draft).toEqual(before.industrial_draft);
+      expect(app.value(`id:${slider}-input`)).toBe(String(original));
+      await app.clear(`id:${slider}-input`);
+      await app.paste(`id:${slider}-input`, { text: String(edited) });
+      await app.submit(`id:${slider}-input`);
+      expect(bridge.recipeRevision).toBe(rev + 1);
+      expect(componentValues().map((c) => c[property])).toEqual([original, edited]);
+    }
+    await app.press("id:yarn-apply-sample");
+
     // ── Invariant 1: Numeric input, D <-> dtex lossless roundtrip, invalid text refusal,
     //    optical denier link/unlink, and provenance toggle preserving tension.
     await app.press("id:yarn-comp-tab-1");
@@ -58,6 +96,15 @@ test("mounted TSX MaterialTab enforces all 4 industrial_panel invariants", async
     expect(metricComps[1].unit).toBe("dtex");
     close(metricComps[1].linear_density, 20.0 / 0.9);
     expect(text("yarn-density-value")).toBe("22tx");
+    expect(snap().industrial_ui.component_densities[1]).toBe(metricComps[1].linear_density);
+    const metricBefore = snap();
+    const metricRev = bridge.recipeRevision;
+    await app.press("id:yarn-density-value-btn");
+    expect(app.value("id:yarn-density-input")).toBe(String(metricComps[1].linear_density));
+    await app.submit("id:yarn-density-input");
+    expect(bridge.recipeRevision).toBe(metricRev);
+    expect(snap().industrial_draft).toEqual(metricBefore.industrial_draft);
+    expect(snap().recipe.industrial).toEqual(metricBefore.recipe.industrial);
 
     await app.press("id:yarn-unit-D");
     const denierComps = (snap().recipe.industrial as Record<string, unknown>).components as Array<{
@@ -217,6 +264,24 @@ test("mounted TSX MaterialTab covers all 4 sub-tabs, deferred sliders, and Canva
     expect(app.shows("织法与工艺快选")).toBe(true);
     await app.press("id:material-weave-fishnet");
     expect(snap().recipe.textile.weave_type).toBe("fishnet");
+    await app.press("id:material-subtab-yarn");
+    const fishnetBefore = snap();
+    const fishnetRev = bridge.recipeRevision;
+    const wales = (fishnetBefore.recipe.industrial as Record<string, unknown>).wales_per_cm as number;
+    await app.press("id:yarn-fabric-wales-value-btn");
+    expect(app.value("id:yarn-fabric-wales-input")).toBe(String(wales));
+    await app.submit("id:yarn-fabric-wales-input");
+    expect(bridge.recipeRevision).toBe(fishnetRev);
+    expect(snap().industrial_draft).toEqual(fishnetBefore.industrial_draft);
+    expect(snap().recipe.industrial).toEqual(fishnetBefore.recipe.industrial);
+    await app.press("id:yarn-fabric-wales-value-btn");
+    await app.clear("id:yarn-fabric-wales-input");
+    await app.paste("id:yarn-fabric-wales-input", { text: "0.65000000001" });
+    await app.submit("id:yarn-fabric-wales-input");
+    expect(bridge.recipeRevision).toBe(fishnetRev + 1);
+    expect((snap().recipe.industrial as Record<string, unknown>).wales_per_cm).toBe(0.65000000001);
+    await app.press("id:yarn-reset-default");
+    await app.press("id:material-subtab-look");
     await app.press("id:material-reflook-diamond_glint_20d");
     expect(snap().recipe.textile.pattern).toBe("diamond_jacquard");
     expect(app.shows("花型缩放")).toBe(true);
@@ -255,6 +320,10 @@ test("mounted TSX MaterialTab covers all 4 sub-tabs, deferred sliders, and Canva
     const revBeforeFabricDrag = bridge.recipeRevision;
     await app.drag("id:yarn-fabric-circumference-thumb", { x: 40, y: 0 });
     expect(bridge.recipeRevision).toBe(revBeforeFabricDrag + 1);
+    const lengthBefore = snap().industrial_draft.fabric[1];
+    await app.drag("id:yarn-fabric-length-thumb", { x: 40, y: 0 });
+    expect(bridge.recipeRevision).toBe(revBeforeFabricDrag + 2);
+    expect(snap().industrial_draft.fabric[1] !== lengthBefore).toBe(true);
 
     // 3. Mechanics sub-tab: Canvas mount, VBD controls, and all 10 deferred staging invariants
     await app.press("id:material-subtab-mechanics");
@@ -265,32 +334,65 @@ test("mounted TSX MaterialTab covers all 4 sub-tabs, deferred sliders, and Canva
     expect(text("tension-curve-summary").includes("1.5× 载荷")).toBe(true);
     expect(app.shows("工程模式 · 张力本构 8 参")).toBe(true);
 
-    // Verify all 10 deferred sliders (fabric[0..2] + response[0..8]) stage with 0 recipeRevision bumps
-    // while TensionCurveData updates live, and commit on release.
+    // Actual mounted response drag commits once; native Rust regression separately
+    // witnesses zero-revision staging of all ten fabric/response fields.
     const revBeforeStage = bridge.recipeRevision;
     const curveBefore = bridge.getTensionCurve() as TensionCurveData;
-    bridge.materialDispatch({ op: "stage_fabric_deferred", index: 0, value: 265 });
-    bridge.materialDispatch({ op: "stage_fabric_deferred", index: 1, value: 650 });
-    for (const [idx, val] of [
-      [0, 1.9],
-      [1, 1.5],
-      [2, 1.8],
-      [3, 1.6],
-      [4, 10.0],
-      [5, 40.0],
-      [6, 6.0],
-      [7, 0.45],
-    ] as const) {
-      bridge.materialDispatch({ op: "stage_tension_param", index: idx, value: val });
-    }
-    expect(bridge.recipeRevision).toBe(revBeforeStage);
-    const curveStaged = bridge.getTensionCurve() as TensionCurveData;
-    expect(curveStaged.summary_text !== curveBefore.summary_text).toBe(true);
-    expect(curveStaged.unload_segment !== null).toBe(true);
-
-    // Mounted drag on tension slider commits staged changes once on release
+    // Nominal previous_peak=[1,1]: a stiffness edit alone cannot introduce
+    // unloading history (native chart only emits a segment above 1.05).
+    expect(curveBefore.unload_segment).toBe(null);
     await app.drag("id:mech-tension-0-thumb", { x: 30, y: 0 });
     expect(bridge.recipeRevision).toBe(revBeforeStage + 1);
+    const curveAfter = bridge.getTensionCurve() as TensionCurveData;
+    expect(curveAfter.summary_text !== curveBefore.summary_text).toBe(true);
+    expect(curveAfter.unload_segment).toBe(null);
+    expect(text("tension-curve-summary")).toBe(curveAfter.summary_text);
+
+    // The actual authored prior-peak control supplies unloading history;
+    // exercise both chart DTO branches without enabling dynamic VBD.
+    const peak = async (value: string) => {
+      await app.press("id:mech-tension-2-value-btn");
+      await app.clear("id:mech-tension-2-input");
+      await app.paste("id:mech-tension-2-input", { text: value });
+      await app.submit("id:mech-tension-2-input");
+    };
+    const priorPeak = () => ((snap().recipe.industrial as Record<string, unknown>)
+      .tension as { previous_peak: [number, number] }).previous_peak;
+    expect(priorPeak()).toEqual([1, 1]);
+    const peakRev = bridge.recipeRevision;
+    await peak("1.5");
+    expect(bridge.recipeRevision).toBe(peakRev + 1);
+    expect(priorPeak()).toEqual([1.5, 1]);
+    const withUnload = bridge.getTensionCurve() as TensionCurveData;
+    const segment = withUnload.unload_segment;
+    const load = withUnload.load_at_1_5x;
+    if (!segment || !load) throw new Error("Authored prior peak must produce native unload segment");
+    expect(segment[0][0]).toBe(1.5);
+    expect(Number.isFinite(segment[0][1]) && segment[0][1] > 0).toBe(true);
+    close(segment[0][1], load[0]);
+    expect(segment[1]).toEqual([1.125, 0]);
+    const unloadCanvas = app.layout("id:tension-curve-canvas");
+    expect(unloadCanvas !== null && unloadCanvas.width > 0 && unloadCanvas.height === 116).toBe(true);
+    expect(text("tension-curve-summary")).toBe(withUnload.summary_text);
+    expect(snap().industrial_draft.dynamics.enabled).toBe(false);
+    await peak("1");
+    expect(bridge.recipeRevision).toBe(peakRev + 2);
+    expect(priorPeak()).toEqual([1, 1]);
+    expect((bridge.getTensionCurve() as TensionCurveData).unload_segment).toBe(null);
+
+    // An out-of-band private stage changes the draft but not revision. A stale
+    // mounted slider must not adopt it or commit it on release.
+    const externalRev = bridge.recipeRevision;
+    bridge.materialDispatch({ op: "stage_fabric_deferred", index: 0, value: 265.123456789 });
+    const external = snap();
+    await app.drag("id:mech-tension-0-thumb", { x: 30, y: 0 });
+    expect(bridge.recipeRevision).toBe(externalRev);
+    expect(snap().industrial_draft).toEqual(external.industrial_draft);
+    expect(snap().recipe.industrial).toEqual(external.recipe.industrial);
+    expect(text("material-tab-error").length > 0).toBe(true);
+    await app.press("id:material-subtab-yarn");
+    await app.press("id:yarn-apply-sample");
+    await app.press("id:material-subtab-mechanics");
 
     // VBD dynamics controls
     await app.press("id:mech-dynamics-enabled");

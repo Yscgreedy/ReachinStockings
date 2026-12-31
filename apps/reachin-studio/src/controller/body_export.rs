@@ -348,22 +348,6 @@ impl StudioController {
         self.mutate(move |rc| rc.pose.mannequin_finish = finish);
     }
 
-    pub fn set_transition_duration(&mut self, seconds: f32) {
-        self.mutate(move |rc| rc.pose.transition_duration = seconds);
-    }
-
-    pub fn set_knee_bend(&mut self, value: f32) {
-        self.mutate(move |rc| rc.pose.knee_bend = value);
-    }
-
-    pub fn set_hip_shift(&mut self, value: f32) {
-        self.mutate(move |rc| rc.pose.hip_shift = value);
-    }
-
-    pub fn set_heel_arch(&mut self, value: f32) {
-        self.mutate(move |rc| rc.pose.heel_arch = value);
-    }
-
     // ── Local HDRI Environment Selection (with Supersession Token) ────────────
 
     pub fn begin_hdri_load(&mut self) -> u64 {

@@ -35,13 +35,31 @@ const CHARM_SHAPES: ReadonlyArray<{ value: CharmShape; label: string }> = [
 ];
 
 export function AccessoryShapeCard(props: {
+  itemId: string;
   kind: AccessoryKindSnapshot;
   onChangeParam: (param: AccessoryShapeParam) => void;
 }) {
-  const sendShape = props.onChangeParam;
-  const k = props.kind;
-
+  const sendShape = (param: AccessoryShapeParam) => props.onChangeParam(param);
+  const shapeGestureKey = () => {
+    const kind = props.kind;
+    const variant = (() => {
+      switch (kind.type) {
+        case "leg_strap": return kind.profile;
+        case "garter_belt": return [kind.strap_count, kind.track_welt, kind.include_hardware];
+        case "cross_lacing": return kind.include_eyelets;
+        case "bow_ribbon": return kind.double_layer;
+        case "hardware": return kind.shape;
+        case "chain_drape": return kind.full_wrap;
+        case "lace_frill": return kind.layers;
+        case "charm": return kind.shape;
+      }
+    })();
+    return JSON.stringify([props.itemId, kind.type, variant]);
+  };
   const renderBody = () => {
+    // Read the current discriminant at render time; never retain the initial
+    // item kind across a new selection or an applied shape mutation.
+    const k = props.kind;
     switch (k.type) {
       case "leg_strap":
         return (
@@ -57,6 +75,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-leg-width"
+              gestureKey={shapeGestureKey()}
               label="带宽"
               min={0.006}
               max={0.055}
@@ -70,6 +89,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-leg-thickness"
+              gestureKey={shapeGestureKey()}
               label="厚度"
               min={0.001}
               max={0.008}
@@ -83,6 +103,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-leg-layers"
+              gestureKey={shapeGestureKey()}
               label="叠戴层数"
               min={1}
               max={3}
@@ -96,6 +117,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-leg-squish"
+              gestureKey={shapeGestureKey()}
               label="勒肉强度"
               min={0.0}
               max={1.0}
@@ -127,6 +149,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-garter-waist"
+              gestureKey={shapeGestureKey()}
               label="腰带高度"
               min={0.80}
               max={0.95}
@@ -139,6 +162,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-garter-width"
+              gestureKey={shapeGestureKey()}
               label="吊带宽度"
               min={0.005}
               max={0.024}
@@ -178,6 +202,7 @@ export function AccessoryShapeCard(props: {
           <View style={{ flexDirection: "column", gap: 7 }}>
             <StepperSlider
               testID="acc-shape-lacing-crossings"
+              gestureKey={shapeGestureKey()}
               label="交叉圈数"
               min={2}
               max={10}
@@ -191,6 +216,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-lacing-span"
+              gestureKey={shapeGestureKey()}
               label="展开角度"
               min={20}
               max={120}
@@ -203,6 +229,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-lacing-width"
+              gestureKey={shapeGestureKey()}
               label="丝带宽度"
               min={0.004}
               max={0.020}
@@ -231,6 +258,7 @@ export function AccessoryShapeCard(props: {
           <View style={{ flexDirection: "column", gap: 7 }}>
             <StepperSlider
               testID="acc-shape-bow-width"
+              gestureKey={shapeGestureKey()}
               label="蝶环宽度"
               min={0.012}
               max={0.068}
@@ -243,6 +271,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-bow-puff"
+              gestureKey={shapeGestureKey()}
               label="饱满度"
               min={0.005}
               max={0.028}
@@ -255,6 +284,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-bow-tail"
+              gestureKey={shapeGestureKey()}
               label="飘带长度"
               min={0.0}
               max={0.12}
@@ -296,6 +326,7 @@ export function AccessoryShapeCard(props: {
             </View>
             <StepperSlider
               testID="acc-shape-hw-radius"
+              gestureKey={shapeGestureKey()}
               label="尺寸半径"
               min={0.006}
               max={0.038}
@@ -308,6 +339,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-hw-tube"
+              gestureKey={shapeGestureKey()}
               label="线材粗细"
               min={0.001}
               max={0.006}
@@ -321,6 +353,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-hw-tilt"
+              gestureKey={shapeGestureKey()}
               label="旋转倾角"
               min={-90}
               max={90}
@@ -349,6 +382,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-chain-sag"
+              gestureKey={shapeGestureKey()}
               label="下垂弧度"
               min={0.0}
               max={0.10}
@@ -361,6 +395,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-chain-links"
+              gestureKey={shapeGestureKey()}
               label="链节数量"
               min={8}
               max={48}
@@ -374,6 +409,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-chain-thickness"
+              gestureKey={shapeGestureKey()}
               label="链条粗细"
               min={0.001}
               max={0.004}
@@ -392,6 +428,7 @@ export function AccessoryShapeCard(props: {
           <View style={{ flexDirection: "column", gap: 7 }}>
             <StepperSlider
               testID="acc-shape-frill-width"
+              gestureKey={shapeGestureKey()}
               label="花边宽度"
               min={0.015}
               max={0.085}
@@ -404,6 +441,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-frill-pleats"
+              gestureKey={shapeGestureKey()}
               label="褶皱波数"
               min={8}
               max={36}
@@ -417,6 +455,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-frill-flare"
+              gestureKey={shapeGestureKey()}
               label="外翻张角"
               min={0}
               max={60}
@@ -429,6 +468,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-frill-layers"
+              gestureKey={shapeGestureKey()}
               label="层数"
               min={1}
               max={2}
@@ -460,6 +500,7 @@ export function AccessoryShapeCard(props: {
             </View>
             <StepperSlider
               testID="acc-shape-charm-size"
+              gestureKey={shapeGestureKey()}
               label="挂坠尺寸"
               min={0.005}
               max={0.028}
@@ -472,6 +513,7 @@ export function AccessoryShapeCard(props: {
             />
             <StepperSlider
               testID="acc-shape-charm-drop"
+              gestureKey={shapeGestureKey()}
               label="垂挂长度"
               min={0.005}
               max={0.055}

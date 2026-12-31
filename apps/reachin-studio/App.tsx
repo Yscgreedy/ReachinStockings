@@ -1,6 +1,5 @@
 import {
   cleanup,
-  type KeyEvent,
   type MouseEvent,
   mount,
   type PressEvent,
@@ -15,7 +14,6 @@ import { StudioBridge } from "reachin/studio";
 import { Card } from "./ui/src/components/Card";
 import { Segmented } from "./ui/src/components/Segmented";
 import { BottomDock } from "./ui/src/shell/BottomDock";
-import { dispatchStudioShortcut } from "./ui/src/shell/shortcuts";
 import { TopHeader } from "./ui/src/shell/TopHeader";
 import { AccessoriesTab } from "./ui/src/tabs/AccessoriesTab";
 import { BodyTab } from "./ui/src/tabs/BodyTab";
@@ -26,6 +24,9 @@ import type {
   AccessoryCommand,
   BodyCommand,
   DialogResult,
+  DeferredDraftGuard,
+  DeferredDraftControls,
+  DeferredStageCommand,
   InspectorTabId,
   MaterialCommand,
   MaterialOverrideCommand,
@@ -147,6 +148,7 @@ function App() {
   };
 
   cleanup(() => {
+    cancelActiveDeferred();
     stopTurntable();
     if (debounceTimer !== null) {
       clearTimeout(debounceTimer);
@@ -165,6 +167,7 @@ function App() {
   };
 
   const dispatchStyle = (command: StyleCommand) => {
+    if (!cancelActiveDeferred()) return;
     try {
       setSnapshot(bridge.styleDispatch(command) as StudioSnapshot);
       styleError.set(null);
@@ -177,6 +180,7 @@ function App() {
   };
 
   const dispatchMaterial = (command: MaterialOverrideCommand) => {
+    if (!cancelActiveDeferred()) return;
     try {
       setSnapshot(bridge.materialOverrideDispatch(command) as StudioSnapshot);
       materialError.set(null);
@@ -188,19 +192,98 @@ function App() {
     scheduleStatsSync();
   };
 
-  const dispatchMaterialTab = (command: MaterialCommand) => {
+  // One owner-scoped staged draft at a time. Native guard validation occurs
+  // under the controller lock; snapshots and chart DTOs are still authoritative.
+  type DraftLease = {
+    owner: string;
+    expected: DeferredDraftGuard;
+    restore: StudioSnapshot["industrial_draft"];
+    committed: StudioSnapshot["recipe"]["industrial"];
+  };
+  let draftLease: DraftLease | null = null;
+  const dispatchMaterialNative = (
+    command: MaterialCommand, accepted?: (snap: StudioSnapshot) => void,
+  ): boolean => {
     try {
-      setSnapshot(bridge.materialDispatch(command) as StudioSnapshot);
+      const result = bridge.materialDispatch(command) as StudioSnapshot;
+      accepted?.(result); // record the exact owned native result before UI refresh
+      setSnapshot(result);
       materialTabError.set(null);
+      return true;
     } catch (error) {
       setSnapshot(bridge.snapshot() as StudioSnapshot);
       materialTabError.set(String(error));
+      return false;
+    } finally {
+      syncRevisions();
+      scheduleStatsSync();
     }
-    syncRevisions();
-    scheduleStatsSync();
+  };
+
+  const cancelActiveDeferred = (owner?: string): boolean => {
+    const lease = draftLease;
+    if (!lease || (owner !== undefined && lease.owner !== owner)) return true;
+    draftLease = null;
+    return dispatchMaterialNative({
+      op: "cancel_staged_industrial_draft", expected: lease.expected,
+      restore: lease.restore, committed: lease.committed,
+    });
+  };
+
+  const deferred: DeferredDraftControls = {
+    stage(owner: string, command: DeferredStageCommand, begin: boolean): boolean {
+      if (activeTab() !== "material") return false;
+      // A late move/release cannot start a new lease after cancellation.
+      if (!begin && draftLease?.owner !== owner) return false;
+      if (begin && draftLease && !cancelActiveDeferred()) return false;
+      if (!draftLease) {
+        const base = snapshot();
+        draftLease = {
+          owner, expected: { recipe_revision: recipeRev(), draft: base.industrial_draft },
+          restore: base.industrial_draft, committed: base.recipe.industrial,
+        };
+      }
+      const lease = draftLease;
+      const ok = dispatchMaterialNative({ ...command, expected: lease.expected }, (accepted) => {
+        // Native staging cannot increment the recipe revision; retain the
+        // verified prior revision, not a potentially newer sampled getter.
+        lease.expected = { recipe_revision: lease.expected.recipe_revision, draft: accepted.industrial_draft };
+      });
+      if (!ok) {
+        const error = materialTabError();
+        cancelActiveDeferred(owner);
+        materialTabError.set(error ?? "工业草稿暂存失败");
+      }
+      return ok;
+    },
+    commit(owner: string): boolean {
+      const lease = draftLease;
+      if (!lease || lease.owner !== owner || activeTab() !== "material") return false;
+      const ok = dispatchMaterialNative({
+        op: "commit_staged_industrial_draft", expected: lease.expected,
+      }, () => { draftLease = null; });
+      if (!ok) {
+        const error = materialTabError();
+        cancelActiveDeferred(owner);
+        materialTabError.set(error ?? "工业草稿提交失败");
+      }
+      return ok;
+    },
+    cancel(owner: string) { cancelActiveDeferred(owner); },
+    cancelActive() { cancelActiveDeferred(); },
+  };
+
+  const dispatchMaterialTab = (command: MaterialCommand): boolean => {
+    if (!cancelActiveDeferred()) return false;
+    return dispatchMaterialNative(command);
+  };
+  const changeTab = (tab: InspectorTabId) => {
+    if (activeTab() !== tab) cancelActiveDeferred();
+    activeTab.set(tab);
   };
 
   const handleOpenHdri = () => {
+    if (!cancelActiveDeferred()) return;
     bridge
       .openHdriDialog()
       .then((res) => {
@@ -217,6 +300,7 @@ function App() {
   };
 
   const dispatchAccessories = (command: AccessoryCommand) => {
+    if (!cancelActiveDeferred()) return;
     try {
       setSnapshot(bridge.accessoriesDispatch(command) as StudioSnapshot);
       accessoriesError.set(null);
@@ -229,6 +313,7 @@ function App() {
   };
 
   const dispatchBody = (command: BodyCommand) => {
+    if (!cancelActiveDeferred()) return;
     try {
       setSnapshot(bridge.bodyDispatch(command) as StudioSnapshot);
       bodyError.set(null);
@@ -241,6 +326,7 @@ function App() {
   };
 
   const handleOpenAccessoryKit = () => {
+    if (!cancelActiveDeferred()) return;
     bridge
       .openAccessoryKitDialog()
       .then((res) => {
@@ -257,6 +343,7 @@ function App() {
   };
 
   const handleSaveAccessoryKit = () => {
+    if (!cancelActiveDeferred()) return;
     bridge
       .saveAccessoryKitDialog()
       .then((res) => {
@@ -273,6 +360,7 @@ function App() {
   };
 
   const dispatchScene = (command: SceneCommand) => {
+    if (!cancelActiveDeferred()) return;
     try {
       setSnapshot(bridge.sceneDispatch(command) as StudioSnapshot);
       sceneError.set(null);
@@ -297,11 +385,13 @@ function App() {
   };
 
   const applyDenier = (next: number) => {
+    if (!cancelActiveDeferred()) return;
     bridge.setManualDenier(next);
     refreshSnapshot();
   };
 
   const handleImportBody = () => {
+    if (!cancelActiveDeferred()) return;
     bridge
       .openBodyImportDialog()
       .then((res) => {
@@ -315,10 +405,6 @@ function App() {
       .catch(() => {
         refreshSnapshot();
       });
-  };
-
-  const handleKeyDown = (e: KeyEvent) => {
-    dispatchStudioShortcut(e, bridge, refreshSnapshot);
   };
 
   const handlePressDown = (e: PressEvent) => {
@@ -367,7 +453,6 @@ function App() {
         flexDirection: "row",
         backgroundColor: THEME.bgCanvas,
       }}
-      onKeyDown={handleKeyDown}
     >
       {/* Left Column: TopHeader + Live 3D wgpu Viewport + BottomDock */}
       <View style={{ flex: 1, flexDirection: "column" }}>
@@ -388,7 +473,7 @@ function App() {
           }}
           onToggleTurntable={toggleTurntable}
           onImportBody={handleImportBody}
-          onJumpExport={() => activeTab.set("export")}
+          onJumpExport={() => changeTab("export")}
         />
 
         <View
@@ -456,7 +541,7 @@ function App() {
               testID: `tab-${t.id}`,
             }))}
             value={activeTab()}
-            onChange={(tab) => activeTab.set(tab)}
+            onChange={changeTab}
           />
         </View>
 
@@ -483,6 +568,7 @@ function App() {
               materialError={materialError()}
               materialTabError={materialTabError()}
               dispatchMaterial={dispatchMaterialTab}
+              deferred={deferred}
               dispatchOverride={dispatchMaterial}
               onOpenHdri={handleOpenHdri}
             />
