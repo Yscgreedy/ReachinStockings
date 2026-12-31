@@ -540,7 +540,8 @@ def axis_signature(axis,field):
     return physical_canonical(v)
 
 
-def validate(manifest_path, *, exr_receipt=None, exr_receipt_sha=None, exr_python=None):
+def validate(manifest_path, *, exr_receipt=None, exr_receipt_sha=None, exr_python=None,
+             expected_synthetic_sha256=None):
     require(manifest_path.is_file() and not manifest_path.is_symlink(),"manifest must be a regular file, not a symlink")
     manifest_path=manifest_path.resolve(strict=True)
     manifest_payload=read_json_bytes(manifest_path)
@@ -550,6 +551,11 @@ def validate(manifest_path, *, exr_receipt=None, exr_receipt_sha=None, exr_pytho
     validator.validate(info)
     origin=info["origin"]; synthetic=origin["kind"]=="synthetic"
     require(origin["redistributable"]==synthetic,"authorized local data must remain non-redistributable")
+    if expected_synthetic_sha256 is not None:
+        # Bind the same payload we parsed, before resolving any referenced file.
+        require(synthetic and exr_receipt is None and
+                hashlib.sha256(manifest_payload).hexdigest() == expected_synthetic_sha256,
+                "expected the pinned analytic control")
     data=Dataset(manifest_path.parent,private=not synthetic)
     bindings={}
     if exr_receipt is not None:
@@ -649,8 +655,10 @@ def unknown(reason):
     return {"kind":"unknown","value":None,"source_id":None,"confidence":"unknown","missing_reason":reason}
 
 
-def make_synthetic(root):
+def make_synthetic(root, *, paired_gains=(.23, .23)):
     """Create small reproducible numerical images, not scene renders or material truth."""
+    require(len(paired_gains)==2 and all(type(g) in (float,int) and 0 <= g <= .6 for g in paired_gains),
+            "expected two bounded synthetic backing gains")
     require(not root.exists() and not root.is_symlink(),"synthetic destination exists")
     root.mkdir(parents=False,exist_ok=False)
     refs,catalog,bodies=load_references()
@@ -722,6 +730,8 @@ def make_synthetic(root):
                     # Values are not derived from historical images or a renderer.
                     bias=.08+.017*sample_index+.035*light_index+.004*(repeat=="r1")
                     gain=.6 if role.startswith("bare") else .23
+                    if role == "sample_white":
+                        gain = paired_gains[light_index]
                     linear=[[round(bias+.002*x+.001*y+gain*bg+.01*k,7) for k in range(3)]
                             for y in range(h) for x in range(w)]
                     def srgb(v):

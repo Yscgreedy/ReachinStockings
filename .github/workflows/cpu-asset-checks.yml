@@ -98,6 +98,7 @@ jobs:
           for module, minimum in (
               ("test_check_hosiery_samples", 15),
               ("test_check_image_observations", 29),
+              ("test_observation_handoff", 7),
               ("test_measure_optical_coupon", 6),
               ("test_grazing", 12),
               ("test_curved_optics", 16),
