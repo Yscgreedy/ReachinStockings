@@ -41,3 +41,26 @@ needs production crop/pose/vertex and pixel comparisons; B2–B7 still need
 actual control topology, transitions, mixed OBJ roundtrip, winding and
 normal/tangent verification. C–E garment-wide mapping, dynamic contact and
 cross-LOD rendering/export/host acceptance remain outside T1.
+
+
+## A2 subset: production vertex aggregate vs face gradient
+
+The test-only companion `parametric_ring_vertex_aggregate_vs_face_gradient_report`
+uses the same fixed 24×32 dual-leg ring and 6,144 interior material addresses
+as A1. It requires the exact original AC index stream and constructs BD
+over the same entire set of authored cells, keeping source vertices, UVs,
+seam copies and reference scale unchanged. Both streams must have valid
+triangles under unit and recipe metrics. It calls the actual production
+`strain::vertex_metrics` area-weighted aggregation on each whole stream
+and interpolates those vertex values using the enclosing triangle's
+barycentric weights and the same unit conversion as `RestField`.
+It reports point-equally-weighted mean absolute four-channel differences:
+face AC–BD, vertex AC–BD, vertex–face per split, and vertex–Q1 per split.
+The analytic affine and non-affine controls check the aggregate samples,
+and invalid/extra triangles or diagonal-ambiguous points are refused.
+
+The default bundled crop witness explicitly reports its actual source
+triangles outside the authored-diagonal correspondence scope; it does not
+invent pairings. This subset is neither a raster/texel (overlap averaging,
+coverage or fallback), image/pixel, cross-resolution, nor posed comparison.
+No production algorithm or default is changed; A2 remains partial.
