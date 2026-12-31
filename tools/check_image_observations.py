@@ -9,6 +9,7 @@ import json
 import math
 from pathlib import Path, PurePosixPath
 import sys
+import subprocess
 
 from jsonschema import Draft202012Validator, ValidationError
 
@@ -370,7 +371,40 @@ def color_summary(pixels,indices,encoding):
     return out
 
 
-def check_observation(obs,data,synthetic,catalog,bodies):
+def verified_exr_crops(obs, data, binding, interpreter):
+    domain = obs["domains"]["linear"]
+    if domain is None:
+        require(binding is None, "unexpected EXR capture receipt")
+        return {}
+    require(binding is not None, "missing EXR capture receipt")
+    exact_keys(binding, ("capture_id", "source_event_id", "role", "sha256", "frame_px", "note"), "EXR capture receipt")
+    require(all(binding[k] == obs[k] for k in ("capture_id", "source_event_id", "role", "frame_px"))
+            and binding["sha256"] == domain["file"]["sha256"], "EXR capture receipt identity mismatch")
+    note = binding["note"]
+    require(note is None or isinstance(note, str) and 0 < len(note) <= 1024, "invalid EXR capture note")
+    rects = {}
+    for roi in obs["rois"]:
+        if roi["status"] != "unavailable" and roi["pixels"]["linear"] is not None:
+            _, rect, _ = mask_roi(data.json(roi["mask"]), obs, roi)
+            rects[roi["anchor_id"]] = rect
+    require(rects, "EXR verification requires at least one linear crop")
+    path = data.resolve(domain["file"])
+    request = {"path": str(path), "sha256": binding["sha256"], "frame_px": obs["frame_px"],
+               "rects": list(rects.values()), "note": note}
+    try:
+        completed = subprocess.run([str(interpreter), str(ROOT / "tools/observation_exr_decode.py")],
+                                   input=json.dumps(request), text=True, capture_output=True,
+                                   timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise ContractError("local EXR decoder unavailable") from None
+    require(completed.returncode == 0 and len(completed.stdout) <= 2_000_000, "local EXR decode rejected")
+    values = parse_json(completed.stdout.encode("utf-8"))
+    require(isinstance(values, list) and len(values) == len(rects), "invalid EXR decode response")
+    return {anchor: rgb_pixels(pixels, WINDOW*WINDOW, domain["encoding"])
+            for anchor, pixels in zip(rects, values)}
+
+
+def check_observation(obs,data,synthetic,catalog,bodies,exr_binding=None,exr_python=None):
     check_condition(obs,synthetic,catalog,bodies)
     missing=[k for k in CAPTURE_FIELDS if not qualified(obs["condition"][k],synthetic)]
     if not qualified(obs["background"],synthetic):
@@ -379,6 +413,7 @@ def check_observation(obs,data,synthetic,catalog,bodies):
     if domains["linear"] and domains["encoded"]:
         require(domains["linear"]["file"]!=domains["encoded"]["file"],"linear and encoded originals must differ")
     raw={name:checked_domain(name,d,obs,data,synthetic) for name,d in domains.items()}
+    decoded=verified_exr_crops(obs,data,exr_binding,exr_python) if exr_python else {}
     result={}
     regions=set()
     for roi in obs["rois"]:
@@ -413,6 +448,8 @@ def check_observation(obs,data,synthetic,catalog,bodies):
             if ref is None:
                 continue
             values=crop_values(ref,data,domains[name],name,obs,rect,raw[name])
+            if name=="linear" and anchor in decoded:
+                require(decoded[anchor]==values,"decoded EXR crop differs from declared sidecar")
             if name=="encoded":
                 display=color_summary(values,indices,domains[name]["encoding"])
             elif not problems:
@@ -423,7 +460,7 @@ def check_observation(obs,data,synthetic,catalog,bodies):
                         "center_xy":center,"rect_xywh":rect,"visible_count":len(indices),
                         "mask_sha256":roi["mask"]["sha256"],"registration_id":value(reg)["reference_id"] if known(reg) else None,
                         "missing_or_unqualified":problems,"recapture_advice":[ADVICE[k] for k in problems],
-                        "pixel_evidence":"analytic_exact_crop" if synthetic else "declared_adapter_crop_not_decoded",
+                        "pixel_evidence":"analytic_exact_crop" if synthetic else ("verified_local_exr_exact_crop" if anchor in decoded else "declared_adapter_crop_not_decoded"),
                         "linear_metrics":linear,"display_metrics":display}
     return result
 
@@ -503,7 +540,7 @@ def axis_signature(axis,field):
     return physical_canonical(v)
 
 
-def validate(manifest_path):
+def validate(manifest_path, *, exr_receipt=None, exr_receipt_sha=None, exr_python=None):
     require(manifest_path.is_file() and not manifest_path.is_symlink(),"manifest must be a regular file, not a symlink")
     manifest_path=manifest_path.resolve(strict=True)
     manifest_payload=read_json_bytes(manifest_path)
@@ -514,6 +551,23 @@ def validate(manifest_path):
     origin=info["origin"]; synthetic=origin["kind"]=="synthetic"
     require(origin["redistributable"]==synthetic,"authorized local data must remain non-redistributable")
     data=Dataset(manifest_path.parent,private=not synthetic)
+    bindings={}
+    if exr_receipt is not None:
+        require(not synthetic and exr_python is not None, "EXR verification is opt-in for local images only")
+        require(exr_receipt.is_file() and not exr_receipt.is_symlink()
+                and not is_inside(exr_receipt.resolve(), ROOT.resolve()), "EXR receipt must stay outside checkout")
+        payload=read_json_bytes(exr_receipt)
+        require(hashlib.sha256(payload).hexdigest()==exr_receipt_sha,"EXR receipt SHA mismatch")
+        receipt=parse_json(payload)
+        exact_keys(receipt,("schema","captures"),"EXR verification receipt")
+        require(receipt["schema"]=="reachin.local-exr-receipt.v1" and isinstance(receipt["captures"],list)
+                and 1<=len(receipt["captures"])<=len(info["observations"]), "invalid EXR receipt")
+        for binding in receipt["captures"]:
+            cid=binding["capture_id"]
+            require(cid not in bindings,"duplicate EXR capture receipt")
+            bindings[cid]=binding
+        require(set(bindings)=={o["capture_id"] for o in info["observations"] if o["domains"]["linear"] is not None},
+                "EXR receipt capture set mismatch")
     refs,catalog,bodies=load_references()
     require(info["references"]==refs,"sample/dual/coupon reference SHA mismatch")
     axis=info["holdout_axis"]
@@ -544,12 +598,13 @@ def validate(manifest_path):
                 sha=d["file"]["sha256"]
                 require(image_groups.setdefault(sha,(group,split))==(group,split),
                         "image bytes reused across holdout-axis groups/splits")
-        records[cid]=check_observation(obs,data,synthetic,catalog,bodies)
+        records[cid]=check_observation(obs,data,synthetic,catalog,bodies,bindings.get(cid),exr_python if exr_receipt else None)
     if axis!="none":
         require(set(groups.values())=={"train","holdout"},"missing complete train or holdout group")
     paired=pair_report(rows,records)
     return {"schema":"reachin.image-observations-report.v1","dataset_id":info["dataset_id"],
-            "evidence":"synthetic_analytic_only" if synthetic else "authorized_local_declared_adapter_pixels_not_decoded",
+            "evidence":"synthetic_analytic_only" if synthetic else ("authorized_local_exr_crop_verified" if exr_receipt else "authorized_local_declared_adapter_pixels_not_decoded"),
+            **({"local_exr_receipt_sha256":exr_receipt_sha} if exr_receipt else {}),
             "references":refs,"manifest_sha256":hashlib.sha256(manifest_payload).hexdigest(),
             "holdout_axis":axis,"groups":groups,"capture_count":len(rows),
             "holdout_status":("no_holdout" if axis=="none" else
@@ -570,7 +625,7 @@ def validate(manifest_path):
                                                      "encoding":v["encoding"],"container":v["container"],
                                                      "sensor_clipped":v["sensor_clipped"],"raw_sha256":v["file"]["sha256"],
                                                      "analytic_raw_array_validated":synthetic,
-                                                     "native_image_decoder_verified":False}
+                                                     "native_image_decoder_verified":bool(exr_receipt and k=="linear")}
                                                     for k,v in o["domains"].items()},
                                "rois":records[o["capture_id"]]} for o in rows},
             "matched_backing_inputs":paired,"single_image_or_no_holdout":axis=="none",
@@ -702,17 +757,25 @@ def main():
     group.add_argument("--manifest",type=Path)
     group.add_argument("--make-synthetic",type=Path)
     parser.add_argument("--out",type=Path,help="new JSON report path (never overwrite)")
+    parser.add_argument("--verify-local-exr", type=Path, help="explicit opt-in capture receipt outside checkout")
+    parser.add_argument("--exr-receipt-sha256", help="expected SHA-256 of the local capture receipt")
+    parser.add_argument("--exr-python", type=Path, help="Python with NumPy/OpenEXR; defaults to current interpreter")
     args=parser.parse_args()
     try:
+        require(bool(args.verify_local_exr)==bool(args.exr_receipt_sha256) and
+                (args.exr_python is None or args.verify_local_exr is not None),
+                "EXR verification requires receipt and expected SHA")
         if args.make_synthetic:
+            require(args.verify_local_exr is None,"EXR verification requires local manifest")
             require(args.out is None,"synthetic generation does not write a report; validate the generated manifest")
             path=make_synthetic(args.make_synthetic)
             print("Generated analytic fixture:",path)
             return
         require(args.out is not None,"--manifest requires --out")
         require(not args.out.exists() and not args.out.is_symlink(),"output exists; refusing overwrite")
-        report=validate(args.manifest)
-        if report["evidence"]=="authorized_local_declared_adapter_pixels_not_decoded":
+        report=validate(args.manifest, exr_receipt=args.verify_local_exr,
+                        exr_receipt_sha=args.exr_receipt_sha256, exr_python=args.exr_python or sys.executable) if args.verify_local_exr else validate(args.manifest)
+        if report["evidence"].startswith("authorized_local_"):
             require(not is_inside(args.out.resolve(),ROOT.resolve()),"authorized local report must stay outside public checkout")
         write_new(args.out,report)
         # No path, source ID, observed pixels or raw photo details on stdout.

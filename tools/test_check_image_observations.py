@@ -1,5 +1,7 @@
 """Portable exact/negative controls for #240's observation input contract."""
 import copy
+import os
+import shutil
 import json
 from pathlib import Path
 import subprocess
@@ -395,6 +397,162 @@ class ObservationTests(unittest.TestCase):
                               capture_output=True,text=True)
         self.assertNotEqual(failed.returncode,0)
         self.assertFalse(absent.exists())
+
+
+
+
+class LocalExrTests(unittest.TestCase):
+    """Real EXR container controls, not real photos or physical measurements."""
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.root=Path(self.temp.name)
+        self.python=os.environ.get("REACHIN_EXR_PYTHON",sys.executable)
+        self.base=read_json(make_synthetic(self.root/"analytic"))
+        self.obs=self.base["observations"][0]
+        self.base["observations"]=[self.obs]
+        self.base["origin"]={"kind":"authorized_local","permission_ref":"public-fixture-local-test","redistributable":False}
+        self.base["holdout_axis"]="none"
+        self.obs["domains"]["encoded"]=None
+        self.obs["condition"]={k:unknown("fixture conditions not claimed") for k in self.obs["condition"]}
+        self.obs["background"]=unknown("fixture conditions not claimed")
+        self.obs["rois"]=self.obs["rois"][:1]
+        self.roi=self.obs["rois"][0]
+        self.roi["pixels"]["encoded"]=None
+        self.capture=self.root/"capture.exr"
+        self.receipt=self.root/"capture-receipt.json"
+        self.manifest=self.root/"manifest.json"
+        self.crop=self.root/"crop.json"
+        self.mask=self.root/"mask.json"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def child(self, code,*args):
+        return subprocess.check_output([self.python,"-c",code,*map(str,args)],text=True)
+
+    def build(self, mode="float", actual=None):
+        if actual:
+            shutil.copyfile(actual,self.capture)
+        else:
+            self.child("""
+import sys,OpenEXR,numpy as np
+path,mode=sys.argv[1:]
+y,x=np.indices((17,17),dtype=np.float32)
+a=(x+2*y+1)/64
+if mode=="nan": a[0,0]=np.nan
+if mode=="half": a=a.astype(np.float16)
+colors={k:a+i/16 for i,k in enumerate("RGB")}
+if mode=="wrong-channel": colors["Q"]=colors.pop("B")
+OpenEXR.File({"type":OpenEXR.scanlineimage,"Note":"capture-role-0"},colors).write(path)
+""", self.capture,mode)
+        # Independent sidecar construction for the known valid RGB fixture.
+        data=json.loads(self.child("""
+import sys,json,OpenEXR,numpy as np
+f=OpenEXR.File(sys.argv[1],separate_channels=True)
+p=f.channels()
+a=p["R"].pixels
+h,w=a.shape
+x,y=w//2-5,h//2-5
+rgb=np.stack([p[k].pixels for k in "RGB"],axis=-1) if set("RGB")<=set(p) else np.zeros((h,w,3))
+pixels=np.nan_to_num(rgb[y:y+11,x:x+11]).reshape(-1,3).tolist()
+print(json.dumps({"frame":[w,h],"pixels":pixels}))
+""",self.capture))
+        w,h=data["frame"];self.obs["frame_px"]=[w,h]
+        rgb=data["pixels"]
+        source={"path":self.capture.name,"sha256":hash_file(self.capture)}
+        self.obs["domains"]["linear"].update(container="openexr",file=source,sensor_clipped=None)
+        reg=self.roi["registration"]["value"]["reference_id"]
+        self.mask.write_text(json.dumps({"schema":"reachin.image-roi-mask.v1","frame_px":[w,h],
+            "anchor_id":self.roi["anchor_id"],"registration_id":reg,
+            "coordinates":[[x,y] for y in range(h//2-2,h//2+3) for x in range(w//2-2,w//2+3)]}))
+        self.roi["mask"]={"path":self.mask.name,"sha256":hash_file(self.mask)}
+        self.crop.write_text(json.dumps({"schema":"reachin.image-roi-pixels.v1","image_sha256":source["sha256"],
+            "frame_px":[w,h],"rect_xywh":[w//2-5,h//2-5,11,11],"encoding":"scene_linear_rec709_float32","pixels":rgb}))
+        self.roi["pixels"]["linear"]={"path":self.crop.name,"sha256":hash_file(self.crop)}
+        self.manifest.write_text(json.dumps(self.base))
+        self.binding={"capture_id":self.obs["capture_id"],"source_event_id":self.obs["source_event_id"],
+            "role":self.obs["role"],"frame_px":[w,h],"sha256":source["sha256"],"note":None if actual else "capture-role-0"}
+        self.write_receipt()
+
+    def write_receipt(self):
+        self.receipt.write_text(json.dumps({"schema":"reachin.local-exr-receipt.v1","captures":[self.binding]}))
+
+    def check(self):
+        return validate(self.manifest,exr_receipt=self.receipt,exr_receipt_sha=hash_file(self.receipt),exr_python=self.python)
+
+    def cli(self, out):
+        return subprocess.run([sys.executable,str(Path(contract.__file__)),"--manifest",str(self.manifest),"--out",str(out),
+            "--verify-local-exr",str(self.receipt),"--exr-receipt-sha256",hash_file(self.receipt),"--exr-python",self.python],
+            capture_output=True,text=True)
+
+    def test_verified_real_container_and_legacy_cli(self):
+        actual=os.environ.get("REACHIN_PUBLIC_EXR_TEST_SOURCE")
+        self.build(actual=actual)
+        old=validate(self.manifest)
+        self.assertEqual(old["evidence"],"authorized_local_declared_adapter_pixels_not_decoded")
+        out=self.root/"verified.json"
+        run=self.cli(out)
+        self.assertEqual(run.returncode,0,run.stderr)
+        verified=read_json(out)
+        self.assertEqual(verified["evidence"],"authorized_local_exr_crop_verified")
+        row=verified["observations"][self.obs["capture_id"]]
+        self.assertTrue(row["domain_provenance"]["linear"]["native_image_decoder_verified"])
+        self.assertEqual(row["rois"][self.roi["anchor_id"]]["pixel_evidence"],"verified_local_exr_exact_crop")
+        self.assertIsNone(row["rois"][self.roi["anchor_id"]]["linear_metrics"])
+        self.assertEqual(verified["physical_calibration"],"not_performed")
+        digest=hash_file(out)
+        self.assertNotEqual(self.cli(out).returncode,0)
+        self.assertEqual(hash_file(out),digest)
+
+    def test_rehashed_tampered_crop_and_orientation(self):
+        self.build()
+        crop=read_json(self.crop)
+        for change in ("pixel","flip"):
+            bad=copy.deepcopy(crop)
+            if change=="pixel": bad["pixels"][0][0]+=.01
+            else: bad["pixels"]=[p for y in reversed(range(11)) for p in crop["pixels"][11*y:11*y+11]]
+            self.crop.write_text(json.dumps(bad))
+            self.roi["pixels"]["linear"]["sha256"]=hash_file(self.crop)
+            self.manifest.write_text(json.dumps(self.base))
+            self.assertEqual(validate(self.manifest)["evidence"],"authorized_local_declared_adapter_pixels_not_decoded")
+            self.assertRaisesRegex(ValueError,"decoded EXR crop differs",self.check)
+        out=self.root/"rejected.json"
+        self.assertNotEqual(self.cli(out).returncode,0)
+        self.assertFalse(out.exists())
+
+    def test_role_and_receipt_and_note(self):
+        self.build()
+        self.binding["role"]="bare_body";self.write_receipt()
+        self.assertRaisesRegex(ValueError,"receipt identity",self.check)
+        self.binding["role"]=self.obs["role"];self.binding["note"]="wrong stamp";self.write_receipt()
+        self.assertRaisesRegex(ValueError,"EXR decode rejected",self.check)
+        self.assertRaisesRegex(ValueError,"receipt SHA mismatch",validate,self.manifest,
+            exr_receipt=self.receipt,exr_receipt_sha="0"*64,exr_python=self.python)
+
+    def test_reject_half_float(self):
+        self.build("half")
+        self.assertRaisesRegex(ValueError,"EXR decode rejected",self.check)
+
+    def test_reject_wrong_channel(self):
+        self.build("wrong-channel")
+        self.assertRaisesRegex(ValueError,"EXR decode rejected",self.check)
+
+    def test_reject_nonfinite_outside_crop(self):
+        self.build("nan")
+        self.assertRaisesRegex(ValueError,"EXR decode rejected",self.check)
+
+    def test_reject_mismatched_frame(self):
+        self.build()
+        # Keep manifest, receipt and sidecar mutually consistent; EXR header
+        # must still be authoritative for the declared pixel grid.
+        self.obs["frame_px"][0]+=1
+        frame=self.obs["frame_px"]
+        for path,ref in ((self.mask,self.roi["mask"]),(self.crop,self.roi["pixels"]["linear"])):
+            data=read_json(path);data["frame_px"]=frame
+            path.write_text(json.dumps(data));ref["sha256"]=hash_file(path)
+        self.binding["frame_px"]=frame;self.write_receipt()
+        self.manifest.write_text(json.dumps(self.base))
+        self.assertRaisesRegex(ValueError,"EXR decode rejected",self.check)
 
 
 if __name__=="__main__":

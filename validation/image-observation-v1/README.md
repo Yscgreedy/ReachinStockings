@@ -110,3 +110,51 @@ physical_calibration 均 not_performed。不计算光学反求或唯一旦数。
 曝光不一致、饱和/未知尺度、单图、配对不足、整组泄漏/源字节重复、
 mask 质心等距规则与区域消融、单位/NaN/不安全路径/哈希、声明授权
 本地模式的**合成 PNG**控制和真正 CLI 输出拒绝覆盖，无真实照片。
+
+## 可选本地 EXR 原始像素核验（不改变默认 V1）
+
+默认验证器仍只读容器签名和 SHA，不解码私人图像。对可信、已获授权本地
+采集（也可用公开自产 Blender 夹具本地回放），调用方可显式启用严格 EXR
+解码。使用独立生成/留存的捕获收据及其预先固定的 SHA；不要从待验证
+sidecar 反推出“可信”收据。收据格式：
+
+```json
+{
+  "schema": "reachin.local-exr-receipt.v1",
+  "captures": [{
+    "capture_id": "capture-1",
+    "source_event_id": "event-1",
+    "role": "garment",
+    "sha256": "<raw EXR SHA-256>",
+    "frame_px": [120, 152],
+    "note": null
+  }]
+}
+```
+
+每个 linear capture 恰有一条；角色、事件、原图 SHA、分辨率必须一致。
+若采集器写入 EXR `Note`，收据可固定其确切字符串；否则为 null，
+不得声称 EXR 自证了角色。SHA 只证明字节/声明一致，不证明收据真实来源、
+许可、机位、光照、色彩空间或配准。
+
+```sh
+python3 tools/check_image_observations.py --manifest /local/dataset/manifest.json \
+  --verify-local-exr /local/capture-receipt.json \
+  --exr-receipt-sha256 '<预先固定的 SHA-256>' \
+  --out /local/report-verified.json
+```
+
+需要 NumPy/OpenEXR（现有 CI 版本 2.3.5/3.5.5）。也可指定
+`--exr-python /path/to/python` 使用已有 Blender Python 解码环境，主进程
+仍执行原 V1 jsonschema 校验。解码器只处理 SHA 固定的单部件 scanline EXR，
+RGB 或 RGBA、各通道 Float32、完整有限数组、非负有界 RGB、零起点等大的
+data/displayWindow，最多 4,194,304 像素和 128 MiB 文件。V1 左上原点
+无需 Blender 自身的底部原点转换；每个 linear ROI 的 11×11 RGB 与
+sidecar 逐数完全一致才认可，不读回编码图。拒绝错分辨率、半精度、缺/错
+通道、非有限值（含 ROI 外）、翻转、重算哈希后仍不一致的 sidecar、错角色/
+收据/Note。报告 `native_image_decoder_verified=true` 仅对已核验 linear
+域；ROI `verified_local_exr_exact_crop` 仅证明该裁剪与原图一致。
+可信注册、未裁剪传感器、实际场景线性 Rec.709 等仍需采集者证据；原有
+线性可用性条件不放宽。报告不进行反求、渲染或物性标定。所有文件及报告
+保持本地、禁止覆盖，不提供网络下载或公开上传。读取 EXR 须由调用方
+确定来源可信；这不是针对恶意或并发修改文件的沙箱。
