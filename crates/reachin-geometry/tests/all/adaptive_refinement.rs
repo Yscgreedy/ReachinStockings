@@ -124,6 +124,13 @@ fn analytic_cylinder_adaptive_contact_beats_uniform_linear() {
     assert_eq!(adaptive_contact.t_junction_count, 0);
     assert_eq!(adaptive_contact.nonmanifold_edges, 0);
 
+    let baseline = &report.variants[0].common_source;
+    assert_eq!(baseline.probe_count, 3 * source.tri_count());
+    assert_eq!(adaptive_contact.common_source.probe_count, baseline.probe_count);
+    assert_eq!(adaptive_contact.common_source.source_area_m2, baseline.source_area_m2);
+    assert!(uniform.common_source.source_displacement_rms_mm < 0.001);
+    assert!(adaptive_contact.common_source.source_displacement_rms_mm > 0.001);
+
     // Measure true contour error against the ideal r=0.052 m cylinder surface.
     let target_r = 0.052_f64;
     let radial_rms_mm = |mesh: &GeneratedMesh| -> f64 {

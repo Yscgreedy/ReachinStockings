@@ -22,7 +22,8 @@ use reachin_core::{
 use serde::Serialize;
 
 use super::{
-    AdaptiveSignalInputs, AdaptiveSubdivisionPlan, error_field::validate_triangle_mesh,
+    AdaptiveSignalInputs, AdaptiveSubdivisionPlan, CommonSourceMetrics,
+    common_source::CommonSourceProbes, error_field::validate_triangle_mesh,
     partition_name, percentile, plan::preflight_build, seam_witness::SeamWitness,
 };
 use crate::{
@@ -83,6 +84,7 @@ pub struct VariantMetrics {
     pub max_physical_level_delta: u8,
     pub budget_report: Option<AdaptiveBudgetReport>,
     pub regions: Vec<RegionMetrics>,
+    pub common_source: CommonSourceMetrics,
 }
 
 /// Skin one fixed plan through the requested poses. Index/count equality is
@@ -210,6 +212,7 @@ struct VariantAudit<'a> {
     parts: &'a [MaterialPartition],
     collider: &'a BodySurface,
     seam: SeamWitness,
+    common_probes: CommonSourceProbes,
     linear_style_ok: bool,
 }
 
@@ -230,6 +233,7 @@ impl<'a> VariantAudit<'a> {
         }
         validate_triangle_mesh(linear, "linear witness")?;
         let seam = SeamWitness::build(source, source_weld, linear, references, denominator)?;
+        let common_probes = CommonSourceProbes::new(source.tri_count(), references, denominator)?;
         let linear_style_ok = if denominator == 1 {
             inspect_style_topology(linear, silhouette).matches_style()
         } else {
@@ -244,6 +248,7 @@ impl<'a> VariantAudit<'a> {
             parts,
             collider,
             seam,
+            common_probes,
             linear_style_ok,
         })
     }
@@ -281,6 +286,9 @@ impl<'a> VariantAudit<'a> {
         let norms: Vec<f32> = evals.iter().map(|e| e.normal_err_deg).collect();
         let penetration_faces = evals.iter().filter(|e| e.penetrates).count();
         let min_signed_clearance_mm = evals.iter().map(|e| e.signed_mm).fold(f32::INFINITY, f32::min);
+        let common_source = self.common_probes.measure(
+            self.source, actual, self.references, self.denominator, self.collider,
+        ).map_err(|error| format!("{name}: {error}"))?;
         Ok(VariantMetrics {
             name,
             triangles: actual.tri_count(),
@@ -313,6 +321,7 @@ impl<'a> VariantAudit<'a> {
             max_physical_level_delta,
             budget_report,
             regions: summarize_regions(&evals),
+            common_source,
         })
     }
 }
@@ -370,8 +379,9 @@ fn largest_uniform_level(original: usize, target: usize, max_level: u8) -> u8 {
 /// Compare Coarse, Uniform Linear, Uniform + Contact Reconstruct, Adaptive
 /// Linear, Adaptive + Contact Reconstruct, and Geometry-Only Adaptive at a
 /// shared triangle budget. The contact variants and all contact reconstruction
-/// solves are omitted unless requested. Clearance is sampled at face centroids,
-/// not a target-gap deviation or a projected-silhouette measurement.
+/// solves are omitted unless requested. Legacy clearance samples face centroids;
+/// common-source probes compare corresponding chart locations with fixed area
+/// weights. Neither measures a target-gap deviation or projected silhouette.
 #[allow(clippy::too_many_arguments)]
 pub fn compare_fixed_budget(
     source: &GeneratedMesh,

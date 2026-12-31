@@ -79,6 +79,55 @@ impl BodySurface {
         (best.1, best.2)
     }
 
+    /// The selected nearest normal and its signed projection are separate
+    /// local witnesses. Tied triangles can agree on normals but disagree on
+    /// which side of their surfaces the probe occupies.
+    pub(crate) fn probe_orientation(
+        &self,
+        point: DVec3,
+        closest: DVec3,
+        candidate_normal: DVec3,
+    ) -> (Option<DVec3>, Option<bool>) {
+        const TIE_M: f64 = 1e-9;
+        const NORMAL_DOT_TOLERANCE: f64 = 1e-8;
+        let normal_side = |closest: DVec3, normal: DVec3| {
+            let projection = (point - closest).dot(normal);
+            (projection.is_finite() && projection.abs() > TIE_M)
+                .then_some(projection < 0.0)
+        };
+        if candidate_normal == DVec3::ZERO || !candidate_normal.is_finite() {
+            return (None, None);
+        }
+        let radius = point.distance(closest) + TIE_M;
+        let side = normal_side(closest, candidate_normal);
+        let side_conflict = std::cell::Cell::new(false);
+        let extent = DVec3::splat(radius);
+        let bounds = Bounds { min: point - extent, max: point + extent };
+        let Some(tree) = self.0.as_ref() else {
+            return (None, None);
+        };
+        let normal_conflict = tree.any_in(bounds, &|t| {
+            let q = nearest(point, t.points);
+            if point.distance_squared(q) > radius * radius {
+                return false;
+            }
+            let [a, b, c] = t.points;
+            let n = (b - a).cross(c - a).normalize_or_zero();
+            if candidate_normal.dot(n) < 1.0 - NORMAL_DOT_TOLERANCE {
+                return true;
+            }
+            if normal_side(q, n) != side {
+                side_conflict.set(true);
+            }
+            false
+        });
+        if normal_conflict {
+            return (None, None);
+        }
+        let resolved_side = if side_conflict.get() { None } else { side };
+        (Some(candidate_normal), resolved_side)
+    }
+
     // Reject unless one separating axis certifies the entire swept simplex.
     pub(crate) fn blocks_step(&self, sweep: [DVec3; 4], margin: f64) -> bool {
         let mut b = Bounds::of(&sweep);

@@ -129,6 +129,31 @@ fn default_4x_contact_reconstruct_writes_valid_reports() {
     );
     assert!(!adaptive["regions"].as_array().unwrap().is_empty());
 
+    // These comparisons use the same coarse face positions and weights even
+    // though the variants emit different triangles.
+    let coarse = &variants[0]["common_source"];
+    let coarse_triangles = report["coarse_triangles"].as_u64().unwrap();
+    assert_eq!(coarse["probe_count"], 3 * coarse_triangles);
+    let base_rms = coarse["body_distance_rms_mm"].as_f64().unwrap();
+    for variant in variants {
+        let common = &variant["common_source"];
+        assert_eq!(common["probe_count"], coarse["probe_count"]);
+        assert_eq!(common["source_area_m2"], coarse["source_area_m2"]);
+        assert!(common["body_distance_rms_mm"].as_f64().unwrap().is_finite());
+        assert!(
+            common["body_normal_probe_count"].as_u64().unwrap() <= 3 * coarse_triangles
+        );
+        assert!(
+            common["local_side_probe_count"].as_u64().unwrap() <= 3 * coarse_triangles
+        );
+        if variant["reconstruct_ms"] == 0.0 {
+            assert!(
+                (common["body_distance_rms_mm"].as_f64().unwrap() - base_rms).abs() < 0.001
+            );
+            assert!(common["source_displacement_rms_mm"].as_f64().unwrap() < 0.001);
+        }
+    }
+
     // Re-running against an existing --out directory must fail closed.
     let original_report = fs::read(&report_path).unwrap();
     let original_error_map = fs::read(&map_path).unwrap();
