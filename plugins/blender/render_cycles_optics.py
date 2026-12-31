@@ -230,6 +230,117 @@ def measure_optics_v1_transmittance(
     return float(rgb[0])
 
 
+# Top to bottom in ABI row order. At U=.5 the two half-rows contribute equally.
+# Baked alpha intentionally disagrees with valid V1 to expose double attenuation.
+ALPHA_BANDS = (
+    ("pore", (0, 0, 0), None),
+    ("full", (255, 232, 0), None),
+    ("opaque", (255, 0, 0), None),
+    ("static", (0, 0, 172), None),
+    ("filtered", (204, 153, 0), (0, 0, 102)),
+    ("invalid_g", (67, 90, 0), None),
+    ("invalid_partition", (203, 120, 128), None),
+    ("partial", (204, 102, 0), (102, 102, 0)),
+)
+
+
+def expected_film_alpha(angle, beta, enabled):
+    # Independent closed forms for the synthetic bands, after linear filtering.
+    baked = 73 / 255
+    if not enabled:
+        return [baked] * len(ALPHA_BANDS)
+    path = max(abs(math.cos(math.radians(angle))), 0.09) ** -beta
+    return [0, 1 - (232 / 255) ** path, 1, 172 / 255,
+            0.2 + 0.4 * (1 - 0.75 ** path), baked, baked, 0.6 * (1 - (2 / 3) ** path)]
+
+
+def check_film_alpha(tmp, materials):
+    """Read actual Principled film A, independent of illumination and RGB transport."""
+    # Reuse the coupon header reader without retaining its tools search path.
+    old_path = sys.path[:]
+    try:
+        exr_channels = runpy.run_path(str(REPO_ROOT / "tools/render_optical_coupon_blender.py"))["exr_channels"]
+    finally:
+        sys.path[:] = old_path
+    scene = bpy.data.scenes.new("FilmAlpha")
+    setup_cycles(scene, 128, 128, samples=32, raw=True)
+    scene.cycles.use_adaptive_sampling = False
+    scene.render.film_transparent = True
+    camera = bpy.data.cameras.new("FilmAlpha")
+    camera.type = "ORTHO"
+    camera.ortho_scale = 2
+    cam = bpy.data.objects.new("FilmAlpha", camera)
+    scene.collection.objects.link(cam)
+    scene.camera = cam
+    scene.camera.location.z = 40
+    mesh = bpy.data.meshes.new("FilmAlpha")
+    # Even at 88 degrees the projected half-width exceeds one scene unit.
+    mesh.from_pydata([(-32, -1, 0), (32, -1, 0), (32, 1, 0), (-32, 1, 0)], [], [(0, 1, 2, 3)])
+    uv = mesh.uv_layers.new(name="UVMap")
+    uv.data.foreach_set("uv", [0.5, 0, 0.5, 0, 0.5, 1, 0.5, 1])
+    mesh.update()
+    obj = bpy.data.objects.new("FilmAlpha", mesh)
+    scene.collection.objects.link(obj)
+    info = dict(result_flags=1, texture_resolution=256, optics_v1_width=256, optics_v1_height=256)
+    base = dict(width=256, height=256, channels=4, color_space=1, bytes=bytes((19, 97, 181, 73)) * 65536)
+    packed = b"".join((bytes(a) * 128 + bytes(b or a) * 128) * 32 for _, a, b in ALPHA_BANDS)
+    optics = dict(width=256, height=256, channels=3, color_space=0, bytes=packed)
+    rows = []
+    for beta, spec, coat, enabled, angles in (
+        (1.25, 0, 0, True, (0, 45, 75, 85, 88, 105)),
+        (1.25, 1, 0, True, (75,)),
+        (1.25, 0, 1, True, (75,)),
+        (0, 0, 0, True, (85,)),
+        (1.25, 0, 0, False, (85,)),
+    ):
+        textures = {"base_color": base}
+        if enabled:
+            textures["optics_v1"] = optics
+        values = dict(stocking_ext={"fresnel_beta": beta}, specular_weight=spec, coat_weight=coat)
+        materials.build_or_update_stocking_material(obj, values, info, textures, has_tangents=False)
+        mat = mesh.materials[0]
+        bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+        for key, value in (("Specular IOR Level", spec / 2), ("Coat Weight", coat), ("Transmission Weight", 0)):
+            assert not bsdf.inputs[key].is_linked and bsdf.inputs[key].default_value == value, key
+        for angle in angles:
+            obj.rotation_euler.y = math.radians(angle)
+            path = tmp / f"film_alpha_{len(rows)}.exr"
+            scene.render.filepath = str(path)
+            bpy.ops.render.render(scene=scene.name, write_still=True)
+            channels = exr_channels(path)
+            assert channels == dict(R=2, G=2, B=2, A=2), channels  # OpenEXR FLOAT
+            img = bpy.data.images.load(str(path), check_existing=False)
+            try:
+                assert tuple(img.size) == (128, 128)
+                assert img.channels == 4 and img.is_float, (img.channels, img.is_float)
+                capture = dict(resolution=list(img.size), samples=scene.cycles.samples,
+                               film_transparent=scene.render.film_transparent,
+                               channels=img.channels, is_float=img.is_float, exr_pixel_types=channels)
+                pixels = [0.0] * (128 * 128 * 4)
+                img.pixels.foreach_get(pixels)
+            finally:
+                bpy.data.images.remove(img)
+            measured = {}
+            targets = expected_film_alpha(angle, beta, enabled)
+            for i, ((name, _, _), target) in enumerate(zip(ALPHA_BANDS, targets, strict=True)):
+                # EXR is bottom-up. Exclude four rows around each band boundary.
+                center = 120 - 16 * i
+                alpha = sum(pixels[4 * (128 * y + x) + 3]
+                            for y in range(center - 4, center + 4) for x in range(16, 112)) / (8 * 96)
+                assert abs(alpha - target) <= 0.015, (angle, beta, spec, coat, enabled, name, alpha, target)
+                measured[name] = dict(expected=target, film_alpha=alpha)
+            rows.append(dict(angle_deg=angle, beta=beta, specular_weight=spec, coat_weight=coat,
+                             optics_enabled=enabled, capture=capture, synthetic_bands=measured))
+        mesh.materials.clear()
+        materials.discard_unused_material(mat)
+    bpy.data.objects.remove(obj, do_unlink=True)
+    bpy.data.meshes.remove(mesh)
+    bpy.data.objects.remove(scene.camera, do_unlink=True)
+    bpy.data.cameras.remove(camera)
+    bpy.data.scenes.remove(scene)
+    return rows
+
+
 def measure_principled_specular_coupon(
     tmp: Path,
     mat: bpy.types.Material,
@@ -747,6 +858,7 @@ def main() -> None:
             "micro_normal_scale": caps_low["micro_normal_scale"],
             "native_tangent_checks": tangent_checks,
             "occlusion_vs_cpu": occlusion_table,
+            "principled_film_alpha": check_film_alpha(tmp, materials),
             "invalid_optics_partition": {"cpu": invalid_cpu, "cycles": invalid_cycles},
             "displacement_mode": low_displacement_mode,
             "gloss_response": {
