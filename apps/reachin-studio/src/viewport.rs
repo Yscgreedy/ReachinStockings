@@ -165,6 +165,7 @@ impl GpuRenderer for NshStockingAdapter {
 
     fn animating(&self) -> bool {
         self.retry_draw
+            || self.inner.shell_transition_active()
             || self
                 .state
                 .lock()

@@ -42,6 +42,8 @@ impl StockingRenderer {
     /// stay fixed. Contact and local dynamics require the original LOD0 order.
     pub fn set_shell_level(&mut self, level: Level) {
         self.requested_level = Some(level);
+        self.fade = None;
+        self.composite = None;
     }
 
     /// Use orbit distance in metres with hysteresis. Pinning a level exits auto mode.
@@ -53,13 +55,22 @@ impl StockingRenderer {
         self.stocking_mesh.as_ref().map(|_| self.draw_level)
     }
 
+    /// Keep requesting frames until the automatic HDR blend has settled.
+    pub fn shell_transition_active(&self) -> bool {
+        self.fade.is_some()
+    }
+
     pub(super) fn select_shell(
         &mut self,
         device: &wgpu::Device,
         distance: f32,
         dynamic: bool,
         force: bool,
+        fade_time: Option<f32>,
     ) {
+        if force || dynamic || self.requested_level.is_some() || fade_time.is_none() {
+            self.fade = None;
+        }
         let Some(assets) = &self.dynamic_assets else {
             return;
         };
@@ -72,8 +83,38 @@ impl StockingRenderer {
             } else {
                 requested
             };
+        let clock = fade_time.filter(|now| {
+            now.is_finite()
+                && !force
+                && !dynamic
+                && self.requested_level.is_none()
+                && assets.contact.is_none()
+        });
+        // Reverse in place at the same weights. A third mesh waits for the
+        // pair to settle, so fast scrolling never needs three scene draws.
+        if let (Some(now), Some(fade)) = (clock, self.fade.as_mut())
+            && fade.advance(now)
+        {
+            if level == fade.level
+                && let Some(mesh) = self.stocking_mesh.as_mut()
+            {
+                fade.reverse(now, mesh, &mut self.draw_level);
+            }
+            return;
+        }
+        self.fade = None;
         if !force && level == self.draw_level {
             return;
+        }
+        if let Some(start) = clock
+            && let Some(mesh) = self.stocking_mesh.take()
+        {
+            self.fade = Some(super::lod_fade::Fade {
+                mesh,
+                level: self.draw_level,
+                start,
+                old_weight: 1.,
+            });
         }
         self.draw_level = level;
         let mesh = shell(assets, level);

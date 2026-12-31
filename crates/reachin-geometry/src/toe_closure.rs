@@ -135,8 +135,8 @@ pub(crate) struct BuildTrace {
 }
 
 impl BuildTrace {
-    // Preserve constructor-owned closure triangles and the one-ring used
-    // by their normals. Include every seam copy, never weld by distance.
+    // Preserve the closure and four adjacent forefoot rings for close-up
+    // highlight continuity. Include every seam copy, never weld by distance.
     pub(crate) fn toe_pins(&self, mesh: &crate::GeneratedMesh) -> Vec<bool> {
         let mut core = vec![false; mesh.vertices.len()];
         for (pin, origin) in core.iter_mut().zip(&self.clip_origins) {
@@ -146,15 +146,20 @@ impl BuildTrace {
                 });
             }
         }
-        let mut pins = core.clone();
-        for tri in mesh.indices.as_chunks::<3>().0 {
-            if tri.iter().any(|&i| core[i as usize]) {
-                for &i in tri {
-                    pins[i as usize] = true;
+        if !core.iter().any(|&pin| pin) {
+            return core;
+        }
+        for _ in 0..4 {
+            let previous = core.clone();
+            for tri in mesh.indices.as_chunks::<3>().0 {
+                if tri.iter().any(|&i| previous[i as usize]) {
+                    for &i in tri {
+                        core[i as usize] = true;
+                    }
                 }
             }
         }
-        pins
+        core
     }
 }
 

@@ -58,14 +58,16 @@ fn glint_sweep(@builtin(global_invocation_id) k: vec3<u32>) {
     let h1 = hash11(id.x * 127.1 + id.y * 311.7);
     let h2 = hash11(id.x * 269.5 + id.y * 183.3);
     let h3 = hash11(id.x * 419.2 + id.y * 371.9);
+    // This coupon checks one hashed facet against the analytic reference.
+    // The filtered branch blends adjacent facets in the knit replay instead.
     let g = eval_filament_glint(
         cell, n, t, b, s.view.xyz, s.light.xyz, s.cell.z, s.cell.w,
-        s.light.w, s.material.x, s.material.y);
+        s.light.w, s.material.x, s.material.y, false);
     // Shift inside the same hashed facet, not across a facet boundary.
     let same_cell = (id + vec2<f32>(0.75)) / 1.5;
     let shifted = eval_filament_glint(
         same_cell, n, t, b, s.view.xyz, s.light.xyz, s.cell.z, s.cell.w,
-        s.light.w, s.material.x, s.material.y);
+        s.light.w, s.material.x, s.material.y, false);
     glint_outputs[2u * i] = vec4<f32>(h1, h2, h3, g);
     glint_outputs[2u * i + 1u] = vec4<f32>(shifted, 0.0, 0.0, 0.0);
 }

@@ -8,6 +8,7 @@ use crate::{MeshStats, SharedViewportState};
 
 mod kinematic_area;
 mod knit;
+mod lod_fade;
 pub use knit::{KnitCoverage, Level as ShellLevel};
 mod optical_diagnostic;
 mod passes;
@@ -94,6 +95,8 @@ pub struct StockingRenderer {
     streams: Option<[knit::KnitStream; 3]>,
     requested_level: Option<ShellLevel>,
     draw_level: ShellLevel,
+    fade: Option<lod_fade::Fade>,
+    composite: Option<lod_fade::Composite>,
     uploaded_mesh_key: Option<MeshKey>,
     bundle_enabled: bool,
     bundle_attempted: bool,
@@ -255,6 +258,8 @@ impl StockingRenderer {
             streams: None,
             requested_level: Some(ShellLevel::Base),
             draw_level: ShellLevel::Base,
+            fade: None,
+            composite: None,
             uploaded_mesh_key: None,
             bundle_enabled: false,
             bundle_attempted: false,
@@ -431,7 +436,9 @@ impl StockingRenderer {
         // Opt-in local knee/ankle VBD dynamic solver (#24).
         let active_dyn_cfg = crate::dynamic_config(&recipe);
         let leaving_solver = active_dyn_cfg.is_none() && self.dynamic_solver.is_some();
-        self.select_shell(device, camera.distance, active_dyn_cfg.is_some(), rebuilding || leaving_solver);
+        let fade_time = (format != HDR_FORMAT && recipe.style.debug_view == reachin_core::DebugViewMode::Shaded)
+            .then_some(time_sec);
+        self.select_shell(device, camera.distance, active_dyn_cfg.is_some(), rebuilding || leaving_solver, fade_time);
         let stream = self.streams.as_ref().map(|s| &s[self.draw_level as usize]);
         let mut dynamic_palette = None;
         let mut dynamic_override_pose: Option<reachin_core::PoseParams> = None;
@@ -565,6 +572,16 @@ impl StockingRenderer {
             && area.update(knit::shell(assets, self.draw_level), &palette)
         {
             knit::write_vertices(stream, queue, &mesh.vertex, area.vertices());
+        }
+        if let Some(fade) = &mut self.fade
+            && fabric_reference.is_some()
+            && recipe.textile.weave_type == reachin_core::WeaveType::PlainSheerNylon
+            && let Some(assets) = &self.dynamic_assets
+            && let Some(area) = &mut fade.mesh.kinematic_area
+            && area.update(knit::shell(assets, fade.level), &palette)
+        {
+            let previous = self.streams.as_ref().map(|s| &s[fade.level as usize]);
+            knit::write_vertices(previous, queue, &fade.mesh.vertex, area.vertices());
         }
         let skin_u = SkinUniforms {
             joints: palette.matrices,
@@ -884,6 +901,13 @@ impl StockingRenderer {
             }
         }
 
+        if self.fade.is_some() {
+            lod_fade::Composite::ensure(&mut self.composite, device, width, height);
+            self.encode_render_passes(
+                target, width, height, encoder, &recipe, is_hdr_probe, is_hdr_beauty,
+                use_skin_sss, rev, true,
+            );
+        }
         self.encode_render_passes(
             target,
             width,
@@ -894,6 +918,7 @@ impl StockingRenderer {
             is_hdr_beauty,
             use_skin_sss,
             rev,
+            false,
         );
     }
 }

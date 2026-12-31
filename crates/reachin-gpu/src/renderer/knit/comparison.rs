@@ -10,6 +10,8 @@ use reachin_body::BodySource;
 use reachin_geometry::material_field::garment::generate;
 use std::sync::{Arc, Mutex};
 
+mod motion;
+
 const LEVELS: [Level; 3] = [Level::Base, Level::Medium, Level::Coarse];
 
 fn phase(stream: &KnitStream, face: usize, w: [f64; 3]) -> Option<[f32; 2]> {
@@ -234,6 +236,29 @@ fn regional_lod_and_bend_sweep() {
         assert!(peak(&base) > 0. && extra > 0.);
         assert!(base[8] == switched[8]);
     }
+    // Same camera and pose across both endpoints and every transition frame.
+    shared.lock().unwrap().camera.distance = 1.12;
+    renderer.set_shell_level(Level::Medium);
+    let end = draw(&mut renderer);
+    renderer.set_shell_level(Level::Base);
+    let start = draw(&mut renderer);
+    renderer.set_auto_shell_level();
+    let mut sweep = Vec::new();
+    for i in 0..=9 {
+        shared.lock().unwrap().anim_time_sec = i as f32 * 0.02;
+        sweep.push(draw(&mut renderer));
+        assert_eq!(renderer.shell_transition_active(), i < 8);
+    }
+    assert!(start == sweep[0] && end == sweep[9]);
+    let hard = rgb_delta(&start, &end);
+    let peak = sweep
+        .windows(2)
+        .map(|w| rgb_delta(&w[0], &w[1]))
+        .fold(0., f64::max);
+    eprintln!("auto 0->1 hard={hard} peak={peak}");
+    assert!(peak > 0. && peak < hard * 0.6);
+    renderer.set_shell_level(Level::Base);
+    draw(&mut renderer);
     renderer.set_auto_shell_level();
     for (distance, expected) in [
         (0.99, 0),
@@ -251,10 +276,23 @@ fn regional_lod_and_bend_sweep() {
         (3.0, 2),
         (0.5, 0),
     ] {
+        shared.lock().unwrap().anim_time_sec += 0.25;
         shared.lock().unwrap().camera.distance = distance;
         draw(&mut renderer);
         assert_eq!(renderer.drawn_shell_level(), Some(LEVELS[expected]));
     }
+    // Reverse a direct two-level jump without resetting its weights.
+    shared.lock().unwrap().anim_time_sec += 0.25;
+    draw(&mut renderer);
+    shared.lock().unwrap().camera.distance = 3.;
+    draw(&mut renderer);
+    shared.lock().unwrap().anim_time_sec += 0.04;
+    draw(&mut renderer);
+    let weight = renderer.fade.as_ref().unwrap().old_weight;
+    shared.lock().unwrap().camera.distance = 0.5;
+    draw(&mut renderer);
+    assert_eq!(renderer.drawn_shell_level(), Some(Level::Base));
+    assert_eq!(renderer.fade.as_ref().unwrap().old_weight, 1. - weight);
     // Never reinterpret LOD0-only contact gaps or solver writes as coarse data.
     recipe.industrial = reachin_core::industrial::IndustrialSpec::parse(include_str!(
         "../../../../../docs/tension-v1.json"
@@ -318,6 +356,24 @@ fn stable_highlight_replay() {
             .map(read_linear_rgb16)
             .collect::<Vec<_>>()
     };
+    let mut rest = StockingRenderer::new(shared.clone());
+    rest.set_material_knit(true);
+    rest.prepare(&device, &queue);
+    // Center half floats near the two study regions to retain subpixel precision.
+    let rest_source = source.replace(
+        marker,
+        &format!(
+            "{marker}
+        let center = select(vec3f(0.1,0.445,0.04),vec3f(0.1,0.04,0.18),in.rest_pos.y < 0.2);
+        return vec4f(in.rest_pos - center, 1.0);"
+        ),
+    );
+    rest.shader = Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("rest_reprojection"),
+        source: wgpu::ShaderSource::Wgsl(rest_source.into()),
+    }));
+    let mut positions = Vec::new();
+    let mut compensated = Vec::new();
     let mut results = Vec::new();
     // Third pass reuses the E3 geometry and normals, changing only the filter flag.
     let mut topology = Vec::new();
@@ -328,7 +384,7 @@ fn stable_highlight_replay() {
                 .streams
                 .take()
                 .map(|s| s.map(|stream| stream.stabilized(false)));
-            renderer.select_shell(&device, 0.1, false, true);
+            renderer.select_shell(&device, 0.1, false, true, None);
         }
         let mut counts = Vec::new();
         let mut transmission = [0f64; 2];
@@ -336,11 +392,18 @@ fn stable_highlight_replay() {
         let mut jumps = [0f64; 2];
         let mut flicker = [0f64; 2];
         let mut energy = 0.;
-        for (zone, target, distance) in [
+        let mut tracked = [0.; 2];
+        for (region, (zone, target, distance)) in [
             ("calf", Vec3::new(0.12, 0.42, 0.025), 0.105),
             ("knee", Vec3::new(0.105, 0.49, 0.05), 0.15),
             ("toe", Vec3::new(0.10, 0.04, 0.18), 0.14),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if !stable {
+                positions.push(Vec::new());
+            }
             {
                 let mut s = shared.lock().unwrap();
                 s.camera.set_yarn_closeup(0., 0.78);
@@ -356,6 +419,13 @@ fn stable_highlight_replay() {
                 shared.lock().unwrap().set_recipe(r.clone());
                 renderer.set_shell_level(Level::Base);
                 frames.push(draw(&mut renderer));
+                if !stable {
+                    positions[region].push(draw(&mut rest));
+                }
+            }
+            let score = motion::measure(zone, &positions[region], &frames, 384);
+            for j in 0..2 {
+                tracked[j] += score[j];
             }
             let mut local = [0f64; 2];
             let mut count = 0;
@@ -417,6 +487,9 @@ fn stable_highlight_replay() {
                 transmission[i] += t / n as f64;
                 jumps[i] += delta[i];
             }
+            if stable && zone == "toe" {
+                assert!(delta.iter().all(|&d| d < 0.001), "toe highlight {delta:?}");
+            }
             eprintln!(
                 "{zone} stable={stable} second diff spec/beauty={local:.7?} highlight jump={delta:.7?} mean={sum:.6}"
             );
@@ -431,10 +504,14 @@ fn stable_highlight_replay() {
                 .all(|v| v.is_finite() && *v >= 0. && *v <= 3.)
         );
         eprintln!("mask XOR/union={:?}", silhouette.map(|v| v / 3.));
+        compensated.push(tracked);
         topology.push((counts, silhouette));
         results.push((jumps, flicker, energy, transmission));
     }
-    eprintln!("E2/E3/E3-unfiltered {results:?}");
+    eprintln!("motion compensated {compensated:?}");
+    assert!(compensated[1][0] < compensated[2][0]);
+    assert!(compensated[1][1] < compensated[2][1]);
+    eprintln!("E2/E5/E5-unfiltered {results:?}");
     assert_eq!(topology[1], topology[2]);
     assert!(results[1].1[0] < results[2].1[0]);
     assert!((0.85..1.15).contains(&(results[1].2 / results[2].2)));
