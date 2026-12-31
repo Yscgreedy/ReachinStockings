@@ -48,10 +48,11 @@ self-collision or motion between poses.
 
 ## 复现步骤
 
-Run these commands at the repository root. The audit uses the #139 Python
-helpers at commit dd38b7fb95dd4a300bbb97592ee67c7c70fe1d2e.
-Until that module is on main, put a checkout of that revision's tools folder
-on PYTHONPATH. The Rust solver and tests have no dependency on that PR.
+Run these commands at the repository root. The audit imports the #139 Python
+helpers (`tools/local_curvature_feasibility.py`, originally introduced at commit
+`dd38b7fb95dd4a300bbb97592ee67c7c70fe1d2e` and now present on `main`), so put
+`tools` on `PYTHONPATH` when running the audit script. The Rust solver and tests
+have no dependency on those Python helpers.
 
 ```sh
 cargo test --release -p reachin-geometry contact_surface -- --include-ignored --nocapture

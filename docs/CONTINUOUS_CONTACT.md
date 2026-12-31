@@ -208,14 +208,8 @@ Do not bypass nonincident contacts or silently reduce thickness.
 
 ### 历史实验记录（#292）
 
-以下 `#292` 独立实验记录已拆分至 [CONTINUOUS_CONTACT_EXPERIMENTS.md](CONTINUOUS_CONTACT_EXPERIMENTS.md)（完整保留原文、数据与复现命令）：
+以下 `#292` 独立实验记录已拆分至索引页 [CONTINUOUS_CONTACT_EXPERIMENTS.md](CONTINUOUS_CONTACT_EXPERIMENTS.md) 及其三个子文档（完整保留原文、数据与复现命令）：
 
-- Separate physical-rim resampling experiment (#292, static only)
-- Frozen physical rim: prescribed source pose replay (#292)
-- Source-driven pin/free target handoff (#292)
-- Original GuardedSolver motion audit
-- Nominal material/mass handoff (separate #292 reference)
-- Fixed-body inertial shell experiment (#292, C2)
-- C2.2 · Moving-source inertial shell transaction (#292)
-- Static endpoint contact barrier (#292 C3a, force diagnostic only)
-- C3b fixed-source contact-active implicit experiment (#292)
+- [rim-and-handoff.md](continuous-contact/rim-and-handoff.md)：Separate physical-rim resampling / Frozen physical rim replay / Source-driven pin/free target handoff / Original `GuardedSolver` motion audit / Nominal material/mass handoff
+- [inertial-shell-c2.md](continuous-contact/inertial-shell-c2.md)：Fixed-body inertial shell (C2) / Moving-source inertial shell transaction (C2.2)
+- [contact-barrier-c3.md](continuous-contact/contact-barrier-c3.md)：Static endpoint contact barrier (C3a) / Fixed-source contact-active implicit experiment (C3b)
