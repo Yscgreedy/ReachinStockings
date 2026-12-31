@@ -244,19 +244,24 @@ def create(out, body, arm, names, semantic, rig, binding, lib):
     # selected real host mesh. Both basis and relative pose target are changed.
     index = next(v.index for v in body.data.vertices
                  if math.dist(v.co, (0.14907, -0.11391, 0.56512)) < 1e-6)
-    points = [body.data.vertices[index], *(k.data[index] for k in body.data.shape_keys.key_blocks)]
-    rest = [p.co.copy() for p in points]
+    def points():
+        return [body.data.vertices[index], *(k.data[index] for k in body.data.shape_keys.key_blocks)]
+
+    rest = [p.co.copy() for p in points()]
     try:
-        for p in points:
+        for p in points():
             p.co.x += 0.002
         body.data.update()
         bpy.context.view_layer.update()
         reject("missing or ambiguous host marker: left knee")
     finally:
-        for p, co in zip(points, rest, strict=True):
+        # A depsgraph update can invalidate RNA mesh/KeyBlock element handles.
+        # Reacquire them, as in the original plain session negative fixture.
+        for p, co in zip(points(), rest, strict=True):
             p.co = co
         body.data.update()
         bpy.context.view_layer.update()
+    assert source_snapshot(body, arm) == original
 
     changed_session = deepcopy(json.loads(session_file.read_bytes()))
     changed_session["corrections"][0]["change"]["replacement"]["source_position"] = [0.14907, 0.57512, 0.11391]
