@@ -8,6 +8,7 @@ use crate::{GarmentVertex, GeneratedMesh};
 
 mod contact_surface;
 pub use contact_surface::{ContactSurface, SurfaceReport, build_fitted_surface_mask};
+pub(crate) use contact_surface::reconstruct_contact_from_refined;
 
 const MAX_LEVELS: u8 = 3;
 const MAX_DIVISIONS: usize = 1 << MAX_LEVELS;

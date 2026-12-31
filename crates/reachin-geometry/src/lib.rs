@@ -6,6 +6,7 @@
 //! depends on domain IR/body geometry without file export, FFI, or UI coupling.
 
 pub mod accessories;
+pub mod adaptive_subdivision;
 pub mod attribute_consistency;
 pub mod compression_coupon;
 mod conformal_clearance;
