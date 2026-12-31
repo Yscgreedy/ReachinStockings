@@ -180,3 +180,17 @@ export interface DialogResult {
   error?: string | null;
   snapshot: StudioSnapshot;
 }
+
+export type WearCommand =
+  | { op: "set_path"; index: number; value: string }
+  | { op: "set_output" | "set_command"; value: string }
+  | { op: "select"; index: number }
+  | { op: "step" | "height_mm" | "twist_deg"; delta: number }
+  | { op: "open" | "reset" | "command" | "snapshot" | "report" };
+
+export interface WearDispatchResult {
+  ok: boolean;
+  message: string | null;
+  error: string | null;
+  wear: WearSnapshot;
+}

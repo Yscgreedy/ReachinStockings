@@ -78,3 +78,98 @@ test("camera drag binding clears the selected preset only for accepted orbit or 
     StudioBridge.resetSession(key);
   }
 });
+
+test("mounted TSX wear replay matches both generated CLI packages", async () => {
+  StudioBridge.resetSession("studio-main");
+  const app = await open("./App.tsx", {
+    platform: "windows", width: 1360, height: 1800,
+  });
+  await app.press("静态穿着回放");
+  const text = (id: string) => app.texts(`id:${id}`).join("");
+  const field = async (id: string, value: string) => {
+    await app.clear(`id:${id}`);
+    await app.paste(`id:${id}`, { text: value });
+    expect(app.value(`id:${id}`)).toBe(value);
+  };
+  const press = (id: string) => app.press(`id:${id}`);
+  const contains = (id: string, value: string) =>
+    expect(text(id).includes(value)).toBe(true);
+
+  await press("wear-reset");
+  contains("wear-status", "请先载入该侧快照");
+  contains("wear-summary", "尚未载入");
+
+  for (const side of ["left", "right"]) {
+    const root = `wear-ci-fixture/${side}`;
+    await field("wear-path-0", `${root}/knee-high-400`);
+    await field("wear-path-1", `${root}/fit-request.json`);
+    await field("wear-path-2", `${root}/wear-state-request.json`);
+    await press("wear-open");
+    contains("wear-status", "已验证资产与快照");
+    contains("wear-side", side === "left" ? "当前：左腿" : "当前：右腿");
+    await press("wear-start");
+    for (let step = 0; step <= 4; step++) {
+      if (step > 0) await press("wear-next");
+      contains("wear-summary", `${step}/4`);
+      if (step === 2) contains("wear-warnings", "overlap");
+      if (step === 3) contains("wear-quantities", "堆积预留 40.0");
+      await field("wear-output", `${root}/tsx-${step}.json`);
+      await press("wear-save-report");
+      contains("wear-status", "已保存诊断与褶皱交接报告");
+    }
+    // Existing outputs must not be overwritten (all ten bytes checked by CI).
+    await press("wear-save-report");
+    expect(text("wear-status").length > 0).toBe(true);
+    expect(text("wear-status").includes("已保存诊断与褶皱交接报告")).toBe(false);
+    await press("wear-prev");
+    contains("wear-summary", "3/4");
+    await press("wear-end");
+    contains("wear-summary", "4/4");
+  }
+
+  await press("wear-height-down");
+  contains("wear-summary", "高度 390.0");
+  await press("wear-twist-plus");
+  contains("wear-summary", "扭转 5.0°");
+  await press("wear-left");
+  contains("wear-summary", "高度 400.0");
+  contains("wear-side", "当前：左腿");
+  await press("wear-right");
+  contains("wear-summary", "高度 390.0");
+
+  const beforeInvalid = text("wear-summary");
+  await field("wear-path-2", "wear-ci-fixture/right/does-not-exist.json");
+  await press("wear-open");
+  expect(text("wear-status").length > 0).toBe(true);
+  expect(text("wear-status").includes("已验证资产与快照")).toBe(false);
+  expect(text("wear-summary")).toBe(beforeInvalid);
+  contains("wear-side", "左 已载入 · 右 已载入");
+
+  const output = "wear-ci-fixture/right/tsx-snapshot.json";
+  await field("wear-output", output);
+  await press("wear-save-snapshot");
+  contains("wear-status", "已保存当前步骤及之前的命令");
+  await field("wear-path-2", output);
+  await press("wear-open");
+  contains("wear-status", "已验证资产与快照");
+  expect(text("wear-summary")).toBe(beforeInvalid);
+  await press("wear-reset");
+  contains("wear-summary", "高度 400.0");
+  await press("wear-height-down");
+  await field("wear-command", '{"op":"reset","id":"tsx-reset"}');
+  await press("wear-apply-command");
+  contains("wear-status", "已回放");
+  contains("wear-summary", "高度 400.0");
+
+  const reattached = StudioBridge.attachOrCreate("studio-main");
+  try {
+    const snap = reattached.snapshot() as StudioSnapshot;
+    expect(snap.wear.selected).toBe(1);
+    expect(snap.wear.loaded).toEqual([true,true]);
+    expect(snap.wear.summary).toBe(text("wear-summary"));
+    expect(reattached.recipeRevision).toBe(1);
+    expect(reattached.cameraRevision).toBe(1);
+  } finally {
+    reattached.dispose();
+  }
+}, 120000);

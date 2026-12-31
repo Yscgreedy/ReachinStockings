@@ -232,6 +232,7 @@ def classify_paths(
         if p == "Launch-Studio.cmd":
             win_studio_rust = True
             studio_ui = True
+            win_wear = True
             tier = max(tier, 1)
             reasons.add("launch-studio-cmd")
             continue
@@ -340,7 +341,7 @@ def classify_paths(
                 studio_ui = True
                 # The QuickJS lane runs TSX only; keep the separate Rust bridge receipts.
                 win_studio_rust = True
-                # The headless TSX bootstrap does not yet replay actual Wear packages.
+                # Mounted TSX replay consumes the actual CLI fixture predecessor.
                 win_wear = True
                 tier = max(tier, 1)
                 reasons.add("app:studio-ui")
