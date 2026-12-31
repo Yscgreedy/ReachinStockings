@@ -19,7 +19,7 @@ Eight-member root Rust 2024 workspace (`Cargo.toml`, with `exclude = ["apps/reac
 - `crates/reachin-textile`: CPU texture baking (`bake_with_field`), Optics V1, bundle/layer optics.
 - `crates/reachin-export`: CPU static asset compilation and GLB/OBJ/MaterialX/PBR export. Must remain free of `wgpu` dependencies.
 - `crates/reachin-ffi`: versioned C ABI shared library (`include/reachin_ffi.h`, 37 exported functions) for Blender and Unreal Engine. Keep host SDK and GPU device types out of the ABI.
-- `crates/reachin-cli`: headless CLI (`docs/CLI_REFERENCE.md` lists all 19 dispatch commands).
+- `crates/reachin-cli`: headless CLI (`docs/CLI_REFERENCE.md` lists all 20 dispatch commands).
 - `crates/reachin-gpu`: `wgpu` real-time renderer, WGSL shaders, optical parity diagnostics.
 - `apps/reachin-studio` (standalone workspace): desktop preview studio (macOS and Windows x64), isolating `nsh-*` dependencies from root `Cargo.lock`.
 
@@ -80,6 +80,8 @@ cargo clippy --locked --manifest-path apps/reachin-studio/Cargo.toml --no-deps -
 
 ## Active CI Gates
 
+All 15 workflows under `.github/workflows/`:
+
 - **Unconditional entry / active tiered skipping**: `.github/workflows/cpu-asset-checks.yml` (strict fan-in `asset-tests`), `.github/workflows/windows-checks.yml` (strict fan-in `windows-studio-and-exports`), and `.github/workflows/blender-native.yml` (strict fan-in `addon`). `tools/ci_change_classifier.py --github-output` actively gates `pull_request` lanes under the dependency-scoped rules approved in [ADR-001 Phase 2.2](docs/adr/ADR-001-studio-ui-architecture.md#53-分阶段-ci-分级隔离与传递闭包约束). Retain all affected shared-crate gates; global, unknown, contract and non-doc `validation/` inputs conservatively force full run. `merge_group` and `push` (`main`) always run full checks (`FULL_RUN=true`), as does manual `workflow_dispatch` where declared (Native currently has no manual trigger). A disabled/skipped lane is not a passed test. This personal repository has no native Merge Queue; do not defer relevant pre-merge checks to main or introduce generalized PR fast-only gating without equivalent enforced pre-merge coverage. Observe natural narrow PRs before making measured latency or coverage claims. See [CI tiered skipping and Merge Queue](docs/CI_TIERS.md).
-- **Path-filtered on PR**: `calibration-design.yml`, `craft-regions.yml`, `decoupled-dynamics.yml`, `dynamic-offline-audit.yml`, `guarded-dynamics.yml`, `joint-lod.yml`, `publish-blender-carrier.yml`, `wrinkle-handoff.yml`.
-- **Scheduled and manual dispatch**: `check-blender-source-availability.yml` (weekly). `cpu-asset-checks.yml`, `windows-checks.yml`, `dynamic-offline-audit.yml` and `publish-blender-carrier.yml` also support `workflow_dispatch`; check each workflow's paths and event before interpreting its absence.
+- **Path-filtered on PR**: `calibration-design.yml`, `craft-regions.yml`, `decoupled-dynamics.yml`, `dynamic-offline-audit.yml`, `guarded-dynamics.yml`, `joint-lod.yml`, `local-runner-tests.yml` (also `push` on `main` paths, `merge_group`, `workflow_dispatch`), `main-ci-shadow.yml` (report-only; also `push` on `main` and `workflow_dispatch`), `publish-blender-carrier.yml`, `wrinkle-handoff.yml`.
+- **Scheduled and manual dispatch**: `check-blender-source-availability.yml` (weekly `schedule` + `workflow_dispatch`), `local-runner-probe.yml` (dry-run `workflow_dispatch` only). `cpu-asset-checks.yml`, `windows-checks.yml`, `dynamic-offline-audit.yml`, `local-runner-tests.yml`, `main-ci-shadow.yml`, and `publish-blender-carrier.yml` also support `workflow_dispatch`; check each workflow's paths and event before interpreting its absence.

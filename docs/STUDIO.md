@@ -3,6 +3,7 @@
 [启动 Studio](../README.md#预览) · [工业规格与单位](INDUSTRIAL.md) · [导出资产](EXPORT.md) · [UI 架构决策 (ADR-001)](adr/ADR-001-studio-ui-architecture.md)
 
 > [!NOTE]
+> Studio 为独立 Cargo 工作区（`apps/reachin-studio/Cargo.toml` + `Cargo.lock`），代码已按无框架控制器（`src/controller/`）、薄桥接层（`src/bridge/`）和拆分后的视图子模块（`src/ui/`）分层；`src/ui.rs` 已降至 545 行（`#408`–`#411`）。
 > Windows 常规预览与 `--build-only` 继续运行锁定依赖的 Release Rust Studio（`.\Launch-Studio.cmd`）；已安装 `nsh 0.11.1` CLI 的开发者可运行 `.\Launch-Studio.cmd --dev`（调用 `nsh run apps\reachin-studio`）体验 Option A Hybrid TSX 热重载壳层，详参 [ADR-001](adr/ADR-001-studio-ui-architecture.md)。
 > 开发壳层在同一个 Rust 宿主中复用控制器、视口状态和修订号；同一个视口适配器重复收到相同会话 ID 时不重建渲染器。卸载后重挂视口会创建新渲染器，重启 Rust 宿主则会丢失内存会话。无头测试只验证桥接与绑定行为；真实 D3D12 视口及文件热更新保活仍待 [#400](https://github.com/Yscgreedy/ReachinStockings/issues/400) 验证。
 
