@@ -654,10 +654,16 @@ mod tests {
             Some(BodyInputOrientation::ZUpPositiveY)
         );
 
-        // Choosing builtin clears external path and body_input
+        // Choosing builtin clears all external-body intent and staged input.
+        ctrl.mutate(|r| r.body_mesh_required = true);
+        assert!(ctrl.recipe.body_mesh_required);
         ctrl.choose_builtin(BuiltinMannequin::Cc0FemaleAthletic);
         assert!(ctrl.recipe.body_mesh_path.is_none());
+        assert!(!ctrl.recipe.body_mesh_required);
         assert!(ctrl.recipe.body_input.is_none());
+        assert_eq!(ctrl.recipe.pose.mannequin, BuiltinMannequin::Cc0FemaleAthletic);
+        assert_eq!(ctrl.body_input_draft, BodyInputDraft::default());
+        assert!(ctrl.snapshot().body_mesh_pending);
     }
 
     #[test]

@@ -40,6 +40,7 @@ fn native_module_generates_complete_typescript_declarations() {
         "toggleWalk(): void;",
         "wearDispatch(",
         "materialOverrideDispatch(",
+        "sceneDispatch(",
         "openBodyImportDialog(): Promise<",
         "openHdriDialog(): Promise<",
         "openRecipeDialog(): Promise<",

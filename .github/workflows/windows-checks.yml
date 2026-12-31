@@ -116,7 +116,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($test in @(
             'native_module_generates_complete_typescript_declarations',
-            'session_store_preserves_state_across_bridge_reattach_and_counts_adapter_binds'
+            'session_store_preserves_state_across_bridge_reattach_and_counts_adapter_binds',
+            'scene_bridge_bundled_commands_and_refusals_preserve_unrelated_state'
           )) {
             if (@($receipt | Where-Object { [string]$_ -ceq "test $test ... ok" }).Count -ne 1) {
               throw "Required Studio bridge test did not pass exactly once: $test"
@@ -386,8 +387,9 @@ jobs:
             }
           )
           $appTest = 'apps/reachin-studio/App.test.tsx'
-          if ($tests.Count -eq 0 -or $appTest -cnotin $tests) {
-            throw "No tracked Studio TSX tests, or required test missing: $appTest"
+          $sceneTest = 'apps/reachin-studio/ui/src/ScenePanel.test.tsx'
+          if ($tests.Count -eq 0 -or $appTest -cnotin $tests -or $sceneTest -cnotin $tests) {
+            throw "No tracked Studio TSX tests, or required test missing: $appTest / $sceneTest"
           }
 
           # NSH verbose Cargo progress is on stderr; stdout is versioned JSON.
@@ -423,6 +425,13 @@ jobs:
             }
             Write-Host "NSH passed: $appTest / $test"
           }
+          $sceneResults = @($report.files | Where-Object { $_.file.Replace([char]92,[char]47) -ceq $sceneTest })
+          $sceneName = 'mounted TSX scene controls use bundled native assets and preserve other state'
+          $sceneReceipt = @($sceneResults[0].tests | Where-Object { $_.name -ceq $sceneName })
+          if ($sceneResults.Count -ne 1 -or $sceneReceipt.Count -ne 1 -or $sceneReceipt[0].status -cne 'passed') {
+            throw "Required NSH test did not pass exactly once: $sceneTest / $sceneName"
+          }
+          Write-Host "NSH passed: $sceneTest / $sceneName"
           Write-Host "NSH summary: $($report.summary.passed) passed, $($report.summary.failed) failed, $($report.summary.skipped) skipped"
       - name: Verify mounted TSX exports against the original CLI reports
         shell: pwsh
