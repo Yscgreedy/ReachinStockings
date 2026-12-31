@@ -231,8 +231,12 @@ test("mounted TSX 5-tab Studio shell, StyleTab, and BottomDock control native st
     // The default 860pt compact inspector must allow scrolling into the
     // newest ScenePanel choices without changing the camera.
     const compact = await open("../../App.tsx", { platform: "windows", width: 1360, height: 860 });
-    await compact.scroll("id:inspector", 1200);
+    // The collapsed cards already fit at 860pt. Expand the visible toggle
+    // before exercising the overflow created by the actual late controls.
+    expect(compact.shows("内置场景")).toBe(true);
+    expect(compact.accessibility("id:style-scene-toggle")?.selected).toBe(false);
     await compact.press("id:style-scene-toggle");
+    expect(compact.accessibility("id:style-scene-toggle")?.selected).toBe(true);
     await compact.scroll("id:inspector", 1400);
     const compactRev = bridge.recipeRevision;
     const compactCam = bridge.cameraRevision;
