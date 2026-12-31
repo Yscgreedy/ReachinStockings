@@ -2,6 +2,7 @@ import { expect, open, test } from "nsh/test";
 import { StudioBridge } from "reachin/studio";
 import type { StudioSnapshot } from "./ui/src/types";
 import { applyCameraDrag } from "./ui/src/viewport";
+import { createMaterialSliderGesture } from "./ui/src/MaterialPanel";
 
 test("renders Studio controls and preserves state when another bridge wrapper attaches", async () => {
   StudioBridge.resetSession("studio-main");
@@ -175,6 +176,29 @@ test("mounted TSX wear replay matches both generated CLI packages", async () => 
 }, 120000);
 
 test("mounted TSX material overrides use native seeds and preserve other state", async () => {
+  // Direct state-machine regression: an external native change in the
+  // middle of a gesture must ignore subsequent moves until that release.
+  // The next new gesture can accept normally, including an early change
+  // before an observing effect has run.
+  const gesture = createMaterialSliderGesture();
+  expect(gesture.change(0.5)).toBe(true);
+  gesture.invalidate();
+  expect(gesture.change(0.25)).toBe(false);
+  expect(gesture.change(0.25)).toBe(false);
+  expect(gesture.release(0.25)).toBe(false);
+  expect(gesture.change(0.25)).toBe(true);
+  expect(gesture.change(0.25)).toBe(true);
+  expect(gesture.release(0.25)).toBe(true);
+  expect(gesture.change(0.25)).toBe(true);
+  expect(gesture.change(0.75)).toBe(false);
+  expect(gesture.change(0.75)).toBe(false);
+  expect(gesture.release(0.75)).toBe(false);
+  expect(gesture.change(0.75)).toBe(true);
+  expect(gesture.release(0.75)).toBe(true);
+  expect(gesture.release(0.75)).toBe(false); // no duplicate release commit
+  gesture.invalidate(); // idle snapshot change must not cancel a fresh drag
+  expect(gesture.change(0.125)).toBe(true);
+  expect(gesture.release(0.125)).toBe(true);
   StudioBridge.resetSession("studio-main");
   const app = await open("./App.tsx", { platform: "windows", width: 1360, height: 1800 });
   await app.press("80D");
@@ -200,8 +224,17 @@ test("mounted TSX material overrides use native seeds and preserve other state",
     ] as const;
     const snap = () => bridge.snapshot() as StudioSnapshot;
     const near = (actual: number, expected: number) => expect(Math.abs(actual - expected) < 1e-6).toBe(true);
-    const shown = (mode: string, authored: number, effective: number) =>
-      `${mode} ${authored.toFixed(3)} · 生效 ${effective.toFixed(3)}`;
+    const shown = (id: string, mode: string, authored: number, effective: number) => {
+      const readback = app.texts(id).join("").match(/^(自动|覆写) (.+) · 生效 (.+)$/);
+      expect(readback?.[1]).toBe(mode);
+      expect(Math.fround(Number(readback?.[2]))).toBe(Math.fround(authored));
+      expect(Math.fround(Number(readback?.[3]))).toBe(Math.fround(effective));
+    };
+    const typeDecimal = async (id: string, text: string) => {
+      await app.clear(id);
+      if (text !== "") await app.paste(id, { text });
+      expect(app.value(id)).toBe(text);
+    };
     const refuse = (command: Record<string, unknown>) => {
       const before = snap();
       const revision = bridge.recipeRevision;
@@ -222,7 +255,7 @@ test("mounted TSX material overrides use native seeds and preserve other state",
     refuse({ op: "toggle", field: "unknown" });
     for (const [field, slot, effective] of fields) {
       const id = (kind: string) => `id:material-${field}-${kind}`;
-      expect(app.texts(id("value")).join("")).toBe(shown("自动", baseline.openpbr[effective], baseline.openpbr[effective]));
+      shown(id("value"), "自动", baseline.openpbr[effective], baseline.openpbr[effective]);
       refuse({ op: "set", field, value: 0.5 });
       const rev = bridge.recipeRevision;
       await app.press(id("toggle"));
@@ -230,15 +263,15 @@ test("mounted TSX material overrides use native seeds and preserve other state",
       expect(typeof seeded).toBe("number");
       near(seeded as number, baseline.openpbr[effective]);
       expect(bridge.recipeRevision).toBe(rev + 1);
-      expect(app.texts(id("value")).join("")).toBe(shown("覆写", seeded as number, snap().openpbr[effective]));
+      shown(id("value"), "覆写", seeded as number, snap().openpbr[effective]);
 
       // Both directions are exercised without pinning a rounded JS seed.
-      const delta = (seeded as number) > 0.95 ? -0.05 : 0.05;
+      const delta = (seeded as number) > 0.98 ? -0.02 : 0.02;
       await app.press(id(delta > 0 ? "plus" : "minus"));
       const edited = snap();
       near(edited.recipe.textile[slot] as number, (seeded as number) + delta);
       near(edited.openpbr[effective], edited.recipe.textile[slot] as number);
-      expect(app.texts(id("value")).join("")).toBe(shown("覆写", edited.recipe.textile[slot] as number, edited.openpbr[effective]));
+      shown(id("value"), "覆写", edited.recipe.textile[slot] as number, edited.openpbr[effective]);
       expect(bridge.recipeRevision).toBe(rev + 2);
       const unchanged = { ...edited.recipe.textile };
       delete unchanged[slot];
@@ -250,11 +283,72 @@ test("mounted TSX material overrides use native seeds and preserve other state",
       refuse({ op: "set", field, value: 1.01 });
       refuse({ op: "set", field, value: null });
 
+      let expectedRevision = rev + 2;
+      const exact = Math.fround(0.1375);
+      await typeDecimal(id("input"), ".1375");
+      // Exercise both explicit commit paths on real mounted inputs.
+      if (field === "CoatWeight" || field === "AxisRotation") {
+        await app.submit(id("input"));
+      } else {
+        await app.press(id("apply"));
+      }
+      expect(bridge.recipeRevision).toBe(++expectedRevision);
+      expect(Math.fround(snap().recipe.textile[slot] as number)).toBe(exact);
+      expect(Math.fround(Number(app.value(id("input"))))).toBe(exact);
+      shown(id("value"), "覆写", exact, snap().openpbr[effective]);
+
+      await app.press(id("plus"));
+      const steppedUp = Math.fround(exact + 0.02);
+      expect(Math.fround(snap().recipe.textile[slot] as number)).toBe(steppedUp);
+      expect(bridge.recipeRevision).toBe(++expectedRevision);
+      await app.press(id("minus"));
+      const steppedBack = Math.fround(steppedUp - 0.02);
+      expect(Math.fround(snap().recipe.textile[slot] as number)).toBe(steppedBack);
+      expect(bridge.recipeRevision).toBe(++expectedRevision);
+      expect(Math.fround(Number(app.value(id("input"))))).toBe(steppedBack);
+
+      // These are actual invalid text edits, not direct bridge invocations.
+      // Draft edits and refusal must leave native state and revision intact.
+      const valid = snap();
+      for (const bad of ["", "NaN", "Infinity", "-0.01", "1.01", "0x1", "1.00000000000000001"]) {
+        await typeDecimal(id("input"), bad);
+        if (bad === "") await app.submit(id("input"));
+        else await app.press(id("apply"));
+        expect(app.texts(id("input-error")).join("").includes("有限十进制数")).toBe(true);
+        expect(bridge.recipeRevision).toBe(expectedRevision);
+        expect(snap().recipe).toEqual(valid.recipe);
+        expect(snap().openpbr).toEqual(valid.openpbr);
+        expect(snap().wear).toEqual(valid.wear);
+        expect(bridge.cameraRevision).toBe(cameraRevision);
+      }
+
+      if (field === "CoatWeight") {
+        await typeDecimal(id("input"), "0.5");
+        await app.press(id("apply"));
+        expect(bridge.recipeRevision).toBe(++expectedRevision);
+        // Pinned NSH's thumb marker supplies a real pointer drag target.
+        // Intermediate slider changes are JS-only; release commits once.
+        await app.drag(id("thumb"), { x: 30, y: 0 });
+        const moved = snap().recipe.textile[slot] as number;
+        expect(moved > 0.5 && moved < 1).toBe(true);
+        expect(Math.abs(moved * 100 - Math.round(moved * 100)) < 1e-5).toBe(true);
+        expect(bridge.recipeRevision).toBe(++expectedRevision);
+        expect(Math.fround(Number(app.value(id("input"))))).toBe(Math.fround(moved));
+        shown(id("value"), "覆写", moved, snap().openpbr[effective]);
+      }
+
+      const finalEdit = snap();
+      const finalUnchanged = { ...finalEdit.recipe.textile };
+      delete finalUnchanged[slot];
+      expect({ ...finalEdit.recipe, textile: finalUnchanged }).toEqual(baseline.recipe);
+      expect(finalEdit.wear).toEqual(baseline.wear);
+      expect(finalEdit.active_camera).toBe(baseline.active_camera);
+      expect(bridge.cameraRevision).toBe(cameraRevision);
       const reattached = StudioBridge.attachOrCreate("studio-main");
       try {
         expect(reattached.sessionId).toBe(bridge.sessionId);
-        expect(reattached.recipeRevision).toBe(rev + 2);
-        expect((reattached.snapshot() as StudioSnapshot).recipe).toEqual(edited.recipe);
+        expect(reattached.recipeRevision).toBe(expectedRevision);
+        expect((reattached.snapshot() as StudioSnapshot).recipe).toEqual(finalEdit.recipe);
       } finally {
         reattached.dispose();
       }
@@ -263,10 +357,36 @@ test("mounted TSX material overrides use native seeds and preserve other state",
       expect(snap().openpbr).toEqual(baseline.openpbr);
       expect(snap().wear).toEqual(baseline.wear);
       expect(snap().active_camera).toBe(baseline.active_camera);
-      expect(bridge.recipeRevision).toBe(rev + 3);
+      expect(bridge.recipeRevision).toBe(++expectedRevision);
       expect(bridge.cameraRevision).toBe(cameraRevision);
-      expect(app.texts(id("value")).join("")).toBe(shown("自动", baseline.openpbr[effective], baseline.openpbr[effective]));
+      shown(id("value"), "自动", baseline.openpbr[effective], baseline.openpbr[effective]);
+      // An invalid draft from a disabled slot must not survive re-enabling it.
+      if (field === "RoughnessVariation") {
+        await app.press(id("toggle"));
+        expect(bridge.recipeRevision).toBe(++expectedRevision);
+        expect(Math.fround(Number(app.value(id("input"))))).toBe(Math.fround(baseline.openpbr[effective]));
+        expect(app.texts(id("input-error"))).toEqual([]);
+        await app.press(id("toggle"));
+        expect(bridge.recipeRevision).toBe(++expectedRevision);
+        expect(snap().recipe).toEqual(baseline.recipe);
+      }
     }
+
+    // Real compact inspector: several expanded rows force overflow, and the
+    // late material control remains reachable through native headless scroll.
+    const compact = await open("./App.tsx", { platform: "windows", width: 1360, height: 860 });
+    await compact.press("OpenPBR 材质");
+    const top = ["CoatWeight", "CoatRoughness", "SpecularRoughness"];
+    for (const field of top) await compact.press(`id:material-${field}-toggle`);
+    await compact.scroll("id:inspector", 1200);
+    await compact.press("id:material-RoughnessVariation-toggle");
+    expect(snap().recipe.textile.roughness_variation_override).toBe(1);
+    await compact.press("id:material-RoughnessVariation-toggle");
+    await compact.scroll("id:inspector", -1200);
+    for (const field of top) await compact.press(`id:material-${field}-toggle`);
+    expect(snap().recipe).toEqual(baseline.recipe);
+    expect(snap().wear).toEqual(baseline.wear);
+    expect(bridge.cameraRevision).toBe(cameraRevision);
   } finally {
     bridge.dispose();
   }
