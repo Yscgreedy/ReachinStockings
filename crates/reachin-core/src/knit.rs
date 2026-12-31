@@ -252,6 +252,12 @@ fn project_loaded(stretch: f32, load: f32) -> Vec<Hit> {
     hits
 }
 
+// CPU and WGSL decode RG as (byte - 128) / 127. Keep opposite
+// moments symmetric around the empty texel, including at the endpoints.
+fn encode_axis(moment: [f32; 2]) -> [u8; 2] {
+    moment.map(|v| (128.0 + (127.0 * v.clamp(-1.0, 1.0)).round()) as u8)
+}
+
 impl KnitAtlas {
     fn build() -> Self {
         let mut levels = vec![Vec::new(); (LAYERS * MIPS) as usize];
@@ -265,30 +271,48 @@ impl KnitAtlas {
                 let base = ((step + (bank + 2 * state) * STEPS) * MIPS) as usize;
                 let mut pixels = Vec::with_capacity(hits.len() * 4);
                 for h in &hits {
-                    let pair = if bank == 0 { h.normal } else { h.axis };
+                    let rg = if bank == 0 {
+                        h.normal.map(|v| encode(0.5 + 0.5 * v))
+                    } else {
+                        encode_axis(h.axis)
+                    };
                     let data = if bank == 0 {
                         [h.z, f32::from(h.occupied != 0)]
                     } else {
                         // Relative optical mass, including multiple yarns along a ray.
                         [h.occupied.count_ones() as f32 / (4.0 * mean), 0.0]
                     };
-                    pixels.extend([
-                        encode(0.5 + 0.5 * pair[0]),
-                        encode(0.5 + 0.5 * pair[1]),
-                        encode(data[0]),
-                        encode(data[1]),
-                    ]);
+                    pixels.extend([rg[0], rg[1], encode(data[0]), encode(data[1])]);
                 }
                 levels[base] = pixels;
+                // Reduce unquantized moments in place. Repeated byte rounding
+                // would bias weak directions as the footprint grows.
+                let mut moments =
+                    (bank == 1).then(|| hits.iter().map(|h| h.axis).collect::<Vec<_>>());
                 for mip in 1..MIPS {
                     let size = (SIZE >> mip) as usize;
                     let src = &levels[base + mip as usize - 1];
                     let mut dst = Vec::with_capacity(size * size * 4);
                     for y in 0..size {
                         for x in 0..size {
-                            for c in 0..4 {
-                                let a = 8 * (y * size * 2 + x) + c;
-                                let b = a + 8 * size;
+                            let top = 2 * (y * size * 2 + x);
+                            let bottom = top + 2 * size;
+                            let first_byte = if let Some(rg) = &mut moments {
+                                let mean = std::array::from_fn(|c| {
+                                    0.25 * (rg[top][c]
+                                        + rg[top + 1][c]
+                                        + rg[bottom][c]
+                                        + rg[bottom + 1][c])
+                                });
+                                rg[y * size + x] = mean;
+                                dst.extend(encode_axis(mean));
+                                2
+                            } else {
+                                0
+                            };
+                            for c in first_byte..4 {
+                                let a = 4 * top + c;
+                                let b = 4 * bottom + c;
                                 let sum = src[a] as u16
                                     + src[a + 4] as u16
                                     + src[b] as u16
@@ -412,6 +436,40 @@ mod tests {
         assert_eq!(sample([0.0, 0.25]), rgba([4, 6, 8, 10]));
         assert_eq!(sample([1.0, -0.75]), sample([0.0, 0.25]));
         assert_eq!(sample([0.75, 0.0]), rgba([16, 18, 20, 22]));
+    }
+
+    #[test]
+    fn knit_axis_matches_direct_box_average_at_every_mip() {
+        // Compare the public sampler with one f64 sum over the visible
+        // segments, including empty rays. Allow just one RG8 quantization.
+        for (stretch, load) in [(1.0, 0.0), (1.75, 0.5), (2.75, 1.0)] {
+            let hits = project_loaded(stretch, load);
+            for mip in 0..MIPS {
+                let span = 1usize << mip;
+                let size = SIZE as usize / span;
+                for y in 0..size {
+                    for x in 0..size {
+                        let mut sum = [0.0_f64; 2];
+                        for row in y * span..(y + 1) * span {
+                            let start = row * SIZE as usize + x * span;
+                            for hit in &hits[start..start + span] {
+                                sum[0] += f64::from(hit.axis[0]);
+                                sum[1] += f64::from(hit.axis[1]);
+                            }
+                        }
+                        let uv = [x, y].map(|i| (i as f32 + 0.5) / size as f32);
+                        let sample = atlas().sample_loaded(uv, stretch, 1.0 / size as f32, load);
+                        for (actual, total) in sample.axis2.into_iter().zip(sum) {
+                            let expected = total / (span * span) as f64;
+                            assert!(
+                                (f64::from(actual) - expected).abs() <= 0.5 / 127.0 + 1e-6,
+                                "mip={mip} uv={uv:?} {actual} vs {expected}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
