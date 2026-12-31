@@ -27,7 +27,7 @@ use crate::export_budget;
 use crate::industrial::Draft;
 
 use self::body_export::optics_export_hint;
-use self::charts::{MetricKpiSnapshot, OpenPbrSnapshot};
+use self::charts::{IndustrialUiMeta, MetricKpiSnapshot, OpenPbrSnapshot};
 use self::wear::{WearController, WearSnapshot};
 
 pub const DEFAULT_TOP_COLOR: [f32; 3] = [0.22, 0.055, 0.085];
@@ -263,6 +263,7 @@ pub struct StudioSnapshot {
     pub body_input_can_apply: bool,
     pub body_input_dirty: bool,
     pub industrial_draft: Draft,
+    pub industrial_ui: IndustrialUiMeta,
     pub export_status: String,
     pub exporting: bool,
     pub render_budget_target: String,
@@ -448,6 +449,7 @@ impl StudioController {
             body_input_can_apply: self.body_input_draft.can_apply(&self.recipe),
             body_input_dirty: self.body_input_draft != BodyInputDraft::from_recipe(&self.recipe),
             industrial_draft: self.industrial_draft.clone(),
+            industrial_ui: IndustrialUiMeta::from_draft(&self.industrial_draft),
             export_status: self.export_status.clone(),
             exporting: self.exporting,
             render_budget_target: self.render_budget_target.clone(),

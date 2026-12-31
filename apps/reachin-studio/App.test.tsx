@@ -204,6 +204,7 @@ test("mounted TSX material overrides use native seeds and preserve other state",
   await app.press("80D");
   await app.press("role:button[侧面]");
   await app.press("id:tab-material");
+  await app.press("id:material-subtab-render");
   const bridge = StudioBridge.attachOrCreate("studio-main");
   try {
     bridge.wearDispatch({ op: "select", index: 1 });
@@ -376,13 +377,14 @@ test("mounted TSX material overrides use native seeds and preserve other state",
     // late material control remains reachable through native headless scroll.
     const compact = await open("./App.tsx", { platform: "windows", width: 1360, height: 860 });
     await compact.press("id:tab-material");
+    await compact.press("id:material-subtab-render");
     const top = ["CoatWeight", "CoatRoughness", "SpecularRoughness"];
     for (const field of top) await compact.press(`id:material-${field}-toggle`);
-    await compact.scroll("id:inspector", 1200);
+    await compact.scroll("id:inspector", 1600);
     await compact.press("id:material-RoughnessVariation-toggle");
     expect(snap().recipe.textile.roughness_variation_override).toBe(1);
     await compact.press("id:material-RoughnessVariation-toggle");
-    await compact.scroll("id:inspector", -1200);
+    await compact.scroll("id:inspector", -1600);
     for (const field of top) await compact.press(`id:material-${field}-toggle`);
     expect(snap().recipe).toEqual(baseline.recipe);
     expect(snap().wear).toEqual(baseline.wear);

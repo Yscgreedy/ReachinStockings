@@ -38,6 +38,42 @@ pub fn color_close(a: [f32; 3], b: [f32; 3]) -> bool {
     (a[0] - b[0]).abs() < 0.02 && (a[1] - b[1]).abs() < 0.02 && (a[2] - b[2]).abs() < 0.02
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndustrialUiMeta {
+    pub component_summaries: Vec<String>,
+    pub covering_count: usize,
+    pub has_needle_count: bool,
+    pub machine_gauge_label: String,
+}
+
+impl IndustrialUiMeta {
+    pub fn from_draft(draft: &crate::industrial::Draft) -> Self {
+        let covering_count = draft.covering.count();
+        match draft.parse() {
+            Ok(spec) => {
+                let g = spec
+                    .machine_gauge()
+                    .map_or_else(|| "—".to_owned(), |v| format!("{v:.1} 针/in"));
+                let w = spec
+                    .derived_wales_per_cm()
+                    .map_or_else(|| "—".to_owned(), |v| format!("{v:.1} /cm"));
+                Self {
+                    component_summaries: spec.components.iter().map(|y| y.summary()).collect(),
+                    covering_count,
+                    has_needle_count: spec.needle_count.is_some(),
+                    machine_gauge_label: format!("{g} · {w}"),
+                }
+            }
+            Err(_) => Self {
+                component_summaries: Vec::new(),
+                covering_count,
+                has_needle_count: false,
+                machine_gauge_label: "—".to_owned(),
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MetricKpiSnapshot {
     pub finished_denier: Option<f64>,

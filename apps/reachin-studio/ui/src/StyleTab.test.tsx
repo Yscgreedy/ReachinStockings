@@ -29,6 +29,8 @@ test("mounted TSX 5-tab Studio shell, StyleTab, and BottomDock control native st
     // 2. 5-tab switching + TopHeader export quick-jump.
     await app.press("id:tab-material");
     expect(app.accessibility("id:tab-material")?.selected).toBe(true);
+    expect(app.shows("织法与工艺快选")).toBe(true);
+    await app.press("id:material-subtab-render");
     expect(app.shows("OpenPBR 基础材质覆写")).toBe(true);
 
     await app.press("id:tab-accessories");

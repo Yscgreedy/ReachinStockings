@@ -2,11 +2,13 @@
 //! (pure Rust, zero NSH dependencies).
 
 use reachin_core::{
-    WeaveType,
+    DebugViewMode, PatternType, WeaveType,
     industrial::IndustrialSpec,
 };
 
-use crate::industrial::{Draft, apply_reference_look, build_yarn_craft_preset};
+use crate::industrial::{
+    Draft, REFERENCE_LOOK_PRESETS, apply_reference_look, build_yarn_craft_preset,
+};
 
 use super::StudioController;
 use super::charts::{
@@ -41,6 +43,31 @@ impl StudioController {
     pub fn commit_staged_industrial_draft(&mut self) -> Result<(), String> {
         let draft = self.industrial_draft.clone();
         self.commit_industrial_draft(draft)
+    }
+
+    /// Atomically edit a cloned `Draft`, validate via `Draft::parse()`, and commit to the live recipe.
+    /// Leaves `industrial_draft` and `ViewportState` untouched if `edit` or `parse` fails.
+    pub fn edit_and_commit_draft(
+        &mut self,
+        edit: impl FnOnce(&mut Draft) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut candidate = self.industrial_draft.clone();
+        edit(&mut candidate)?;
+        candidate.parse()?;
+        self.commit_industrial_draft(candidate)
+    }
+
+    /// Atomically edit a cloned `Draft`, validate via `Draft::parse()`, and stage without mutating `ViewportState`.
+    /// Leaves `industrial_draft` untouched if `edit` or `parse` fails.
+    pub fn edit_and_stage_draft(
+        &mut self,
+        edit: impl FnOnce(&mut Draft) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut candidate = self.industrial_draft.clone();
+        edit(&mut candidate)?;
+        candidate.parse()?;
+        self.stage_industrial_draft(candidate);
+        Ok(())
     }
 
     pub fn set_weave_type(&mut self, weave: WeaveType) {
@@ -79,6 +106,9 @@ impl StudioController {
     }
 
     pub fn apply_reference_look_preset(&mut self, id: &str) -> bool {
+        if !REFERENCE_LOOK_PRESETS.iter().any(|p| p.id == id) {
+            return false;
+        }
         let mut applied = false;
         self.mutate(|rc| {
             applied = apply_reference_look(id, rc);
@@ -129,6 +159,78 @@ impl StudioController {
     pub fn set_manual_denier(&mut self, denier: f32) {
         self.denier_linked = false;
         self.mutate(|rc| rc.textile.denier = denier);
+    }
+
+    pub fn set_pattern(&mut self, pattern: PatternType) {
+        self.mutate(|rc| rc.textile.pattern = pattern);
+    }
+
+    pub fn set_pattern_scale(&mut self, value: f32) {
+        self.mutate(|rc| rc.textile.pattern_scale = value);
+    }
+
+    pub fn set_pattern_opacity(&mut self, value: f32) {
+        self.mutate(|rc| rc.textile.pattern_opacity = value);
+    }
+
+    pub fn set_base_color(&mut self, rgb: [f32; 3]) {
+        self.mutate(|rc| rc.textile.base_color = rgb);
+    }
+
+    pub fn set_skin_color(&mut self, rgb: [f32; 3]) {
+        self.mutate(|rc| rc.textile.skin_color = rgb);
+    }
+
+    pub fn set_oiliness(&mut self, value: f32) {
+        self.mutate(|rc| rc.textile.oiliness = value);
+    }
+
+    pub fn set_sheen(&mut self, value: f32) {
+        self.mutate(|rc| rc.textile.sheen = value);
+    }
+
+    pub fn set_stretch_power(&mut self, value: f32) {
+        self.mutate(|rc| rc.textile.stretch_power = value);
+    }
+
+    pub fn set_fiber_relief(&mut self, value: f32) {
+        self.mutate(|rc| rc.textile.fiber_relief = value);
+    }
+
+    pub fn set_yarn_variation(&mut self, value: f32) {
+        self.mutate(|rc| rc.textile.yarn_variation = value);
+    }
+
+    pub fn set_npr_steps(&mut self, value: f32) {
+        self.mutate(|rc| rc.style.npr_steps = value);
+    }
+
+    pub fn set_rim_strength(&mut self, value: f32) {
+        self.mutate(|rc| rc.style.rim_strength = value);
+    }
+
+    pub fn set_debug_view(&mut self, mode: DebugViewMode) {
+        self.mutate(|rc| rc.style.debug_view = mode);
+    }
+
+    pub fn set_macro_dof(&mut self, value: f32) {
+        self.mutate(|rc| rc.style.macro_dof = value);
+    }
+
+    pub fn set_bloom_strength(&mut self, value: f32) {
+        self.mutate(|rc| rc.style.bloom_strength = value);
+    }
+
+    pub fn set_flyaway_fuzz(&mut self, value: f32) {
+        self.mutate(|rc| rc.style.flyaway_fuzz = value);
+    }
+
+    pub fn set_hdri_rotation(&mut self, deg: f32) {
+        self.mutate(|rc| rc.style.env_hdri_rotation_deg = deg);
+    }
+
+    pub fn set_hdri_exposure(&mut self, value: f32) {
+        self.mutate(|rc| rc.style.env_hdri_exposure = value);
     }
 
     pub fn toggle_static_contact(&mut self) {

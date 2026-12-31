@@ -14,23 +14,26 @@ import { Window } from "nsh/desktop";
 import { StudioBridge } from "reachin/studio";
 import { Card } from "./ui/src/components/Card";
 import { Segmented } from "./ui/src/components/Segmented";
-import { MaterialPanel } from "./ui/src/MaterialPanel";
 import { BottomDock } from "./ui/src/shell/BottomDock";
 import { dispatchStudioShortcut } from "./ui/src/shell/shortcuts";
 import { TopHeader } from "./ui/src/shell/TopHeader";
+import { MaterialTab } from "./ui/src/tabs/MaterialTab";
 import { StyleTab } from "./ui/src/tabs/StyleTab";
 import { INSPECTOR_TABS, INSPECTOR_WIDTH, THEME } from "./ui/src/theme";
 import type {
   DialogResult,
   InspectorTabId,
+  MaterialCommand,
   MaterialOverrideCommand,
   SceneCommand,
   StudioSnapshot,
   StyleCommand,
   SyncStatsResult,
+  TensionCurveData,
   ViewportStats,
   WearCommand,
   WearDispatchResult,
+  YarnCrossSectionData,
 } from "./ui/src/types";
 import { applyCameraDrag, ReachinViewport } from "./ui/src/viewport";
 import { WearPanel } from "./ui/src/WearPanel";
@@ -61,8 +64,15 @@ function App() {
   const turntableOn = signal(false);
   const styleError = signal<string | null>(null);
   const materialError = signal<string | null>(null);
+  const materialTabError = signal<string | null>(null);
   const sceneError = signal<string | null>(null);
   const wearError = signal<string | null>(null);
+  const yarnCrossSection = signal<YarnCrossSectionData>(
+    bridge.getYarnCrossSection() as YarnCrossSectionData,
+  );
+  const tensionCurve = signal<TensionCurveData>(
+    bridge.getTensionCurve() as TensionCurveData,
+  );
 
   let dragging = false;
   let lastX = 0;
@@ -76,9 +86,15 @@ function App() {
     cameraRev.set(bridge.cameraRevision);
   };
 
+  const syncCharts = () => {
+    yarnCrossSection.set(bridge.getYarnCrossSection() as YarnCrossSectionData);
+    tensionCurve.set(bridge.getTensionCurve() as TensionCurveData);
+  };
+
   const setSnapshot = (next: StudioSnapshot) => {
     snapshot.set(next);
     activeCamera.set(next.active_camera);
+    syncCharts();
   };
 
   const pullSyncStats = () => {
@@ -165,6 +181,34 @@ function App() {
     }
     syncRevisions();
     scheduleStatsSync();
+  };
+
+  const dispatchMaterialTab = (command: MaterialCommand) => {
+    try {
+      setSnapshot(bridge.materialDispatch(command) as StudioSnapshot);
+      materialTabError.set(null);
+    } catch (error) {
+      setSnapshot(bridge.snapshot() as StudioSnapshot);
+      materialTabError.set(String(error));
+    }
+    syncRevisions();
+    scheduleStatsSync();
+  };
+
+  const handleOpenHdri = () => {
+    bridge
+      .openHdriDialog()
+      .then((res) => {
+        const result = res as DialogResult;
+        if (result?.snapshot) {
+          setSnapshot(result.snapshot);
+        }
+        syncRevisions();
+        scheduleStatsSync();
+      })
+      .catch(() => {
+        refreshSnapshot();
+      });
   };
 
   const dispatchScene = (command: SceneCommand) => {
@@ -371,11 +415,15 @@ function App() {
             />
           )}
           {activeTab() === "material" && (
-            <MaterialPanel
-              textile={snapshot().recipe.textile}
-              effective={snapshot().openpbr}
-              error={materialError()}
-              dispatch={dispatchMaterial}
+            <MaterialTab
+              snapshot={snapshot()}
+              yarnCrossSection={yarnCrossSection()}
+              tensionCurve={tensionCurve()}
+              materialError={materialError()}
+              materialTabError={materialTabError()}
+              dispatchMaterial={dispatchMaterialTab}
+              dispatchOverride={dispatchMaterial}
+              onOpenHdri={handleOpenHdri}
             />
           )}
           {activeTab() === "accessories" && (
