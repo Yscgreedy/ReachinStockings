@@ -15,7 +15,10 @@ mod resources;
 mod types;
 
 use kinematic_area::KinematicArea;
-pub use optical_diagnostic::{OpticalDiagnosticPair, capture_optical_diagnostic_pair};
+pub use optical_diagnostic::{
+    LinearBackplateCapture, OpticalDiagnosticPair, capture_linear_backplate,
+    capture_optical_diagnostic_pair,
+};
 use types::{
     AccessoryDrawBatch, BLOOM_MIPS, BUNDLE_ACTIVE, BloomUniforms, GpuVertex, HAS_WELT_FLAG,
     HDR_FORMAT, HDR_LINEAR_FLAG, IblCacheKey, MeshBuffers, MeshKey, Pipelines, PostUniforms,
@@ -47,6 +50,7 @@ pub struct StockingRenderer {
     shadow_texture: Option<wgpu::Texture>,
     shadow_view: Option<wgpu::TextureView>,
     shadow_sampler: Option<wgpu::Sampler>,
+    diagnostic_backplate: Option<f64>,
     scene_hdr_tex: Option<wgpu::Texture>,
     scene_hdr_view: Option<wgpu::TextureView>,
     scene_bg_tex: Option<wgpu::Texture>,
@@ -202,6 +206,7 @@ impl StockingRenderer {
             shadow_texture: None,
             shadow_view: None,
             shadow_sampler: None,
+            diagnostic_backplate: None,
             scene_hdr_tex: None,
             scene_hdr_view: None,
             scene_bg_tex: None,
@@ -742,6 +747,7 @@ impl StockingRenderer {
         let is_hdr_probe = format == HDR_FORMAT;
         let is_hdr_beauty = is_shaded && !is_hdr_probe;
         let use_skin_sss = is_hdr_beauty
+            && self.diagnostic_backplate.is_none()
             && recipe.pose.mannequin_finish == reachin_core::MannequinFinish::NaturalSkin
             && recipe.style.profile == reachin_core::StyleProfile::PhotorealPbr
             && self.body_mesh.is_some()

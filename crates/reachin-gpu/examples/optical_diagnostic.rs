@@ -13,7 +13,11 @@ use reachin_gpu::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-const USAGE: &str = "Usage: optical_diagnostic <recipe.rsk.json> <capture.json> <new-output-dir>";
+#[path = "optical_diagnostic/linear.rs"]
+mod linear;
+
+const USAGE: &str =
+    "Usage: optical_diagnostic [--linear-backplate] <recipe.rsk.json> <capture.json> <new-output-dir>";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -155,13 +159,15 @@ fn run(
     recipe_path: &Path,
     config_path: &Path,
     output: &Path,
+    linear_backplate: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match output.symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Ok(_) => return Err("Output directory already exists".into()),
         Err(e) => return Err(e.into()),
     }
-    let recipe = Recipe::from_json(&fs::read_to_string(recipe_path)?)?;
+    let authored_recipe = fs::read_to_string(recipe_path)?;
+    let recipe = Recipe::from_json(&authored_recipe)?;
     let config: Capture = serde_json::from_str(&fs::read_to_string(config_path)?)?;
     config.validate()?;
     let instance =
@@ -169,6 +175,11 @@ fn run(
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
         .map_err(|e| format!("Optical diagnostic requires a wgpu adapter: {e}"))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    if linear_backplate {
+        return linear::run(
+            &device, &queue, &adapter.get_info(), &authored_recipe, config, output,
+        );
+    }
     let mut captures = Vec::with_capacity(config.lighting.len());
     for (index, &light) in config.lighting.iter().enumerate() {
         let pair = capture_optical_diagnostic_pair(
@@ -249,11 +260,15 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let [recipe, config, output] = &args[..] else {
+    let (linear_backplate, paths) = match &args[..] {
+        [flag, paths @ ..] if flag == Path::new("--linear-backplate") => (true, paths),
+        paths => (false, paths),
+    };
+    let [recipe, config, output] = paths else {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     };
-    match run(recipe, config, output) {
+    match run(recipe, config, output, linear_backplate) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Optical diagnostic failed: {e}");
