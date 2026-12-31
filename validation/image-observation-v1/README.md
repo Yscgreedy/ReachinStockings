@@ -7,7 +7,8 @@
 
 ## 运行
 
-需要 Python 3.12+ 和现有 CPU 门禁已经使用的 jsonschema（Draft 2020-12）。
+默认合同验证需要 Python 3.12+ 和现有 CPU 门禁已经使用的 jsonschema（Draft 2020-12）。
+运行完整测试集（包括可选 EXR 核验）还需 NumPy/OpenEXR，见下文。
 
 ```sh
 python3 tools/check_image_observations.py --make-synthetic /tmp/reachin-observation-v1
@@ -50,7 +51,7 @@ checkout；不能声明可再分发。报告写入限制依据已通过同一次
 | photometry | 曝光 EV、白平衡三个正值增益、色调映射 none 或有明确 ID 和设置/配置 SHA 的声明变换。照片条件未知则整项未知，不从编码 RGB8 逆推线性。 |
 | skin、background、occlusion | 声明线性 Rec.709 D65 肤色或背面与主体 ID、当前拍摄背板种类与线性 RGB；声明可见解剖区及遮挡 ID。黑白配对要求实际声明黑/白为全零/全一，裸和有袜条件除背板角色外一致。 |
 | group_id、split、burst_id、repeat_id、source_event_id、pair_id | train/holdout 整组；选 camera、lighting 或 pose 作为完整留出轴，可选 none（只有 train、没有留出证明）。组按已知条件签名而非 ID 切分，光源顺序、数值 1/1.0、相同姿态 SHA 的标签别名不视为新组。禁止相同原图字节、重复 burst、配对或来源事件跨组混入，包括同一 split 的两个不同组。报告显式列 train/holdout capture IDs，留出指标只用于最终评估，不能调参。低置信或照片仅标称的留出轴只能称 declared_groups_unqualified_conditions；qualified_declared_input_groups 也只是对已声明的合格输入验证分组，不证明实际摄影条件。近似重复或错误申报的姿态指纹仍需可信采集者审查。 |
-| domains | linear 是声明的 scene-linear Rec.709 float32，encoded 是 sRGB RGB8 或未知 transfer 的编码 RGB8。原始文件和派生 ROI sidecar 各带 SHA；单独报告 sensor_clipped true/false/null。32 位 EXR 和 PNG/JPEG 实际本地模式只核对容器签名与文件哈希，并不解码验证位深、色彩空间或实际裁剪像素；后续可信采集适配器负责声明正确且独立验证。解析合成 numerical JSON 则实际逐数核对 ROI 来自该完整数组。 |
+| domains | linear 是声明的 scene-linear Rec.709 float32，encoded 是 sRGB RGB8 或未知 transfer 的编码 RGB8。原始文件和派生 ROI sidecar 各带 SHA；单独报告 sensor_clipped true/false/null。默认授权本地模式对 32 位 EXR 和 PNG/JPEG 只核对容器签名与文件哈希，并不解码验证位深、色彩空间或实际裁剪像素。显式启用下文的本地 EXR 模式后，对 linear 域核验实际 Float32 通道及裁剪像素；encoded 域仍不解码。色彩空间声明和实际摄影条件仍需可信采集者证据。解析合成 numerical JSON 则实际逐数核对 ROI 来自该完整数组。 |
 | roi | 命名 anchor_id、区域、核心正负 X 侧、可用性及原因，来源与置信度、注册参考 ID/方式/残差；可用须有真实 mask 和像素。声明 identity_pixel_frame、残差 ≤0.5 px 才进入候选配对（只是固定工程输入门槛）。遮挡/越界/不足不能补数据，标为 unavailable，其他区域仍独立。 |
 
 **ROI sidecar 格式**：mask JSON 必须恰含
@@ -69,8 +70,9 @@ mask 算整数质心距离，最近的掩码像素充当中心，等距选行再
 0..255；声明线性图为有限非负数，允许 HDR >1。synthetic 的
 `reachin.analytic-image.v1` 原图是 17×17 的数值 JSON（encoding、
 frame_px、pixels），不是实际 EXR/PNG 渲染。每个裁剪值与原始数组
-独立核对。实际本地文件模式只验证对应源文件哈希和声明 sidecar
-结构，不执行图像解码、配准求解或重建真实曝光。
+独立核对。默认本地文件模式只验证对应源文件哈希和声明 sidecar
+结构。显式启用 EXR 核验时还独立检查 linear 裁剪值；两种模式均不
+执行配准求解或重建真实曝光，也不解码 encoded 域。
 
 ## 报告/不可辨识边界
 
@@ -102,14 +104,19 @@ physical_calibration 均 not_performed。不计算光学反求或唯一旦数。
 本合同复用其描述性 Rec.709 权重，复用
 [calibrate.py](../../tools/calibrate.py) 的来源字节哈希思路、以及
 [identifiability.py](../../tools/identifiability.py) 的不可辨识边界，
-不调用或重写其标定求解。真实图像提取器、可信注册、高光/轮廓
+不调用或重写其标定求解。通用真实图像提取与可信注册、高光/轮廓
 误差与候选配方拟合、物性识别及跨宿主实测仍是下游任务。没有真实
 授权素材或测量数据，不声称关闭完整 #185 或 #240 的实际采集部分。
 
-本地源码验证：29 个标准库+jsonschema 测试覆盖完整合成输入、肤色/
+当前测试集的 29 个标准库+jsonschema 合同测试覆盖完整合成输入、肤色/
 曝光不一致、饱和/未知尺度、单图、配对不足、整组泄漏/源字节重复、
 mask 质心等距规则与区域消融、单位/NaN/不安全路径/哈希、声明授权
 本地模式的**合成 PNG**控制和真正 CLI 输出拒绝覆盖，无真实照片。
+另有 7 个本地 EXR 核验测试（合计 36 个），覆盖真实 EXR 容器、旧模式兼容、
+重算哈希后被改动或翻转的裁剪、角色/收据/Note 不一致、半精度、错通道、
+ROI 外非有限值与分辨率不符。默认使用合成 EXR 夹具；可由调用方明确
+通过 `REACHIN_PUBLIC_EXR_TEST_SOURCE` 指定已有公开 EXR 夹具用于正向回放，
+不代表实际照片或物性标定。
 
 ## 可选本地 EXR 原始像素核验（不改变默认 V1）
 
