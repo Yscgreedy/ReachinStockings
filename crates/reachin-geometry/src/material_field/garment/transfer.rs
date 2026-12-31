@@ -1,0 +1,101 @@
+use super::*;
+use crate::material_field::Source;
+use crate::stitch_tracking::MaterialPoint;
+
+/// A point on a raw output triangle. Exact means identical material
+/// provenance, not identical post-contact positions at different LODs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Destination {
+    pub face: usize,
+    pub weights: [f64; 3],
+    pub exact: bool,
+}
+
+/// Reuse the target fields across queries. Searches are linear within one
+/// band and intended for sparse samples. Unrelated panel islands never match.
+pub struct Transfer<'a> {
+    garment: &'a Garment,
+    target: Level,
+    fields: Vec<MaterialField<'a>>,
+}
+
+impl Garment {
+    pub fn transfer(&self, target: Level) -> Result<Transfer<'_>, FieldError> {
+        let fields = (0..self.charts.len())
+            .map(|i| self.field(target, i, None))
+            .collect::<Result<_, _>>()?;
+        Ok(Transfer {
+            garment: self,
+            target,
+            fields,
+        })
+    }
+}
+
+impl Transfer<'_> {
+    /// Lookup from an LOD0 face. Approximation is opt-in and requires
+    /// exactly one hit on the same versioned chart with the same U lift.
+    pub fn map(
+        &self,
+        source: usize,
+        weights: [f64; 3],
+        allow_approximate: bool,
+    ) -> Result<Destination, FieldError> {
+        let g = self.garment;
+        let address = g.lookup(Level::Base, source, weights)?;
+        if self.target == Level::Base {
+            return Ok(Destination {
+                face: source,
+                weights,
+                exact: true,
+            });
+        }
+        if let Some(FaceRetention::Retained { output_triangle }) = g.fate(self.target, source) {
+            return Ok(Destination {
+                face: output_triangle as usize,
+                weights,
+                exact: true,
+            });
+        }
+        let MaterialPoint::Leg(sample) = address else {
+            return Err(FieldError::Outside);
+        };
+        if !allow_approximate {
+            return Err(FieldError::Outside);
+        }
+        let field = self
+            .fields
+            .iter()
+            .find(|f| *f.chart.identity() == sample.reference.address.chart)
+            .ok_or(FieldError::Outside)?;
+        let binding = field.bind(&sample.reference)?;
+        let Source::Triangle(face) = binding.cell.source else {
+            return Err(FieldError::InvalidSource);
+        };
+        let [a, b, c] = **binding
+            .cell
+            .clip
+            .as_ref()
+            .ok_or(FieldError::InvalidSource)?;
+        let w = (a * (1. - binding.x - binding.y) + b * binding.x + c * binding.y).max(DVec3::ZERO);
+        let weights = (w / w.element_sum()).to_array();
+        // At cuts only the designated band owns the point. Recheck the
+        // material address after converting back to physical coordinates.
+        let MaterialPoint::Leg(check) = g.lookup(self.target, face, weights)? else {
+            return Err(FieldError::Outside);
+        };
+        if check.reference.address.chart != sample.reference.address.chart
+            || check.reference.u_winding != sample.reference.u_winding
+            || DVec2::from_array(check.canonical_uv)
+                .distance(DVec2::from_array(sample.canonical_uv))
+                > 1e-9
+        {
+            return Err(FieldError::Outside);
+        }
+        Ok(Destination {
+            face,
+            weights,
+            exact: false,
+        })
+    }
+}

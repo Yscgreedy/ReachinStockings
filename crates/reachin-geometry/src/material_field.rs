@@ -1,7 +1,8 @@
 //! Sparse, opt-in material sampling (#422). The producer supplies a relaxed
 //! stitch chart and source cells once. A posed source vertex buffer supplies
 //! only positions. Render indices, UVs, normals and tessellation never enter
-//! the evaluation. No automatic chart generation or nearest-face fallback.
+//! the evaluation. See garment for the opt-in nominal chart producer.
+pub mod garment;
 use crate::{GarmentVertex, strain::triangle};
 use glam::{DVec2, DVec3, Vec2, Vec3};
 use reachin_body::LegSide;
@@ -54,6 +55,9 @@ pub struct Sample {
 
 #[derive(Debug)]
 struct Cell {
+    // A material band may clip the physical source face. Rows are the
+    // original triangle barycentrics of the three virtual corners.
+    clip: Option<Box<[DVec3; 3]>>,
     source: Source,
     ids: [u32; 4],
     origin: ReferenceCorner,
@@ -138,6 +142,7 @@ impl<'a> MaterialField<'a> {
             .lookup(reference, [1., 0., 0.], UParity::Native)?;
         let [o, u, v] = &reference.corners;
         self.cells.push(Cell {
+            clip: None,
             source: Source::Triangle(face),
             ids: [ids[0], ids[1], ids[2], ids[2]],
             origin: o.clone(),
@@ -192,6 +197,7 @@ impl<'a> MaterialField<'a> {
             return Err(FieldError::NonAffineChart);
         }
         self.cells.push(Cell {
+            clip: None,
             source: Source::Quad(faces),
             ids,
             origin: o.clone(),
@@ -256,6 +262,10 @@ impl Binding<'_> {
             .ids
             .map(|i| Vec3::from_array(posed[i as usize].position).as_dvec3());
         let (x, y) = (self.x, self.y);
+        let [p, q, r] = match &c.clip {
+            Some(rows) => rows.map(|w| p * w.x + q * w.y + r * w.z),
+            None => [p, q, r],
+        };
         let (position_m, dx, dy) = match c.source {
             Source::Triangle(_) => (p + (q - p) * x + (r - p) * y, q - p, r - p),
             Source::Quad(_) => (
