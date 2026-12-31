@@ -7,10 +7,11 @@ pub mod session_store;
 use nsh_core::JsonValue;
 use nsh_core::prelude::{Instance, Registry, class};
 use nsh_gpu::GpuRegistry;
-use reachin_core::{CutType, StyleProfile};
+use reachin_core::{BuiltinMannequin, CutType, LightingPreset, StyleProfile};
 use reachin_export::wear_targets::Adjustment;
 use serde::Deserialize;
 
+use crate::controller::OpenPbrOverrideField;
 use crate::controller::wear::WearAction;
 
 use self::session_store::{SessionHandle, StudioViewportAdapter};
@@ -38,6 +39,24 @@ enum WearBridgeCommand {
     Command,
     Snapshot,
     Report,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum MaterialOverrideCommand {
+    Toggle { field: OpenPbrOverrideField },
+    Set { field: OpenPbrOverrideField, value: f64 },
+}
+
+/// Narrow authoring commands for bundled scene inputs only. No external paths.
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum SceneCommand {
+    ChooseBuiltin { mannequin: BuiltinMannequin },
+    SetCut { cut: CutType },
+    SetLighting { lighting: LightingPreset },
+    ApplyKit { id: String },
+    ClearAccessories {},
 }
 
 /// Host-backed handle to a persistent ReachinStockings Studio session.
@@ -155,6 +174,51 @@ impl StudioBridge {
             .unwrap_or_else(|e| e.into_inner());
         ctrl.set_manual_denier(denier as f32);
         ctrl.recipe().textile.denier as f64
+    }
+
+    /// Toggle an existing OpenPBR override (native derived seed), or set an enabled
+    /// override to a finite value in [0,1]. Invalid commands leave the session unchanged.
+    pub fn material_override_dispatch(&self, command: JsonValue) -> Result<JsonValue, String> {
+        let cmd: MaterialOverrideCommand = serde_json::from_value(command)
+            .map_err(|e| format!("invalid material override command: {e}"))?;
+        let mut ctrl = self
+            .handle
+            .controller
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match cmd {
+            MaterialOverrideCommand::Toggle { field } => ctrl.toggle_openpbr_override(field),
+            MaterialOverrideCommand::Set { field, value } => {
+                if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+                    return Err("material override value must be finite in [0,1]".to_owned());
+                }
+                if ctrl.openpbr_override_value(field).is_none() {
+                    return Err("material override must be enabled first".to_owned());
+                }
+                ctrl.set_openpbr_override(field, value as f32);
+            }
+        }
+        serde_json::to_value(ctrl.snapshot()).map_err(|e| e.to_string())
+    }
+
+    /// Change bundled scene controls using the same native controller as the Rust UI.
+    /// Invalid variants/fields and unknown kit IDs are rejected before mutation.
+    pub fn scene_dispatch(&self, command: JsonValue) -> Result<JsonValue, String> {
+        let cmd: SceneCommand = serde_json::from_value(command)
+            .map_err(|e| format!("invalid scene command: {e}"))?;
+        let mut ctrl = self.handle.controller.lock().unwrap_or_else(|e| e.into_inner());
+        match cmd {
+            SceneCommand::ChooseBuiltin { mannequin } => ctrl.choose_builtin(mannequin),
+            SceneCommand::SetCut { cut } => ctrl.set_cut_type(cut),
+            SceneCommand::SetLighting { lighting } => ctrl.set_lighting(lighting),
+            SceneCommand::ApplyKit { id } => {
+                if !ctrl.apply_accessory_kit(&id) {
+                    return Err("unknown built-in accessory kit".to_owned());
+                }
+            }
+            SceneCommand::ClearAccessories {} => ctrl.clear_accessories(),
+        }
+        serde_json::to_value(ctrl.snapshot()).map_err(|e| e.to_string())
     }
 
     /// Toggle whether optical denier stays synchronized with the industrial yarn model.

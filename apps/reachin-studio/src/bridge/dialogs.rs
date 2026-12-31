@@ -155,9 +155,9 @@ pub(super) async fn open_recipe(handle: SessionHandle) -> Result<JsonValue, Stri
 }
 
 pub(super) async fn save_recipe(handle: SessionHandle) -> Result<JsonValue, String> {
-    let recipe = {
+    let (recipe, source_frozen) = {
         let ctrl = handle.controller.lock().unwrap_or_else(|e| e.into_inner());
-        ctrl.recipe().clone()
+        (ctrl.recipe().clone(), ctrl.frozen_recipe_copy)
     };
     match file_dialog()
         .title("保存配方文件")
@@ -168,9 +168,13 @@ pub(super) async fn save_recipe(handle: SessionHandle) -> Result<JsonValue, Stri
         .await
     {
         Ok(Some(path)) => {
+            let (current_frozen, protected) = {
+                let ctrl = handle.controller.lock().unwrap_or_else(|e| e.into_inner());
+                (ctrl.frozen_recipe_copy, ctrl.frozen_sources.clone())
+            };
+            let fresh_only = source_frozen || current_frozen;
             let write_res = blocking(move || {
-                let json = recipe.to_json_pretty().map_err(|e| e.to_string())?;
-                std::fs::write(&path, json).map_err(|e| e.to_string())?;
+                crate::controller::body_export::write_recipe_file(&path, &recipe, fresh_only, &protected)?;
                 Ok::<_, String>(path)
             })
             .await;

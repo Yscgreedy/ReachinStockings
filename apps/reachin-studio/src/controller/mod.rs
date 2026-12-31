@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use reachin_core::{
-    CutType, DebugViewMode, OpenPbrSurface, PosePreset, PresetCutDefaults, Recipe, StyleProfile,
+    CutType, DebugViewMode, LightingPreset, OpenPbrSurface, PosePreset, PresetCutDefaults, Recipe, StyleProfile,
     create_design, create_design_for_body,
 };
 use reachin_export::validate_optics_v1_resolution;
@@ -271,6 +271,8 @@ pub struct StudioController {
     pub body_input_draft: BodyInputDraft,
     pub industrial_draft: Draft,
     pub denier_linked: bool,
+    pub frozen_recipe_copy: bool,
+    pub frozen_sources: Vec<body_export::FrozenSource>,
     pub export_status: String,
     pub exporting: bool,
     pub render_budget_target: String,
@@ -324,6 +326,8 @@ impl StudioController {
             body_input_draft,
             industrial_draft,
             denier_linked: true,
+            frozen_recipe_copy: false,
+            frozen_sources: Vec::new(),
             export_status: DEFAULT_EXPORT_STATUS.to_owned(),
             exporting: false,
             render_budget_target,
@@ -531,6 +535,11 @@ impl StudioController {
         });
     }
 
+    /// Built-in studio lighting selects the native IBL cache key.
+    pub fn set_lighting(&mut self, lighting: LightingPreset) {
+        self.mutate(|r| r.style.lighting = lighting);
+    }
+
     pub fn set_coverage_start_fraction(&mut self, fraction: f32) {
         self.mutate(|rc| {
             let sil = &mut rc.silhouette;
@@ -624,6 +633,21 @@ impl StudioController {
             let slot = openpbr_override_slot(rc, field);
             *slot = slot.is_none().then_some(initial);
         });
+    }
+
+    /// Read the authored override without defaulting or mutating the recipe.
+    pub fn openpbr_override_value(&self, field: OpenPbrOverrideField) -> Option<f32> {
+        let tex = &self.recipe.textile;
+        match field {
+            OpenPbrOverrideField::CoatWeight => tex.coat_weight_override,
+            OpenPbrOverrideField::CoatRoughness => tex.coat_roughness_override,
+            OpenPbrOverrideField::SpecularRoughness => tex.specular_roughness_override,
+            OpenPbrOverrideField::SpecularWeight => tex.specular_weight_override,
+            OpenPbrOverrideField::Anisotropy => tex.anisotropy_override,
+            OpenPbrOverrideField::AxisRotation => tex.axis_rotation_override,
+            OpenPbrOverrideField::MicroNormal => tex.micro_normal_override,
+            OpenPbrOverrideField::RoughnessVariation => tex.roughness_variation_override,
+        }
     }
 
     pub fn set_openpbr_override(&mut self, field: OpenPbrOverrideField, value: f32) {

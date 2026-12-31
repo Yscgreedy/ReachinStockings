@@ -94,6 +94,32 @@ impl NshStockingAdapter {
         self.inner.prepare(device, queue);
     }
 
+    /// Diagnostic snapshot after a render call. The drawn revision comes from
+    /// the renderer; the camera and mesh state are contemporaneous samples,
+    /// not proof that a particular camera revision was presented.
+    pub(crate) fn host_qa_snapshot(&self) -> serde_json::Value {
+        let drawn = self.inner.drawn_bundle_status().map(|(revision, _)| revision);
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        serde_json::json!({
+            "encoded_recipe_revision": drawn,
+            "requested_recipe_revision": state.recipe_revision,
+            "sampled_camera_revision": state.camera_revision,
+            "sampled_mesh": {
+                "lod0_tris": state.stats.lod0_tris,
+                "lod0_quads": state.stats.lod0_quads,
+                "lod1_tris": state.stats.lod1_tris,
+                "lod2_tris": state.stats.lod2_tris,
+                "accessory_tris": state.stats.accessory_tris,
+            },
+            "body_pending": state.body_mesh_pending,
+            "body_error": state.body_mesh_error.is_some(),
+        })
+    }
+
+    pub(crate) fn host_qa_encoded_revision(&self) -> Option<u64> {
+        self.inner.drawn_bundle_status().map(|(revision, _)| revision)
+    }
+
     fn report_frame(
         &mut self,
         requested: BundlePreview,

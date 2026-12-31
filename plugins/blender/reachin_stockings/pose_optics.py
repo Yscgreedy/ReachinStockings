@@ -420,9 +420,13 @@ def _validate_receipt(receipt, snapshot, side, info, textures):
             and declared["sha256"] == _sha(packed.tobytes()), "pose optics displacement receipt mismatch")
 
 
-def refresh(context, lib, obj):
+def refresh(context, lib, obj, *, refresh_roughness=False):
     from .native_attachment import _material_inputs
     meta, provenance, old, axis, snapshot = _validated(context, obj)
+    dyed = provenance["schema"] == DYED_SCHEMA
+    require(not refresh_roughness or dyed, "pose roughness opt-in requires a certified placed dyed attachment")
+    was_roughness = False
+    reuse_optics = False
     current_pose = _pose_digest(snapshot["posed_positions"])
     prior_receipt = obj.get(RECEIPT)
     if prior_receipt is not None:
@@ -433,8 +437,12 @@ def refresh(context, lib, obj):
                 and previous["source_chart_sha256"] == provenance["chart_sha256"]
                 and previous["pose_positions_sha256"] == provenance.get("last_pose_sha256"),
                 "pose optics previous snapshot receipt was edited")
+        if dyed:
+            was_roughness = dyed_pose_optics.roughness_enabled(previous)
         if current_pose == previous["pose_positions_sha256"]:
-            return previous
+            if was_roughness == refresh_roughness:
+                return previous
+            reuse_optics = True
     else:
         require("receipt_sha256" not in provenance and "last_pose_sha256" not in provenance,
                 "pose optics previous snapshot receipt is missing")
@@ -451,7 +459,6 @@ def refresh(context, lib, obj):
     # Prepare the new generated graph on a disposable, unlinked object
     # (no mesh swap, no custom material edits, no geometry/rig writes).
     mesh = stage = created = None
-    dyed = provenance["schema"] == DYED_SCHEMA
     staged_resources = []
     old_source, old_receipt = obj[PROVENANCE], obj.get(RECEIPT)
     old_name = obj.reachin_stockings.material_name
@@ -464,8 +471,19 @@ def refresh(context, lib, obj):
             created = old.copy()
             created.use_fake_user = False
             mesh.materials.append(created)
-            receipt["blender_dyed_realization"] = dyed_pose_optics.install(
-                created, old, tex, json.loads(obj[dyed_pose_optics.DYE])["dye_layers"], staged_resources)
+            if reuse_optics:
+                prior_core = {k: v for k, v in previous.items() if k != "blender_dyed_realization"}
+                require(prior_core == receipt, "pose roughness same-pose core bake changed")
+                realization = dict(previous["blender_dyed_realization"])
+                realization.pop("posed_roughness", None)
+            else:
+                realization = dyed_pose_optics.install(
+                    created, old, tex, json.loads(obj[dyed_pose_optics.DYE])["dye_layers"], staged_resources)
+            receipt["blender_dyed_realization"] = realization
+            roughness = dyed_pose_optics.install_roughness(
+                created, tex["orm"], was_roughness, refresh_roughness, staged_resources)
+            if roughness is not None:
+                receipt["blender_dyed_realization"]["posed_roughness"] = roughness
         else:
             materials.on_stocking_generated(
                 stage, mat_data, info, tex, True,
@@ -523,6 +541,14 @@ class REACHIN_OT_refresh_pose_optics(bpy.types.Operator):
     bl_description = "Assign a fresh generated pose material and keep the previous material saved; static snapshot, no live animation or contact solve"
     bl_options = {"REGISTER", "UNDO"}
 
+    __annotations__ = {
+        "refresh_roughness": bpy.props.BoolProperty(
+            name="Refresh posed roughness",
+            description="Also use the pose baker's ORM.G for a certified placed dyed attachment",
+            default=False,
+        ),
+    }
+
     @classmethod
     def poll(cls, context):
         obj = context.active_object
@@ -534,11 +560,12 @@ class REACHIN_OT_refresh_pose_optics(bpy.types.Operator):
             lib, _, _ = abi.load_library(pref.library_path)
             obj = context.active_object
             old = obj.active_material
-            receipt = refresh(context, lib, obj)
+            receipt = refresh(context, lib, obj, refresh_roughness=self.refresh_roughness)
             if obj.active_material == old:
                 self.report({"INFO"}, "Existing generated pose material already matches this snapshot")
             else:
-                self.report({"INFO"}, f"Pose material copy: {receipt['changed_texels']['optics_v1']} optical texels vs neutral; prior material retained")
+                mode = " + roughness" if self.refresh_roughness else ""
+                self.report({"INFO"}, f"Pose material copy{mode}: {receipt['changed_texels']['optics_v1']} optical texels vs neutral; prior material retained")
             return {"FINISHED"}
         except Exception as exc:
             self.report({"ERROR"}, f"Reachin pose optics refused: {exc}")
@@ -560,7 +587,14 @@ class VIEW3D_PT_reachin_pose_optics(bpy.types.Panel):
         self.layout.label(text="Static snapshot; refresh after changing pose")
         row = self.layout.row()
         row.enabled = obj is not None and PROVENANCE in obj
-        row.operator("reachin.refresh_pose_optics", icon="MATERIAL")
+        has_dye = row.enabled and dyed_pose_optics.DYE in obj
+        row.operator("reachin.refresh_pose_optics",
+                     text="Refresh optics only (neutral roughness)" if has_dye else
+                     REACHIN_OT_refresh_pose_optics.bl_label,
+                     icon="MATERIAL").refresh_roughness = False
+        if has_dye:
+            self.layout.operator("reachin.refresh_pose_optics", text="Refresh optics + roughness",
+                                 icon="MATERIAL").refresh_roughness = True
         if obj is not None and RECEIPT in obj:
             self.layout.label(text="Material is a previously baked pose; not live")
 

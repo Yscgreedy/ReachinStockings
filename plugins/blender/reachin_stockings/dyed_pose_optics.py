@@ -12,6 +12,9 @@ BASE = "BaseColor (sRGB, linear A)"
 OPTICS = "Reachin Optics V1 (replaces alpha)"
 FOOTPRINT = "OpticsV1 (linear RGB)"
 POSE_ALPHA = "Pose Baked Alpha (linear A)"
+ORM = "ORM (Non-Color)"
+POSE_ROUGHNESS = "Pose Roughness G (Non-Color)"
+POSE_ROUGHNESS_CHANNEL = "Read pose roughness"
 
 
 def require(condition, reason):
@@ -137,4 +140,91 @@ def install(material, old, textures, dye, resources):
         "posed_baked_alpha_u8_sha256": _sha(posed_alpha),
         "posed_optics_v1_rgb8_sha256": _sha(optics_tex["bytes"]),
         "non_optical_resources": "retained_attachment_unchanged",
+    }
+
+
+def roughness_enabled(receipt):
+    return (receipt is not None and
+            "posed_roughness" in receipt["blender_dyed_realization"])
+
+
+def _roughness_graph(material, uv, enabled):
+    bsdf, = [n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"]
+    metallic = _link(bsdf.inputs["Metallic"])
+    separator = metallic.from_node
+    require(separator.type == "SEPARATE_COLOR" and separator.mode == "RGB"
+            and metallic.from_socket == separator.outputs["Blue"],
+            "pose roughness requires the original ORM metalness route")
+    orm = _node(separator.inputs["Color"], "Color", "TEX_IMAGE", ORM)
+    require(orm.image is not None and orm.image.packed_file is not None
+            and orm.image.colorspace_settings.name == "Non-Color"
+            and _link(orm.inputs["Vector"]).from_socket == uv.outputs["UV"],
+            "pose roughness requires the original packed linear ORM on UVMap")
+    rough = _link(bsdf.inputs["Roughness"])
+    images = [n for n in material.node_tree.nodes if n.label == POSE_ROUGHNESS]
+    channels = [n for n in material.node_tree.nodes if n.label == POSE_ROUGHNESS_CHANNEL]
+    if not enabled:
+        require(not images and not channels and rough.from_socket == separator.outputs["Green"],
+                "pose roughness requires the original ORM.G route")
+        return bsdf, separator, orm, None, None
+    require(len(images) == len(channels) == 1, "missing or duplicate pose roughness route")
+    image, channel = images[0], channels[0]
+    require(image.type == "TEX_IMAGE" and channel.type == "SEPARATE_COLOR"
+            and channel.mode == "RGB" and rough.from_socket == channel.outputs["Red"]
+            and _link(channel.inputs["Color"]).from_socket == image.outputs["Color"]
+            and _link(image.inputs["Vector"]).from_socket == uv.outputs["UV"]
+            and all(len(s.links) == (1 if s.name == "Color" else 0) for s in image.outputs)
+            and all(len(s.links) == (1 if s.name == "Red" else 0) for s in channel.outputs),
+            "pose roughness route is no longer the isolated generated input")
+    return bsdf, separator, orm, image, channel
+
+
+def install_roughness(material, texture, was_enabled, enabled, resources):
+    """Change only a private material copy's specular roughness input."""
+    if not (was_enabled or enabled):
+        return None
+    _, _, uv, _, _ = _graph(material)
+    bsdf, separator, orm, image, channel = _roughness_graph(material, uv, was_enabled)
+    tree = material.node_tree
+    if not enabled:
+        tree.links.new(separator.outputs["Green"], bsdf.inputs["Roughness"])
+        tree.nodes.remove(channel)
+        tree.nodes.remove(image)
+        _roughness_graph(material, uv, False)
+        return None
+    size = tuple(orm.image.size)
+    require(texture["channels"] == 4 and texture["color_space"] == 0
+            and (texture["width"], texture["height"]) == size
+            and len(texture["bytes"]) == 4 * size[0] * size[1],
+            "pose roughness texture layout differs from retained ORM")
+    packed_orm = _sha(orm.image.packed_file.data)
+    g = texture["bytes"][1::4]
+    rgba = bytearray([255]) * (4 * len(g))
+    rgba[0::4] = rgba[1::4] = rgba[2::4] = g
+    posed = materials._new_packed_image(
+        resources, "Reachin pose roughness", *size,
+        materials._u8_to_blender_rgba(dict(texture, bytes=rgba)), "Non-Color",
+    )
+    if not was_enabled:
+        image = tree.nodes.new("ShaderNodeTexImage")
+        image.label = POSE_ROUGHNESS
+        image.location = (orm.location.x, orm.location.y - 190)
+        image.extension = orm.extension
+        image.interpolation = orm.interpolation
+        channel = tree.nodes.new("ShaderNodeSeparateColor")
+        channel.label = POSE_ROUGHNESS_CHANNEL
+        channel.mode = "RGB"
+        channel.location = (separator.location.x, separator.location.y - 190)
+        tree.links.new(uv.outputs["UV"], image.inputs["Vector"])
+        tree.links.new(image.outputs["Color"], channel.inputs["Color"])
+        tree.links.new(channel.outputs["Red"], bsdf.inputs["Roughness"])
+    image.image = posed
+    _, _, retained_orm, active, _ = _roughness_graph(material, uv, True)
+    require(retained_orm == orm and _sha(retained_orm.image.packed_file.data) == packed_orm
+            and active.image == posed, "pose roughness did not preserve the original ORM")
+    return {
+        "schema": "reachin-blender-dyed-pose-roughness.v1",
+        "source_orm_rgba8_sha256": _sha(texture["bytes"]),
+        "applied_g_u8_sha256": _sha(g),
+        "retained_orm_packed_sha256": packed_orm,
     }

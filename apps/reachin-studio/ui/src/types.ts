@@ -35,8 +35,13 @@ export interface MetricKpiSnapshot {
 export interface OpenPbrSnapshot {
   base_diffuse_roughness: number;
   specular_roughness: number;
+  specular_weight: number;
   specular_roughness_anisotropy: number;
   coat_weight: number;
+  coat_roughness: number;
+  axis_rotation_half_turns: number;
+  micro_normal_gain: number;
+  roughness_variation: number;
   coat_darkening: number;
   fuzz_weight: number;
   fuzz_roughness: number;
@@ -88,7 +93,22 @@ export interface TensionCurveData {
   summary_text: string;
 }
 
+export type BuiltinMannequin = "cc0_female_standard" | "cc0_female_generic" | "cc0_female_athletic";
+export type SceneCut = "ankle" | "knee_high" | "over_knee" | "thigh_high" | "pantyhose";
+export type SceneLighting = "fashion_softbox" | "warm_rim" | "high_key" | "dramatic_dark" | "anime_key" | "studio_cobalt";
+export type BuiltinAccessoryKit = "french_garter" | "tech_harness_chain" | "lolita_frill_bow" | "ballet_lacing";
+
+export type SceneCommand =
+  | { op: "choose_builtin"; mannequin: BuiltinMannequin }
+  | { op: "set_cut"; cut: SceneCut }
+  | { op: "set_lighting"; lighting: SceneLighting }
+  | { op: "apply_kit"; id: BuiltinAccessoryKit }
+  | { op: "clear_accessories" };
+
 export interface RecipeSnapshot {
+  body_mesh_path?: string | null;
+  body_mesh_required?: boolean;
+  body_input?: unknown | null;
   silhouette: {
     cut_type: string;
     s_start: number;
@@ -100,6 +120,14 @@ export interface RecipeSnapshot {
     weave_type: string;
     sheen: number;
     oiliness: number;
+    coat_weight_override?: number | null;
+    coat_roughness_override?: number | null;
+    specular_roughness_override?: number | null;
+    specular_weight_override?: number | null;
+    anisotropy_override?: number | null;
+    axis_rotation_override?: number | null;
+    micro_normal_override?: number | null;
+    roughness_variation_override?: number | null;
     base_color: [number, number, number];
     skin_color: [number, number, number];
     top_color: [number, number, number] | null;
@@ -180,3 +208,25 @@ export interface DialogResult {
   error?: string | null;
   snapshot: StudioSnapshot;
 }
+
+export type WearCommand =
+  | { op: "set_path"; index: number; value: string }
+  | { op: "set_output" | "set_command"; value: string }
+  | { op: "select"; index: number }
+  | { op: "step" | "height_mm" | "twist_deg"; delta: number }
+  | { op: "open" | "reset" | "command" | "snapshot" | "report" };
+
+export interface WearDispatchResult {
+  ok: boolean;
+  message: string | null;
+  error: string | null;
+  wear: WearSnapshot;
+}
+
+export type MaterialOverrideField =
+  | "CoatWeight" | "CoatRoughness" | "SpecularRoughness" | "SpecularWeight"
+  | "Anisotropy" | "AxisRotation" | "MicroNormal" | "RoughnessVariation";
+
+export type MaterialOverrideCommand =
+  | { op: "toggle"; field: MaterialOverrideField }
+  | { op: "set"; field: MaterialOverrideField; value: number };

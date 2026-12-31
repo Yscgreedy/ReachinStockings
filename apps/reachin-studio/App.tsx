@@ -3,6 +3,7 @@ import {
   mount,
   type PressEvent,
   signal,
+  Scroll,
   Text,
   View,
   type WheelEvent,
@@ -11,10 +12,17 @@ import { Button as BaseButton, Slider } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { StudioBridge } from "reachin/studio";
 import type {
+  MaterialOverrideCommand,
+  SceneCommand,
   StudioSnapshot,
   SyncStatsResult,
   ViewportStats,
+  WearCommand,
+  WearDispatchResult,
 } from "./ui/src/types";
+import { MaterialPanel } from "./ui/src/MaterialPanel";
+import { ScenePanel } from "./ui/src/ScenePanel";
+import { WearPanel } from "./ui/src/WearPanel";
 import { applyCameraDrag, ReachinViewport } from "./ui/src/viewport";
 
 const SESSION_KEY = "studio-main";
@@ -64,6 +72,24 @@ function App() {
   const recipeRev = signal(bridge.recipeRevision);
   const cameraRev = signal(bridge.cameraRevision);
   const lastStats = signal<ViewportStats | null>(null);
+  const materialOpen = signal(false);
+  const materialError = signal<string | null>(null);
+  const sceneOpen = signal(false);
+  const sceneError = signal<string | null>(null);
+  const wearOpen = signal(false);
+  const wearError = signal<string | null>(null);
+
+  const dispatchWear = (command: WearCommand) => {
+    try {
+      const result = bridge.wearDispatch(command) as WearDispatchResult;
+      snapshot.set({ ...snapshot(), wear: result.wear });
+      wearError.set(result.ok ? null : result.error);
+    } catch (error) {
+      // Protocol failures still refresh from the native controller; no JS wear model.
+      snapshot.set(bridge.snapshot() as StudioSnapshot);
+      wearError.set(String(error));
+    }
+  };
 
   let dragging = false;
   let lastX = 0;
@@ -103,6 +129,30 @@ function App() {
 
   const refreshSnapshot = () => {
     setSnapshot(bridge.snapshot() as StudioSnapshot);
+    syncRevisions();
+    scheduleStatsSync();
+  };
+
+  const dispatchMaterial = (command: MaterialOverrideCommand) => {
+    try {
+      setSnapshot(bridge.materialOverrideDispatch(command) as StudioSnapshot);
+      materialError.set(null);
+    } catch (error) {
+      setSnapshot(bridge.snapshot() as StudioSnapshot);
+      materialError.set(String(error));
+    }
+    syncRevisions();
+    scheduleStatsSync();
+  };
+
+  const dispatchScene = (command: SceneCommand) => {
+    try {
+      setSnapshot(bridge.sceneDispatch(command) as StudioSnapshot);
+      sceneError.set(null);
+    } catch (error) {
+      setSnapshot(bridge.snapshot() as StudioSnapshot);
+      sceneError.set(String(error));
+    }
     syncRevisions();
     scheduleStatsSync();
   };
@@ -204,12 +254,12 @@ function App() {
         </ReachinViewport>
       </View>
 
-      {/* Right: Bootstrap Inspector Rail */}
-      <View
+      {/* Right: Scrollable Inspector Rail */}
+      <Scroll
+        testID="inspector"
+        contentStyle={{ padding: 14, gap: 12 }}
         style={{
           width: 340,
-          padding: 14,
-          gap: 12,
           backgroundColor: "#191c24",
           borderLeftWidth: 1,
           borderColor: "#2a2f3d",
@@ -315,7 +365,17 @@ function App() {
             />
           </View>
         </View>
-      </View>
+        <ActionButton label={materialOpen() ? "关闭 OpenPBR 材质" : "OpenPBR 材质"}
+          active={materialOpen()} onPress={() => materialOpen.set(!materialOpen())} />
+        {materialOpen() && <MaterialPanel textile={snapshot().recipe.textile} effective={snapshot().openpbr}
+          error={materialError()} dispatch={dispatchMaterial} />}
+        <ActionButton label={sceneOpen() ? "关闭内置场景" : "内置场景"}
+          active={sceneOpen()} onPress={() => sceneOpen.set(!sceneOpen())} />
+        {sceneOpen() && <ScenePanel snapshot={snapshot()} error={sceneError()} dispatch={dispatchScene} />}
+        <ActionButton label={wearOpen() ? "关闭静态穿着回放" : "静态穿着回放"}
+          active={wearOpen()} onPress={() => wearOpen.set(!wearOpen())} />
+        {wearOpen() && <WearPanel wear={snapshot().wear} bridgeError={wearError()} dispatch={dispatchWear} />}
+      </Scroll>
     </View>
   );
 }

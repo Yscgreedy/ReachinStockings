@@ -33,7 +33,7 @@ python3 plugins/blender/build_zip.py \
 | [`reachin_stockings/__init__.py`](reachin_stockings/__init__.py) | `bl_info` 与注册/注销入口 |
 | [`reachin_stockings/abi.py`](reachin_stockings/abi.py) | `reachin_ffi` 动态库发现、版本兼容检查、句柄生命周期与只读访问 |
 | [`reachin_stockings/bilateral.py`](reachin_stockings/bilateral.py) | 独立双腿静态交付（`#225/#165`），不将重叠解释为叠穿 |
-| [`reachin_stockings/body_session.py`](reachin_stockings/body_session.py) | 已保存人体标记会话输入（`#210`），用于原位置无染色 Standard 绑定 |
+| [`reachin_stockings/body_session.py`](reachin_stockings/body_session.py) | 已保存人体标记会话输入（`#210`），用于原位置 Standard 普通或显式保留染色绑定 |
 | [`reachin_stockings/charted_pair.py`](reachin_stockings/charted_pair.py) | Charted Pair V1 独立区域静态光学包校验与导入 |
 | [`reachin_stockings/color_space.py`](reachin_stockings/color_space.py) | 5.3 工作色域、核心 RGB 往返和纹理 interop 约定 |
 | [`reachin_stockings/dye_editor.py`](reachin_stockings/dye_editor.py) | 保留 PNG/SVG 染色层编辑与新绑定包保存（`#190/#159`） |

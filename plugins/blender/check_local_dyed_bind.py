@@ -54,4 +54,15 @@ if __name__ == "__main__":
             "unedited captured dye provenance", "retained dye or placement binding has changed", "edited or replaced",
             "outside supported relative metric bounds", "failure after assigning dyed pose copy"]):
         raise ValueError("missing verified placed dyed pose evidence")
-    print("Verified placed dye: 8 legacy rejections, 8 readbacks, visible dye and cold reopen; pose A/B/A and 5 atomic refusals")
+    rough_hot, = [line.partition(" ")[2] for line in hot if line.startswith("PLACED_DYED_ROUGHNESS_HOT_PASS ")]
+    rough_cold, = [line.partition(" ")[2] for line in cold if line.startswith("PLACED_DYED_ROUGHNESS_COLD_PASS ")]
+    rollback = [line for line in hot if line == "PLACED_DYED_ROUGHNESS_ROLLBACK_PASS"]
+    rough = json.loads(rough_hot)
+    drift = json.loads(rough_cold)
+    if (len(rollback) != 1 or type(rough["changed_g_texels"]) is not int
+            or not 0 < rough["changed_g_texels"] <= 256*256
+            or type(rough["changed_pixels"]) is not int or rough["changed_pixels"] <= 0
+            or not 0.001 < rough["max_linear_rgb"] < float("inf")
+            or len(drift) != 2 or any(not 0 <= v <= 1e-6 for v in drift)):
+        raise ValueError("missing verified isolated pose roughness response")
+    print("Verified placed dye: 8 legacy rejections, 8 readbacks, visible dye and cold reopen; pose A/B/A and 5 atomic refusals; roughness mode A/B/A and rollback")
