@@ -1,100 +1,75 @@
 import {
+  cleanup,
+  type KeyEvent,
   type MouseEvent,
   mount,
   type PressEvent,
-  signal,
   Scroll,
+  signal,
   Text,
   View,
   type WheelEvent,
 } from "nsh";
-import { Button as BaseButton, Slider } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { StudioBridge } from "reachin/studio";
+import { Card } from "./ui/src/components/Card";
+import { Segmented } from "./ui/src/components/Segmented";
+import { MaterialPanel } from "./ui/src/MaterialPanel";
+import { BottomDock } from "./ui/src/shell/BottomDock";
+import { dispatchStudioShortcut } from "./ui/src/shell/shortcuts";
+import { TopHeader } from "./ui/src/shell/TopHeader";
+import { StyleTab } from "./ui/src/tabs/StyleTab";
+import { INSPECTOR_TABS, INSPECTOR_WIDTH, THEME } from "./ui/src/theme";
 import type {
+  DialogResult,
+  InspectorTabId,
   MaterialOverrideCommand,
   SceneCommand,
   StudioSnapshot,
+  StyleCommand,
   SyncStatsResult,
   ViewportStats,
   WearCommand,
   WearDispatchResult,
 } from "./ui/src/types";
-import { MaterialPanel } from "./ui/src/MaterialPanel";
-import { ScenePanel } from "./ui/src/ScenePanel";
-import { WearPanel } from "./ui/src/WearPanel";
 import { applyCameraDrag, ReachinViewport } from "./ui/src/viewport";
+import { WearPanel } from "./ui/src/WearPanel";
 
 const SESSION_KEY = "studio-main";
-const CAMERA_PRESETS: ReadonlyArray<{ index: number; label: string }> = [
-  { index: 0, label: "正面" },
-  { index: 1, label: "3/4" },
-  { index: 2, label: "侧面" },
-  { index: 3, label: "背面" },
-  { index: 4, label: "特写" },
-  { index: 5, label: "纱线" },
-];
-const QUICK_DENIERS = [15, 20, 40, 80, 120] as const;
 
 // A new JS wrapper reuses the controller in the same Rust host.
 const bridge = StudioBridge.attachOrCreate(SESSION_KEY);
 
-function ActionButton(props: {
-  label: string;
-  active?: boolean;
-  onPress: () => void;
-}) {
+function PlaceholderTab(props: { testID: string; title: string; summary: string }) {
   return (
-    <BaseButton
-      onPress={props.onPress}
-      selected={props.active ?? false}
-      style={{
-        paddingHorizontal: 10,
-        paddingVertical: 6,
-        borderRadius: 6,
-        backgroundColor: props.active ? "#7c6cf0" : "#20242f",
-        borderWidth: 1,
-        borderColor: props.active ? "#9b8ff5" : "#2a2f3d",
-      }}
-      activeStyle={{ opacity: 0.78 }}
-    >
-      <Text style={{ fontSize: 12, fontWeight: "600", color: "#f0f2f8" }}>
-        {props.label}
+    <Card testID={props.testID} title={props.title}>
+      <Text style={{ fontSize: 11.5, color: THEME.textSecondary }}>
+        {props.summary}
       </Text>
-    </BaseButton>
+    </Card>
   );
 }
 
 function App() {
   const initialSnap = bridge.snapshot() as StudioSnapshot;
   const snapshot = signal<StudioSnapshot>(initialSnap);
+  const activeTab = signal<InspectorTabId>("style");
   const activeCamera = signal(initialSnap.active_camera);
   const recipeRev = signal(bridge.recipeRevision);
   const cameraRev = signal(bridge.cameraRevision);
   const lastStats = signal<ViewportStats | null>(null);
-  const materialOpen = signal(false);
+  const turntableOn = signal(false);
+  const styleError = signal<string | null>(null);
   const materialError = signal<string | null>(null);
-  const sceneOpen = signal(false);
   const sceneError = signal<string | null>(null);
-  const wearOpen = signal(false);
   const wearError = signal<string | null>(null);
-
-  const dispatchWear = (command: WearCommand) => {
-    try {
-      const result = bridge.wearDispatch(command) as WearDispatchResult;
-      snapshot.set({ ...snapshot(), wear: result.wear });
-      wearError.set(result.ok ? null : result.error);
-    } catch (error) {
-      // Protocol failures still refresh from the native controller; no JS wear model.
-      snapshot.set(bridge.snapshot() as StudioSnapshot);
-      wearError.set(String(error));
-    }
-  };
 
   let dragging = false;
   let lastX = 0;
   let lastY = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let turntableTimer: ReturnType<typeof setInterval> | null = null;
+  let mountSyncTimer: ReturnType<typeof setTimeout> | null = null;
 
   const syncRevisions = () => {
     recipeRev.set(bridge.recipeRevision);
@@ -125,10 +100,57 @@ function App() {
   };
 
   // Idempotent 250ms mount fallback in case the initial GPU stats event arrived early.
-  setTimeout(pullSyncStats, 250);
+  mountSyncTimer = setTimeout(() => {
+    mountSyncTimer = null;
+    pullSyncStats();
+  }, 250);
+
+  const stopTurntable = () => {
+    if (turntableTimer !== null) {
+      clearInterval(turntableTimer);
+      turntableTimer = null;
+    }
+    turntableOn.set(false);
+  };
+
+  const toggleTurntable = () => {
+    if (turntableOn()) {
+      stopTurntable();
+      return;
+    }
+    turntableOn.set(true);
+    turntableTimer = setInterval(() => {
+      bridge.stepTurntable(0.014);
+      syncRevisions();
+    }, 33);
+  };
+
+  cleanup(() => {
+    stopTurntable();
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if (mountSyncTimer !== null) {
+      clearTimeout(mountSyncTimer);
+      mountSyncTimer = null;
+    }
+  });
 
   const refreshSnapshot = () => {
     setSnapshot(bridge.snapshot() as StudioSnapshot);
+    syncRevisions();
+    scheduleStatsSync();
+  };
+
+  const dispatchStyle = (command: StyleCommand) => {
+    try {
+      setSnapshot(bridge.styleDispatch(command) as StudioSnapshot);
+      styleError.set(null);
+    } catch (error) {
+      setSnapshot(bridge.snapshot() as StudioSnapshot);
+      styleError.set(String(error));
+    }
     syncRevisions();
     scheduleStatsSync();
   };
@@ -157,9 +179,41 @@ function App() {
     scheduleStatsSync();
   };
 
+  const dispatchWear = (command: WearCommand) => {
+    try {
+      const result = bridge.wearDispatch(command) as WearDispatchResult;
+      snapshot.set({ ...snapshot(), wear: result.wear });
+      wearError.set(result.ok ? null : result.error);
+    } catch (error) {
+      // Protocol failures still refresh from the native controller; no JS wear model.
+      snapshot.set(bridge.snapshot() as StudioSnapshot);
+      wearError.set(String(error));
+    }
+  };
+
   const applyDenier = (next: number) => {
     bridge.setManualDenier(next);
     refreshSnapshot();
+  };
+
+  const handleImportBody = () => {
+    bridge
+      .openBodyImportDialog()
+      .then((res) => {
+        const result = res as DialogResult;
+        if (result?.snapshot) {
+          setSnapshot(result.snapshot);
+        }
+        syncRevisions();
+        scheduleStatsSync();
+      })
+      .catch(() => {
+        refreshSnapshot();
+      });
+  };
+
+  const handleKeyDown = (e: KeyEvent) => {
+    dispatchStudioShortcut(e, bridge, refreshSnapshot);
   };
 
   const handlePressDown = (e: PressEvent) => {
@@ -190,8 +244,7 @@ function App() {
     syncRevisions();
   };
 
-  const denier = () => Math.round(snapshot().recipe.textile.denier);
-  const hudStatus = () => {
+  const statsText = () => {
     const live = lastStats();
     if (live) {
       if (live.body_mesh_error) return `Mesh error: ${live.body_mesh_error}`;
@@ -203,179 +256,151 @@ function App() {
 
   return (
     <View
+      testID="studio-root"
       style={{
         flex: 1,
         flexDirection: "row",
-        backgroundColor: "#12141a",
+        backgroundColor: THEME.bgCanvas,
       }}
+      onKeyDown={handleKeyDown}
     >
-      {/* Left: Live 3D wgpu Viewport + Translucent HUD Overlay */}
-      <View
-        testID="viewport"
-        style={{ flex: 1, position: "relative" }}
-        onPressDown={handlePressDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={stopDrag}
-        onMouseLeave={stopDrag}
-        onWheel={handleWheel}
-      >
-        <ReachinViewport
-          sessionId={bridge.sessionId}
-          onStats={(payload) => {
-            lastStats.set(payload);
-            pullSyncStats();
+      {/* Left Column: TopHeader + Live 3D wgpu Viewport + BottomDock */}
+      <View style={{ flex: 1, flexDirection: "column" }}>
+        <TopHeader
+          snapshot={snapshot()}
+          activeCamera={activeCamera()}
+          recipeRev={recipeRev()}
+          cameraRev={cameraRev()}
+          statsText={statsText()}
+          turntableOn={turntableOn()}
+          onSelectCamera={(index) => {
+            bridge.setCameraViewpoint(index);
+            refreshSnapshot();
           }}
-          style={{ flex: 1 }}
+          onResetCamera={() => {
+            bridge.resetCamera();
+            refreshSnapshot();
+          }}
+          onToggleTurntable={toggleTurntable}
+          onImportBody={handleImportBody}
+          onJumpExport={() => activeTab.set("export")}
+        />
+
+        <View
+          testID="viewport"
+          style={{ flex: 1, position: "relative" }}
+          onPressDown={handlePressDown}
+          onMouseMove={handleMouseMove}
+          onMouseUp={stopDrag}
+          onMouseLeave={stopDrag}
+          onWheel={handleWheel}
         >
-          <View
-            testID="hud"
-            style={{
-              position: "absolute",
-              top: 12,
-              left: 12,
-              padding: 12,
-              borderRadius: 10,
-              backgroundColor: "rgba(18, 20, 26, 0.80)",
-              borderWidth: 1,
-              borderColor: "rgba(148, 163, 184, 0.24)",
-              gap: 4,
+          <ReachinViewport
+            sessionId={bridge.sessionId}
+            onStats={(payload) => {
+              lastStats.set(payload);
+              pullSyncStats();
             }}
-          >
-            <Text style={{ fontSize: 13, fontWeight: "700", color: "#f0f2f8" }}>
-              ReachinStockings Studio · Hybrid TSX
-            </Text>
-            <Text style={{ fontSize: 12, color: "#b6bdcc" }}>
-              {hudStatus()}
-            </Text>
-            <Text style={{ fontSize: 11, color: "#9b8ff5" }}>
-              {`Denier: ${denier()}D · recipe_rev=${recipeRev()} · cam_rev=${cameraRev()}`}
-            </Text>
-          </View>
-        </ReachinViewport>
+            style={{ flex: 1 }}
+          />
+        </View>
+
+        <BottomDock
+          pose={snapshot().recipe.pose.preset}
+          animateWalk={snapshot().recipe.pose.animate_walk}
+          lighting={snapshot().recipe.style.lighting}
+          onSelectPose={(preset) =>
+            dispatchStyle({ op: "set_pose_preset", preset })
+          }
+          onToggleWalk={() =>
+            dispatchStyle({
+              op: "set_animate_walk",
+              enabled: !snapshot().recipe.pose.animate_walk,
+            })
+          }
+          onSelectLighting={(lighting) =>
+            dispatchStyle({ op: "set_lighting", lighting })
+          }
+        />
       </View>
 
-      {/* Right: Scrollable Inspector Rail */}
-      <Scroll
-        testID="inspector"
-        contentStyle={{ padding: 14, gap: 12 }}
+      {/* Right Column: Pinned 404px 5-Tab Inspector */}
+      <View
         style={{
-          width: 340,
-          backgroundColor: "#191c24",
+          width: INSPECTOR_WIDTH,
+          flexDirection: "column",
+          backgroundColor: THEME.bgPanel,
           borderLeftWidth: 1,
-          borderColor: "#2a2f3d",
+          borderColor: THEME.borderSubtle,
         }}
       >
-        <View style={{ gap: 2 }}>
-          <Text style={{ fontSize: 15, fontWeight: "700", color: "#f0f2f8" }}>
-            ReachinStockings Studio
-          </Text>
-          <Text style={{ fontSize: 11, color: "#7d8596" }}>
-            {`Session #${bridge.sessionId} · 拖拽旋转 · Shift+拖拽平移 · 滚轮缩放`}
-          </Text>
-        </View>
-
         <View
+          testID="inspector-tab-bar"
           style={{
-            padding: 12,
-            borderRadius: 10,
-            backgroundColor: "#20242f",
-            gap: 8,
+            paddingHorizontal: 11,
+            paddingVertical: 8,
+            borderBottomWidth: 1,
+            borderColor: THEME.borderSubtle,
           }}
         >
-          <View
-            style={{
-              flexDirection: "row",
-              justifyContent: "space-between",
-              alignItems: "center",
-            }}
-          >
-            <Text style={{ fontSize: 13, fontWeight: "600", color: "#f0f2f8" }}>
-              光学旦数 Denier
-            </Text>
-            <Text style={{ fontSize: 13, fontWeight: "700", color: "#9b8ff5" }}>
-              {`${denier()}D`}
-            </Text>
-          </View>
-
-          <Slider
-            value={denier()}
-            min={5}
-            max={180}
-            step={1}
-            accessibilityLabel="Optical Denier"
-            onChange={({ value }) => applyDenier(value as number)}
-            style={{ height: 28 }}
-            trackStyle={{
-              height: 6,
-              borderRadius: 3,
-              backgroundColor: "#2a2f3d",
-            }}
-            rangeStyle={{
-              height: 6,
-              borderRadius: 3,
-              backgroundColor: "#7c6cf0",
-            }}
-            thumbStyle={{
-              width: 16,
-              height: 16,
-              borderRadius: 8,
-              backgroundColor: "#f0f2f8",
-            }}
+          <Segmented
+            fullWidth
+            options={INSPECTOR_TABS.map((t) => ({
+              value: t.id,
+              label: t.label,
+              testID: `tab-${t.id}`,
+            }))}
+            value={activeTab()}
+            onChange={(tab) => activeTab.set(tab)}
           />
-
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {QUICK_DENIERS.map((d) => (
-              <ActionButton
-                label={`${d}D`}
-                active={denier() === d}
-                onPress={() => applyDenier(d)}
-              />
-            ))}
-          </View>
         </View>
 
-        <View
-          style={{
-            padding: 12,
-            borderRadius: 10,
-            backgroundColor: "#20242f",
-            gap: 8,
-          }}
+        <Scroll
+          testID="inspector"
+          style={{ flex: 1 }}
+          contentStyle={{ padding: 11, gap: 10 }}
         >
-          <Text style={{ fontSize: 13, fontWeight: "600", color: "#f0f2f8" }}>
-            相机视角 Camera Viewpoints
-          </Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {CAMERA_PRESETS.map((vp) => (
-              <ActionButton
-                label={vp.label}
-                active={activeCamera() === vp.index}
-                onPress={() => {
-                  bridge.setCameraViewpoint(vp.index);
-                  refreshSnapshot();
-                }}
-              />
-            ))}
-            <ActionButton
-              label="Reset Camera"
-              onPress={() => {
-                bridge.resetCamera();
-                refreshSnapshot();
-              }}
+          {activeTab() === "style" && (
+            <StyleTab
+              snapshot={snapshot()}
+              styleError={styleError()}
+              sceneError={sceneError()}
+              onApplyDenier={applyDenier}
+              dispatchStyle={dispatchStyle}
+              dispatchScene={dispatchScene}
             />
-          </View>
-        </View>
-        <ActionButton label={materialOpen() ? "关闭 OpenPBR 材质" : "OpenPBR 材质"}
-          active={materialOpen()} onPress={() => materialOpen.set(!materialOpen())} />
-        {materialOpen() && <MaterialPanel textile={snapshot().recipe.textile} effective={snapshot().openpbr}
-          error={materialError()} dispatch={dispatchMaterial} />}
-        <ActionButton label={sceneOpen() ? "关闭内置场景" : "内置场景"}
-          active={sceneOpen()} onPress={() => sceneOpen.set(!sceneOpen())} />
-        {sceneOpen() && <ScenePanel snapshot={snapshot()} error={sceneError()} dispatch={dispatchScene} />}
-        <ActionButton label={wearOpen() ? "关闭静态穿着回放" : "静态穿着回放"}
-          active={wearOpen()} onPress={() => wearOpen.set(!wearOpen())} />
-        {wearOpen() && <WearPanel wear={snapshot().wear} bridgeError={wearError()} dispatch={dispatchWear} />}
-      </Scroll>
+          )}
+          {activeTab() === "material" && (
+            <MaterialPanel
+              textile={snapshot().recipe.textile}
+              effective={snapshot().openpbr}
+              error={materialError()}
+              dispatch={dispatchMaterial}
+            />
+          )}
+          {activeTab() === "accessories" && (
+            <PlaceholderTab
+              testID="accessories-placeholder"
+              title="配饰编辑器"
+              summary="完整配饰与挂载点编辑将在后续 PR C 接入；当前可在「款式 → 内置场景」切换配饰套装。"
+            />
+          )}
+          {activeTab() === "body" && (
+            <WearPanel
+              wear={snapshot().wear}
+              bridgeError={wearError()}
+              dispatch={dispatchWear}
+            />
+          )}
+          {activeTab() === "export" && (
+            <PlaceholderTab
+              testID="export-placeholder"
+              title="工程导出与配方管理"
+              summary={`完整导出设置将在后续 PR D 接入。当前状态：${snapshot().export_status}`}
+            />
+          )}
+        </Scroll>
+      </View>
     </View>
   );
 }

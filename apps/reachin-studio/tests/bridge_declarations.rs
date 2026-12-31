@@ -41,6 +41,7 @@ fn native_module_generates_complete_typescript_declarations() {
         "wearDispatch(",
         "materialOverrideDispatch(",
         "sceneDispatch(",
+        "styleDispatch(",
         "openBodyImportDialog(): Promise<",
         "openHdriDialog(): Promise<",
         "openRecipeDialog(): Promise<",

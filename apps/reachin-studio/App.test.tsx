@@ -85,7 +85,7 @@ test("mounted TSX wear replay matches both generated CLI packages", async () => 
   const app = await open("./App.tsx", {
     platform: "windows", width: 1360, height: 1800,
   });
-  await app.press("静态穿着回放");
+  await app.press("id:tab-body");
   const text = (id: string) => app.texts(`id:${id}`).join("");
   const field = async (id: string, value: string) => {
     await app.clear(`id:${id}`);
@@ -203,7 +203,7 @@ test("mounted TSX material overrides use native seeds and preserve other state",
   const app = await open("./App.tsx", { platform: "windows", width: 1360, height: 1800 });
   await app.press("80D");
   await app.press("role:button[侧面]");
-  await app.press("OpenPBR 材质");
+  await app.press("id:tab-material");
   const bridge = StudioBridge.attachOrCreate("studio-main");
   try {
     bridge.wearDispatch({ op: "select", index: 1 });
@@ -375,7 +375,7 @@ test("mounted TSX material overrides use native seeds and preserve other state",
     // Real compact inspector: several expanded rows force overflow, and the
     // late material control remains reachable through native headless scroll.
     const compact = await open("./App.tsx", { platform: "windows", width: 1360, height: 860 });
-    await compact.press("OpenPBR 材质");
+    await compact.press("id:tab-material");
     const top = ["CoatWeight", "CoatRoughness", "SpecularRoughness"];
     for (const field of top) await compact.press(`id:material-${field}-toggle`);
     await compact.scroll("id:inspector", 1200);

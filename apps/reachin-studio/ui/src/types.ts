@@ -97,6 +97,37 @@ export type BuiltinMannequin = "cc0_female_standard" | "cc0_female_generic" | "c
 export type SceneCut = "ankle" | "knee_high" | "over_knee" | "thigh_high" | "pantyhose";
 export type SceneLighting = "fashion_softbox" | "warm_rim" | "high_key" | "dramatic_dark" | "anime_key" | "studio_cobalt";
 export type BuiltinAccessoryKit = "french_garter" | "tech_harness_chain" | "lolita_frill_bow" | "ballet_lacing";
+export type PosePreset =
+  | "relaxed" | "contrapposto" | "high_heel" | "walk_stride"
+  | "seated" | "seated_crossed" | "squat" | "a_pose";
+export type ReinforcedZone = "toe" | "heel" | "gusset";
+export type InspectorTabId = "style" | "material" | "accessories" | "body" | "export";
+
+export interface StyleUiMeta {
+  has_legacy_decoration: boolean;
+  has_welt: boolean;
+  coverage_bounds: [number, number];
+  coverage_start_edit_bounds: [number, number];
+  coverage_end_edit_bounds: [number, number];
+  coverage_start_fraction: number;
+  coverage_end_fraction: number;
+  presets: string[];
+}
+
+export type StyleCommand =
+  | { op: "apply_preset"; id: string }
+  | { op: "set_keep_accessories_on_preset"; keep: boolean }
+  | { op: "clear_legacy_decoration" }
+  | { op: "set_cut"; cut: SceneCut }
+  | { op: "set_coverage_start_fraction"; fraction: number }
+  | { op: "set_coverage_end_fraction"; fraction: number }
+  | { op: "set_thigh_squish"; value: number }
+  | { op: "set_welt_height"; value: number }
+  | { op: "set_open_toe"; enabled: boolean }
+  | { op: "set_reinforced"; zone: ReinforcedZone; enabled: boolean }
+  | { op: "set_pose_preset"; preset: PosePreset }
+  | { op: "set_animate_walk"; enabled: boolean }
+  | { op: "set_lighting"; lighting: SceneLighting };
 
 export type SceneCommand =
   | { op: "choose_builtin"; mannequin: BuiltinMannequin }
@@ -110,9 +141,14 @@ export interface RecipeSnapshot {
   body_mesh_required?: boolean;
   body_input?: unknown | null;
   silhouette: {
-    cut_type: string;
+    cut_type: SceneCut;
     s_start: number;
     s_end: number;
+    open_toe: boolean;
+    welt_height: number;
+    lace_welt: boolean;
+    back_seam: boolean;
+    thigh_squish: number;
     [key: string]: unknown;
   };
   textile: {
@@ -120,6 +156,9 @@ export interface RecipeSnapshot {
     weave_type: string;
     sheen: number;
     oiliness: number;
+    reinforced_toe: boolean;
+    reinforced_heel: boolean;
+    reinforced_gusset: boolean;
     coat_weight_override?: number | null;
     coat_roughness_override?: number | null;
     specular_roughness_override?: number | null;
@@ -137,11 +176,11 @@ export interface RecipeSnapshot {
   style: {
     profile: string;
     debug_view: string;
-    lighting: string;
+    lighting: SceneLighting;
     [key: string]: unknown;
   };
   pose: {
-    preset: string;
+    preset: PosePreset;
     mannequin: string;
     animate_walk: boolean;
     [key: string]: unknown;
@@ -182,6 +221,7 @@ export interface StudioSnapshot {
   optics_resolution_valid: boolean;
   kpi: MetricKpiSnapshot;
   openpbr: OpenPbrSnapshot;
+  style_ui: StyleUiMeta;
   local_mannequins: LocalMannequinEntry[];
   wear: WearSnapshot;
 }
