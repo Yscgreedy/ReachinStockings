@@ -5,11 +5,15 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Default)]
 pub(crate) struct CapMap {
+    #[cfg(test)]
+    pub(crate) clip_origins: Vec<ClipOrigin>,
     // (constructor id, side index) per retained cap vertex. Cut loop excluded.
     pub(crate) levels: [BTreeMap<u32, (u32, usize)>; 3],
 }
 impl CapMap {
     pub(crate) fn capture(&mut self, trace: &BuildTrace, maps: [&[Option<LodDestination>]; 2]) {
+        #[cfg(test)]
+        self.clip_origins.clone_from(&trace.clip_origins);
         for (i, origin) in trace.clip_origins.iter().enumerate() {
             let ClipOrigin::Original {
                 source_vertex: id, ..
