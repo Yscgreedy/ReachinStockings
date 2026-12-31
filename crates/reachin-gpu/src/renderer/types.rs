@@ -20,6 +20,7 @@ pub(super) struct GpuVertex {
     pub(super) metric: [f32; 4],
     pub(super) gap: f32,
     pub(super) posed_area: f32,
+    pub(super) knit: [f32; 4],
 }
 
 impl From<&GarmentVertex> for GpuVertex {
@@ -41,6 +42,7 @@ impl From<&GarmentVertex> for GpuVertex {
             metric: [0.; 4],
             gap: -1.,
             posed_area: 0.,
+            knit: super::knit::DISABLED,
         }
     }
 }
@@ -181,6 +183,7 @@ pub(super) struct AccessoryDrawBatch {
 pub(super) struct MeshKey {
     pub(super) body_source: Result<BodySource, String>,
     pub(super) body_revision: u64,
+    pub(super) knit: Option<reachin_core::industrial::IndustrialSpec>,
     pub(super) silhouette: StockingSilhouette,
     pub(super) contact: crate::ContactMeshKey,
     pub(super) accessories_geo: Vec<AccessoryGeometryKey>,

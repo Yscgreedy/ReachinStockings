@@ -87,6 +87,7 @@ struct VertexIn {
     @location(8) metric: vec4<f32>,
     @location(9) gap: f32,
     @location(10) posed_area: f32,
+    @location(11) knit: vec4<f32>,
 };
 
 struct VertexOut {
@@ -102,6 +103,7 @@ struct VertexOut {
     @location(8) gap: f32,
     @location(9) rest_stretch_proxy: f32,
     @location(10) posed_area: f32,
+    @location(11) knit: vec4<f32>,
 };
 
 struct BackdropOut {

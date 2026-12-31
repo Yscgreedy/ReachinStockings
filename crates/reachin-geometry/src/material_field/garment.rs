@@ -86,6 +86,10 @@ pub struct Garment {
 }
 
 impl Garment {
+    /// Consume the atlas after extracting a render stream for this exact mesh.
+    pub fn into_assets(self) -> StockingAssetSet {
+        self.assets
+    }
     pub fn assets(&self) -> &StockingAssetSet {
         &self.assets
     }

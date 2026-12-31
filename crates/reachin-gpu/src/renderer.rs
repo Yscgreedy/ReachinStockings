@@ -7,6 +7,8 @@ use reachin_core::{GarmentCutTemplate, OpenPbrSurface};
 use crate::{MeshStats, SharedViewportState};
 
 mod kinematic_area;
+mod knit;
+pub use knit::KnitCoverage;
 mod optical_diagnostic;
 mod passes;
 mod pipelines;
@@ -87,6 +89,8 @@ pub struct StockingRenderer {
     knit_view: Option<wgpu::TextureView>,
     knit_sampler: Option<wgpu::Sampler>,
     cached_body_profile: Option<(BodySource, u64, SharedBodyProfile)>,
+    knit_enabled: bool,
+    knit: Option<knit::KnitStream>,
     uploaded_mesh_key: Option<MeshKey>,
     bundle_enabled: bool,
     bundle_attempted: bool,
@@ -243,6 +247,8 @@ impl StockingRenderer {
             knit_view: None,
             knit_sampler: None,
             cached_body_profile: None,
+            knit_enabled: false,
+            knit: None,
             uploaded_mesh_key: None,
             bundle_enabled: false,
             bundle_attempted: false,
@@ -344,6 +350,7 @@ impl StockingRenderer {
         let mesh_key = MeshKey {
             body_source: BodySource::from_recipe(&recipe),
             body_revision,
+            knit: self.use_knit(&recipe).then(|| recipe.industrial.clone()),
             silhouette: recipe.silhouette.clone(),
             contact: crate::contact_mesh_key(&recipe),
             accessories_geo: recipe.accessories_geometry_key(),
@@ -368,7 +375,8 @@ impl StockingRenderer {
                         false,
                         None,
                     ));
-                    self.stocking_mesh = Some(Self::upload_mesh(
+                    self.stocking_mesh = Some(Self::upload_shell(
+                        self.knit.as_ref(),
                         device,
                         &assets.lod0.vertices,
                         &assets.lod0.indices,
@@ -483,7 +491,7 @@ impl StockingRenderer {
                         v.metric = metric;
                         v.gap = gap;
                     }
-                    queue.write_buffer(&mesh.vertex, 0, bytemuck::cast_slice(&gpu_verts));
+                    knit::write_vertices(self.knit.as_ref(), queue, &mesh.vertex, &gpu_verts);
                 }
                 let summary = solver.summarize("live", phase);
                 let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -508,7 +516,8 @@ impl StockingRenderer {
             self.dynamic_config = None;
             self.dynamic_last_wall_sec = None;
             if let Some(assets) = &self.dynamic_assets {
-                self.stocking_mesh = Some(Self::upload_mesh(
+                self.stocking_mesh = Some(Self::upload_shell(
+                    self.knit.as_ref(),
                     device,
                     &assets.lod0.vertices,
                     &assets.lod0.indices,
@@ -563,7 +572,7 @@ impl StockingRenderer {
             && let Some(area) = &mut mesh.kinematic_area
             && area.update(&assets.lod0, &palette)
         {
-            queue.write_buffer(&mesh.vertex, 0, bytemuck::cast_slice(area.vertices()));
+            knit::write_vertices(self.knit.as_ref(), queue, &mesh.vertex, area.vertices());
         }
         let skin_u = SkinUniforms {
             joints: palette.matrices,

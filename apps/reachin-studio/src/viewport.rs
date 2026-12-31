@@ -70,8 +70,10 @@ impl NshStockingAdapter {
         waker: ViewportWaker,
         bundle: SharedBundlePreview,
     ) -> Self {
+        let mut inner = StockingRenderer::new(state.clone());
+        inner.set_material_knit(std::env::var("REACHIN_MATERIAL_KNIT").as_deref() == Ok("1"));
         Self {
-            inner: StockingRenderer::new(state.clone()),
+            inner,
             bundle,
             state,
             waker,

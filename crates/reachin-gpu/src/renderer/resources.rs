@@ -324,6 +324,17 @@ impl StockingRenderer {
         garment: bool,
         contact: Option<&reachin_geometry::contact::Contact>,
     ) -> MeshBuffers {
+        Self::upload_shell(None, device, verts, indices, garment, contact)
+    }
+
+    pub(super) fn upload_shell(
+        knit: Option<&super::knit::KnitStream>,
+        device: &wgpu::Device,
+        verts: &[GarmentVertex],
+        indices: &[u32],
+        garment: bool,
+        contact: Option<&reachin_geometry::contact::Contact>,
+    ) -> MeshBuffers {
         let mut gpu_verts: Vec<GpuVertex> = verts.iter().map(GpuVertex::from).collect();
         if garment {
             let metrics = reachin_geometry::strain::vertex_metrics(verts, indices);
@@ -335,9 +346,13 @@ impl StockingRenderer {
         if let Some(c) = contact {
             for (v, &h) in gpu_verts.iter_mut().zip(&c.gap) { v.gap = h; }
         }
+        let expanded = knit.map(|stream| stream.expand(&gpu_verts));
+        let draw_vertices = expanded.as_deref().unwrap_or(&gpu_verts);
+        let sequential = knit.map(|_| (0..indices.len() as u32).collect::<Vec<_>>());
+        let indices = sequential.as_deref().unwrap_or(indices);
         let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("reachin_vb"),
-            contents: bytemuck::cast_slice(&gpu_verts),
+            contents: bytemuck::cast_slice(draw_vertices),
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
         let index = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -357,6 +372,7 @@ impl StockingRenderer {
         self.body_mesh = None;
         self.stocking_mesh = None;
         self.accessory_batches.clear();
+        self.knit = None;
         self.dynamic_assets = None;
         self.dynamic_solver = None;
         self.dynamic_mesh_scratch = None;
@@ -459,7 +475,18 @@ impl StockingRenderer {
             }
         };
         self.skeleton = body.skeleton().clone();
-        let assets = generate_stocking_assets_for_body(recipe, body.as_ref());
+        self.knit = None;
+        let assets = if self.use_knit(recipe) {
+            let chart = reachin_geometry::material_field::garment::generate(
+                recipe, body.as_ref(), reachin_core::product::AssetRef {
+                    id: "viewport".into(), revision: 3,
+                },
+            )?;
+            self.knit = Some(super::knit::KnitStream::new(&chart));
+            chart.into_assets()
+        } else {
+            generate_stocking_assets_for_body(recipe, body.as_ref())
+        };
         if assets.lod0.indices.is_empty() {
             return Err("No garment triangles at this cut range on the selected body".to_owned());
         }

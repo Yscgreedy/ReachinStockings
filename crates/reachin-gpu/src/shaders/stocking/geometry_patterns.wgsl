@@ -190,6 +190,7 @@ fn eval_vertex(in: VertexIn) -> VertexOut {
     out.metric = in.metric;
     out.gap = in.gap;
     out.posed_area = in.posed_area;
+    out.knit = in.knit;
     out.normal = posed_n;
     out.tangent = vec4<f32>(posed_t, in.tangent.w);
     out.uv = in.uv;
