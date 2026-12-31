@@ -117,7 +117,9 @@ jobs:
           foreach ($test in @(
             'native_module_generates_complete_typescript_declarations',
             'session_store_preserves_state_across_bridge_reattach_and_counts_adapter_binds',
-            'scene_bridge_bundled_commands_and_refusals_preserve_unrelated_state'
+            'scene_bridge_bundled_commands_and_refusals_preserve_unrelated_state',
+            'style_bridge_commands_refusals_and_ui_meta_preserve_unrelated_state',
+            'style_ui_meta_tracks_legacy_decoration_and_clear_removes_it'
           )) {
             if (@($receipt | Where-Object { [string]$_ -ceq "test $test ... ok" }).Count -ne 1) {
               throw "Required Studio bridge test did not pass exactly once: $test"
@@ -388,8 +390,9 @@ jobs:
           )
           $appTest = 'apps/reachin-studio/App.test.tsx'
           $sceneTest = 'apps/reachin-studio/ui/src/ScenePanel.test.tsx'
-          if ($tests.Count -eq 0 -or $appTest -cnotin $tests -or $sceneTest -cnotin $tests) {
-            throw "No tracked Studio TSX tests, or required test missing: $appTest / $sceneTest"
+          $styleTest = 'apps/reachin-studio/ui/src/StyleTab.test.tsx'
+          if ($tests.Count -eq 0 -or $appTest -cnotin $tests -or $sceneTest -cnotin $tests -or $styleTest -cnotin $tests) {
+            throw "No tracked Studio TSX tests, or required test missing: $appTest / $sceneTest / $styleTest"
           }
 
           # NSH verbose Cargo progress is on stderr; stdout is versioned JSON.
@@ -432,6 +435,18 @@ jobs:
             throw "Required NSH test did not pass exactly once: $sceneTest / $sceneName"
           }
           Write-Host "NSH passed: $sceneTest / $sceneName"
+          $styleResults = @($report.files | Where-Object { $_.file.Replace([char]92,[char]47) -ceq $styleTest })
+          if ($styleResults.Count -ne 1) { throw "Missing or duplicate StyleTab receipt: $styleTest" }
+          foreach ($styleName in @(
+            'mounted TSX 5-tab Studio shell, StyleTab, and BottomDock control native state',
+            'Studio keyboard shortcuts match legacy bindings and ignore repeats or modifiers'
+          )) {
+            $styleReceipt = @($styleResults[0].tests | Where-Object { $_.name -ceq $styleName })
+            if ($styleReceipt.Count -ne 1 -or $styleReceipt[0].status -cne 'passed') {
+              throw "Required NSH test did not pass exactly once: $styleTest / $styleName"
+            }
+            Write-Host "NSH passed: $styleTest / $styleName"
+          }
           Write-Host "NSH summary: $($report.summary.passed) passed, $($report.summary.failed) failed, $($report.summary.skipped) skipped"
       - name: Verify mounted TSX exports against the original CLI reports
         shell: pwsh

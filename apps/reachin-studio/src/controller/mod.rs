@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use reachin_core::{
-    CutType, DebugViewMode, LightingPreset, OpenPbrSurface, PosePreset, PresetCutDefaults, Recipe, StyleProfile,
-    create_design, create_design_for_body,
+    CutType, DebugViewMode, GarmentCutTemplate, LightingPreset, OpenPbrSurface, PRESETS,
+    PosePreset, PresetCutDefaults, Recipe, StyleProfile, create_design, create_design_for_body,
 };
 use reachin_export::validate_optics_v1_resolution;
 use reachin_gpu::renderer::BundleStatus;
@@ -183,6 +183,49 @@ pub enum PoseAdjustmentField {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReinforcedZone {
+    Toe,
+    Heel,
+    Gusset,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StyleUiMeta {
+    pub has_legacy_decoration: bool,
+    pub has_welt: bool,
+    pub coverage_bounds: [f32; 2],
+    pub coverage_start_edit_bounds: [f32; 2],
+    pub coverage_end_edit_bounds: [f32; 2],
+    pub coverage_start_fraction: f32,
+    pub coverage_end_fraction: f32,
+    pub presets: Vec<String>,
+}
+
+impl StyleUiMeta {
+    pub fn from_recipe(recipe: &Recipe) -> Self {
+        let sil = &recipe.silhouette;
+        let coverage_bounds = sil.coverage_bounds();
+        let coverage_start_edit_bounds = sil.coverage_start_edit_bounds();
+        let coverage_end_edit_bounds = sil.coverage_end_edit_bounds();
+        Self {
+            has_legacy_decoration: recipe.has_legacy_decoration(),
+            has_welt: sil.has_welt(),
+            coverage_bounds,
+            coverage_start_edit_bounds,
+            coverage_end_edit_bounds,
+            coverage_start_fraction: range_fraction(
+                coverage_start_edit_bounds,
+                coverage_bounds[0],
+            ),
+            coverage_end_fraction: range_fraction(coverage_end_edit_bounds, coverage_bounds[1]),
+            presets: PRESETS.iter().map(|p| p.id.to_owned()).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OpenPbrOverrideField {
     CoatWeight,
     CoatRoughness,
@@ -238,6 +281,7 @@ pub struct StudioSnapshot {
     pub optics_resolution_valid: bool,
     pub kpi: MetricKpiSnapshot,
     pub openpbr: OpenPbrSnapshot,
+    pub style_ui: StyleUiMeta,
     pub local_mannequins: Vec<LocalMannequinEntry>,
     pub wear: WearSnapshot,
 }
@@ -422,6 +466,7 @@ impl StudioController {
             optics_resolution_valid: validate_optics_v1_resolution(&self.recipe.export).is_ok(),
             kpi: MetricKpiSnapshot::from_recipe(&self.recipe),
             openpbr: OpenPbrSnapshot::from_recipe(&self.recipe),
+            style_ui: StyleUiMeta::from_recipe(&self.recipe),
             local_mannequins,
             wear: self.wear.snapshot(),
         }
@@ -566,6 +611,26 @@ impl StudioController {
 
     pub fn clear_legacy_decoration(&mut self) {
         self.mutate(Recipe::clear_legacy_decoration);
+    }
+
+    pub fn set_thigh_squish(&mut self, squish: f32) {
+        self.mutate(|rc| rc.silhouette.thigh_squish = squish);
+    }
+
+    pub fn set_welt_height(&mut self, height: f32) {
+        self.mutate(|rc| rc.silhouette.welt_height = height);
+    }
+
+    pub fn set_open_toe(&mut self, open_toe: bool) {
+        self.mutate(|rc| rc.silhouette.open_toe = open_toe);
+    }
+
+    pub fn set_reinforced_zone(&mut self, zone: ReinforcedZone, enabled: bool) {
+        self.mutate(|rc| match zone {
+            ReinforcedZone::Toe => rc.textile.reinforced_toe = enabled,
+            ReinforcedZone::Heel => rc.textile.reinforced_heel = enabled,
+            ReinforcedZone::Gusset => rc.textile.reinforced_gusset = enabled,
+        });
     }
 
     pub fn toggle_top_color(&mut self) {

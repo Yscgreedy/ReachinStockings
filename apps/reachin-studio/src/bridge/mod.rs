@@ -3,6 +3,7 @@
 
 mod dialogs;
 pub mod session_store;
+mod style;
 
 use nsh_core::JsonValue;
 use nsh_core::prelude::{Instance, Registry, class};
@@ -206,6 +207,16 @@ impl StudioBridge {
             }
         }
         serde_json::to_value(ctrl.snapshot()).map_err(|e| e.to_string())
+    }
+
+    /// Dispatch a validated Style-tab or stage-dock mutation and return the updated `StudioSnapshot`.
+    pub fn style_dispatch(&self, command: JsonValue) -> Result<JsonValue, String> {
+        let mut ctrl = self
+            .handle
+            .controller
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        style::dispatch(&mut ctrl, command)
     }
 
     /// Change bundled scene controls using the same native controller as the Rust UI.
