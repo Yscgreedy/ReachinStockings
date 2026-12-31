@@ -2,6 +2,8 @@ use super::*;
 use reachin_core::CutType;
 use std::collections::HashSet;
 
+mod material_origins;
+
 fn assert_same_generated_mesh(a: &GeneratedMesh, b: &GeneratedMesh) {
     assert_eq!(a.name, b.name);
     assert_eq!(a.indices, b.indices);
