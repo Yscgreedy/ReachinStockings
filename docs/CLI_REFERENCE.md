@@ -1,6 +1,6 @@
 # `reachin-cli` Command Reference
 
-Verified against `main` (`6bd637ccfbee07ea91bf6d418d71813f726695c4`) in [`crates/reachin-cli/src/main.rs`](../crates/reachin-cli/src/main.rs) (`main` dispatch). The table covers all 19 top-level commands. Run with `cargo run --locked -p reachin-cli -- <command> ...`. With no command or an unknown command, the usage is printed and the process exits unsuccessfully; `product-library --help` has its own successful help entry.
+Verified against `main` (`6bd637ccfbee07ea91bf6d418d71813f726695c4`) in [`crates/reachin-cli/src/main.rs`](../crates/reachin-cli/src/main.rs) (`main` dispatch). The table covers all 20 top-level commands. Run with `cargo run --locked -p reachin-cli -- <command> ...`. With no command or an unknown command, the usage is printed and the process exits unsuccessfully; `product-library --help` has its own successful help entry.
 
 | Command | Dispatch line | Handler | Role |
 | --- | --- | --- | --- |
@@ -23,6 +23,7 @@ Verified against `main` (`6bd637ccfbee07ea91bf6d418d71813f726695c4`) in [`crates
 | `validate-industrial` | 894 | `validate_industrial` | Validate an industrial spec or recipe (optional `--coupon-json`) |
 | `dynamic-experiment` | 901 | `run_dynamic_experiment` | Run knee/ankle dynamic experiment (optional `--ablation`) |
 | `decoupled-dynamics` | 908 | `run_decoupled_dynamics` | Run decoupled dynamics report (`--max-level 0\|1\|2`) |
+| `adaptive-refinement` | 915 | `adaptive_refinement::run` | Run fixed-budget adaptive refinement benchmark and write `comparison_report.json` + `error_map.json` (see [ADAPTIVE_REFINEMENT.md](ADAPTIVE_REFINEMENT.md)) |
 
 ## Export and body routing
 
