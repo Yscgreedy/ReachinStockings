@@ -111,6 +111,7 @@ The pose endpoints and LOD meshes still come from the Rust fixture, not
 a live Blender rig. The raw receipt and measured outputs are under
 `$root/run` and the host log is `$root/host.log`.
 
-This candidate awaits an installed host run. The existing report.json is
-Standard only. The lightweight Python tests use synthetic receipt data
+The installed Athletic left calf seam acceptance (`#389`) is wired into
+`.github/workflows/blender-native.yml`. The existing checked-in `report.json`
+is Standard only. The lightweight Python tests use synthetic receipt data
 and do not measure Blender, physical garment fit or Generic U continuity.

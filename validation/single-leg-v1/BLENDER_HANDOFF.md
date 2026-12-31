@@ -213,7 +213,9 @@ course fractions; report actual checked dimension/unit fraction ULP
 differences rather than asserting a parser discrepancy if none occurs.
 It performs the same native tests and requires the distinct
 `BLENDER_SINGLE_LEG_ACTUAL_PASS` marker. No renderer, duplicate Rust build,
-or external file upload. Local Cargo/actual CLI is unavailable; fresh hosted
-actual result and existing gates remain mandatory. #165/#217 are partial:
+or external file upload. `.github/workflows/blender-native.yml` runs both
+`tools/test_blender_single_leg.py -- --cli target/release/reachin-cli` and
+`plugins/blender/test_single_leg_addon.py` in CI; no local Cargo/Blender run
+is claimed in this documentation audit. #165/#217 are partial:
 no LOD1/2 handoff, native Product operator, actual pattern application,
 host optical/visual parity, physical or posed character acceptance.
