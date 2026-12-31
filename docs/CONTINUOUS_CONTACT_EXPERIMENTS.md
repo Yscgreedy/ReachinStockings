@@ -9,7 +9,7 @@
 | 阶段 | 子文档 | 核心模块（`crates/reachin-geometry/src/`） | 实验范围与边界 |
 | :--- | :--- | :--- | :--- |
 | 静态重采样 | [rim-and-handoff.md](continuous-contact/rim-and-handoff.md) | `dynamics/guarded/initial_resample.rs` | 仅静态；Athletic 0.15 mm 455→453 顶点、813→811 面通过 `CertifiedClear`；Standard 0.15 mm 与 Generic 0.6 mm 保持拒绝。 |
-| 冻结源回放 | [rim-and-handoff.md](continuous-contact/rim-and-handoff.md) | `dynamics/guarded/frozen_replay.rs` | 仅运动学源跟随；固定绑定地面 `evaluate_motion`；Ankle 达到 `flex=1.000`（0.8666665 s），Knee 在 0.3753907 s 触发 0.015 mm 边缘预算拒绝。 |
+| 冻结源回放 | [rim-and-handoff.md](continuous-contact/rim-and-handoff.md) | `dynamics/guarded/frozen_replay.rs` | 仅运动学源跟随；`evaluate_motion` 固定使用绑定姿态的地面基准（非预览地面）；Ankle 达到 `flex=1.000`（0.8666665 s），Knee 最后通过状态为 0.3753907 s，后续步请求因 0.015 mm 边缘预算被拒绝。 |
 | 目标约束交接 | [rim-and-handoff.md](continuous-contact/rim-and-handoff.md) | `dynamics/guarded/frozen_replay/kinematic_targets.rs` | 只读区分 `Pinned`（边缘与带外）与 `FreeReference`（内部自由参考），不施加力或移动节点。 |
 | 原始动态审计 | [rim-and-handoff.md](continuous-contact/rim-and-handoff.md) | `dynamics/guarded.rs` | Generic 0.15 mm 运动审计（Stationary 2.0 s / Ankle 0.275264 s / Knee 0.259913 s / Crossed leg 0.316608 s）。 |
 | 名义材料/质量交接 | [rim-and-handoff.md](continuous-contact/rim-and-handoff.md) | `envelope/resampled_rim/material_handoff.rs` | 由不可变中性源推导 `rho * sum(A0)` 守恒的名义面积与质量账本；不定义无应力参考管或实测纱线质量。 |
@@ -21,9 +21,13 @@
 ## 共享不变量
 
 - **opt-in 与默认隔离**：所有 `#292` 实验均为显式按需启用，不修改默认 `GuardedSolver::new`、常规动态求解器、静态导出、渲染管线或 C ABI。
-- **双层完整认证**：涉及变形的物理步必须同时通过完整中面线性 CCD（含硬距离与每面 proxy 包络）和零额外厚度的显式内外表面/切口壁壳 CCD（1,812 三角面，含 190 切口壁面），以及独立原始人体/非邻接布面端点检查；任一失败即原子回滚，不消耗时间。
+- **通过才提交**：动态实验按各自门禁决定接受或拒绝；拒绝的候选不提交，不推进已接受状态的时间。
 - **源身份与材料隔离**：`SourceIdentity` 仅绑定源人体、拓扑与图集，不代表材料参数等价；下游必须显式绑定不可变的名义材料/质量账本。
 - **诚实边界**：全部实验均为工程可行性与数值一致性诊断，不包含摩擦、实测织物标定、整件耦合、宿主适配器验证或实时帧率承诺。
+
+## 动态门禁按夹具区分
+
+C2、C2.2 与 C3b 报告的动态步在完整中面线性 CCD 后，还须通过独立的显式内外表面及切口壁壳 CCD；所列 Athletic 夹具的显式壳有 1,812 个三角面（含 190 个切口壁面），不是所有 `#292` 路径的门禁。冻结回放与原始 `GuardedSolver` 运动审计各自保留原有的接触与独立检查，详见子文档；C3a 的显式壳检查是静态端点对照，不推进时间。
 
 ## 子文档路由
 
