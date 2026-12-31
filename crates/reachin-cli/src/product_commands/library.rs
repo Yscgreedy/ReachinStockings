@@ -10,19 +10,10 @@ use std::{
 use super::{read_text, write_json};
 use reachin_core::{
     product::{AssetRef, ProductDocument},
-    product_compiler::{Compilation, compile_product},
-    product_library::{ProductLibrary, Provenance},
+    product_compiler::compile_product,
+    product_library::{FROZEN_SNAPSHOT_LIMIT, FrozenRecipeSnapshot, ProductLibrary, Provenance},
 };
 use serde_json::json;
-use sha2::{Digest, Sha256};
-
-fn sha256(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 const HELP: &str = "reachin-cli product-library
   add [--library FILE] --document PRODUCT --source TEXT --license TEXT --out NEW
   index --library FILE
@@ -116,44 +107,13 @@ fn publish(path: &Path, contents: &str) -> Result<(), String> {
 // A bounded stdin transaction lets the host pin the exact bytes it checked.
 // Reuse the checked Product V1 compiler and metadata-preserving conversion.
 fn snapshot_recipe() -> Result<String, String> {
-    const LIMIT: usize = 1024 * 1024;
     let mut text = String::new();
     io::stdin()
         .lock()
-        .take((LIMIT + 1) as u64)
+        .take((FROZEN_SNAPSHOT_LIMIT + 1) as u64)
         .read_to_string(&mut text)
         .map_err(|e| format!("snapshot input: {e}"))?;
-    if text.len() > LIMIT {
-        return Err("snapshot exceeds 1 MiB".into());
-    }
-    let library = ProductLibrary::from_json(&text)?;
-    let mut roots = library.instances();
-    let (instance, provenance) = roots.next().ok_or("empty snapshot")?;
-    if roots.next().is_some() || library.freeze(instance)? != text {
-        return Err("expected one canonical product-library freeze output".into());
-    }
-    let doc = library.resolve(instance)?;
-    let Compilation::Legacy { report, recipe } = compile_product(&doc)? else {
-        return Err("snapshot has no supported legacy recipe".into());
-    };
-    let mut checked = (*recipe).clone();
-    checked.sanitize();
-    if checked != *recipe {
-        return Err("snapshot recipe would need normalization".into());
-    }
-    let recipe = doc.to_recipe_json()?;
-    Ok(json!({
-        "version": 1,
-        "snapshot_sha256": sha256(&text),
-        "recipe_sha256": sha256(&recipe),
-        "instance": instance,
-        "product": doc.product.key,
-        "material": doc.material.key,
-        "provenance": provenance,
-        "dependencies": report.dependencies,
-        "recipe_json": recipe,
-    })
-    .to_string())
+    Ok(FrozenRecipeSnapshot::checked(&text)?.receipt().to_string())
 }
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {

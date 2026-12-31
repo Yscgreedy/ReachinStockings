@@ -476,9 +476,33 @@ impl StudioCtx {
         });
     }
 
+    pub(crate) fn open_frozen_product_dialog(&self) {
+        let c = self.clone();
+        spawn(async move {
+            match file_dialog()
+                .title("导入冻结产品（创建配方编辑副本）")
+                .button_label("导入")
+                .filter(FileFilter::new("Frozen Product Library", ["json"]))
+                .open_file()
+                .await
+            {
+                Ok(Some(path)) => {
+                    let read = blocking(move || crate::controller::body_export::read_frozen_product(&path)).await;
+                    match read {
+                        Ok(Ok(snapshot)) => c.exec(|ctrl| ctrl.load_frozen_product(snapshot)),
+                        Ok(Err(err)) => c.exec(|ctrl| ctrl.set_export_status(format!("冻结产品导入失败：{err}"))),
+                        Err(err) => c.exec(|ctrl| ctrl.set_export_status(format!("任务失败：{err:?}"))),
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => c.exec(|ctrl| ctrl.set_export_status(format!("打开对话框失败：{err}"))),
+            }
+        });
+    }
+
     pub(crate) fn save_recipe_dialog(&self) {
         let c = self.clone();
-        let recipe = c.recipe.get();
+        let (recipe, source_frozen) = c.exec(|ctrl| (ctrl.recipe.clone(), ctrl.frozen_recipe_copy));
         spawn(async move {
             match file_dialog()
                 .title("保存配方文件")
@@ -489,9 +513,10 @@ impl StudioCtx {
                 .await
             {
                 Ok(Some(path)) => {
+                    let (current_frozen, protected) = c.exec(|ctrl| (ctrl.frozen_recipe_copy, ctrl.frozen_sources.clone()));
+                    let fresh_only = source_frozen || current_frozen;
                     let write_res = blocking(move || {
-                        let json = recipe.to_json_pretty().map_err(|e| e.to_string())?;
-                        std::fs::write(&path, json).map_err(|e| e.to_string())?;
+                        crate::controller::body_export::write_recipe_file(&path, &recipe, fresh_only, &protected)?;
                         Ok::<_, String>(path)
                     })
                     .await;

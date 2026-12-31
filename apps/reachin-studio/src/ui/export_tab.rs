@@ -298,6 +298,7 @@ pub(super) fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
     // 2. Recipe Load / Save
     let c_open = ctx.clone();
     let c_save = ctx.clone();
+    let c_frozen = ctx.clone();
     panel = panel.child(
         card()
             .child(card_title("配方文件 (.rsk.json)"))
@@ -343,6 +344,29 @@ pub(super) fn build_export_tab(ctx: StudioCtx) -> impl IntoElement {
                                     .text_color(text_primary()),
                             ),
                     ),
+            )
+            .child(
+                view()
+                    .items_center()
+                    .justify_center()
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(bg_hover())
+                    .border(px(1.0))
+                    .border_color(border_subtle())
+                    .cursor_pointer()
+                    .on_press(move |_: &PressEvent| c_frozen.open_frozen_product_dialog())
+                    .child(
+                        text("导入冻结产品为编辑副本…")
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(text_primary()),
+                    ),
+            )
+            .child(
+                text("冻结快照只读；保存为新配方，再打开配方即可恢复普通保存。")
+                    .text_size(px(10.5))
+                    .text_color(text_secondary()),
             ),
     );
 
