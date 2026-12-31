@@ -53,6 +53,11 @@ reachin-cli regional-fit --package selected-leg --input regional-request.json \
   或地址矛盾；非整数坐标 JSON 往返允许 1e−10 数值容差，整数地址、
   identity 保持精确。轴路径 lift U 恒定、V 严格前进、端点吻合明确
   reference 区间。不是搜索/自动规划路径。
+- 可选 `chart_triangles`：1–256 个不同的输出三角形，每项为
+  `{output_triangle,source_triangle,source_vertices}`，最后一项是
+  三个按来源面的顺序排列的顶点 ID。它们必须与选定的已映射 LOD0
+  回执完全匹配；不是任意三个顶点、自动邻域或者重哈希后的任意外部网格。
+  未提供该项时不计算且不追加字段。
 - 可选 `material:{material_asset,ledger,allocation}`；asset 必须和已
   绑定且通过 SHA 验证的实际产品模板材质 key 相同。`ledger` 是
   显式 #202 `LedgerInput`，用真正模板 typed `Fabric` 重新校验计算，
@@ -80,9 +85,32 @@ F/shear 未提供独立输入时 unknown（真实轴/环长度不足以推导完
 任何结果均不声称人体测量、压力、仿真、真实贴合、全区域物理覆合，
 不钳位伸长，不根据实际或投影长度删除松弛材料域。
 
+### 局部材料梯度（可选）
+
+`chart_gradients` 对每个显式三角形重放三个已绑定角点，使用作者声明
+的周长与区段长度将 lift U、V 的差值换算为米制松弛边；不读取渲染 UV。
+两条边构成 `D_rest`，实际 GLB 米制边构成
+`D_mesh`。报告 `F = D_mesh · inverse(D_rest)`
+的两列（m/m；分别为环向/横列走向与轴向/纵行走向），以及列范数
+（两个方向的伸长比）、列夹角的余弦（未剪切时为零）、列叉乘的范数
+（无符号面积比）。`chart_winding` 是命名 chart 下有序 2D 三角形的
+方向，不判断 3D 反转、穿透或力学稳定性。保留显式亚整圈 seam lift，
+不自动取最短跨缝路径；整圈相位别名、缺失或不匹配的来源、重复角、
+退化或无法表示的度量拒绝整个回执。
+
+使用的是作者声明松弛 chart 和实际 packed **绑定姿态**袜体，
+不是动画变形、真实织物标定或人体测量。局部结果不进入
+`regional` 分区路径/F、余量、面积分割或质量/纱长账本；无独立
+数据的旧区域量仍为 unknown。不推断全区域覆盖。
+
 ## 验收范围
 
 `cargo test --locked -p reachin-cli --test single_leg_cli actual_generated_source_path_regional_fit_preserves_reference_and_material -- --nocapture`
+
+同一实际托管网格测试也选取一个确切的来源三角形，独立从
+GLB 角点与作者 map 重算梯度，核对两个伸长方向、剪切和面积比，
+保持旧账本，拒绝错误来源/顶点顺序、未映射、重复和超过上限的请求。
+单元控制覆盖旋转、双向缩放、剪切、反序、显式跨缝和退化拒绝。
 
 真实 hosted 测试先生成选中开口左腿，给两片明确源三角形分配合成
 300 mm 松弛区 chart，依赖实际输出对应源点 2690→3351→2743（预先

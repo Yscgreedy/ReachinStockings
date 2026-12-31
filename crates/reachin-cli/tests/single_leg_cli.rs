@@ -665,6 +665,56 @@ fn actual_generated_source_path_regional_fit_preserves_reference_and_material() 
     assert!(report["regional"]["retained_g"]["reference"].is_null()&&q["reference_area_m2"]["reference"].is_null());
     println!("REGIONAL_FIT_218 actual LOD0 arc={arc:.9} mm projection={projection:.9} mm mapped=220 mm reference=300 mm gap=80 mm");
 
+    assert!(report.get("chart_gradients").is_none(), "legacy reports must not gain fields");
+    let selected = uint(&e0["output_triangle"]);
+    let face = sidecar["lods"][0]["triangles"].as_array().unwrap().iter()
+        .find(|row| uint(&row["output_triangle"]) == selected).unwrap();
+    let selection = json!({"output_triangle":selected,"source_triangle":5943,"source_vertices":[2687,3351,2690]});
+    let mut chart_request = request.clone();
+    chart_request["chart_triangles"] = json!([selection]);
+    write(&chart_request);
+    let chart_out = root.join("local-chart-fit.json");
+    let result = run_regional_fit(&package,&input,&chart_out);
+    assert!(result.status.success(),"local chart fit: {}",String::from_utf8_lossy(&result.stderr));
+    let chart_report:Value = serde_json::from_slice(&fs::read(&chart_out).unwrap()).unwrap();
+    assert_eq!(chart_report["regional"], report["regional"]);
+    assert_eq!(chart_report["observations"], report["observations"]);
+    let gradients = chart_report["chart_gradients"].as_array().unwrap();
+    assert_eq!(gradients.len(), 1);
+    let local = &gradients[0];
+    assert_eq!(local["source_vertices"], json!([2687,3351,2690]));
+    assert_eq!(local["output_triangle"], json!(selected));
+    assert_eq!(local["scope"], "local_generated_lod0_bind_triangle_relative_to_authored_nominal_chart");
+    // The authored 2690 -> 3351 edge is exactly axial. Independently
+    // recover Fv there and Fu from the third packed corner, using only
+    // the declared map and its source barycentric support (not cached samples).
+    let from = uint(&e0["from_corner"]);
+    let to = uint(&e0["to_corner"]);
+    let third = (0..3).find(|&i| i != from && i != to).unwrap();
+    let third_vertex = u32le(&indices[(selected*3+third)*4..(selected*3+third+1)*4]);
+    let p3 = pos(third_vertex);
+    let bary = &face["corners"][third]["barycentric"];
+    let du = num(&bary[0]) * (20. / 344.) * 0.287;
+    let dv = (num(&bary[0])*55. + num(&bary[1])*110.) * 0.001;
+    assert!(du > 0.);
+    let v = std::array::from_fn::<_,3,_>(|i| (p1[i]-p0[i])/0.110);
+    let u = std::array::from_fn::<_,3,_>(|i| (p3[i]-p0[i]-dv*v[i])/du);
+    let norm = |x: [f64;3]| x.into_iter().map(|a| a*a).sum::<f64>().sqrt();
+    let (su, sv) = (norm(u), norm(v));
+    let cos = u.into_iter().zip(v).map(|(a,b)|a*b).sum::<f64>()/(su*sv);
+    let gradient = &local["gradient"];
+    for (axis, col) in [u,v].into_iter().enumerate() {
+        for (k, value) in col.into_iter().enumerate() {
+            near(&gradient["columns_m_per_m"][axis][k], value);
+        }
+    }
+    near(&gradient["circumferential_stretch"], su);
+    near(&gradient["axial_stretch"], sv);
+    near(&gradient["shear_cos"], cos);
+    near(&gradient["area_ratio"], su*sv*(1.-cos*cos).sqrt());
+    println!("LOCAL_CHART_GRADIENT_218 output={selected} source=5943 U={su:.9} V={sv:.9} shear_cos={cos:.9}");
+    fs::remove_file(chart_out).unwrap();
+
     // Explicit #202 material input binds the actual saved template material,
     // instead of inventing mass from UV, optics or geometry. Same mesh bytes.
     let area=|v|Area {value:v,unit:AreaUnit::Mm2,basis:AreaBasis::RelaxedMaterial,source:Source::Nominal};
@@ -705,6 +755,11 @@ fn actual_generated_source_path_regional_fit_preserves_reference_and_material() 
         assert!(!result.status.success()&&!out.exists(),"accepted damaged regional input: {reason}");
         assert!(String::from_utf8_lossy(&result.stderr).contains(reason),"{}",String::from_utf8_lossy(&result.stderr));
     };
+    let mut bad=chart_request.clone();bad["chart_triangles"][0]["source_triangle"]=json!(5750);reject(&bad,"ordered vertices mismatch");
+    let mut bad=chart_request.clone();bad["chart_triangles"][0]["source_vertices"]=json!([3351,2687,2690]);reject(&bad,"ordered vertices mismatch");
+    let mut bad=chart_request.clone();bad["chart_triangles"][0]["output_triangle"]=json!(u32::MAX);reject(&bad,"unmapped chart gradient");
+    let mut bad=chart_request.clone();bad["chart_triangles"]=json!([selection,selection]);reject(&bad,"duplicate chart gradient");
+    let mut bad=chart_request.clone();bad["chart_triangles"]=json!(vec![selection;257]);reject(&bad,"1..=256");
     let mut bad=request.clone();bad["binding"]["side"]=json!("right");reject(&bad,"binding");
     let mut bad=request.clone();bad["binding"]["glb_sha256"]=json!("0".repeat(64));reject(&bad,"stale LOD0");
     let mut bad=request.clone();bad["binding"]["chart_samples_sha256"]=json!("0".repeat(64));reject(&bad,"chart samples SHA256");
