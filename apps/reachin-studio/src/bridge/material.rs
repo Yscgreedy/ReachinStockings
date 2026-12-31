@@ -9,11 +9,26 @@ use reachin_core::{
     DebugViewMode, PatternType, StyleProfile, WeaveType,
     covered::Hand,
     dynamics::DynamicRegion,
-    industrial::{Covering, Source, Unit},
+    industrial::{Covering, IndustrialSpec, Source, Unit},
 };
 use serde::Deserialize;
 
-use crate::controller::StudioController;
+use crate::{controller::StudioController, industrial::Draft};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeferredDraftGuard {
+    recipe_revision: u64,
+    draft: Draft,
+}
+
+fn verify_deferred_guard(ctrl: &StudioController, expected: &DeferredDraftGuard) -> Result<(), String> {
+    let revision = ctrl.shared().lock().unwrap_or_else(|e| e.into_inner()).recipe_revision;
+    if revision != expected.recipe_revision || ctrl.industrial_draft != expected.draft {
+        return Err("industrial draft changed; stale deferred gesture refused".into());
+    }
+    Ok(())
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -52,7 +67,7 @@ pub enum MaterialCommand {
     SetCoverHand { kind: Covering, layer: u8, hand: Hand },
     SetCoverParam { kind: Covering, index: usize, value: f64 },
     // Yarn · Fabric & Machine
-    StageFabricDeferred { index: usize, value: f64 },
+    StageFabricDeferred { index: usize, value: f64, expected: Option<DeferredDraftGuard> },
     SetFabricParam { index: usize, value: f64 },
     SetMachineNeedles { count: Option<u32> },
     SetMachineCylinder { diameter_in: Option<f64> },
@@ -68,8 +83,9 @@ pub enum MaterialCommand {
     PlayDynamicSequence {},
     ToggleDynamicPause {},
     ResetDynamicSimulation {},
-    StageTensionParam { index: usize, value: f64 },
-    CommitStagedIndustrialDraft {},
+    StageTensionParam { index: usize, value: f64, expected: Option<DeferredDraftGuard> },
+    CommitStagedIndustrialDraft { expected: Option<DeferredDraftGuard> },
+    CancelStagedIndustrialDraft { expected: DeferredDraftGuard, restore: Draft, committed: IndustrialSpec },
     // Render & HDRI
     ToggleBundle { filter: bool },
     SetStyleProfile { profile: StyleProfile },
@@ -100,13 +116,8 @@ fn validate_rgb(name: &str, rgb: [f64; 3]) -> Result<[f32; 3], String> {
 }
 
 fn format_draft_number(value: f64) -> String {
-    if value.abs() < 1e-9 {
-        return "0".to_owned();
-    }
-    format!("{value:.6}")
-        .trim_end_matches('0')
-        .trim_end_matches('.')
-        .to_owned()
+    // Typed industrial f64 fields must round-trip without six-decimal loss.
+    value.to_string()
 }
 
 fn check_component_index(index: usize, covering: Covering) -> Result<(), String> {
@@ -330,7 +341,8 @@ pub(super) fn dispatch(ctrl: &mut StudioController, command: JsonValue) -> Resul
         }
 
         // ── Yarn · Fabric & Machine ───────────────────────────────────────────
-        MaterialCommand::StageFabricDeferred { index, value } => {
+        MaterialCommand::StageFabricDeferred { index, value, expected } => {
+            if let Some(expected) = &expected { verify_deferred_guard(ctrl, expected)?; }
             let v = match index {
                 0 => validate_range("relaxed_circumference_mm", value, 100.0, 360.0)?,
                 1 => validate_range("relaxed_length_mm", value, 300.0, 1000.0)?,
@@ -418,7 +430,8 @@ pub(super) fn dispatch(ctrl: &mut StudioController, command: JsonValue) -> Resul
         MaterialCommand::PlayDynamicSequence {} => ctrl.play_dynamic_sequence(),
         MaterialCommand::ToggleDynamicPause {} => ctrl.toggle_dynamic_pause(),
         MaterialCommand::ResetDynamicSimulation {} => ctrl.reset_dynamic_simulation(),
-        MaterialCommand::StageTensionParam { index, value } => {
+        MaterialCommand::StageTensionParam { index, value, expected } => {
+            if let Some(expected) = &expected { verify_deferred_guard(ctrl, expected)?; }
             let v = validate_tension_param(index, value)?;
             let formatted = format_draft_number(v);
             ctrl.edit_and_stage_draft(|draft| {
@@ -426,9 +439,24 @@ pub(super) fn dispatch(ctrl: &mut StudioController, command: JsonValue) -> Resul
                 Ok(())
             })?;
         }
-        MaterialCommand::CommitStagedIndustrialDraft {} => {
-            ctrl.industrial_draft.parse()?;
-            ctrl.commit_staged_industrial_draft()?;
+        MaterialCommand::CommitStagedIndustrialDraft { expected } => {
+            if let Some(expected) = &expected { verify_deferred_guard(ctrl, expected)?; }
+            let spec = ctrl.industrial_draft.parse()?;
+            // Guarded UI submits only actual changed industrial specs.
+            // Preserve the preexisting direct staging/commit behavior.
+            if expected.is_none() || spec != ctrl.recipe.industrial {
+                ctrl.commit_staged_industrial_draft()?;
+            }
+        }
+        MaterialCommand::CancelStagedIndustrialDraft { expected, restore, committed } => {
+            // Unrelated committed edits may advance recipe_revision. Restore
+            // only if the exact owned staged draft and committed industrial
+            // specification are still current, never over a newer draft.
+            if ctrl.industrial_draft != expected.draft || ctrl.recipe.industrial != committed {
+                return Err("industrial draft changed; deferred cancellation refused".into());
+            }
+            restore.parse()?;
+            ctrl.stage_industrial_draft(restore);
         }
 
         // ── Render & HDRI ─────────────────────────────────────────────────────

@@ -8,6 +8,7 @@ import type {
   Covering,
   FabricSource,
   MaterialCommand,
+  DeferredDraftControls,
   StudioSnapshot,
   YarnCrossSectionData,
   YarnUnit,
@@ -80,7 +81,8 @@ export function MaterialYarnSubtab(props: {
   activeComp: number;
   onSelectComp: (index: number) => void;
   expertMode: boolean;
-  dispatchMaterial: (command: MaterialCommand) => void;
+  dispatchMaterial: (command: MaterialCommand) => boolean;
+  deferred: DeferredDraftControls;
 }) {
   const draft = () => props.snapshot.industrial_draft;
   const ui = () => props.snapshot.industrial_ui;
@@ -209,7 +211,8 @@ export function MaterialYarnSubtab(props: {
           max={120}
           step={1}
           editable
-          value={parseField(activeYarn().density, 5)}
+          value={ui().component_densities[compIdx()] ?? parseField(activeYarn().density, 5)}
+          gestureKey={JSON.stringify([draft().covering, compIdx(), activeYarn().unit])}
           formatValue={(v) =>
             activeYarn().unit === "D" ? `${Math.round(v)}D` : `${Math.round(v)}tx`
           }
@@ -230,7 +233,9 @@ export function MaterialYarnSubtab(props: {
           step={1}
           integer
           editable
+          clampTyped
           value={parseField(activeYarn().filaments, 1)}
+          gestureKey={JSON.stringify([draft().covering, compIdx(), activeYarn().unit])}
           formatValue={(v) => `${Math.round(v)}F`}
           onCommit={(value) =>
             props.dispatchMaterial({
@@ -283,12 +288,11 @@ export function MaterialYarnSubtab(props: {
           editable
           value={parseField(draft().fabric[0], 240)}
           formatValue={(v) => `${Math.round(v)}mm`}
-          onStage={(value) =>
-            props.dispatchMaterial({ op: "stage_fabric_deferred", index: 0, value })
+          onStage={(value, begin) =>
+            props.deferred.stage("fabric-circumference", { op: "stage_fabric_deferred", index: 0, value }, begin)
           }
-          onStageCommit={() =>
-            props.dispatchMaterial({ op: "commit_staged_industrial_draft" })
-          }
+          onStageCommit={() => props.deferred.commit("fabric-circumference")}
+          onStageCancel={() => props.deferred.cancel("fabric-circumference")}
         />
         <StepperSlider
           testID="yarn-fabric-length"
@@ -299,12 +303,11 @@ export function MaterialYarnSubtab(props: {
           editable
           value={parseField(draft().fabric[1], 600)}
           formatValue={(v) => `${Math.round(v)}mm`}
-          onStage={(value) =>
-            props.dispatchMaterial({ op: "stage_fabric_deferred", index: 1, value })
+          onStage={(value, begin) =>
+            props.deferred.stage("fabric-length", { op: "stage_fabric_deferred", index: 1, value }, begin)
           }
-          onStageCommit={() =>
-            props.dispatchMaterial({ op: "commit_staged_industrial_draft" })
-          }
+          onStageCommit={() => props.deferred.commit("fabric-length")}
+          onStageCancel={() => props.deferred.cancel("fabric-length")}
         />
 
         {/* 3 live fabric density sliders */}

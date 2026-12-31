@@ -3,7 +3,7 @@
 # handling are preserved. The caller owns step timeouts and GPU requirements.
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Bundle', 'Wgsl', 'Highlights', 'Contact')]
+    [ValidateSet('Bundle', 'Wgsl', 'Highlights', 'Contact', 'Resources')]
     [string]$Gate
 )
 
@@ -45,6 +45,24 @@ switch -Exact ($Gate) {
         cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib -- --nocapture --test-threads=1 specular_weight_changes_only_primary_lobes roughness_variation_does_not_reshape_retained_coat_in_beauty 2>&1 | Tee-Object -FilePath $receipt
         if ($LASTEXITCODE -ne 0) { throw 'Independent highlight render checks failed' }
         if (@(Select-String -LiteralPath $receipt -Pattern '^test result: ok\. 2 passed; 0 failed; 0 ignored;').Count -ne 1) { throw 'Both actual highlight tests must run' }
+    }
+    'Resources' {
+        $receipt = Join-Path $env:RUNNER_TEMP 'renderer-resource-qa.log'
+        $names = @(
+          'renderer::tests::showcase::external_hdri_loads_rotates_and_falls_back_cleanly',
+          'renderer::tests::optics::verify_accessories_showcase_render'
+        )
+        # Both tests run in the already-built same lib target; each explicitly
+        # refuses an unavailable adapter under this gate's environment flag.
+        cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib -- --test-threads=1 --show-output @names 2>&1 | Tee-Object -FilePath $receipt
+        if ($LASTEXITCODE -ne 0) { throw 'Required-device resource receipts failed' }
+        if (@(Select-String -LiteralPath $receipt -Pattern '^test result: ok\. 2 passed; 0 failed; 0 ignored;').Count -ne 1) { throw 'Both actual resource tests must run' }
+        foreach ($name in $names) {
+            # --show-output keeps each result line intact and reports the
+            # actual adapter log after the named successes.
+            $pattern = '^test ' + [regex]::Escape($name) + ' \.\.\. ok$'
+            if (@(Select-String -LiteralPath $receipt -Pattern $pattern).Count -ne 1) { throw "Missing actual test $name" }
+        }
     }
     'Contact' {
         cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-geometry --lib contact::tests -- --nocapture

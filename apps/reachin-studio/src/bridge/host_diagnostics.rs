@@ -6,6 +6,7 @@ use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Value, json};
 use nsh_gpu::wgpu;
+use reachin_gpu::renderer::ResourceQa;
 
 const MAX_EVENTS: u64 = 256;
 const SAMPLE_INTERVAL: u64 = 30;
@@ -75,6 +76,36 @@ pub(super) fn emit(event: &str, mount: Option<u64>, session: Option<u32>, data: 
     let _ = writeln!(std::io::stderr().lock(), "STUDIO_HOST_QA {record}");
 }
 
+/// No file paths or handles: a safe renderer-local resource receipt.
+pub(super) fn resource_receipt(qa: Option<ResourceQa>) -> Value {
+    let Some(q) = qa else { return Value::Null; };
+    json!({
+        "prepare_returns": q.prepare_returns,
+        "ibl_write_returns": q.ibl_write_returns,
+        "ibl_bytes": q.ibl_bytes,
+        "ibl_batches": q.ibl_batches,
+        "ibl_key": q.ibl_key.map(|key| json!({
+            "lighting": key.lighting,
+            "local_revision": key.local_revision,
+            "rotation_bits": key.rotation_bits,
+            "exposure_bits": key.exposure_bits,
+        })),
+        "mesh_attempts": q.mesh_attempts,
+        "mesh_failures": q.mesh_failures,
+        "paired_mesh_uploads": q.paired_mesh_uploads,
+        "accepted_mesh_uploads": q.accepted_mesh_uploads,
+        "stale_mesh_results": q.stale_mesh_results,
+        "accessory_rebuilds": q.accessory_rebuilds,
+        "accessory_batch_creates": q.accessory_batch_creates,
+        "dynamic_restore_uploads": q.dynamic_restore_uploads,
+        "input_recipe_revision": q.input_recipe_revision,
+        "current_body_tris": q.body_tris,
+        "current_stocking_tris": q.stocking_tris,
+        "current_accessory_batches": q.accessory_batches,
+        "current_accessory_tris": q.accessory_tris,
+    })
+}
+
 #[derive(Default)]
 pub(super) struct Frames {
     pub(super) attempts: u64,
@@ -134,6 +165,7 @@ pub(super) struct HostQa {
     pub(super) frames: Frames,
     pub(super) dropped_events: u64,
     emitted: u64,
+    last_resources: Option<ResourceQa>,
 }
 
 impl HostQa {
@@ -146,6 +178,7 @@ impl HostQa {
             frames: Frames::default(),
             dropped_events: 0,
             emitted: 0,
+            last_resources: None,
         }
     }
 
@@ -162,12 +195,19 @@ impl HostQa {
         emit(event, Some(self.mount), session, data);
     }
 
-    pub(super) fn finish(&self, session: Option<u32>) {
+    pub(super) fn resources_changed(&mut self, current: Option<ResourceQa>) -> bool {
+        let changed = current != self.last_resources;
+        self.last_resources = current;
+        changed
+    }
+
+    pub(super) fn finish(&self, session: Option<u32>, resources: Option<ResourceQa>) {
         emit("drop", Some(self.mount), session, json!({
             "prepare_calls": self.prepares,
             "renderer_constructions": self.renderer_creates,
             "renderer_prepare_calls": self.renderer_prepares,
             "frames": self.frames.summary(),
+            "resources": resource_receipt(resources),
             "emitted_events": self.emitted,
             "suppressed_events": self.dropped_events,
         }));
@@ -229,6 +269,27 @@ mod tests {
         assert_eq!(frames.unprepared, 1);
         assert_eq!(frames.target_token_changes, 1);
         assert_eq!(frames.size_changes, 1);
+    }
+
+    #[test]
+    fn host_qa_resource_receipts_sample_changes_and_reset_on_rebind() {
+        let mut qa = HostQa::new();
+        assert!(!qa.resources_changed(None));
+        let mut counts = ResourceQa::default();
+        assert!(qa.resources_changed(Some(counts)));
+        assert!(!qa.resources_changed(Some(counts)));
+        counts.ibl_write_returns = 6;
+        counts.ibl_bytes = 349_440;
+        counts.ibl_batches = 1;
+        counts.input_recipe_revision = Some(7);
+        assert!(qa.resources_changed(Some(counts)));
+        assert!(!qa.resources_changed(Some(counts)));
+        let receipt = resource_receipt(Some(counts));
+        assert_eq!(receipt["ibl_bytes"], 349_440);
+        assert_eq!(receipt["input_recipe_revision"], 7);
+        assert_eq!(resource_receipt(None), Value::Null);
+        assert!(qa.resources_changed(None));
+        assert!(qa.resources_changed(Some(counts)));
     }
 
     #[test]

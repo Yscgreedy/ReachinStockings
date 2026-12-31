@@ -38,9 +38,10 @@ pub fn color_close(a: [f32; 3], b: [f32; 3]) -> bool {
     (a[0] - b[0]).abs() < 0.02 && (a[1] - b[1]).abs() < 0.02 && (a[2] - b[2]).abs() < 0.02
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct IndustrialUiMeta {
     pub component_summaries: Vec<String>,
+    pub component_densities: Vec<f64>,
     pub covering_count: usize,
     pub has_needle_count: bool,
     pub machine_gauge_label: String,
@@ -59,6 +60,7 @@ impl IndustrialUiMeta {
                     .map_or_else(|| "—".to_owned(), |v| format!("{v:.1} /cm"));
                 Self {
                     component_summaries: spec.components.iter().map(|y| y.summary()).collect(),
+                    component_densities: spec.components.iter().map(|y| y.linear_density).collect(),
                     covering_count,
                     has_needle_count: spec.needle_count.is_some(),
                     machine_gauge_label: format!("{g} · {w}"),
@@ -66,6 +68,7 @@ impl IndustrialUiMeta {
             }
             Err(_) => Self {
                 component_summaries: Vec::new(),
+                component_densities: Vec::new(),
                 covering_count,
                 has_needle_count: false,
                 machine_gauge_label: "—".to_owned(),

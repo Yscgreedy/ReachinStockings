@@ -100,7 +100,7 @@ export function BottomDock(props: {
         }}
       >
         <Text style={{ fontSize: 10, color: THEME.textMuted }}>
-          拖动旋转 · Shift+拖动平移 · 滚轮缩放 · R 重置视角 · P 切换姿势 · Space 行走 · 1/2/3 风格 · W 线框
+          拖动旋转 · Shift+拖动平移 · 滚轮缩放 · 键盘快捷键暂未启用（避免输入冲突）
         </Text>
       </View>
     </View>

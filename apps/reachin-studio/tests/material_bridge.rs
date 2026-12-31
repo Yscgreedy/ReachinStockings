@@ -310,6 +310,7 @@ fn material_bridge_yarn_mechanics_deferred_staging_and_private_draft_invariants(
             .unwrap(),
         20.0 / 0.9,
     );
+    assert_eq!(res["industrial_ui"]["component_densities"][1], json!(20.0 / 0.9));
     let res = bridge
         .material_dispatch(json!({"op": "switch_yarn_unit", "index": 1, "unit": "D"}))
         .unwrap();
@@ -603,6 +604,104 @@ fn material_bridge_yarn_mechanics_deferred_staging_and_private_draft_invariants(
         assert_eq!(bridge.recipe_revision(), rev);
     }
 
+    drop(bridge);
+    StudioBridge::reset_session(key);
+}
+
+#[test]
+fn material_deferred_guard_rejects_stale_and_preserves_exact_draft() {
+    let key = "material-deferred-guard".to_owned();
+    StudioBridge::reset_session(key.clone());
+    let bridge = StudioBridge::attach_or_create(key.clone());
+    let base = bridge.material_dispatch(json!({"op":"apply_industrial_sample"})).unwrap();
+    let guard = |snap: &Value| json!({
+        "recipe_revision":bridge.recipe_revision(),"draft":snap["industrial_draft"],
+    });
+    let rev = bridge.recipe_revision();
+    let first = guard(&base);
+    let staged = bridge.material_dispatch(json!({
+        "op":"stage_fabric_deferred","index":0,"value":270.123456789_f64,"expected":first
+    })).unwrap();
+    assert_eq!(bridge.recipe_revision(), rev);
+    assert_eq!(staged["recipe"], base["recipe"]);
+    assert_eq!(staged["industrial_draft"]["fabric"][0], "270.123456789");
+    let second = guard(&staged);
+    let refuse = |command:Value| {
+        let before = bridge.snapshot().unwrap();
+        let rev = bridge.recipe_revision();
+        assert!(bridge.material_dispatch(command).is_err());
+        assert_eq!(bridge.snapshot().unwrap(), before);
+        assert_eq!(bridge.recipe_revision(), rev);
+    };
+    refuse(json!({"op":"stage_fabric_deferred","index":1,"value":660,"expected":first}));
+    refuse(json!({"op":"stage_fabric_deferred","index":0,"value":99,"expected":second}));
+    refuse(json!({"op":"commit_staged_industrial_draft","expected":first}));
+    let restored = bridge.material_dispatch(json!({
+        "op":"cancel_staged_industrial_draft","expected":second,
+        "restore":base["industrial_draft"],"committed":base["recipe"]["industrial"]
+    })).unwrap();
+    assert_eq!(restored["industrial_draft"], base["industrial_draft"]);
+    assert_eq!(restored["recipe"], base["recipe"]);
+    assert_eq!(bridge.recipe_revision(), rev);
+    refuse(json!({"op":"commit_staged_industrial_draft","expected":second}));
+
+    // A stale revision after a non-industrial scene edit cannot commit. Only
+    // the exact still-owned draft can be safely cancelled without rewinding lighting.
+    let staged = bridge.material_dispatch(json!({
+        "op":"stage_tension_param","index":0,"value":1.234567891_f64,"expected":guard(&restored)
+    })).unwrap();
+    assert_eq!(staged["industrial_draft"]["response"][0],"1.234567891");
+    let owned = guard(&staged);
+    let curve = bridge.get_tension_curve().unwrap();
+    bridge.scene_dispatch(json!({"op":"set_lighting","lighting":"warm_rim"})).unwrap();
+    refuse(json!({"op":"commit_staged_industrial_draft","expected":owned}));
+    let restored = bridge.material_dispatch(json!({
+        "op":"cancel_staged_industrial_draft","expected":owned,
+        "restore":base["industrial_draft"],"committed":base["recipe"]["industrial"]
+    })).unwrap();
+    assert_eq!(restored["industrial_draft"], base["industrial_draft"]);
+    assert_eq!(restored["recipe"]["style"]["lighting"],"warm_rim");
+    assert_ne!(bridge.get_tension_curve().unwrap(),curve);
+
+    // Another native draft edit wins; an older owner's cancel or commit may
+    // not replace it. Reload the sample explicitly afterwards.
+    let staged = bridge.material_dispatch(json!({
+        "op":"stage_fabric_deferred","index":0,"value":280,"expected":guard(&restored)
+    })).unwrap();
+    let owned = guard(&staged);
+    let external = bridge.material_dispatch(json!({
+        "op":"stage_fabric_deferred","index":1,"value":690
+    })).unwrap();
+    refuse(json!({"op":"commit_staged_industrial_draft","expected":owned}));
+    refuse(json!({"op":"cancel_staged_industrial_draft","expected":owned,
+        "restore":base["industrial_draft"],"committed":base["recipe"]["industrial"]}));
+    assert_eq!(bridge.snapshot().unwrap(),external);
+    let clean = bridge.material_dispatch(json!({"op":"apply_industrial_sample"})).unwrap();
+
+    // Exact unchanged guard commits no revision; changed valid step commits once.
+    let rev = bridge.recipe_revision();
+    let unchanged = bridge.material_dispatch(json!({
+        "op":"commit_staged_industrial_draft","expected":guard(&clean)
+    })).unwrap();
+    assert_eq!(unchanged["recipe"],clean["recipe"]);
+    assert_eq!(bridge.recipe_revision(),rev);
+    let staged = bridge.material_dispatch(json!({
+        "op":"stage_fabric_deferred","index":0,"value":270.123456789_f64,"expected":guard(&unchanged)
+    })).unwrap();
+    let owned = guard(&staged);
+    let committed = bridge.material_dispatch(json!({
+        "op":"commit_staged_industrial_draft","expected":owned
+    })).unwrap();
+    assert_eq!(committed["recipe"]["industrial"]["relaxed_circumference_mm"],json!(270.123456789_f64));
+    assert_eq!(bridge.recipe_revision(),rev+1);
+    refuse(json!({"op":"commit_staged_industrial_draft","expected":owned}));
+
+    // The two appearance surfaces share native behavior (including same weave no-op).
+    let before = bridge.snapshot().unwrap();
+    let rev = bridge.recipe_revision();
+    let same = bridge.material_dispatch(json!({"op":"set_weave","weave":before["recipe"]["textile"]["weave_type"]})).unwrap();
+    assert_eq!(same,before);
+    assert_eq!(bridge.recipe_revision(),rev);
     drop(bridge);
     StudioBridge::reset_session(key);
 }

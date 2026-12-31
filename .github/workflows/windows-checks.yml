@@ -117,7 +117,12 @@ jobs:
           foreach ($test in @(
             'native_module_generates_complete_typescript_declarations',
             'session_store_preserves_state_across_bridge_reattach_and_counts_adapter_binds',
-            'scene_bridge_bundled_commands_and_refusals_preserve_unrelated_state'
+            'scene_bridge_bundled_commands_and_refusals_preserve_unrelated_state',
+            'style_bridge_commands_refusals_and_ui_meta_preserve_unrelated_state',
+            'style_ui_meta_tracks_legacy_decoration_and_clear_removes_it',
+            'material_bridge_look_and_render_ops_and_atomic_refusals',
+            'material_bridge_yarn_mechanics_deferred_staging_and_private_draft_invariants',
+            'material_deferred_guard_rejects_stale_and_preserves_exact_draft'
           )) {
             if (@($receipt | Where-Object { [string]$_ -ceq "test $test ... ok" }).Count -ne 1) {
               throw "Required Studio bridge test did not pass exactly once: $test"
@@ -388,8 +393,10 @@ jobs:
           )
           $appTest = 'apps/reachin-studio/App.test.tsx'
           $sceneTest = 'apps/reachin-studio/ui/src/ScenePanel.test.tsx'
-          if ($tests.Count -eq 0 -or $appTest -cnotin $tests -or $sceneTest -cnotin $tests) {
-            throw "No tracked Studio TSX tests, or required test missing: $appTest / $sceneTest"
+          $styleTest = 'apps/reachin-studio/ui/src/StyleTab.test.tsx'
+          $materialTest = 'apps/reachin-studio/ui/src/MaterialTab.test.tsx'
+          if ($tests.Count -eq 0 -or $appTest -cnotin $tests -or $sceneTest -cnotin $tests -or $styleTest -cnotin $tests -or $materialTest -cnotin $tests) {
+            throw "No tracked Studio TSX tests, or required test missing: $appTest / $sceneTest / $styleTest / $materialTest"
           }
 
           # NSH verbose Cargo progress is on stderr; stdout is versioned JSON.
@@ -432,6 +439,30 @@ jobs:
             throw "Required NSH test did not pass exactly once: $sceneTest / $sceneName"
           }
           Write-Host "NSH passed: $sceneTest / $sceneName"
+          $styleResults = @($report.files | Where-Object { $_.file.Replace([char]92,[char]47) -ceq $styleTest })
+          if ($styleResults.Count -ne 1) { throw "Missing or duplicate StyleTab receipt: $styleTest" }
+          foreach ($styleName in @(
+            'mounted TSX 5-tab Studio shell, StyleTab, and BottomDock control native state',
+            'Studio keyboard shortcuts match legacy bindings and ignore repeats or modifiers'
+          )) {
+            $styleReceipt = @($styleResults[0].tests | Where-Object { $_.name -ceq $styleName })
+            if ($styleReceipt.Count -ne 1 -or $styleReceipt[0].status -cne 'passed') {
+              throw "Required NSH test did not pass exactly once: $styleTest / $styleName"
+            }
+            Write-Host "NSH passed: $styleTest / $styleName"
+          }
+          $materialResults = @($report.files | Where-Object { $_.file.Replace([char]92,[char]47) -ceq $materialTest })
+          if ($materialResults.Count -ne 1) { throw "Missing or duplicate MaterialTab receipt: $materialTest" }
+          foreach ($materialName in @(
+            'mounted TSX MaterialTab enforces all 4 industrial_panel invariants',
+            'mounted TSX MaterialTab covers all 4 sub-tabs, deferred sliders, and Canvas charts'
+          )) {
+            $materialReceipt = @($materialResults[0].tests | Where-Object { $_.name -ceq $materialName })
+            if ($materialReceipt.Count -ne 1 -or $materialReceipt[0].status -cne 'passed') {
+              throw "Required NSH test did not pass exactly once: $materialTest / $materialName"
+            }
+            Write-Host "NSH passed: $materialTest / $materialName"
+          }
           Write-Host "NSH summary: $($report.summary.passed) passed, $($report.summary.failed) failed, $($report.summary.skipped) skipped"
       - name: Verify mounted TSX exports against the original CLI reports
         shell: pwsh
@@ -527,6 +558,7 @@ jobs:
           camera::tests::
           viewport_state_tests::
           renderer::kinematic_area::tests::
+          renderer::resource_qa::tests::resource_qa_distinguishes_work_from_accepted_meshes_and_complete_ibl_batches
           renderer::tests::uniforms_struct_is_16_byte_aligned
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
       - name: Verify stocking WGSL source binding and uniform layout contract
@@ -537,6 +569,12 @@ jobs:
         env:
           REACHIN_REQUIRE_GPU_TESTS: "1"
         run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib renderer::static_chart_tests -- --nocapture
+      - name: Verify renderer-local resource receipts on a required device
+        timeout-minutes: 5
+        env:
+          REACHIN_REQUIRE_GPU_TESTS: "1"
+        shell: pwsh
+        run: . .\ci\windows\required-device-gates.ps1 -Gate Resources
       - name: Verify optical diagnostics on a required device
         env:
           REACHIN_REQUIRE_LINEAR_BACKPLATE_ADAPTER: "1"
