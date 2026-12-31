@@ -23,7 +23,7 @@
 | `python-qa` | `cpu_python_qa` | OpenPBR 映射、Blender/Studio 对照和既有可移植光学与几何验收 |
 | `rust-core-and-export` | `cpu_rust` | 七个 CPU crate Debug 测试、C/C++/Python ABI、GLB/Khronos 检查、四类袜样实跑 |
 | `rust-release-receipts` | `cpu_rust` | 并行运行两项 Release 回执（`material_points`、`zone_samples`），独立缓存键 `cpu-release-receipts-v1` |
-| `gpu-cpu-controls` | `cpu_gpu_cpu_tests` | GPU crate 的 CPU 对照、WGSL 源与编译布局验证、光学参考和覆盖/分层回执 |
+| `gpu-cpu-controls` | `cpu_gpu_cpu_tests` | GPU crate 的 CPU 对照（含资源回执计数纯测试）、WGSL 源与编译布局验证、光学参考和覆盖/分层回执 |
 
 汇总门禁 `asset-tests`（`if: ${{ always() }}`）严格校验：`docs-and-samples` 必须 `success`；每个受控 job 在对应输出为 `'true'` 时必须 `success`，仅在输出显式为 `'false'` 时允许 `skipped`；缺失输出、意外跳过、失败或取消均失败。
 
@@ -33,11 +33,11 @@
 | --- | --- | --- |
 | `classify` | 始终运行（`ubuntu-latest`） | 运行 `tools/ci_change_classifier.py --github-output "$GITHUB_OUTPUT"`，导出 `win_core`、`win_studio_rust`、`studio_ui`、`win_wear`、`win_device`、`full_run`、`tier`、`reason` |
 | `windows-core-and-existing-gates` | `win_core` | 7 个核心 CPU crate（`reachin-core`、`body`、`geometry`、`textile`、`export`、`ffi`、`cli`）Windows 测试、CLI/FFI 构建、Windows DLL Python ABI 与 Unicode/空格路径导出重放；独立缓存键 `windows-checks-opt1-v2` |
-| `windows-studio-rust` | `win_studio_rust` | 独立 Studio Cargo 工作区完整 Rust 测试，要求 bridge 声明、会话、内置场景三项具名回执各通过一次；保留旧二进制构建和 `.\Launch-Studio.cmd --help`。由 Studio Rust/Cargo/`nsh.json`/`tests/**`、纯 TSX UI、`Launch-Studio.cmd` 及 6 个上游 crate（`reachin-core`、`body`、`geometry`、`textile`、`export`、`gpu`）触发；沿用 `windows-studio-rust-opt1-v1` |
+| `windows-studio-rust` | `win_studio_rust` | 独立 Studio Cargo 工作区完整 Rust 测试，要求 bridge 声明、会话、内置场景、款式命令及旧版装饰派生五项原具名回执、三项 Material bridge（含守卫草稿）及三项 Accessories/Body bridge 具名回执各通过一次；保留旧二进制构建和 `.\Launch-Studio.cmd --help`。由 Studio Rust/Cargo/`nsh.json`/`tests/**`、纯 TSX UI、`Launch-Studio.cmd` 及 6 个上游 crate（`reachin-core`、`body`、`geometry`、`textile`、`export`、`gpu`）触发；沿用 `windows-studio-rust-opt1-v1` |
 | `studio-ui-typecheck` | `studio_ui` | Windows Hosted 独立运行 SHA256 固定的 NSH 0.11.1 `nsh -v check`，核验生成的 `StudioBridge` TS 声明；16 分钟 job 上限，成功 main push 才保存 `typecheck-v3` 编译缓存（含实际 `rust-describe/Cargo.lock`） |
-| `studio-ui-checks` | `studio_ui` | 与类型检查并行，等待真实穿着回放 job 的同次运行、同次尝试、同一 SHA 的完整单腿包及 CLI 报告工件（若仅重试失败 job，旧 attempt 工件不会被复用；须重跑全部 job）。只向 NSH 传入全部 Git 跟踪的 `*.test.ts` / `*.test.tsx` 文件，仍构建实际 app-linked QuickJS runner、不重复运行已在 Rust lane 执行的 Cargo 套件；不存在、格式不符、回执缺失或五项具名 TSX 未通过均失败。`nsh -v` 将 Cargo 进度写到 stderr、版本化 JSON 留在 stdout；本 job 使用临时 Cargo 配置覆盖 NSH 生成的 Dev 第三方依赖 O3/行表调试信息，轻量离线探针确认通配依赖 O0/无调试信息且 QuickJS 等显式优化设置保持。40 分钟 job 上限不变，成功 main push 才保存 `headless-deps-o0-v3` dev 编译缓存。Studio UI 分流路径与原门禁一致；从 checkout 根目录运行 mounted TSX，校验两侧 0–4 步报告的 10 份字节完全相同、源工件哈希不变；原 Rust 400 mm 回放仍保留；八项材质覆写也经挂载控件验证原生种子、调整和恢复、拒绝无效输入、未修改其他配方/穿着/相机状态；内置场景通过独立具名 mounted TSX 回执验证原生配方、会话及非法输入拒绝，Rust lane 也要求同一具名原生场景命令回归 |
+| `studio-ui-checks` | `studio_ui` | 与类型检查并行，等待真实穿着回放 job 的同次运行、同次尝试、同一 SHA 的完整单腿包及 CLI 报告工件（若仅重试失败 job，旧 attempt 工件不会被复用；须重跑全部 job）。只向 NSH 传入全部 Git 跟踪的 `*.test.ts` / `*.test.tsx` 文件，仍构建实际 app-linked QuickJS runner、不重复运行已在 Rust lane 执行的 Cargo 套件；不存在、格式不符、回执缺失或十一项具名 TSX（原 App/ScenePanel 五项、两项 StyleTab、两项 MaterialTab、AccessoriesTab 与 BodyTab 各一项）未通过均失败。`nsh -v` 将 Cargo 进度写到 stderr、版本化 JSON 留在 stdout；本 job 使用临时 Cargo 配置覆盖 NSH 生成的 Dev 第三方依赖 O3/行表调试信息，轻量离线探针确认通配依赖 O0/无调试信息且 QuickJS 等显式优化设置保持。40 分钟 job 上限不变，成功 main push 才保存 `headless-deps-o0-v3` dev 编译缓存。Studio UI 分流路径与原门禁一致；从 checkout 根目录运行 mounted TSX，校验两侧 0–4 步报告的 10 份字节完全相同、源工件哈希不变；原 Rust 400 mm 回放仍保留；八项材质覆写也经挂载控件验证原生种子、调整和恢复、拒绝无效输入、未修改其他配方/穿着/相机状态；内置场景通过独立具名 mounted TSX 回执验证原生配方、会话及非法输入拒绝，包含六种静态姿态、停止/启动行走、关节微调与归零的原生状态变更，以及四种织法（手动/关联旦数、同类空操作与工业规格/草稿重置）、七种图案及三种渲染风格；Rust lane 也要求同一具名原生场景命令回归；配饰验证选择不改配方、等值跨目标/材质槽的陈旧编辑与拖拽拒绝、Native 几何键不变（非 GPU 重建实测）；BodyTab 使用已跟踪 CC0 OBJ 的 SHA256 校验副本 `local_mannequins/reachin-qa-cc0-female-lower.obj`（只在原目录不存在时建好、测试后仅删除本次副本），验证本地列表、坐标/单位草稿及应用/归零回执，不声称外部人台实际加载。单机重跑该具名 mounted 测试需先在独立干净工作区同样暂存此副本 |
 | `windows-static-wear-replay` | `win_wear` | 400 mm 静态穿着 CLI 与独立工作区 Studio 控制器重放（`--manifest-path apps/reachin-studio/Cargo.toml`）；纯 TSX 白名单及 launcher 都保留该门禁，并为 mounted TSX 生产同次运行工件（无工件时失败）；缓存根工作区与 Studio 工作区（`windows-static-wear-replay-opt1-v2`） |
-| `windows-required-device-bundle` | `win_device` | 必需 GPU 设备的 bundle、静态图、微闪光、独立高光与接触诊断 |
+| `windows-required-device-bundle` | `win_device` | 必需 GPU 设备的 bundle、静态图、微闪光、独立高光与接触诊断；同一已编译 GPU lib 测试目标的两个具名 IBL/配饰资源回执测试（缺少设备即失败，5 分钟 step 限制），以及纯计数测试 |
 
 汇总门禁 `windows-studio-and-exports`（`if: ${{ always() }}`）要求 `classify` 必须 `success`，六个 Windows job 仅在对应输出显式为 `'false'` 且非 `FULL_RUN=true` 时允许 `skipped`，否则必须 `success`。
 

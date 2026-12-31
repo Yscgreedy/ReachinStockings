@@ -87,6 +87,7 @@ fn live_shell_uploads_follow_paused_switch_reset_and_fade() {
         });
         let shared = Arc::new(Mutex::new(ViewportState::new(recipe)));
         let mut renderer = StockingRenderer::new(shared.clone());
+        renderer.enable_resource_qa();
         renderer.set_material_knit(chart);
         shared.lock().unwrap().play_dynamic_sequence();
         let draw = |r: &mut StockingRenderer| {
@@ -122,5 +123,24 @@ fn live_shell_uploads_follow_paused_switch_reset_and_fade() {
         shared.lock().unwrap().reset_dynamic_simulation();
         assert_eq!(draw(&mut renderer), Level::Coarse);
         assert_eq!(shared.lock().unwrap().dynamic_time_sec, 0.);
+        let qa = renderer.resource_qa_snapshot().unwrap();
+        assert_eq!(qa.paired_mesh_uploads, 1);
+        assert_eq!(qa.dynamic_restore_uploads, 0);
+        assert_eq!(
+            qa.stocking_tris,
+            renderer.dynamic_assets.as_ref().unwrap().lod2.tri_count() as u64
+        );
+        let mut stopped = shared.lock().unwrap().recipe.clone();
+        stopped.industrial.dynamics = None;
+        shared.lock().unwrap().set_recipe(stopped);
+        render_offscreen(&device, &queue, &mut renderer, 128);
+        assert!(!renderer.shell_transition_active());
+        assert_eq!(
+            renderer.drawn_shell_level(),
+            Some(if contact { Level::Base } else { Level::Coarse })
+        );
+        let restored = renderer.resource_qa_snapshot().unwrap();
+        assert_eq!(restored.dynamic_restore_uploads, 1);
+        assert_eq!(restored.paired_mesh_uploads, 2);
     }
 }

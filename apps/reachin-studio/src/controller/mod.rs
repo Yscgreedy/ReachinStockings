@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use reachin_core::{
-    CutType, DebugViewMode, LightingPreset, OpenPbrSurface, PosePreset, PresetCutDefaults, Recipe, StyleProfile,
-    create_design, create_design_for_body,
+    CutType, DebugViewMode, GarmentCutTemplate, LightingPreset, OpenPbrSurface, PRESETS,
+    PosePreset, PresetCutDefaults, Recipe, StyleProfile, create_design, create_design_for_body,
 };
 use reachin_export::validate_optics_v1_resolution;
 use reachin_gpu::renderer::BundleStatus;
@@ -26,8 +26,9 @@ use crate::body_input::BodyInputDraft;
 use crate::export_budget;
 use crate::industrial::Draft;
 
-use self::body_export::optics_export_hint;
-use self::charts::{MetricKpiSnapshot, OpenPbrSnapshot};
+use self::accessories::AccessoryUiMeta;
+use self::body_export::{BodyUiMeta, optics_export_hint};
+use self::charts::{IndustrialUiMeta, MetricKpiSnapshot, OpenPbrSnapshot};
 use self::wear::{WearController, WearSnapshot};
 
 pub const DEFAULT_TOP_COLOR: [f32; 3] = [0.22, 0.055, 0.085];
@@ -172,6 +173,59 @@ pub const CAMERA_VIEWPOINTS: [CameraViewpoint; 5] = [
     },
 ];
 
+/// The existing Body-tab posing controls, expressed as checked native values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PoseAdjustmentField {
+    KneeBend,
+    HipShift,
+    HeelArch,
+    TransitionDuration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReinforcedZone {
+    Toe,
+    Heel,
+    Gusset,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StyleUiMeta {
+    pub has_legacy_decoration: bool,
+    pub has_welt: bool,
+    pub coverage_bounds: [f32; 2],
+    pub coverage_start_edit_bounds: [f32; 2],
+    pub coverage_end_edit_bounds: [f32; 2],
+    pub coverage_start_fraction: f32,
+    pub coverage_end_fraction: f32,
+    pub presets: Vec<String>,
+}
+
+impl StyleUiMeta {
+    pub fn from_recipe(recipe: &Recipe) -> Self {
+        let sil = &recipe.silhouette;
+        let coverage_bounds = sil.coverage_bounds();
+        let coverage_start_edit_bounds = sil.coverage_start_edit_bounds();
+        let coverage_end_edit_bounds = sil.coverage_end_edit_bounds();
+        Self {
+            has_legacy_decoration: recipe.has_legacy_decoration(),
+            has_welt: sil.has_welt(),
+            coverage_bounds,
+            coverage_start_edit_bounds,
+            coverage_end_edit_bounds,
+            coverage_start_fraction: range_fraction(
+                coverage_start_edit_bounds,
+                coverage_bounds[0],
+            ),
+            coverage_end_fraction: range_fraction(coverage_end_edit_bounds, coverage_bounds[1]),
+            presets: PRESETS.iter().map(|p| p.id.to_owned()).collect(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OpenPbrOverrideField {
     CoatWeight,
@@ -220,6 +274,7 @@ pub struct StudioSnapshot {
     pub body_input_can_apply: bool,
     pub body_input_dirty: bool,
     pub industrial_draft: Draft,
+    pub industrial_ui: IndustrialUiMeta,
     pub export_status: String,
     pub exporting: bool,
     pub render_budget_target: String,
@@ -228,6 +283,9 @@ pub struct StudioSnapshot {
     pub optics_resolution_valid: bool,
     pub kpi: MetricKpiSnapshot,
     pub openpbr: OpenPbrSnapshot,
+    pub style_ui: StyleUiMeta,
+    pub accessories_ui: Vec<AccessoryUiMeta>,
+    pub body_ui: BodyUiMeta,
     pub local_mannequins: Vec<LocalMannequinEntry>,
     pub wear: WearSnapshot,
 }
@@ -404,6 +462,7 @@ impl StudioController {
             body_input_can_apply: self.body_input_draft.can_apply(&self.recipe),
             body_input_dirty: self.body_input_draft != BodyInputDraft::from_recipe(&self.recipe),
             industrial_draft: self.industrial_draft.clone(),
+            industrial_ui: IndustrialUiMeta::from_draft(&self.industrial_draft),
             export_status: self.export_status.clone(),
             exporting: self.exporting,
             render_budget_target: self.render_budget_target.clone(),
@@ -412,6 +471,9 @@ impl StudioController {
             optics_resolution_valid: validate_optics_v1_resolution(&self.recipe.export).is_ok(),
             kpi: MetricKpiSnapshot::from_recipe(&self.recipe),
             openpbr: OpenPbrSnapshot::from_recipe(&self.recipe),
+            style_ui: StyleUiMeta::from_recipe(&self.recipe),
+            accessories_ui: AccessoryUiMeta::from_items(&self.recipe.accessories),
+            body_ui: BodyUiMeta::from_controller(self),
             local_mannequins,
             wear: self.wear.snapshot(),
         }
@@ -556,6 +618,26 @@ impl StudioController {
 
     pub fn clear_legacy_decoration(&mut self) {
         self.mutate(Recipe::clear_legacy_decoration);
+    }
+
+    pub fn set_thigh_squish(&mut self, squish: f32) {
+        self.mutate(|rc| rc.silhouette.thigh_squish = squish);
+    }
+
+    pub fn set_welt_height(&mut self, height: f32) {
+        self.mutate(|rc| rc.silhouette.welt_height = height);
+    }
+
+    pub fn set_open_toe(&mut self, open_toe: bool) {
+        self.mutate(|rc| rc.silhouette.open_toe = open_toe);
+    }
+
+    pub fn set_reinforced_zone(&mut self, zone: ReinforcedZone, enabled: bool) {
+        self.mutate(|rc| match zone {
+            ReinforcedZone::Toe => rc.textile.reinforced_toe = enabled,
+            ReinforcedZone::Heel => rc.textile.reinforced_heel = enabled,
+            ReinforcedZone::Gusset => rc.textile.reinforced_gusset = enabled,
+        });
     }
 
     pub fn toggle_top_color(&mut self) {
@@ -754,6 +836,14 @@ impl StudioController {
         });
     }
 
+    /// Static preset selection always exits walk mode; authored fine-tuning is retained.
+    pub fn set_pose_preset(&mut self, preset: PosePreset) {
+        self.mutate(|rc| {
+            rc.pose.animate_walk = false;
+            rc.pose.preset = preset;
+        });
+    }
+
     pub fn cycle_pose_preset(&mut self) {
         self.mutate(|rc| {
             let idx = PosePreset::ALL
@@ -763,6 +853,30 @@ impl StudioController {
             rc.pose.animate_walk = false;
             rc.pose.preset = PosePreset::ALL[(idx + 1) % PosePreset::ALL.len()];
         });
+    }
+
+    pub fn set_walk(&mut self, enabled: bool) {
+        self.mutate(|rc| rc.pose.animate_walk = enabled);
+    }
+
+    /// Check the existing UI's bounds before mutating the native recipe.
+    pub fn set_pose_adjustment(&mut self, field: PoseAdjustmentField, value: f64) -> Result<(), String> {
+        let (min, max) = match field {
+            PoseAdjustmentField::HipShift => (-1.0, 1.0),
+            PoseAdjustmentField::TransitionDuration => (0.0, 1.2),
+            _ => (0.0, 1.0),
+        };
+        if !value.is_finite() || !(min..=max).contains(&value) {
+            return Err(format!("pose adjustment must be finite in [{min},{max}]"));
+        }
+        let value = value as f32;
+        self.mutate(|rc| match field {
+            PoseAdjustmentField::KneeBend => rc.pose.knee_bend = value,
+            PoseAdjustmentField::HipShift => rc.pose.hip_shift = value,
+            PoseAdjustmentField::HeelArch => rc.pose.heel_arch = value,
+            PoseAdjustmentField::TransitionDuration => rc.pose.transition_duration = value,
+        });
+        Ok(())
     }
 
     pub fn toggle_walk(&mut self) {

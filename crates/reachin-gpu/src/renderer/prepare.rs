@@ -558,6 +558,9 @@ impl StockingRenderer {
         self.env_view = Some(env_view);
         self.env_sampler = Some(env_sampler);
         self.uploaded_ibl_key = None;
+        if let Some(qa) = &mut self.resource_qa {
+            qa.ibl_key = None;
+        }
         self.post_shader = Some(post_shader);
         self.post_bgl = Some(post_bgl);
         self.post_uniform = Some(post_uniform);
@@ -591,6 +594,9 @@ impl StockingRenderer {
         self.uploaded_mesh_key = None;
 
         self.upload_ibl(queue, reachin_core::LightingPreset::FashionSoftbox, None, 0, 0.0, 1.0);
+        if let Some(qa) = &mut self.resource_qa {
+            qa.prepare_returns = qa.prepare_returns.saturating_add(1);
+        }
     }
 
     pub(super) fn upload_ibl(
@@ -650,6 +656,17 @@ impl StockingRenderer {
                     depth_or_array_layers: 1,
                 },
             );
+            if let Some(qa) = &mut self.resource_qa {
+                qa.ibl_write_returned(bytes.len());
+            }
+        }
+        if let Some(qa) = &mut self.resource_qa {
+            qa.ibl_batch_returned(super::IblQaKey {
+                lighting: key.lighting,
+                local_revision: key.local_revision,
+                rotation_bits: key.rotation_bits,
+                exposure_bits: key.exposure_bits,
+            });
         }
         self.uploaded_ibl_key = Some(key);
     }

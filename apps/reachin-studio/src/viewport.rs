@@ -1,5 +1,5 @@
 use nsh_gpu::{GpuContext, GpuFrame, GpuRenderer, GpuWaker, wgpu};
-use reachin_gpu::renderer::BundleStatus;
+use reachin_gpu::renderer::{BundleStatus, ResourceQa};
 use reachin_gpu::{MeshStats, SharedViewportState, StockingRenderer, ViewportState};
 
 use crate::controller::{BundlePreview, SharedBundlePreview, ViewportWaker};
@@ -88,6 +88,14 @@ impl NshStockingAdapter {
             last_emitted_stats: None,
             retry_draw: false,
         }
+    }
+
+    pub(crate) fn enable_resource_qa(&mut self) {
+        self.inner.enable_resource_qa();
+    }
+
+    pub(crate) fn resource_qa_snapshot(&self) -> Option<ResourceQa> {
+        self.inner.resource_qa_snapshot()
     }
 
     /// Prepare GPU pipelines and bind the viewport waker directly without
