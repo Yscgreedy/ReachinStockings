@@ -60,9 +60,9 @@ blender --background --factory-startup --python-exit-code 1 \
 ### 用已保存的人体标记附着（#210）
 
 在 **Native Rig Attachment** 中选择 **Session Left** 或 **Session Right**，分别指定
-**Saved Body Session** 和 **Session Binding Manifest**。此入口只支持原位置、无染色、
-精确 Standard 中立体和普通开趾 LOD0。继续使用原有 Mesh + Armature 选择、精确配方和
-绑定校验。标记用于核对作者声明的部位、侧别与绑定来源；不会根据标记自动改版、移动骨骼或推断解剖。
+**Saved Body Session** 和 **Session Binding Manifest**。此入口只支持原位置、精确
+Standard 中立体和开趾 LOD0，默认无染色；可显式勾选 **Retained dyed product** 使用
+下文的组合绑定。继续使用原有 Mesh + Armature 选择及绑定校验。标记用于核对作者声明的部位、侧别与绑定来源；不会根据标记自动改版、移动骨骼或推断解剖。
 
 1. 安装带匹配核心库的插件 ZIP。用 `cargo build --locked --release -p reachin-body --bin reachin-body-session`
    构建可信程序，在插件偏好设置 **Trusted Body Session CLI** 中填写该程序的本机绝对路径。
@@ -94,14 +94,40 @@ Path("session-bind.json").write_text(json.dumps(manifest), encoding="utf-8")
 重新绑定需要再次提供输入。**Follow Knit Direction** 沿用原有 **Attach** 的可选材质设置，
 默认关闭；开启时可用的针织方向纹理随 .blend 打包。原有 **Attach**、**Dyed** 和刚体放置清单继续走原入口。
 
+### 已保存标记 + 保留染色（#210/#222/#186/#191 局部）
+
+组合使用新清单 schema `reachin-blender-session-dyed-bind.v1`，由上文会话清单增加
+同一个显式袜类产品的 `wardrobe`、`leg_overrides`、`dye` 三项（见下一节的染色清单）。
+不包含 `semantic` 或 `placement`：语义只能来自重放且需匹配实际原位置中立源体。
+选择 **Retained dyed product** 后，产品声明是唯一配方来源，不使用或改写当前编辑器配方。
+示例假设已有普通会话清单和染色清单，源 OBJ、host JSON、染色层 JSON 及其保留资源都在新组合清单同目录。
+
+```python
+session = json.loads(Path("session-bind.json").read_bytes())
+dyed = json.loads(Path("dyed-bind.json").read_bytes())
+assert session["rig"] == dyed["rig"]
+combined = dict(session, schema="reachin-blender-session-dyed-bind.v1",
+                **{key: dyed[key] for key in ("wardrobe", "leg_overrides", "dye")})
+Path("session-dyed-bind.json").write_text(json.dumps(combined), encoding="utf-8")
+```
+
+`bpy.ops.reachin.attach_session_stocking(side="LEFT", dyed=True, filepath="/absolute/session.json", binding_path="/absolute/session-dyed-bind.json")`。
+仍要求生产核心的精确中立 Standard 体、单侧、开趾 LOD0 和现有保留染色规则；选错会话、
+作者顶点、绑定或染色资源会原子拒绝，不猜测未知部位。成功时会话属性额外保存所选侧和
+同一次生成的 native / dyed 绑定凭证散列；界面不将不匹配的染色凭证显示为可信标记来源。
+打包图像与已重放标记随 .blend 保存，冷重开无需原会话、OBJ、host JSON、染色清单或蒙版。
+不支持放置变换、任意人台推断或组合后的染色姿态光学刷新。
+
 安装版复验使用仓库的合成 Armature，左膝和右足尖各一次显式修订。下例在仓库根目录运行，
-需要 Blender 5.3、Linux 共享库与同版本的会话程序。原生接受门禁复用已有 Release 共享库与桥接程序，
-验证左侧默认关闭、右侧开启时的实际针织方向纹理与材质连线；第二个进程在原会话移走后冷重开，
-核对已打包纹理与标记快照。
+需要 Blender 5.3、Linux 共享库与同版本的会话及染色 CLI。原生接受门禁复用已有 Release 共享库与桥接程序，
+验证左侧默认关闭、右侧开启时的实际针织方向纹理与材质连线；组合路径还核对同一作者校正、
+单件真实染色、普通会话与独立染色的原生绑定/姿态/UV/贴图一致性。第二个进程在原会话及
+染色输入移走后冷重开，核对已打包纹理与标记快照。这是工程交接复验，不是物理或照片标定。
 
 ```sh
 set -eu
 cargo build --locked -j 3 -p reachin-body --bin reachin-body-session
+cargo build --locked -j 3 -p reachin-cli --bin reachin-cli
 cargo build --locked -j 3 -p reachin-ffi
 cargo build --locked -j 3 -p reachin-geometry --example blender_native_stockings
 bin="$PWD/target/debug"

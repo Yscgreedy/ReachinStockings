@@ -327,9 +327,8 @@ def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False, dyed=F
     session = None
     if session_path is not None:
         from . import body_session
-        require(not dyed, "session attachment requires a plain recipe")
         path, document = _read_manifest(filepath)
-        semantic, manifest, session = body_session.resolve(context, path, document, session_path)
+        semantic, manifest, session = body_session.resolve(context, path, document, session_path, dyed=dyed)
     else:
         path, document, semantic, manifest = _load_manifest(filepath, dyed=dyed, allow_local=True)
     placement = document.get("placement")
@@ -386,8 +385,6 @@ def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False, dyed=F
         if dyed:
             _validate_dyed_graph(obj, request, recipe)
             obj["reachin_native_dyed_attachment"] = json.dumps(receipt["dyed"], allow_nan=False)
-        if session is not None:
-            obj[body_session.PROPERTY] = json.dumps(session, allow_nan=False, separators=(",", ":"))
         obj[SOURCE_PROP] = body
         obj["reachin_attachment_side"] = side
         obj[ATTACHMENT_PROP] = json.dumps({
@@ -403,6 +400,14 @@ def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False, dyed=F
             "triangles": lod0["triangle_count"],
             "shape_order": "relative_shape_keys_then_linear_armature",
         }, allow_nan=False)
+        if session is not None:
+            if dyed:
+                session.update(
+                    selected_side=side,
+                    dyed_attachment_sha256=_sha(obj["reachin_native_dyed_attachment"].encode()),
+                    native_attachment_sha256=_sha(obj[ATTACHMENT_PROP].encode()),
+                )
+            obj[body_session.PROPERTY] = json.dumps(session, allow_nan=False, separators=(",", ":"))
         # Capture opt-in provenance without making attachment depend on it.
         if recipe["export"].get("optics_v1") and (not dyed or placement is not None):
             from .pose_optics import capture_attachment
