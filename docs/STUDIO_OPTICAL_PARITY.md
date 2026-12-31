@@ -65,3 +65,32 @@ cargo test --locked --release -p reachin-textile --all-targets
 
 - CI 日志明确记录着色器是否执行、使用的适配器及是否为物理 GPU。软件后端通过不等于物理 Vulkan、DirectX 12 或修订版 Metal 硬件通过。
 - 样本为合成冻结配方，尚未做真实丝袜成对光学标定。
+
+## Studio 线性背板观测（#100）
+
+`optical_diagnostic --linear-backplate` 复用普通 Studio Shaded beauty：前、后袜面经生产 WGSL 对内置 HDR 缓冲合成，随后直接读取同一个 `scene_hdr`。它**不是**把输出目标改成 HDR 后选中的 raw probe；也不从 PNG 反推线性辐亮度。相机、姿态、实际袜网格和灯光在每组内固定。唯一的场景改动是把不透明层 RGB 换成统一背板；人体深度与主光阴影仍由正常 draw 写入，地板仍不写深度。关闭仅作用于不透明皮肤的 SSS。袜体自身着色、遮挡和背景采样保持正常。
+
+先用 `optical_diagnostic` 的同一 capture JSON 格式明确相机、区域和灯光。例如固定黑袜的小腿与背景负对照：
+
+```json
+{
+  "width": 129,
+  "height": 127,
+  "camera": {"target_m": [0.185, 0.25, 0], "yaw_rad": 0, "pitch_rad": 0, "distance_m": 0.45},
+  "lighting": ["fashion_softbox"],
+  "regions": [
+    {"label": "calf_center", "x": 56, "y": 56, "width": 16, "height": 16},
+    {"label": "background", "x": 4, "y": 4, "width": 8, "height": 8}
+  ]
+}
+```
+
+```sh
+cargo run --locked --release -p reachin-gpu --example optical_diagnostic -- \
+  --linear-backplate validation/asset-v1/black.rsk.json capture.json target/backplate-black
+cargo test --locked -p reachin-gpu --example optical_diagnostic -- --nocapture
+```
+
+每盏灯存五个未色调映射的 `RGBA16Float` 原始帧（小端，逐行，无 padding）：裸黑 0、裸白 1、裸灰 0.18，以及有袜黑/白。所有像素先检查有限 RGB，裸帧逐像素检查背板码值；最后生成 `linear-backplate.json`，报告旁复制逐字节一致的 `authored-recipe.rsk.json` 作为输入身份，非渲染后的实际参数；解析默认值、采集覆写与实测读数分别标注。若中途出错，不生成完整报告。灰阶只是读回标尺，不是受灯的朗伯灰卡。ROI 含全部像素，`affected_rgb_pixels` 只是黑/白任一控制下相差超过阈值的像素数，不是覆盖率；`plate_response_slope_rgb` 是逐通道 `(有袜白均值−有袜黑均值)/(裸白均值−裸黑均值)`，保留超出 0–1 的读数。它受双面、散射、RGB 背景采样等合成影响，不是材料透射率。黑板响应也不等同镜面反射率。
+
+自动对照检查小腿正例、无袜背景单位斜率、主粗糙度改变黑板有袜响应，以及关闭主镜面后保留 coat 的不变性。Windows Hosted 要求实际适配器；WARP 只算软件着色器验证，报告不会将其标为物理 GPU。未覆盖全角度、跨宿主照片一致性、实物校准或带皮肤颜色的实际视口视觉；不替代 v1 的 37 组冻结样片。未加 `--linear-backplate` 时仍走原显示诊断及其 v1 输出。

@@ -497,7 +497,10 @@ jobs:
         env:
           REACHIN_REQUIRE_GPU_TESTS: "1"
         run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib renderer::static_chart_tests -- --nocapture
-      - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example optical_diagnostic
+      - name: Verify optical diagnostics on a required device
+        env:
+          REACHIN_REQUIRE_LINEAR_BACKPLATE_ADAPTER: "1"
+        run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example optical_diagnostic -- --nocapture
       - run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --example optical_parity -- --nocapture
       - name: Verify production filament microglint coupon
         env:

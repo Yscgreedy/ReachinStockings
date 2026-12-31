@@ -135,6 +135,30 @@ impl StockingRenderer {
             }
         }
 
+        if let Some(level) = self.diagnostic_backplate {
+            // Replace opaque color only. The depth and shadow maps remain the production draws.
+            let _backplate = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("reachin_linear_diagnostic_backplate"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: scene_hdr_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: level,
+                            g: level,
+                            b: level,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
         let copy_size = wgpu::Extent3d {
             width: width.max(1),
             height: height.max(1),
