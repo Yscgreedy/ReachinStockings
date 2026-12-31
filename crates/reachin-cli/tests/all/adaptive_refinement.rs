@@ -70,6 +70,24 @@ fn default_4x_contact_reconstruct_writes_valid_reports() {
         uniform["triangles"]
     );
     assert_eq!(adaptive["nonmanifold_edges"], 0);
+    assert_eq!(adaptive["t_junction_count"], 0);
+    assert_eq!(uniform["t_junction_count"], 0);
+    assert!(
+        adaptive["budget_report"]["level_face_counts"][2]
+            .as_u64()
+            .unwrap()
+            > 0,
+        "expected non-uniform level 2 faces at 4x budget: {}",
+        adaptive["budget_report"]
+    );
+    assert!(
+        adaptive["budget_report"]["green_transition_faces"]
+            .as_u64()
+            .unwrap()
+            > 0,
+        "expected red/green transition faces at 4x budget: {}",
+        adaptive["budget_report"]
+    );
     assert!(!adaptive["regions"].as_array().unwrap().is_empty());
 
     // Re-running against an existing --out directory must fail closed.

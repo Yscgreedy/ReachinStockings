@@ -307,18 +307,12 @@ fn priority_zones_receive_higher_density_and_pass_quality_audits() {
         audit_adaptive_mesh_quality(&assets.lod0, &urefined, uplan.reference_triangles()).unwrap();
     let quality =
         audit_adaptive_mesh_quality(&assets.lod0, &refined, plan.reference_triangles()).unwrap();
+    assert_eq!(uquality.t_junction_count, 0, "uniform: {uquality:?}");
+    assert_eq!(quality.t_junction_count, 0, "adaptive: {quality:?}");
     assert_eq!(quality.nonmanifold_edges, 0, "{quality:?}");
     assert_eq!(quality.flipped_or_collapsed_faces, 0, "{quality:?}");
     assert_eq!(quality.sliver_triangles, 0, "{quality:?}");
-    // Note: attribute_consistency::audit_adaptive_mesh_quality uses a 10 um
-    // proximity check (T_JUNCTION_EPS = 1e-5) that flags 0.12 deg sliver
-    // midpoints on bundled mannequins even under uniform LinearSubdivisionPlan.
-    assert!(
-        quality.t_junction_count <= uquality.t_junction_count,
-        "adaptive t_junction_count {} exceeded uniform baseline {} ({quality:?})",
-        quality.t_junction_count,
-        uquality.t_junction_count
-    );
+    assert!(quality.is_valid(), "{quality:?}");
     assert_eq!(quality.nonmanifold_edges, 0, "{quality:?}");
     assert_eq!(quality.flipped_or_collapsed_faces, 0, "{quality:?}");
     assert_eq!(quality.sliver_triangles, 0, "{quality:?}");

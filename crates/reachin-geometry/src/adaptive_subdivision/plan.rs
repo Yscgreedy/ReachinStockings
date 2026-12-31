@@ -5,7 +5,8 @@
 //! edge (an edge whose neighbour is finer); that edge's Red sub-triangles are
 //! split at the exact midpoint, so the mesh has no T-junctions.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
 
 use reachin_core::adaptive_refinement::{
     AdaptiveBudgetReport, AdaptiveBudgetShortfall, AdaptiveRefinementConfig,
@@ -112,26 +113,80 @@ impl Closure<'_> {
     }
 }
 
-/// Greedy fixed-budget level assignment (deterministic).
+#[derive(Clone, Copy, Debug)]
+struct HeapEntry {
+    score: f32,
+    face: usize,
+    target_level: u8,
+}
+
+impl PartialEq for HeapEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.score.to_bits() == other.score.to_bits()
+            && self.face == other.face
+            && self.target_level == other.target_level
+    }
+}
+
+impl Eq for HeapEntry {}
+
+impl PartialOrd for HeapEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for HeapEntry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.score
+            .total_cmp(&other.score)
+            .then_with(|| other.face.cmp(&self.face))
+            .then_with(|| other.target_level.cmp(&self.target_level))
+    }
+}
+
+/// Deterministic marginal-gain (error per added triangle proxy) fixed-budget
+/// level assignment using a max-heap.
 fn assign_levels(errors: &[f32], adj: &[Adj], max_level: u8, target: usize) -> Vec<u8> {
     let n = errors.len();
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| errors[b].total_cmp(&errors[a]).then(a.cmp(&b)));
     let mut closure = Closure { adj, max_level, levels: vec![0; n] };
     let mut total = n;
-    'passes: for pass in 1..=max_level {
-        for &f in &order {
+    if max_level >= 1 && target > total {
+        let mut heap: BinaryHeap<HeapEntry> = (0..n)
+            .filter(|&f| errors[f] > 0.0)
+            .map(|f| HeapEntry {
+                score: errors[f],
+                face: f,
+                target_level: 1,
+            })
+            .collect();
+        let mut touched: Vec<usize> = Vec::new();
+        while let Some(HeapEntry { face, target_level, .. }) = heap.pop() {
             if total == target || target - total < 2 {
-                break 'passes;
+                break;
             }
-            if errors[f] <= 0.0 || closure.levels[f] >= pass {
+            if closure.levels[face] >= target_level {
                 continue;
             }
             let mut log = Vec::new();
-            closure.bump(f, pass, &mut log);
+            closure.bump(face, target_level, &mut log);
             let delta = closure.delta(&log);
             if total as isize + delta <= target as isize {
                 total = (total as isize + delta) as usize;
+                touched.clear();
+                touched.extend(log.iter().map(|&(x, _)| x));
+                touched.sort_unstable();
+                touched.dedup();
+                for &x in &touched {
+                    let level = closure.levels[x];
+                    if level < max_level && errors[x] > 0.0 {
+                        heap.push(HeapEntry {
+                            score: errors[x] / 4.0_f32.powi(i32::from(level)),
+                            face: x,
+                            target_level: level + 1,
+                        });
+                    }
+                }
             } else {
                 closure.rollback(&log);
             }

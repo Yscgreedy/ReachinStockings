@@ -583,14 +583,25 @@ pub fn audit_adaptive_mesh_quality(
         }
     }
     let nonmanifold_edges = edge_incidence.values().filter(|&&c| c > 2).count();
+    let mut boundary_vertices: std::collections::HashSet<usize> =
+        std::collections::HashSet::new();
+    for (&(u, v), &count) in &edge_incidence {
+        if count == 1 {
+            boundary_vertices.insert(u);
+            boundary_vertices.insert(v);
+        }
+    }
 
-    // T-junction detection via 1 cm spatial vertex grid.
+    // T-junction detection via 1 cm spatial vertex grid on open boundary edges
+    // only: a real T-junction always sits on an unsplit edge (incidence == 1)
+    // with the hanging vertex incident to the split sub-edges (also == 1).
     const T_JUNCTION_EPS: f64 = 1e-5;
     const T_JUNCTION_EPS2: f64 = T_JUNCTION_EPS * T_JUNCTION_EPS;
     const GRID_CELL: f64 = 0.01;
     let grid_coord = |x: f64| (x / GRID_CELL).floor() as i64;
     let mut vertex_grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
-    for (vid, p) in welded_pos.iter().enumerate() {
+    for &vid in &boundary_vertices {
+        let p = welded_pos[vid];
         vertex_grid
             .entry((grid_coord(p.x), grid_coord(p.y), grid_coord(p.z)))
             .or_default()
@@ -598,7 +609,10 @@ pub fn audit_adaptive_mesh_quality(
     }
     let mut t_junction_count = 0usize;
     let mut seen_cells: Vec<(i64, i64, i64)> = Vec::new();
-    for &(u, v) in edge_incidence.keys() {
+    for (&(u, v), &count) in &edge_incidence {
+        if count != 1 {
+            continue;
+        }
         let a = welded_pos[u];
         let b = welded_pos[v];
         let ab = b - a;

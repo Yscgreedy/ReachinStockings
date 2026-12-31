@@ -75,49 +75,62 @@ cargo build --locked --release -p reachin-cli
 
 ### 场景 A：`--budget 4x`（`target_triangles = 21224`，`uniform_level = 1`）
 
-`used_contact_input = true`，`used_strain_input = true`，`green_transition_faces = 0`，`level_face_counts = [0, 5306, 0, 0]`。
+`assign_levels` 使用按边际误差/新增三角面比值排序的确定性 `BinaryHeap` 优先队列分配预算，`used_contact_input = true`，`used_strain_input = true`，`level_face_counts = [2280, 2544, 482, 0]`，`green_transition_faces = 726`，`max_physical_level_delta = 1`，预算利用率 `100.00%`。
 
-| 变体 | 三角面数 | 间隙 RMS (mm) | 间隙 P95 (mm) | 法线均值误差 (°) | 穿透面 | 非流形边 | T-junction 代理 | 总耗时 (ms) |
+| 变体 | 三角面数 | 间隙 RMS (mm) | 间隙 P95 (mm) | 法线均值误差 (°) | 穿透面 | 非流形边 | T-junction | 总耗时 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `coarse_1x` | 5306 | 4.1835 | 8.3672 | 12.749 | 0 | 0 | 0 | 0.00 |
-| `uniform_linear` | 21224 | 4.2097 | 8.4066 | 12.813 | 0 | 0 | 48 | 1.38 |
-| `uniform_contact_reconstruct` | 21224 | 4.2137 | 8.4336 | 12.854 | 0 | 0 | 48 | 62.99 |
-| `adaptive_linear` | 21224 | 4.2097 | 8.4066 | 12.813 | 0 | 0 | 48 | 28.09 |
-| `adaptive_contact_reconstruct` | 21224 | 4.2137 | 8.4336 | 12.854 | 0 | 0 | 48 | 89.63 |
-| `adaptive_geometry_only` | 21224 | 4.2137 | 8.4336 | 12.854 | 0 | 0 | 48 | 90.40 |
+| `uniform_linear` | 21224 | 4.2097 | 8.4066 | 12.813 | 0 | 0 | 0 | 1.38 |
+| `uniform_contact_reconstruct` | 21224 | 4.2137 | 8.4336 | 12.854 | 0 | 0 | 0 | 63.45 |
+| `adaptive_linear` | 21224 | 4.8583 | 8.4784 | 23.398 | 0 | 0 | 0 | 27.20 |
+| `adaptive_contact_reconstruct` | 21224 | 4.8606 | 8.4789 | 23.414 | 0 | 0 | 0 | 69.36 |
+| `adaptive_geometry_only` | 21223 | 4.7865 | 8.3418 | 24.240 | 0 | 0 | 0 | 68.41 |
+
+#### `--budget 4x` 区域面数与误差对比（`uniform_contact_reconstruct` vs `adaptive_contact_reconstruct`）
+
+| 分区 | 均匀面数 | 自适应面数 | 均匀间隙 RMS (mm) | 自适应间隙 RMS (mm) | 均匀法线误差 (°) | 自适应法线误差 (°) | 穿透面 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `toe_box` | 8816 | 14822 | 5.4700 | 5.3149 | 26.464 | 31.034 | 0 |
+| `foot` | 3704 | 3022 | 4.8035 | 4.7127 | 7.447 | 9.941 | 0 |
+| `calf` | 2568 | 910 | 1.5506 | 1.7079 | 1.071 | 1.818 | 0 |
+| `knee` | 1936 | 782 | 1.3914 | 1.3832 | 0.149 | 0.142 | 0 |
+| `ankle` | 1328 | 660 | 2.5524 | 3.5768 | 2.035 | 4.516 | 0 |
+| `heel` | 1320 | 538 | 1.9379 | 1.7726 | 3.849 | 3.244 | 0 |
+| `welt` | 1112 | 378 | 1.6970 | 1.7244 | 0.963 | 1.123 | 0 |
+| `shaft` | 440 | 112 | 1.3908 | 1.3846 | 0.093 | 0.068 | 0 |
 
 ### 场景 B：`--budget 16000`（`target_triangles = 16000`，`uniform_level = 0`）
 
-由于均匀 1 级细分需要 `21224 > 16000` 三角面，均匀细分只能停留在 `5306` 面；自适应细分通过 `level_face_counts = [1914, 3392, 0, 0]` 与 `green_transition_faces = 516` 达到 `15998` 面（99.99% 预算利用率），`max_physical_level_delta = 1`，`skin_valid = true`，`seam_valid = true`，`max_seam_gap_mm = 0.0`。
+由于均匀 1 级细分需要 `21224 > 16000` 三角面，均匀细分只能停留在 `5306` 面；自适应细分通过 `level_face_counts = [2640, 2499, 167, 0]` 与 `green_transition_faces = 547` 精确达到 `16000` 面（100.00% 预算利用率），`max_physical_level_delta = 1`，`skin_valid = true`，`seam_valid = true`，`max_seam_gap_mm = 0.0`。
 
-| 变体 | 三角面数 | 间隙 RMS (mm) | 间隙 P95 (mm) | 法线均值误差 (°) | 穿透面 | 非流形边 | T-junction 代理 | 总耗时 (ms) |
+| 变体 | 三角面数 | 间隙 RMS (mm) | 间隙 P95 (mm) | 法线均值误差 (°) | 穿透面 | 非流形边 | T-junction | 总耗时 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `coarse_1x` | 5306 | 4.1835 | 8.3672 | 12.749 | 0 | 0 | 0 | 0.00 |
 | `uniform_linear` | 5306 | 4.1835 | 8.3672 | 12.749 | 0 | 0 | 0 | 0.09 |
-| `uniform_contact_reconstruct` | 5306 | 4.1835 | 8.3672 | 12.749 | 0 | 0 | 0 | 0.17 |
-| `adaptive_linear` | 15998 | 4.7065 | 9.0508 | 16.649 | 0 | 0 | 48 | 32.22 |
-| `adaptive_contact_reconstruct` | 15998 | 4.7101 | 9.0550 | 16.680 | 0 | 0 | 48 | 71.08 |
-| `adaptive_geometry_only` | 16000 | 4.7002 | 9.0550 | 16.598 | 0 | 0 | 48 | 62.23 |
+| `uniform_contact_reconstruct` | 5306 | 4.1835 | 8.3672 | 12.749 | 0 | 0 | 0 | 0.16 |
+| `adaptive_linear` | 16000 | 4.8480 | 8.6561 | 23.282 | 0 | 0 | 0 | 26.23 |
+| `adaptive_contact_reconstruct` | 16000 | 4.8506 | 8.6561 | 23.300 | 0 | 0 | 0 | 58.67 |
+| `adaptive_geometry_only` | 15999 | 4.8851 | 8.7486 | 24.456 | 0 | 0 | 0 | 57.03 |
 
 跨帧拓扑检查（`Squat` / `HighHeel` 共 2 个姿势）：`all_indices_identical = true`，`all_vertex_counts_identical = true`，`all_seams_valid = true`，`max_seam_gap_mm = 0.0`。
 
-#### `--budget 16000` 区域面数分布
+#### `--budget 16000` 区域面数分布（`uniform_contact_reconstruct` vs `adaptive_contact_reconstruct`）
 
-| 分区 | `coarse_1x` 面数 | `adaptive_contact_reconstruct` 面数 | `adaptive_geometry_only` 面数 | 自适应间隙 RMS (mm) | 穿透面 |
+| 分区 | `coarse_1x` / 均匀面数 | `adaptive_contact_reconstruct` 面数 | 均匀间隙 RMS (mm) | 自适应间隙 RMS (mm) | 穿透面 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `toe_box` | 2204 | 8816 | 8655 | 5.4700 | 0 |
-| `foot` | 926 | 2970 | 2836 | 5.0121 | 0 |
-| `calf` | 642 | 1182 | 1100 | 1.6506 | 0 |
-| `knee` | 484 | 982 | 1072 | 1.3884 | 0 |
-| `ankle` | 332 | 765 | 871 | 3.1356 | 0 |
-| `heel` | 330 | 689 | 760 | 1.8115 | 0 |
-| `welt` | 278 | 470 | 564 | 1.7265 | 0 |
-| `shaft` | 110 | 124 | 142 | 1.3840 | 0 |
+| `toe_box` | 2204 | 10657 | 5.4304 | 5.3512 | 0 |
+| `foot` | 926 | 2450 | 4.7745 | 4.8726 | 0 |
+| `calf` | 642 | 800 | 1.5316 | 1.6952 | 0 |
+| `knee` | 484 | 636 | 1.3830 | 1.3820 | 0 |
+| `ankle` | 332 | 576 | 2.5198 | 3.4862 | 0 |
+| `heel` | 330 | 451 | 1.9147 | 1.8024 | 0 |
+| `welt` | 278 | 320 | 1.6950 | 1.6970 | 0 |
+| `shaft` | 110 | 110 | 1.3848 | 1.3848 | 0 |
 
-注：由于 `toe_box` 区域本身的原始间隙和法线误差显著高于 `shaft`/`knee`/`calf`，在预算主要向 `toe_box`（4x 细分，8816 面）与 `foot` 倾斜时，全网格按面数加权的均值指标会更多反映足尖高误差面的占比。
+注：由于 `toe_box` 区域本身的原始间隙和法线误差显著高于 `shaft`/`knee`/`calf`，在预算主要向 `toe_box`（4x：`14822` 面；16000：`10657` 面）与 `foot` 倾斜时，全网格按面数加权的均值指标会更多反映足尖高误差面的占比。分区域看，4x 下 `toe_box`（`5.4700 -> 5.3149 mm`）、`foot`（`4.8035 -> 4.7127 mm`）与 `heel`（`1.9379 -> 1.7726 mm`）间隙 RMS 均下降，平整区域（`knee` / `shaft`）以低面数保持 `~1.38 mm` 误差和 `< 0.15°` 法线误差。
 
 ## 已知限制
 
 - **仅静态快照**：规划器与接触重建均针对单帧静态网格运行，未接入实时 GPU 自适应细分管线或连续动画自碰撞认证。
-- **T-junction 代理邻近检测误报**：`attribute_consistency::audit_adaptive_mesh_quality` 使用 `T_JUNCTION_EPS = 1e-5` 的几何邻近检查。在 `Cc0FemaleStandard` 人台的极窄三角形（最小角约 `0.12°`）上，即使完全一致的 `uniform_linear` 1 级细分也会报告 `t_junction_count = 48`；该数值并非真实拓扑裂缝（物理边等级差始终 `<= 1` 且 `nonmanifold_edges == 0`）。
+- **T-junction 检查口径**：`attribute_consistency::audit_adaptive_mesh_quality` 仅在开放边界边（`incidence == 1`）与边界顶点间执行 T-junction 邻近检查，避免把内置人台上极窄的合法内部三角形误报为裂缝；在上述 `4x` 与 `16000` 实测中所有变体均满足 `t_junction_count = 0`、`nonmanifold_edges = 0`、`sliver_triangles = 0`。
 - **未在本地运行的宿主检查**：本次仅在 macOS CPU 环境完成 `reachin-cli` 集成测试、clippy 检查与 release 基准测量；未运行 GPU 渲染、Windows MSVC、Unreal Engine 或 Blender 5.3 宿主验收。
