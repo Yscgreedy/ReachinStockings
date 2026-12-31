@@ -348,8 +348,7 @@ impl StockingRenderer {
         }
         let expanded = knit.map(|stream| stream.expand(&gpu_verts));
         let draw_vertices = expanded.as_deref().unwrap_or(&gpu_verts);
-        let sequential = knit.map(|_| (0..indices.len() as u32).collect::<Vec<_>>());
-        let indices = sequential.as_deref().unwrap_or(indices);
+        let indices = knit.map_or(indices, |s| s.indices.as_slice());
         let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("reachin_vb"),
             contents: bytemuck::cast_slice(draw_vertices),
@@ -372,7 +371,7 @@ impl StockingRenderer {
         self.body_mesh = None;
         self.stocking_mesh = None;
         self.accessory_batches.clear();
-        self.knit = None;
+        self.streams = None;
         self.dynamic_assets = None;
         self.dynamic_solver = None;
         self.dynamic_mesh_scratch = None;
@@ -475,14 +474,17 @@ impl StockingRenderer {
             }
         };
         self.skeleton = body.skeleton().clone();
-        self.knit = None;
+        self.streams = None;
         let assets = if self.use_knit(recipe) {
             let chart = reachin_geometry::material_field::garment::generate(
                 recipe, body.as_ref(), reachin_core::product::AssetRef {
                     id: "viewport".into(), revision: 3,
                 },
             )?;
-            self.knit = Some(super::knit::KnitStream::new(&chart));
+            use super::ShellLevel::{Base, Medium, Coarse};
+            self.streams = Some([Base, Medium, Coarse].map(|level| {
+                super::knit::KnitStream::new(&chart, level)
+            }));
             chart.into_assets()
         } else {
             generate_stocking_assets_for_body(recipe, body.as_ref())

@@ -84,6 +84,7 @@ const SKIN_UNIFORMS: &[(&str, Shape)] = &[
     ("mannequin_flags", Uint4),
     ("ankle_flex", Float4),
     ("leg_joints", Float4Array(6)),
+    ("knit_bands", Float4Array(6)),
 ];
 
 const RENDER_EXT: &[(&str, Shape)] = &[
@@ -176,7 +177,7 @@ fn check_layout(wgsl: &str, renderer: &str, bundle: &str) -> Result<(), String> 
 
     for (name, fields, bytes) in [
         ("Uniforms", UNIFORMS, 1760),
-        ("SkinUniforms", SKIN_UNIFORMS, 1184),
+        ("SkinUniforms", SKIN_UNIFORMS, 1280),
         ("RenderExt", RENDER_EXT, 112),
     ] {
         let expected_wgsl: String = fields

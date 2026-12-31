@@ -137,6 +137,7 @@ impl StockingRenderer {
             mannequin_flags: [0, 0, 0, 0],
             ankle_flex: [0.0; 4],
             leg_joints: reachin_body::SkinPalette::default().leg_joints,
+            knit_bands: [[0.; 4]; 6],
         };
 
         let body_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

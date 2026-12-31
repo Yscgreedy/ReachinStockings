@@ -57,10 +57,20 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let pre_posed = (pf & 256u) != 0u;
     let uv_fw = fwidth(in.uv);
     let s_fw = abs(fwidth(in.s_param));
-    // Lifted needle, lower/upper course extensions and signed cut distance.
+    // Panels carry a direct course. Leg triangles can cross multiple cuts.
     // Keep render UVs for fitted strain, trim, damage and authored patterns.
     let charted = in.knit.w > -2.0 && any(in.knit != vec4<f32>(0.0));
-    let address = vec2<f32>(in.knit.x, select(in.knit.y, in.knit.z, in.knit.w >= 0.0));
+    var course = in.knit.y;
+    if (in.knit.w > 0.5) {
+        course = 0.0;
+        for (var i = 0u; i < 6u; i++) {
+            let band = skin.knit_bands[i];
+            if (band.y > band.x && in.knit.y >= band.x) {
+                course = band.z + band.w * saturate((in.knit.y - band.x) / (band.y - band.x));
+            }
+        }
+    }
+    let address = vec2<f32>(in.knit.x, course);
     let knit_cell = select(in.uv * u.fabric.zw, address, charted);
     let cell_dx = select(dpdx(in.uv) * u.fabric.zw, dpdx(address), charted);
     let cell_dy = select(dpdy(in.uv) * u.fabric.zw, dpdy(address), charted);

@@ -70,7 +70,13 @@ impl NshStockingAdapter {
         waker: ViewportWaker,
         bundle: SharedBundlePreview,
     ) -> Self {
+        use reachin_gpu::renderer::ShellLevel;
         let mut inner = StockingRenderer::new(state.clone());
+        inner.set_shell_level(match std::env::var("REACHIN_SHELL_LOD").as_deref() {
+            Ok("1") => ShellLevel::Medium,
+            Ok("2") => ShellLevel::Coarse,
+            _ => ShellLevel::Base,
+        });
         inner.set_material_knit(std::env::var("REACHIN_MATERIAL_KNIT").as_deref() == Ok("1"));
         Self {
             inner,

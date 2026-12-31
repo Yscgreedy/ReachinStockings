@@ -56,6 +56,7 @@ pub(super) struct SkinUniforms {
     pub(super) mannequin_flags: [u32; 4],
     pub(super) ankle_flex: [f32; 4],
     pub(super) leg_joints: [[f32; 4]; 6],
+    pub(super) knit_bands: [[f32; 4]; 6],
 }
 
 // extra_flags.w: bit 1 means a successfully built bundle table, even if zero.

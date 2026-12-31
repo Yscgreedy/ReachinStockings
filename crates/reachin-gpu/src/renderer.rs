@@ -8,7 +8,7 @@ use crate::{MeshStats, SharedViewportState};
 
 mod kinematic_area;
 mod knit;
-pub use knit::KnitCoverage;
+pub use knit::{KnitCoverage, Level as ShellLevel};
 mod optical_diagnostic;
 mod passes;
 mod pipelines;
@@ -90,7 +90,9 @@ pub struct StockingRenderer {
     knit_sampler: Option<wgpu::Sampler>,
     cached_body_profile: Option<(BodySource, u64, SharedBodyProfile)>,
     knit_enabled: bool,
-    knit: Option<knit::KnitStream>,
+    streams: Option<[knit::KnitStream; 3]>,
+    requested_level: ShellLevel,
+    draw_level: ShellLevel,
     uploaded_mesh_key: Option<MeshKey>,
     bundle_enabled: bool,
     bundle_attempted: bool,
@@ -248,7 +250,9 @@ impl StockingRenderer {
             knit_sampler: None,
             cached_body_profile: None,
             knit_enabled: false,
-            knit: None,
+            streams: None,
+            requested_level: ShellLevel::Base,
+            draw_level: ShellLevel::Base,
             uploaded_mesh_key: None,
             bundle_enabled: false,
             bundle_attempted: false,
@@ -360,7 +364,8 @@ impl StockingRenderer {
 
         // A rapid cut A→B→A can leave the old key cached while the UI is
         // awaiting a result; pending must get a matching completion too.
-        if mesh_changed || retry_failed || mesh_pending {
+        let rebuilding = mesh_changed || retry_failed || mesh_pending;
+        if rebuilding {
             let assets = mesh_key
                 .body_source
                 .as_ref()
@@ -374,14 +379,6 @@ impl StockingRenderer {
                         &assets.body_preview.indices,
                         false,
                         None,
-                    ));
-                    self.stocking_mesh = Some(Self::upload_shell(
-                        self.knit.as_ref(),
-                        device,
-                        &assets.lod0.vertices,
-                        &assets.lod0.indices,
-                        true,
-                        assets.contact.as_ref(),
                     ));
                     let accessory_tris: usize = assets
                         .accessories_lod0
@@ -431,6 +428,9 @@ impl StockingRenderer {
 
         // Opt-in local knee/ankle VBD dynamic solver (#24).
         let active_dyn_cfg = crate::dynamic_config(&recipe);
+        let leaving_solver = active_dyn_cfg.is_none() && self.dynamic_solver.is_some();
+        self.select_shell(device, active_dyn_cfg.is_some(), rebuilding || leaving_solver);
+        let stream = self.streams.as_ref().map(|s| &s[self.draw_level as usize]);
         let mut dynamic_palette = None;
         let mut dynamic_override_pose: Option<reachin_core::PoseParams> = None;
         if let Some(cfg) = active_dyn_cfg {
@@ -491,7 +491,7 @@ impl StockingRenderer {
                         v.metric = metric;
                         v.gap = gap;
                     }
-                    knit::write_vertices(self.knit.as_ref(), queue, &mesh.vertex, &gpu_verts);
+                    knit::write_vertices(stream, queue, &mesh.vertex, &gpu_verts);
                 }
                 let summary = solver.summarize("live", phase);
                 let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -515,16 +515,6 @@ impl StockingRenderer {
             self.dynamic_mesh_scratch = None;
             self.dynamic_config = None;
             self.dynamic_last_wall_sec = None;
-            if let Some(assets) = &self.dynamic_assets {
-                self.stocking_mesh = Some(Self::upload_shell(
-                    self.knit.as_ref(),
-                    device,
-                    &assets.lod0.vertices,
-                    &assets.lod0.indices,
-                    true,
-                    assets.contact.as_ref(),
-                ));
-            }
         }
 
         if transition_id != self.active_transition_id {
@@ -570,9 +560,9 @@ impl StockingRenderer {
             && let Some(assets) = &self.dynamic_assets
             && let Some(mesh) = &mut self.stocking_mesh
             && let Some(area) = &mut mesh.kinematic_area
-            && area.update(&assets.lod0, &palette)
+            && area.update(knit::shell(assets, self.draw_level), &palette)
         {
-            knit::write_vertices(self.knit.as_ref(), queue, &mesh.vertex, area.vertices());
+            knit::write_vertices(stream, queue, &mesh.vertex, area.vertices());
         }
         let skin_u = SkinUniforms {
             joints: palette.matrices,
@@ -586,6 +576,7 @@ impl StockingRenderer {
             mannequin_flags: [recipe.pose.mannequin_finish.as_u32(), 0, 0, 0],
             ankle_flex: palette.ankle_flex,
             leg_joints: palette.leg_joints,
+            knit_bands: stream.map_or([[0.; 4]; 6], |s| s.bands),
         };
         if let Some(buf) = &self.skin_uniform {
             queue.write_buffer(buf, 0, bytemuck::bytes_of(&skin_u));

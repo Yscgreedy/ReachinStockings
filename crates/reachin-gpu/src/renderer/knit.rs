@@ -1,9 +1,12 @@
-//! Experimental LOD0 stitch stream. Expand only at the draw boundary so that
+//! Experimental per-LOD stitch stream. Expand only at the draw boundary so that
 //! skinning, solver indices and area smoothing keep their original ownership.
 use super::{GpuVertex, StockingRenderer};
 use glam::{DMat3, DVec3};
 use reachin_core::{Recipe, WeaveType, stitch_chart::IndexFraction};
-use reachin_geometry::material_field::garment::{Coverage, Garment, Level, Piece};
+pub use reachin_geometry::material_field::garment::Level;
+use reachin_geometry::material_field::garment::{Coverage, Garment, Piece};
+use reachin_geometry::{GeneratedMesh, StockingAssetSet};
+use std::collections::HashMap;
 
 pub(super) const DISABLED: [f32; 4] = [0., 0., 0., -4.];
 
@@ -12,6 +15,8 @@ pub struct KnitCoverage {
     pub leg_faces: usize,
     pub panel_faces: usize,
     pub fallback_faces: usize,
+    /// Number of distinct (source vertex, lifted chart attributes) pairs.
+    pub draw_vertices: usize,
 }
 
 impl StockingRenderer {
@@ -22,7 +27,47 @@ impl StockingRenderer {
 
     /// Last built shell. Rejected faces retain the original UV shading.
     pub fn knit_coverage(&self) -> Option<KnitCoverage> {
-        self.knit.as_ref().map(|s| s.coverage)
+        self.streams
+            .as_ref()
+            .map(|s| s[self.draw_level as usize].coverage)
+    }
+
+    /// Pin the shell for matched-camera comparisons. The body and accessories
+    /// stay fixed. Contact and local dynamics require the original LOD0 order.
+    pub fn set_shell_level(&mut self, level: Level) {
+        self.requested_level = level;
+    }
+
+    pub fn drawn_shell_level(&self) -> Option<Level> {
+        self.stocking_mesh.as_ref().map(|_| self.draw_level)
+    }
+
+    pub(super) fn select_shell(&mut self, device: &wgpu::Device, dynamic: bool, force: bool) {
+        let Some(assets) = &self.dynamic_assets else {
+            return;
+        };
+        let level = if dynamic
+            || assets.contact.is_some()
+            || shell(assets, self.requested_level).indices.is_empty()
+        {
+            Level::Base
+        } else {
+            self.requested_level
+        };
+        if !force && level == self.draw_level {
+            return;
+        }
+        self.draw_level = level;
+        let mesh = shell(assets, level);
+        let stream = self.streams.as_ref().map(|s| &s[level as usize]);
+        self.stocking_mesh = Some(Self::upload_shell(
+            stream,
+            device,
+            &mesh.vertices,
+            &mesh.indices,
+            true,
+            assets.contact.as_ref(),
+        ));
     }
 
     pub(super) fn use_knit(&self, recipe: &Recipe) -> bool {
@@ -34,22 +79,21 @@ impl StockingRenderer {
     }
 }
 
+pub(super) fn shell(assets: &StockingAssetSet, level: Level) -> &GeneratedMesh {
+    match level {
+        Level::Base => &assets.lod0,
+        Level::Medium => &assets.lod1,
+        Level::Coarse => &assets.lod2,
+    }
+}
+
 fn cell(i: IndexFraction) -> f64 {
     f64::from(i.index) + i.fraction
 }
 
-// A virtual cut changes the course scale, but not the needle count.
-// Carry both affine extensions to the fragment. Their boundary is at
-// an integral course, so interpolation never crosses a fractional reset.
+// Recover the affine material turn and longitudinal parameter on the
+// original face. The fragment evaluates the piecewise course function.
 fn leg(g: &Garment, parts: &[Piece]) -> Option<[[f32; 4]; 3]> {
-    let lo = parts.first()?.chart;
-    let hi = parts.last()?.chart;
-    if hi > lo + 1 {
-        return None;
-    }
-    let a = &g.charts()[lo];
-    let b = &g.charts()[hi];
-    let rest = a.chart.rest();
     let piece = parts.iter().max_by(|x, y| {
         let area = |p: &Piece| {
             DMat3::from_cols_array_2d(&p.barycentric.map(|v| v.to_array()))
@@ -61,13 +105,14 @@ fn leg(g: &Garment, parts: &[Piece]) -> Option<[[f32; 4]; 3]> {
     let [x, y, z] = piece.barycentric;
     let matrix = DMat3::from_cols(x, y, z).transpose();
     let inverse = matrix.inverse();
+    let band = &g.charts()[piece.chart];
+    let rest = band.chart.rest();
     let needle = inverse
         * DVec3::from_array(piece.reference.corners.each_ref().map(|v| {
             cell(v.address.needle) + f64::from(v.u_winding) * f64::from(rest.needles.get())
         }));
     // The foot solve changes the longitudinal coordinate as well as the
     // turn. Recover both from the largest virtual triangle, never s_param.
-    let band = &g.charts()[piece.chart];
     let courses = f64::from(band.chart.rest().courses.get());
     let longitudinal = inverse
         * DVec3::from_array(
@@ -77,46 +122,26 @@ fn leg(g: &Garment, parts: &[Piece]) -> Option<[[f32; 4]; 3]> {
                 .each_ref()
                 .map(|v| band.low + cell(v.address.course) / courses * (band.high - band.low)),
         );
-    // Keep low-frequency variation continuous over integral band resets.
-    let offset: f64 = g.charts()[..lo]
-        .iter()
-        .filter(|band| band.side == a.side)
-        .map(|band| f64::from(band.chart.rest().courses.get()))
-        .sum();
-    let count = f64::from(rest.courses.get());
-    let out = std::array::from_fn(|i| {
-        let s = longitudinal[i];
-        let lower = (s - a.low) / (a.high - a.low) * count;
-        let upper = if lo == hi {
-            lower
-        } else {
-            count + (s - b.low) / (b.high - b.low) * f64::from(b.chart.rest().courses.get())
-        };
-        [
-            needle[i] as f32,
-            (lower + offset) as f32,
-            (upper + offset) as f32,
-            (s - a.high) as f32,
-        ]
-    });
+    // Center the parameter before f32 interpolation to preserve sub-course precision.
+    let out = std::array::from_fn(|i| [needle[i] as f32, (longitudinal[i] - 0.5) as f32, 0., 1.]);
     out.iter().flatten().all(|x| x.is_finite()).then_some(out)
 }
 
 pub(super) struct KnitStream {
     corners: Vec<(u32, [f32; 4])>,
+    pub(super) indices: Vec<u32>,
     coverage: KnitCoverage,
+    pub(super) bands: [[f32; 4]; 6],
 }
 
 impl KnitStream {
-    pub(super) fn new(g: &Garment) -> Self {
+    pub(super) fn new(g: &Garment, level: Level) -> Self {
         let mut coverage = KnitCoverage::default();
-        let mesh = g.mesh(Level::Base);
-        let mut corners = Vec::with_capacity(mesh.indices.len());
-        for (face, &ids) in g
-            .faces(Level::Base)
-            .iter()
-            .zip(mesh.indices.as_chunks::<3>().0)
-        {
+        let mesh = g.mesh(level);
+        let mut corners = Vec::with_capacity(mesh.vertices.len());
+        let mut indices = Vec::with_capacity(mesh.indices.len());
+        let mut seen = HashMap::with_capacity(mesh.vertices.len());
+        for (face, &ids) in g.faces(level).iter().zip(mesh.indices.as_chunks::<3>().0) {
             let attr = match &face.coverage {
                 Coverage::Leg(parts) => leg(g, parts).inspect(|_| coverage.leg_faces += 1),
                 Coverage::Panel(c) if !c[0].chart.identity().chart_id.starts_with("local-") => {
@@ -136,9 +161,54 @@ impl KnitStream {
                 coverage.fallback_faces += 1;
                 [DISABLED; 3]
             });
-            corners.extend(ids.into_iter().zip(attr));
+            // No epsilon welding across winding changes, cuts or fallbacks.
+            for (id, a) in ids.into_iter().zip(attr) {
+                let index = seen.entry((id, a.map(f32::to_bits))).or_insert_with(|| {
+                    corners.push((id, a));
+                    (corners.len() - 1) as u32
+                });
+                indices.push(*index);
+            }
         }
-        Self { corners, coverage }
+        // Both legs use the same industrial counts. Zero rows are inactive.
+        let mut bands = [[0.; 4]; 6];
+        let mut offset = 0.;
+        let mut rows = g
+            .charts()
+            .iter()
+            .take_while(|b| b.side == g.charts()[0].side);
+        for (row, band) in bands.iter_mut().zip(&mut rows) {
+            let count = band.chart.rest().courses.get() as f32;
+            *row = [
+                (band.low - 0.5) as f32,
+                (band.high - 0.5) as f32,
+                offset,
+                count,
+            ];
+            offset += count;
+        }
+        assert!(rows.next().is_none(), "shader supports six nominal bands");
+        coverage.draw_vertices = corners.len();
+        Self {
+            corners,
+            bands,
+            coverage,
+            indices,
+        }
+    }
+
+    #[cfg(test)]
+    fn course(&self, attr: glam::Vec4) -> f32 {
+        if attr.w < 0.5 {
+            return attr.y;
+        }
+        let mut result = 0.;
+        for [low, high, start, count] in self.bands {
+            if high > low && attr.y >= low {
+                result = start + count * ((attr.y - low) / (high - low)).clamp(0., 1.);
+            }
+        }
+        result
     }
 
     pub(super) fn expand(&self, vertices: &[GpuVertex]) -> Vec<GpuVertex> {
@@ -167,6 +237,9 @@ pub(super) fn write_vertices(
 }
 
 #[cfg(test)]
+mod comparison;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
@@ -190,10 +263,11 @@ mod tests {
             },
         )
         .unwrap();
-        let stream = KnitStream::new(&g);
+        let stream = KnitStream::new(&g, Level::Base);
         let mut cuts = 0;
         let mut worst = 0f64;
-        for (i, tri) in stream.corners.as_chunks::<3>().0.iter().enumerate() {
+        for (i, ids) in stream.indices.as_chunks::<3>().0.iter().enumerate() {
+            let tri = ids.map(|id| stream.corners[id as usize]);
             if tri[0].1 == DISABLED {
                 continue;
             }
@@ -207,10 +281,7 @@ mod tests {
                     }
                     MaterialPoint::Patch(m) => [m.needle, m.course],
                 };
-                for (value, e) in [attr.x, if attr.w >= 0. { attr.z } else { attr.y }]
-                    .into_iter()
-                    .zip(expected)
-                {
+                for (value, e) in [attr.x, stream.course(attr)].into_iter().zip(expected) {
                     let diff = f64::from(value) - cell(e);
                     worst = worst.max((diff - diff.round()).abs());
                 }
@@ -277,10 +348,10 @@ mod tests {
             state.set_recipe(recipe);
             state.snap_pose();
         };
-        let corners = r.knit.as_ref().unwrap().corners.clone();
+        let corners = r.streams.as_ref().unwrap()[0].corners.clone();
         pose(seated);
         assert!(draw(&mut r) != after);
-        assert!(r.knit.as_ref().unwrap().corners == corners);
+        assert!(r.streams.as_ref().unwrap()[0].corners == corners);
         pose(original);
         assert!(draw(&mut r) == after, "pose round trip changed knit frame");
         r.set_material_knit(false);

@@ -35,6 +35,7 @@ struct SkinUniforms {
     mannequin_flags: vec4<u32>,  // x = mannequin_finish (0 = NaturalSkin, 1 = StudioClay)
     ankle_flex: vec4<f32>,       // x = dorsi_l, y = dorsi_r, z = plantar_l, w = plantar_r
     leg_joints: array<vec4<f32>, 6>, // [l_hip, l_knee, l_ankle, r_hip, r_knee, r_ankle]; w = radius
+    knit_bands: array<vec4<f32>, 6>, // low, high, cumulative courses, count
 };
 
 @group(0) @binding(1)
