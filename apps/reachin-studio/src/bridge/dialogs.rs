@@ -1,8 +1,8 @@
 //! Native OS file and folder dialogs bridged directly through `nsh_core::prelude::file_dialog`.
 //!
-//! All 7 Studio dialogs preserve the exact localized titles, button labels, filters,
-//! HDRI supersession tokens, and `ExportFailure::Package` vs `ExportFailure::Task`
-//! semantics established in `StudioController`.
+//! All 8 Studio dialogs preserve the exact localized titles, button labels, filters,
+//! HDRI supersession tokens, frozen-product read-only copy rules (#426), and
+//! `ExportFailure::Package` vs `ExportFailure::Task` semantics established in `StudioController`.
 
 use nsh_core::JsonValue;
 use nsh_core::prelude::{FileFilter, blocking, file_dialog};
@@ -122,6 +122,57 @@ pub(super) async fn open_recipe(handle: SessionHandle) -> Result<JsonValue, Stri
                 }
                 Ok(Err(err)) => {
                     let msg = format!("读取失败：{err}");
+                    let mut ctrl = handle.controller.lock().unwrap_or_else(|e| e.into_inner());
+                    ctrl.set_export_status(msg.clone());
+                    Err(msg)
+                }
+                Err(err) => {
+                    let msg = format!("任务失败：{err:?}");
+                    let mut ctrl = handle.controller.lock().unwrap_or_else(|e| e.into_inner());
+                    ctrl.set_export_status(msg.clone());
+                    Err(msg)
+                }
+            };
+            Ok(serde_json::json!({
+                "cancelled": false,
+                "ok": outcome.is_ok(),
+                "error": outcome.err(),
+                "snapshot": snapshot_value(&handle)?,
+            }))
+        }
+        Ok(None) => Ok(serde_json::json!({
+            "cancelled": true,
+            "snapshot": snapshot_value(&handle)?,
+        })),
+        Err(err) => {
+            {
+                let mut ctrl = handle.controller.lock().unwrap_or_else(|e| e.into_inner());
+                ctrl.set_export_status(format!("打开对话框失败：{err}"));
+            }
+            Err(err)
+        }
+    }
+}
+
+pub(super) async fn open_frozen_product(handle: SessionHandle) -> Result<JsonValue, String> {
+    match file_dialog()
+        .title("导入冻结产品（创建配方编辑副本）")
+        .button_label("导入")
+        .filter(FileFilter::new("Frozen Product Library", ["json"]))
+        .open_file()
+        .await
+    {
+        Ok(Some(path)) => {
+            let read_res =
+                blocking(move || crate::controller::body_export::read_frozen_product(&path)).await;
+            let outcome = match read_res {
+                Ok(Ok(loaded)) => {
+                    let mut ctrl = handle.controller.lock().unwrap_or_else(|e| e.into_inner());
+                    ctrl.load_frozen_product(loaded);
+                    Ok(())
+                }
+                Ok(Err(err)) => {
+                    let msg = format!("冻结产品导入失败：{err}");
                     let mut ctrl = handle.controller.lock().unwrap_or_else(|e| e.into_inner());
                     ctrl.set_export_status(msg.clone());
                     Err(msg)

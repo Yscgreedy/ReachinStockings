@@ -4,6 +4,7 @@
 mod accessories;
 mod body;
 mod dialogs;
+mod export;
 mod material;
 pub mod session_store;
 mod style;
@@ -250,6 +251,16 @@ impl StudioBridge {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         body::dispatch(&mut ctrl, command)
+    }
+
+    /// Dispatch a validated Export-tab mutation and return the updated `StudioSnapshot`.
+    pub fn export_dispatch(&self, command: JsonValue) -> Result<JsonValue, String> {
+        let mut ctrl = self
+            .handle
+            .controller
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        export::dispatch(&mut ctrl, command)
     }
 
     /// Change bundled scene controls using the same native controller as the Rust UI.
@@ -529,6 +540,12 @@ impl StudioBridge {
     pub async fn open_recipe_dialog(this: Instance<Self>) -> Result<JsonValue, String> {
         let handle = this.with(Self::clone_handle);
         dialogs::open_recipe(handle).await
+    }
+
+    /// Open the native file dialog to import a frozen product snapshot as an editable recipe copy.
+    pub async fn open_frozen_product_dialog(this: Instance<Self>) -> Result<JsonValue, String> {
+        let handle = this.with(Self::clone_handle);
+        dialogs::open_frozen_product(handle).await
     }
 
     /// Open the native save dialog to write the active recipe JSON file.

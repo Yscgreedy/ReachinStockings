@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use reachin_core::{
     CutType, DebugViewMode, GarmentCutTemplate, LightingPreset, OpenPbrSurface, PRESETS,
     PosePreset, PresetCutDefaults, Recipe, StyleProfile, create_design, create_design_for_body,
+    render_budget::RenderTriangleBudget,
 };
 use reachin_export::validate_optics_v1_resolution;
 use reachin_gpu::renderer::BundleStatus;
@@ -27,7 +28,7 @@ use crate::export_budget;
 use crate::industrial::Draft;
 
 use self::accessories::AccessoryUiMeta;
-use self::body_export::{BodyUiMeta, optics_export_hint};
+use self::body_export::{BodyUiMeta, EXPORT_RESOLUTIONS, optics_export_hint};
 use self::charts::{IndustrialUiMeta, MetricKpiSnapshot, OpenPbrSnapshot};
 use self::wear::{WearController, WearSnapshot};
 
@@ -254,6 +255,27 @@ pub struct LocalMannequinEntry {
     pub path: String,
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportUiMeta {
+    pub frozen_recipe_copy: bool,
+    pub render_budget_label: String,
+    pub is_custom_render_budget: bool,
+    pub resolutions: [u32; 5],
+}
+
+impl ExportUiMeta {
+    pub fn from_controller(ctrl: &StudioController) -> Self {
+        let budget = ctrl.recipe.export.render_triangle_budget;
+        Self {
+            frozen_recipe_copy: ctrl.frozen_recipe_copy,
+            render_budget_label: export_budget::selection_label(budget),
+            is_custom_render_budget: matches!(budget, Some(RenderTriangleBudget::Custom { .. })),
+            resolutions: EXPORT_RESOLUTIONS,
+        }
+    }
+}
+
 /// A point-in-time read model, not a versioned change stream.
 #[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -286,6 +308,7 @@ pub struct StudioSnapshot {
     pub style_ui: StyleUiMeta,
     pub accessories_ui: Vec<AccessoryUiMeta>,
     pub body_ui: BodyUiMeta,
+    pub export_ui: ExportUiMeta,
     pub local_mannequins: Vec<LocalMannequinEntry>,
     pub wear: WearSnapshot,
 }
@@ -474,6 +497,7 @@ impl StudioController {
             style_ui: StyleUiMeta::from_recipe(&self.recipe),
             accessories_ui: AccessoryUiMeta::from_items(&self.recipe.accessories),
             body_ui: BodyUiMeta::from_controller(self),
+            export_ui: ExportUiMeta::from_controller(self),
             local_mannequins,
             wear: self.wear.snapshot(),
         }

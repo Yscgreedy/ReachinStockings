@@ -257,21 +257,23 @@ class CiChangeClassifierTests(unittest.TestCase):
                 self.assert_full(clf.classify_paths([path]), f"unknown-studio-path:{path}")
 
     def test_launch_studio_cmd_triggers_win_studio_rust_and_studio_ui(self) -> None:
-        result = clf.classify_paths(["Launch-Studio.cmd"])
-        self.assertEqual(result["tier"], 1)
-        self.assertFalse(result["full_run"])
-        self.assertEqual(result["reason"], "launch-studio-cmd")
-        self.assertTrue(result["cpu_docs_samples"])
-        self.assertFalse(result["cpu_python_qa"])
-        self.assertFalse(result["cpu_rust"])
-        self.assertFalse(result["cpu_gpu_cpu_tests"])
-        self.assertFalse(result["win_core"])
-        self.assertTrue(result["win_studio_rust"])
-        self.assertTrue(result["studio_ui"])
-        self.assertTrue(result["win_wear"])
-        self.assertFalse(result["win_device"])
-        self.assertTrue(result["win_any"])
-        self.assertFalse(result["blender_native"])
+        for path in ("Launch-Studio.cmd", "ci/windows/studio-package.ps1"):
+            with self.subTest(path=path):
+                result = clf.classify_paths([path])
+                self.assertEqual(result["tier"], 1)
+                self.assertFalse(result["full_run"])
+                self.assertEqual(result["reason"], "launch-studio-cmd")
+                self.assertTrue(result["cpu_docs_samples"])
+                self.assertFalse(result["cpu_python_qa"])
+                self.assertFalse(result["cpu_rust"])
+                self.assertFalse(result["cpu_gpu_cpu_tests"])
+                self.assertFalse(result["win_core"])
+                self.assertTrue(result["win_studio_rust"])
+                self.assertTrue(result["studio_ui"])
+                self.assertTrue(result["win_wear"])
+                self.assertFalse(result["win_device"])
+                self.assertTrue(result["win_any"])
+                self.assertFalse(result["blender_native"])
 
     def test_studio_ui_always_has_wear_fixture_predecessor(self) -> None:
         for path in (

@@ -11,10 +11,6 @@ license = "MIT OR Apache-2.0"
 name = "reachin_studio"
 path = "src/lib.rs"
 
-[[bin]]
-name = "reachin-studio"
-path = "src/main.rs"
-
 [dependencies]
 nsh-core = "0.11.1"
 nsh-gpu = "0.11.1"
@@ -26,12 +22,6 @@ serde_json = "1"
 
 [dev-dependencies]
 nsh-core = { version = "0.11.1", features = ["declarations"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.11.1", default-features = false, features = ["shader"] }
-
-[target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "0.11.1", default-features = false, features = ["shader"] }
 
 # Keep local dev/test builds fast without hurting cold compile time.
 # CI env vars (CARGO_PROFILE_DEV_OPT_LEVEL=1, CARGO_PROFILE_DEV_DEBUG=0)

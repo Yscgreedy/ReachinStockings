@@ -106,7 +106,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: "apps/reachin-studio -> target"
-          shared-key: windows-studio-rust-opt1-v1
+          shared-key: windows-studio-rust-opt1-v2
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Run standalone Studio Rust tests and verify the bridge receipts
         shell: pwsh
@@ -117,6 +117,7 @@ jobs:
           foreach ($test in @(
             'native_module_generates_complete_typescript_declarations',
             'session_store_preserves_state_across_bridge_reattach_and_counts_adapter_binds',
+            'material_override_bridge_checks_all_eight_fields_before_mutating',
             'scene_bridge_bundled_commands_and_refusals_preserve_unrelated_state',
             'style_bridge_commands_refusals_and_ui_meta_preserve_unrelated_state',
             'style_ui_meta_tracks_legacy_decoration_and_clear_removes_it',
@@ -125,22 +126,42 @@ jobs:
             'material_deferred_guard_rejects_stale_and_preserves_exact_draft',
             'accessories_bridge_kits_primitives_layer_ops_and_anchors',
             'accessories_bridge_all_eight_shape_variants_materials_and_atomic_refusals',
-            'body_bridge_models_finish_joints_draft_and_allowlist_enforcement'
+            'body_bridge_models_finish_joints_draft_and_allowlist_enforcement',
+            'export_bridge_profile_budget_optics_and_atomic_refusals',
+            'frozen_product_import_updates_export_ui_meta_and_enforces_fresh_copy_save_guard',
+            'controller::body_export::tests::optics_export_hint_requires_explicit_resolution_choice',
+            'controller::charts::tests::srgb_channel_roundtrip_preserves_all_bytes',
+            'controller::industrial::tests::industrial_numeric_units_denier_link_and_provenance_invariants',
+            'controller::industrial::tests::sample_reset_and_craft_preset_keep_valid_draft_and_covering',
+            'controller::industrial::tests::covering_reports_and_modeled_density_remain_distinct_from_optical_clamp',
+            'controller::wear::tests::empty_slots_do_not_edit_or_save'
           )) {
             if (@($receipt | Where-Object { [string]$_ -ceq "test $test ... ok" }).Count -ne 1) {
               throw "Required Studio bridge test did not pass exactly once: $test"
             }
           }
-      - name: Build standalone Studio binary
-        run: cargo +stable-x86_64-pc-windows-msvc build --locked --manifest-path apps/reachin-studio/Cargo.toml
-      - run: .\Launch-Studio.cmd --help
+      - name: Build standalone Studio native library
+        run: cargo +stable-x86_64-pc-windows-msvc build --locked --manifest-path apps/reachin-studio/Cargo.toml --lib
+      - name: Verify Launch-Studio.cmd CLI help
+        shell: pwsh
+        run: |
+          $help = (& .\Launch-Studio.cmd --help 2>&1) -join "`n"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host $help
+          foreach ($flag in @('--build-only', '--dev', '--release-dev')) {
+            if (-not $help.Contains($flag)) {
+              throw "Launch-Studio.cmd --help missing expected flag: $flag"
+            }
+          }
 
   # Option A Hybrid TSX + QuickJS type checks, declaration generation, and headless UI tests.
   studio-ui-typecheck:
     needs: classify
     if: needs.classify.outputs.studio_ui == 'true'
     runs-on: windows-latest
-    timeout-minutes: 16
+    # A first real release runner build uses NSH's own fat-LTO runner profile.
+    # Keep the existing typecheck step cap and bound packaging independently.
+    timeout-minutes: 65
     env:
       NSH_VERSION: &nsh-version "0.11.1"
       NSH_CLI_SHA256: &nsh-cli-sha "1FD76C6694523373CDCC0E7FDC9C9C18D3E8D4E8BD88E7C925D0A51134435BE6"
@@ -218,7 +239,7 @@ jobs:
         if: steps.nsh-rust-cache.outputs.cache-hit != 'true'
         with:
           workspaces: "apps/reachin-studio -> target"
-          shared-key: windows-studio-rust-opt1-v1
+          shared-key: windows-studio-rust-opt1-v2
           save-if: false
       - name: Restore NSH Go TypeScript 7.0.2 compiler
         id: nsh-tsc-cache
@@ -268,6 +289,53 @@ jobs:
         with:
           path: ${{ steps.nsh-paths.outputs.tsc_dir }}
           key: ${{ steps.nsh-tsc-cache.outputs.cache-primary-key }}
+
+      - name: Restore independent NSH Windows package runner cache
+        id: nsh-package-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            apps/reachin-studio/.nsh/rust/Cargo.lock
+            apps/reachin-studio/target/runner/.fingerprint
+            apps/reachin-studio/target/runner/build
+            apps/reachin-studio/target/runner/deps
+            apps/reachin-studio/target/x86_64-pc-windows-msvc/runner/.fingerprint
+            apps/reachin-studio/target/x86_64-pc-windows-msvc/runner/build
+            apps/reachin-studio/target/x86_64-pc-windows-msvc/runner/deps
+          key: windows-studio-package-runner-fat-lto-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.NSH_CLI_SHA256 }}-${{ steps.nsh-paths.outputs.rustc_commit }}-${{ hashFiles('Cargo.toml', '.cargo/config.toml', 'crates/**/Cargo.toml', 'apps/reachin-studio/Cargo.toml', 'apps/reachin-studio/Cargo.lock', 'apps/reachin-studio/nsh.json') }}
+      - name: Test deterministic package validation and build real Windows Studio package
+        timeout-minutes: 45
+        shell: pwsh
+        run: |
+          .\ci\windows\studio-package.ps1 -Mode SelfTest
+          $name = "ci-package-${{ github.run_id }}-${{ github.run_attempt }}"
+          .\ci\windows\studio-package.ps1 -Mode BuildOnly -OutputName $name
+          $receiptPath = "apps/reachin-studio/.nsh/out/$name/studio-package-receipt.json"
+          $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+          $tree = (& git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $receipt.schema -ne 1 -or
+              $receipt.source_commit -cne $env:GITHUB_SHA -or $receipt.source_tree -cne $tree -or
+              $receipt.source_dirty -ne $false -or $receipt.nsh -cnotmatch '^nsh 0\.11\.1(?:\s|$)' -or
+              $receipt.executable_sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+              $receipt.bundle_sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+              $receipt.manifest_sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+              $receipt.zip_sha256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'Missing or mismatched real Studio package receipt'
+          }
+          Write-Host "Verified actual Windows Studio package: exe=$($receipt.executable_sha256) bundle=$($receipt.bundle_sha256) zip=$($receipt.zip_sha256) tree=$tree"
+      - name: Save independent package runner cache from successful main checks
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nsh-package-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            apps/reachin-studio/.nsh/rust/Cargo.lock
+            apps/reachin-studio/target/runner/.fingerprint
+            apps/reachin-studio/target/runner/build
+            apps/reachin-studio/target/runner/deps
+            apps/reachin-studio/target/x86_64-pc-windows-msvc/runner/.fingerprint
+            apps/reachin-studio/target/x86_64-pc-windows-msvc/runner/build
+            apps/reachin-studio/target/x86_64-pc-windows-msvc/runner/deps
+          key: ${{ steps.nsh-package-cache.outputs.cache-primary-key }}
 
   studio-ui-checks:
     needs: [classify, windows-static-wear-replay]
@@ -400,8 +468,15 @@ jobs:
           $materialTest = 'apps/reachin-studio/ui/src/MaterialTab.test.tsx'
           $accessoryTest = 'apps/reachin-studio/ui/src/AccessoriesTab.test.tsx'
           $bodyTest = 'apps/reachin-studio/ui/src/BodyTab.test.tsx'
-          if ($tests.Count -eq 0 -or $appTest -cnotin $tests -or $sceneTest -cnotin $tests -or $styleTest -cnotin $tests -or $materialTest -cnotin $tests -or $accessoryTest -cnotin $tests -or $bodyTest -cnotin $tests) {
-            throw "No tracked Studio TSX tests, or required test missing: $appTest / $sceneTest / $styleTest / $materialTest / $accessoryTest / $bodyTest"
+          $exportTest = 'apps/reachin-studio/ui/src/ExportTab.test.tsx'
+          $requiredTabTests = @($styleTest, $materialTest, $accessoryTest, $bodyTest, $exportTest)
+          if ($tests.Count -eq 0 -or $appTest -cnotin $tests -or $sceneTest -cnotin $tests) {
+            throw "No tracked Studio TSX tests, or required test missing: $appTest / $sceneTest"
+          }
+          foreach ($tabTest in $requiredTabTests) {
+            if ($tabTest -cnotin $tests) {
+              throw "Required Studio tab test file missing: $tabTest"
+            }
           }
 
           # NSH verbose Cargo progress is on stderr; stdout is versioned JSON.
@@ -499,7 +574,8 @@ jobs:
           }
           foreach ($pair in @(
             @{ File = $accessoryTest; Name = 'mounted TSX AccessoriesTab controls kits, layers, anchors, shapes, and compound OpenPBR materials' },
-            @{ File = $bodyTest; Name = 'mounted TSX BodyTab controls mannequins, finish, animation, joints, and coexists with WearPanel' }
+            @{ File = $bodyTest; Name = 'mounted TSX BodyTab controls mannequins, finish, animation, joints, and coexists with WearPanel' },
+            @{ File = $exportTest; Name = 'mounted TSX ExportTab controls export profile, Optics V1 hint, strict render budget, and frozen-product UI' }
           )) {
             $tabResults = @($report.files | Where-Object { $_.file.Replace([char]92,[char]47) -ceq $pair.File })
             if ($tabResults.Count -ne 1) { throw "Missing or duplicate receipt: $($pair.File)" }
@@ -530,7 +606,7 @@ jobs:
           workspaces: |
             . -> target
             apps/reachin-studio -> target
-          shared-key: windows-static-wear-replay-opt1-v2
+          shared-key: windows-static-wear-replay-opt1-v3
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       # The replay invokes two package-specific test targets. Build those
       # feature sets here so its 4-minute cap measures the live replay.
@@ -539,7 +615,7 @@ jobs:
         run: |
           cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-cli --test single_leg_cli --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path apps/reachin-studio/Cargo.toml --bin reachin-studio --no-run
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path apps/reachin-studio/Cargo.toml --lib --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Replay both actual 400 mm CLI packages in the Studio controller
         timeout-minutes: 4
@@ -556,9 +632,9 @@ jobs:
           $env:REACHIN_WEAR_LEFT = $left[0].Matches[0].Groups[1].Value
           $env:REACHIN_WEAR_RIGHT = $right[0].Matches[0].Groups[1].Value
           $receipt = Join-Path $env:RUNNER_TEMP 'studio-static-wear-replay.log'
-          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path apps/reachin-studio/Cargo.toml --bin reachin-studio ui::wear::tests::studio_replays_both_cli_fixtures -- --exact --include-ignored 2>&1 | Tee-Object -FilePath $receipt
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path apps/reachin-studio/Cargo.toml --lib controller::wear::tests::controller_replays_both_cli_fixtures -- --exact --include-ignored 2>&1 | Tee-Object -FilePath $receipt
           if ($LASTEXITCODE -ne 0) { throw 'Studio controller replay failed' }
-          if (@(Select-String -LiteralPath $receipt -Pattern '^test ui::wear::tests::studio_replays_both_cli_fixtures \.\.\. ok$').Count -ne 1) { throw 'Required actual Studio controller test did not run' }
+          if (@(Select-String -LiteralPath $receipt -Pattern '^test controller::wear::tests::controller_replays_both_cli_fixtures \.\.\. ok$').Count -ne 1) { throw 'Required actual Studio controller test did not run' }
           if ('${{ needs.classify.outputs.studio_ui }}' -eq 'true') {
             .\ci\windows\studio-tsx-wear-fixtures.ps1 -Mode Stage -Root (Join-Path $env:RUNNER_TEMP 'reachin-tsx-wear-fixture')
           }

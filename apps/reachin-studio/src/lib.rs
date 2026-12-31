@@ -1,8 +1,8 @@
-//! ReachinStockings Studio shared library and NSH 0.11.1 native module.
+//! ReachinStockings Studio shared library and `[lib]`-only NSH 0.11.1 native module.
 //!
 //! Exposes the pure-Rust `controller`, `viewport`, `body_input`, `export_budget`,
-//! and `industrial` modules for both the legacy `[[bin]] reachin-studio` host and
-//! the Option A Native TSX + QuickJS `#[native_module("reachin/studio")]` bridge.
+//! and `industrial` modules together with the Option A Native TSX + QuickJS
+//! `#[native_module("reachin/studio")]` bridge.
 
 pub mod body_input;
 pub mod bridge;

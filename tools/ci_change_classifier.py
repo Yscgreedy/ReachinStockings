@@ -228,8 +228,8 @@ def classify_paths(
         if p.startswith("validation/"):
             return _full_run(f"validation-input:{p}", len(norm))
 
-        # Windows launcher script (invokes both Cargo release and `nsh run --dev`).
-        if p == "Launch-Studio.cmd":
+        # Windows launcher script (invokes `nsh package`, `nsh run`, and `nsh run --release`).
+        if p in ("Launch-Studio.cmd", "ci/windows/studio-package.ps1"):
             win_studio_rust = True
             studio_ui = True
             win_wear = True

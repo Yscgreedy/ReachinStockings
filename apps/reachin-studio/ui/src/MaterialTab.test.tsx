@@ -68,6 +68,7 @@ test("mounted TSX MaterialTab enforces all 4 industrial_panel invariants", async
       expect(componentValues().map((c) => c[property])).toEqual([original, edited]);
     }
     await app.press("id:yarn-apply-sample");
+    const nominalExample = snap().recipe.industrial as Record<string, unknown>;
 
     // ── Invariant 1: Numeric input, D <-> dtex lossless roundtrip, invalid text refusal,
     //    optical denier link/unlink, and provenance toggle preserving tension.
@@ -84,6 +85,8 @@ test("mounted TSX MaterialTab enforces all 4 industrial_panel invariants", async
     }>;
     close(comps7[1].linear_density, 20.0);
     expect(comps7[1].filaments).toBe(7);
+    expect(seven.scy).toEqual(nominalExample.scy);
+    expect(seven.fabric_source).toBe("nominal");
     expect(text("yarn-comp-summary")).toBe("PA66 · 20.00 D · 22.22 dtex · 2.86 DPF");
     expect(text("kpi-dpf-value")).toBe("2.86");
 
@@ -214,9 +217,17 @@ test("mounted TSX MaterialTab enforces all 4 industrial_panel invariants", async
       true,
     );
     expect(text("yarn-cross-section-summary").includes("外层单丝 12F · 2 层")).toBe(true);
+    const dcySpec = snap().recipe.industrial as Record<string, unknown>;
+    const dcy = dcySpec.dcy as { inner_turns_per_m: number; outer_turns_per_m: number };
+    expect(dcy.inner_turns_per_m).toBe(1200);
+    expect(dcy.outer_turns_per_m).toBe(2000);
+    const dcyComps = dcySpec.components as Array<{ filaments: number }>;
+    expect(dcyComps[1].filaments).toBe(24);
+    expect(dcyComps[2].filaments).toBe(12);
 
     await app.press("id:yarn-covering-ACY");
     expect(text("yarn-cross-section-summary").includes("网络点（输入）120/m")).toBe(true);
+    expect(((snap().recipe.industrial as Record<string, unknown>).acy as { nips_per_m: number }).nips_per_m).toBe(120);
     expect(text("yarn-cross-section-summary").includes("外层单丝 24F · 1 层")).toBe(true);
     expect(text("yarn-cross-section-summary").includes("螺距")).toBe(false);
 

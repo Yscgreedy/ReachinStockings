@@ -5,18 +5,17 @@ import {
   type PressEvent,
   Scroll,
   signal,
-  Text,
   View,
   type WheelEvent,
 } from "nsh";
 import { Window } from "nsh/desktop";
 import { StudioBridge } from "reachin/studio";
-import { Card } from "./ui/src/components/Card";
 import { Segmented } from "./ui/src/components/Segmented";
 import { BottomDock } from "./ui/src/shell/BottomDock";
 import { TopHeader } from "./ui/src/shell/TopHeader";
 import { AccessoriesTab } from "./ui/src/tabs/AccessoriesTab";
 import { BodyTab } from "./ui/src/tabs/BodyTab";
+import { ExportTab } from "./ui/src/tabs/ExportTab";
 import { MaterialTab } from "./ui/src/tabs/MaterialTab";
 import { StyleTab } from "./ui/src/tabs/StyleTab";
 import { INSPECTOR_TABS, INSPECTOR_WIDTH, THEME } from "./ui/src/theme";
@@ -27,6 +26,7 @@ import type {
   DeferredDraftGuard,
   DeferredDraftControls,
   DeferredStageCommand,
+  ExportCommand,
   InspectorTabId,
   MaterialCommand,
   MaterialOverrideCommand,
@@ -47,16 +47,6 @@ const SESSION_KEY = "studio-main";
 // A new JS wrapper reuses the controller in the same Rust host.
 const bridge = StudioBridge.attachOrCreate(SESSION_KEY);
 
-function PlaceholderTab(props: { testID: string; title: string; summary: string }) {
-  return (
-    <Card testID={props.testID} title={props.title}>
-      <Text style={{ fontSize: 11.5, color: THEME.textSecondary }}>
-        {props.summary}
-      </Text>
-    </Card>
-  );
-}
-
 function App() {
   const initialSnap = bridge.snapshot() as StudioSnapshot;
   const snapshot = signal<StudioSnapshot>(initialSnap);
@@ -71,6 +61,7 @@ function App() {
   const materialTabError = signal<string | null>(null);
   const accessoriesError = signal<string | null>(null);
   const bodyError = signal<string | null>(null);
+  const exportError = signal<string | null>(null);
   const sceneError = signal<string | null>(null);
   const wearError = signal<string | null>(null);
   const yarnCrossSection = signal<YarnCrossSectionData>(
@@ -324,6 +315,40 @@ function App() {
     syncRevisions();
     scheduleStatsSync();
   };
+
+  const dispatchExport = (command: ExportCommand) => {
+    if (!cancelActiveDeferred()) return;
+    try {
+      setSnapshot(bridge.exportDispatch(command) as StudioSnapshot);
+      exportError.set(null);
+    } catch (error) {
+      setSnapshot(bridge.snapshot() as StudioSnapshot);
+      exportError.set(String(error));
+    }
+    syncRevisions();
+    scheduleStatsSync();
+  };
+
+  const runDialog = (task: () => Promise<unknown>) => {
+    if (!cancelActiveDeferred()) return;
+    task()
+      .then((res) => {
+        const result = res as DialogResult;
+        if (result?.snapshot) {
+          setSnapshot(result.snapshot);
+        }
+        syncRevisions();
+        scheduleStatsSync();
+      })
+      .catch(() => {
+        refreshSnapshot();
+      });
+  };
+
+  const handleOpenExportFolder = () => runDialog(() => bridge.openExportFolderDialog());
+  const handleOpenRecipe = () => runDialog(() => bridge.openRecipeDialog());
+  const handleSaveRecipe = () => runDialog(() => bridge.saveRecipeDialog());
+  const handleOpenFrozenProduct = () => runDialog(() => bridge.openFrozenProductDialog());
 
   const handleOpenAccessoryKit = () => {
     if (!cancelActiveDeferred()) return;
@@ -593,10 +618,14 @@ function App() {
             />
           )}
           {activeTab() === "export" && (
-            <PlaceholderTab
-              testID="export-placeholder"
-              title="工程导出与配方管理"
-              summary={`完整导出设置将在后续 PR D 接入。当前状态：${snapshot().export_status}`}
+            <ExportTab
+              snapshot={snapshot()}
+              exportError={exportError()}
+              dispatchExport={dispatchExport}
+              onOpenExportFolder={handleOpenExportFolder}
+              onOpenRecipe={handleOpenRecipe}
+              onSaveRecipe={handleSaveRecipe}
+              onOpenFrozenProduct={handleOpenFrozenProduct}
             />
           )}
         </Scroll>

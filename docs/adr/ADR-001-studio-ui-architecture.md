@@ -318,3 +318,20 @@ flowchart TD
 | **Phase 2** | **PR 2.2（Workspace 拆离 + CI 解耦）** | **已合入 `main`（`#409`）**。依赖升级 `#406` 已合入；保持未结 `#399` 的实机验收要求，剥离独立 `apps/reachin-studio` Cargo Workspace 与 `Cargo.lock`（完整迁入根继承元数据与依赖）；迁移 `Launch-Studio.cmd`、`AGENTS.md`、Windows CI `--manifest-path` 及 5 处文档命令（`README.md:19`、`docs/STATIC_WEAR_TARGETS.md:132`、`docs/INDUSTRIAL.md:8`、`docs/BUNDLE_SCATTERING.md:141`、`docs/BUNDLE_FOOTPRINT.md:71`）；落地覆盖上游传递闭包的 `win_studio_rust` 与 `blender-native.yml` `classify` 门禁 |
 | **Phase 3** | **PR 3.0（Option A TSX 脚手架）** | **已合入 `main`（`#410`）**。落地 `nsh.json`、`tsconfig.json`、`App.tsx`、`App.test.tsx`、`bridge/mod.rs` 稳定 `sessionKey` 复用与 7 项原生对话框、`Launch-Studio.cmd --dev` 双模式及 `studio-ui-typecheck`/`studio-ui-checks` CI lane；无头测试已通过，真实 D3D12 视口与文件热更新保活仍待 `#399`/`#400` 验收 |
 | **Phase 3** | **PR 3.1+（按 Tab 渐进迁移与退役）** | **进行中（`#411` 已将 `ui.rs` 拆分为 `apps/reachin-studio/src/ui/*.rs`，`ui.rs` 降至 545 行）**。按标签页分批迁移款式、材质、配饰、人台、导出面板及 2D Canvas 截面/张力曲线；将剩余单测迁入纯 Rust 模块；等价 TSX 控件绑定层回归覆盖双腿 400 mm 输入、动作、输出与 CLI 字节且全部功能对等验收后退役旧 Rust UI 模块 |
+
+
+### Phase 3 退役与验收映射（#440）
+
+旧的 Rust 壳和旧挂载测试是上文历史基线；以 Native TSX 五标签、原生桥接和纯 Rust 控制器取代它们时，以下断言不得消失。当前 Windows 门禁按精确测试名执行（不以文件中任意一个测试通过代替）：
+
+| 旧测试 | 对应现行证据 |
+| --- | --- |
+| `ui::wear::tests::empty_slots_do_not_edit_or_save` | `controller::wear::tests::empty_slots_do_not_edit_or_save`（左右空槽、编辑/报告/快照拒绝且无文件）及 `App.test.tsx` 具名 mounted TSX 双侧空槽与 400mm 回放，空槽尝试如写入即造成 34 输入库存校验失败 |
+| `ui::wear::tests::studio_replays_both_cli_fixtures` | 实际 `controller::wear::tests::controller_replays_both_cli_fixtures`（同次生成双侧资产、10/10 报告字节一致），以及真实 mounted TSX `mounted TSX wear replay matches both generated CLI packages`（同次 SHA、运行、尝试工件及 10/10 报告原始字节），不只是控制器回放 |
+| `industrial_panel_accepts_numeric_input_units_and_preserves_provenance` | `controller::industrial::tests::industrial_numeric_units_denier_link_and_provenance_invariants` 及 `mounted TSX MaterialTab enforces all 4 industrial_panel invariants`（标称样例、单位精度、DPF、工艺/来源、非法拒绝、单丝数夹限、关联/独立旦数） |
+| `industrial_panel_keeps_an_editor_after_sample_reset_and_craft_preset` | `controller::industrial::tests::sample_reset_and_craft_preset_keep_valid_draft_and_covering` 及同一 mounted MaterialTab（SCY/DCY 组分切换、复位/织法/工艺预设后的编辑器与精确规格/估算） |
+| `industrial_panel_reports_the_selected_cover_process_without_conflicting_labels` | mounted MaterialTab（SCY、DCY 内/外圈数及单丝数、ACY 网络点精确数值与实际摘要、缺失工艺）及 `controller::industrial::tests::covering_reports_and_modeled_density_remain_distinct_from_optical_clamp` |
+| `industrial_panel_keeps_modeled_density_distinct_from_optical_clamp` | 同一 controller + mounted MaterialTab（成纱估算 >240D、光学夹限 180D、KPI 和摘要） |
+| `optics_export_hint_requires_explicit_resolution_choice`、`editor_preserves_all_srgb_channel_values` | 原断言迁移到 `controller::body_export::tests::optics_export_hint_requires_explicit_resolution_choice` 和 `controller::charts::tests::srgb_channel_roundtrip_preserves_all_bytes`，原材料八参数桥接与 mounted 逐项回归也保留 |
+
+此替换必须同时满足真实 Windows 包生成与验证：固定 NSH 版本、每次全新输出目录、精确 app EXE（禁止选取安装器）、正确清单/字节码/归档 SHA256、真实可信 Windows 启动验证。Hosted 包内容验证不等同实机交互、HMR、GPU 或物理材料验证。

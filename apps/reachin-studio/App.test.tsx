@@ -112,9 +112,33 @@ test("mounted TSX wear replay matches both generated CLI packages", async () => 
   const contains = (id: string, value: string) =>
     expect(text(id).includes(value)).toBe(true);
 
-  await press("wear-reset");
-  contains("wear-status", "请先载入该侧快照");
-  contains("wear-summary", "尚未载入");
+  // Legacy mounted empty-slot regression in the actual BodyTab: both
+  // empty sides must reject edit, report and snapshot. The fixture manifest
+  // Compare step rejects *any* unexpected file, including these fresh paths.
+  const emptyBridge = StudioBridge.attachOrCreate("studio-main");
+  try {
+    const emptyRev = emptyBridge.recipeRevision;
+    const emptyCam = emptyBridge.cameraRevision;
+    for (const side of ["left", "right"] as const) {
+      await press(`wear-${side}`);
+      contains("wear-side", side === "left" ? "当前：左腿" : "当前：右腿");
+      await press("wear-reset");
+      contains("wear-status", "请先载入该侧快照");
+      contains("wear-summary", "尚未载入");
+      await field("wear-output", `wear-ci-fixture/${side}/empty-report-refused.json`);
+      await press("wear-save-report");
+      contains("wear-status", "请先载入该侧快照");
+      await field("wear-output", `wear-ci-fixture/${side}/empty-snapshot-refused.json`);
+      await press("wear-save-snapshot");
+      contains("wear-status", "请先载入该侧快照");
+      expect((emptyBridge.snapshot() as StudioSnapshot).wear.loaded).toEqual([false, false]);
+      expect(emptyBridge.recipeRevision).toBe(emptyRev);
+      expect(emptyBridge.cameraRevision).toBe(emptyCam);
+    }
+    await press("wear-left");
+  } finally {
+    emptyBridge.dispose();
+  }
 
   for (const side of ["left", "right"]) {
     const root = `wear-ci-fixture/${side}`;
