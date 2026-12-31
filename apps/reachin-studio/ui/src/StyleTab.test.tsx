@@ -75,10 +75,11 @@ test("mounted TSX 5-tab Studio shell, StyleTab, and BottomDock control native st
 
     await app.press("id:tab-accessories");
     expect(app.accessibility("id:tab-accessories")?.selected).toBe(true);
-    expect(app.shows("配饰编辑器")).toBe(true);
+    expect(app.shows("预设解耦与配饰方案")).toBe(true);
 
     await app.press("id:tab-body");
     expect(app.accessibility("id:tab-body")?.selected).toBe(true);
+    expect(app.shows("人台模型 (CC0 1.0)")).toBe(true);
     expect(app.shows("静态穿着目标回放（不修改视口）")).toBe(true);
 
     await app.press("id:tab-export");

@@ -15,10 +15,14 @@ import { Card } from "./ui/src/components/Card";
 import { Segmented } from "./ui/src/components/Segmented";
 import { BottomDock } from "./ui/src/shell/BottomDock";
 import { TopHeader } from "./ui/src/shell/TopHeader";
+import { AccessoriesTab } from "./ui/src/tabs/AccessoriesTab";
+import { BodyTab } from "./ui/src/tabs/BodyTab";
 import { MaterialTab } from "./ui/src/tabs/MaterialTab";
 import { StyleTab } from "./ui/src/tabs/StyleTab";
 import { INSPECTOR_TABS, INSPECTOR_WIDTH, THEME } from "./ui/src/theme";
 import type {
+  AccessoryCommand,
+  BodyCommand,
   DialogResult,
   DeferredDraftGuard,
   DeferredDraftControls,
@@ -37,7 +41,6 @@ import type {
   YarnCrossSectionData,
 } from "./ui/src/types";
 import { applyCameraDrag, ReachinViewport } from "./ui/src/viewport";
-import { WearPanel } from "./ui/src/WearPanel";
 
 const SESSION_KEY = "studio-main";
 
@@ -66,6 +69,8 @@ function App() {
   const styleError = signal<string | null>(null);
   const materialError = signal<string | null>(null);
   const materialTabError = signal<string | null>(null);
+  const accessoriesError = signal<string | null>(null);
+  const bodyError = signal<string | null>(null);
   const sceneError = signal<string | null>(null);
   const wearError = signal<string | null>(null);
   const yarnCrossSection = signal<YarnCrossSectionData>(
@@ -294,6 +299,66 @@ function App() {
       });
   };
 
+  const dispatchAccessories = (command: AccessoryCommand) => {
+    if (!cancelActiveDeferred()) return;
+    try {
+      setSnapshot(bridge.accessoriesDispatch(command) as StudioSnapshot);
+      accessoriesError.set(null);
+    } catch (error) {
+      setSnapshot(bridge.snapshot() as StudioSnapshot);
+      accessoriesError.set(String(error));
+    }
+    syncRevisions();
+    scheduleStatsSync();
+  };
+
+  const dispatchBody = (command: BodyCommand) => {
+    if (!cancelActiveDeferred()) return;
+    try {
+      setSnapshot(bridge.bodyDispatch(command) as StudioSnapshot);
+      bodyError.set(null);
+    } catch (error) {
+      setSnapshot(bridge.snapshot() as StudioSnapshot);
+      bodyError.set(String(error));
+    }
+    syncRevisions();
+    scheduleStatsSync();
+  };
+
+  const handleOpenAccessoryKit = () => {
+    if (!cancelActiveDeferred()) return;
+    bridge
+      .openAccessoryKitDialog()
+      .then((res) => {
+        const result = res as DialogResult;
+        if (result?.snapshot) {
+          setSnapshot(result.snapshot);
+        }
+        syncRevisions();
+        scheduleStatsSync();
+      })
+      .catch(() => {
+        refreshSnapshot();
+      });
+  };
+
+  const handleSaveAccessoryKit = () => {
+    if (!cancelActiveDeferred()) return;
+    bridge
+      .saveAccessoryKitDialog()
+      .then((res) => {
+        const result = res as DialogResult;
+        if (result?.snapshot) {
+          setSnapshot(result.snapshot);
+        }
+        syncRevisions();
+        scheduleStatsSync();
+      })
+      .catch(() => {
+        refreshSnapshot();
+      });
+  };
+
   const dispatchScene = (command: SceneCommand) => {
     if (!cancelActiveDeferred()) return;
     try {
@@ -509,17 +574,22 @@ function App() {
             />
           )}
           {activeTab() === "accessories" && (
-            <PlaceholderTab
-              testID="accessories-placeholder"
-              title="配饰编辑器"
-              summary="完整配饰与挂载点编辑将在后续 PR C 接入；当前可在「款式 → 内置场景」切换配饰套装。"
+            <AccessoriesTab
+              snapshot={snapshot()}
+              accessoriesError={accessoriesError()}
+              dispatchAccessories={dispatchAccessories}
+              onOpenKitDialog={handleOpenAccessoryKit}
+              onSaveKitDialog={handleSaveAccessoryKit}
             />
           )}
           {activeTab() === "body" && (
-            <WearPanel
-              wear={snapshot().wear}
-              bridgeError={wearError()}
-              dispatch={dispatchWear}
+            <BodyTab
+              snapshot={snapshot()}
+              bodyError={bodyError()}
+              wearError={wearError()}
+              dispatchBody={dispatchBody}
+              dispatchWear={dispatchWear}
+              onImportBody={handleImportBody}
             />
           )}
           {activeTab() === "export" && (

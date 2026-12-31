@@ -87,12 +87,28 @@ test("mounted TSX wear replay matches both generated CLI packages", async () => 
   });
   await app.press("id:tab-body");
   const text = (id: string) => app.texts(`id:${id}`).join("");
-  const field = async (id: string, value: string) => {
-    await app.clear(`id:${id}`);
-    await app.paste(`id:${id}`, { text: value });
-    expect(app.value(`id:${id}`)).toBe(value);
+  // WearPanel is now after the BodyTab controls. Preserve the original
+  // exact replay/output checks while making each actual control reachable.
+  const revealWear = async (id: string) => {
+    const selector = `id:${id}`;
+    const view = app.layout("id:inspector");
+    const target = app.layout(selector);
+    if (!view || !target || target.hidden) throw new Error(`Missing wear control: ${selector}`);
+    if (target.clipped) {
+      const delta = Math.round(target.y + target.height / 2 - view.y - view.height / 2);
+      await app.scroll("id:inspector", delta);
+      const visible = app.layout(selector);
+      expect(visible !== null && !visible.hidden && !visible.clipped).toBe(true);
+    }
+    return selector;
   };
-  const press = (id: string) => app.press(`id:${id}`);
+  const field = async (id: string, value: string) => {
+    const selector = await revealWear(id);
+    await app.clear(selector);
+    await app.paste(selector, { text: value });
+    expect(app.value(selector)).toBe(value);
+  };
+  const press = async (id: string) => app.press(await revealWear(id));
   const contains = (id: string, value: string) =>
     expect(text(id).includes(value)).toBe(true);
 

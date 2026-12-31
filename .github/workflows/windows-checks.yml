@@ -122,7 +122,10 @@ jobs:
             'style_ui_meta_tracks_legacy_decoration_and_clear_removes_it',
             'material_bridge_look_and_render_ops_and_atomic_refusals',
             'material_bridge_yarn_mechanics_deferred_staging_and_private_draft_invariants',
-            'material_deferred_guard_rejects_stale_and_preserves_exact_draft'
+            'material_deferred_guard_rejects_stale_and_preserves_exact_draft',
+            'accessories_bridge_kits_primitives_layer_ops_and_anchors',
+            'accessories_bridge_all_eight_shape_variants_materials_and_atomic_refusals',
+            'body_bridge_models_finish_joints_draft_and_allowlist_enforcement'
           )) {
             if (@($receipt | Where-Object { [string]$_ -ceq "test $test ... ok" }).Count -ne 1) {
               throw "Required Studio bridge test did not pass exactly once: $test"
@@ -395,14 +398,45 @@ jobs:
           $sceneTest = 'apps/reachin-studio/ui/src/ScenePanel.test.tsx'
           $styleTest = 'apps/reachin-studio/ui/src/StyleTab.test.tsx'
           $materialTest = 'apps/reachin-studio/ui/src/MaterialTab.test.tsx'
-          if ($tests.Count -eq 0 -or $appTest -cnotin $tests -or $sceneTest -cnotin $tests -or $styleTest -cnotin $tests -or $materialTest -cnotin $tests) {
-            throw "No tracked Studio TSX tests, or required test missing: $appTest / $sceneTest / $styleTest / $materialTest"
+          $accessoryTest = 'apps/reachin-studio/ui/src/AccessoriesTab.test.tsx'
+          $bodyTest = 'apps/reachin-studio/ui/src/BodyTab.test.tsx'
+          if ($tests.Count -eq 0 -or $appTest -cnotin $tests -or $sceneTest -cnotin $tests -or $styleTest -cnotin $tests -or $materialTest -cnotin $tests -or $accessoryTest -cnotin $tests -or $bodyTest -cnotin $tests) {
+            throw "No tracked Studio TSX tests, or required test missing: $appTest / $sceneTest / $styleTest / $materialTest / $accessoryTest / $bodyTest"
           }
 
           # NSH verbose Cargo progress is on stderr; stdout is versioned JSON.
           Write-Host "NSH headless inputs: $($tests -join ', ')"
-          $output = & nsh -v test @tests --reporter json
-          $exitCode = $LASTEXITCODE
+          # Use only the tracked CC0 OBJ already in the checkout. The test
+          # exercises native allowlisted selection/axes/units draft receipts,
+          # not an external loaded body mesh. Never overwrite a user directory.
+          $bodySource = 'crates/reachin-body/assets/mannequins/cc0_female_lower.obj'
+          $bodySha = '382e0bb7be331b40f95e9e203bf219b665accd4a36f9710c3edd354b4d663463'
+          $bodyDir = 'local_mannequins'
+          $bodyFixture = "$bodyDir/reachin-qa-cc0-female-lower.obj"
+          git ls-files --error-unmatch -- $bodySource | Out-Null
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $bodySource -Algorithm SHA256).Hash.ToLowerInvariant() -cne $bodySha) {
+            throw "Missing or changed tracked CC0 body fixture"
+          }
+          git check-ignore --quiet -- $bodyFixture
+          if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $bodyDir)) {
+            throw "Fixture must be ignored and local_mannequins must not already exist"
+          }
+          New-Item -ItemType Directory -Path $bodyDir -ErrorAction Stop | Out-Null
+          try {
+            Copy-Item -LiteralPath $bodySource -Destination $bodyFixture -ErrorAction Stop
+            if ((Get-FileHash -LiteralPath $bodyFixture -Algorithm SHA256).Hash.ToLowerInvariant() -cne $bodySha) {
+              throw "Staged CC0 body fixture hash mismatch"
+            }
+            $output = & nsh -v test @tests --reporter json
+            $exitCode = $LASTEXITCODE
+          } finally {
+            if (Test-Path -LiteralPath $bodyFixture) { Remove-Item -LiteralPath $bodyFixture -ErrorAction Stop }
+            if (@(Get-ChildItem -LiteralPath $bodyDir -Force).Count -eq 0) {
+              Remove-Item -LiteralPath $bodyDir -ErrorAction Stop
+            } else {
+              throw "Unexpected local_mannequins content; retained instead of removing"
+            }
+          }
           if ($exitCode -ne 0) {
             Write-Host ($output -join [Environment]::NewLine)
             exit $exitCode
@@ -462,6 +496,18 @@ jobs:
               throw "Required NSH test did not pass exactly once: $materialTest / $materialName"
             }
             Write-Host "NSH passed: $materialTest / $materialName"
+          }
+          foreach ($pair in @(
+            @{ File = $accessoryTest; Name = 'mounted TSX AccessoriesTab controls kits, layers, anchors, shapes, and compound OpenPBR materials' },
+            @{ File = $bodyTest; Name = 'mounted TSX BodyTab controls mannequins, finish, animation, joints, and coexists with WearPanel' }
+          )) {
+            $tabResults = @($report.files | Where-Object { $_.file.Replace([char]92,[char]47) -ceq $pair.File })
+            if ($tabResults.Count -ne 1) { throw "Missing or duplicate receipt: $($pair.File)" }
+            $receipt = @($tabResults[0].tests | Where-Object { $_.name -ceq $pair.Name })
+            if ($receipt.Count -ne 1 -or $receipt[0].status -cne 'passed') {
+              throw "Required NSH test did not pass exactly once: $($pair.File) / $($pair.Name)"
+            }
+            Write-Host "NSH passed: $($pair.File) / $($pair.Name)"
           }
           Write-Host "NSH summary: $($report.summary.passed) passed, $($report.summary.failed) failed, $($report.summary.skipped) skipped"
       - name: Verify mounted TSX exports against the original CLI reports

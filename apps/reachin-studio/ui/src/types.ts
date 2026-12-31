@@ -14,9 +14,15 @@ export interface LocalMannequinEntry {
   path: string;
 }
 
+export type BuiltinMannequin = "cc0_female_standard" | "cc0_female_generic" | "cc0_female_athletic";
+export type MannequinFinish = "natural_skin" | "studio_clay";
+export type BodyInputOrientation =
+  | "y_up_positive_z" | "y_up_negative_z" | "z_up_positive_y" | "z_up_negative_y";
+export type BodyInputUnits = "m" | "dm" | "cm" | "mm";
+
 export interface BodyInputDraft {
-  orientation: string | null;
-  units: string | null;
+  orientation: BodyInputOrientation | null;
+  units: BodyInputUnits | null;
 }
 
 export interface MetricKpiSnapshot {
@@ -93,7 +99,6 @@ export interface TensionCurveData {
   summary_text: string;
 }
 
-export type BuiltinMannequin = "cc0_female_standard" | "cc0_female_generic" | "cc0_female_athletic";
 export type SceneCut = "ankle" | "knee_high" | "over_knee" | "thigh_high" | "pantyhose";
 export type SceneLighting = "fashion_softbox" | "warm_rim" | "high_key" | "dramatic_dark" | "anime_key" | "studio_cobalt";
 export type SceneWeave = "plain_sheer_nylon" | "micro_rib" | "fishnet" | "opaque_velvet";
@@ -279,6 +284,232 @@ export type SceneCommand =
   | { op: "apply_kit"; id: BuiltinAccessoryKit }
   | { op: "clear_accessories" };
 
+export type SymmetryMode = "both_mirrored" | "left_only" | "right_only" | "waist_global";
+export type ParentSocket =
+  | "front" | "outer" | "inner" | "back" | "bottom" | "clip_front" | "clip_back";
+export type AnchorMode = "track_welt" | "surface" | "attach_to";
+export type AccessoryPrimitiveKey =
+  | "leg_strap" | "garter_belt" | "cross_lacing" | "bow_ribbon"
+  | "hardware" | "chain_drape" | "lace_frill" | "charm";
+export type StrapProfile = "flat" | "rolled" | "piped";
+export type HardwareShape = "o_ring" | "d_ring" | "heart_ring" | "pin_buckle" | "rivet_stud";
+export type CharmShape = "pearl_drop" | "heart" | "cross" | "bell" | "star" | "diamond";
+export type AccessoryMaterialPreset =
+  | "silk_satin" | "velvet" | "matte_leather" | "patent_leather" | "lace_ribbon"
+  | "gold" | "silver" | "rose_gold" | "gunmetal" | "pearl_gem";
+export type AccessoryMaterialField = "metalness" | "roughness" | "coat_weight" | "fuzz_weight";
+
+export interface AccessoryMaterialSnapshot {
+  preset: AccessoryMaterialPreset;
+  base_color: [number, number, number];
+  metalness: number;
+  roughness: number;
+  coat_weight: number;
+  fuzz_weight: number;
+  opacity: number;
+}
+
+export type AccessoryAnchorSnapshot =
+  | { mode: "surface"; s: number; theta_deg: number; normal_offset: number }
+  | { mode: "track_welt"; offset_s: number; theta_deg: number; normal_offset: number }
+  | {
+      mode: "attach_to";
+      parent_id: string;
+      socket: ParentSocket;
+      offset_s: number;
+      offset_theta_deg: number;
+      normal_offset: number;
+    };
+
+export type AccessoryKindSnapshot =
+  | {
+      type: "leg_strap";
+      width: number;
+      thickness: number;
+      layers: number;
+      layer_gap: number;
+      profile: StrapProfile;
+      squish: number;
+    }
+  | {
+      type: "garter_belt";
+      waist_s: number;
+      belt_width: number;
+      strap_count: number;
+      strap_width: number;
+      track_welt: boolean;
+      target_s: number;
+      include_hardware: boolean;
+    }
+  | {
+      type: "cross_lacing";
+      s_start: number;
+      s_end: number;
+      span_deg: number;
+      crossings: number;
+      ribbon_width: number;
+      thickness: number;
+      include_eyelets: boolean;
+    }
+  | {
+      type: "bow_ribbon";
+      loop_width: number;
+      loop_puff: number;
+      double_layer: boolean;
+      tail_length: number;
+      tail_spread_deg: number;
+      knot_size: number;
+      tilt_deg: number;
+    }
+  | {
+      type: "hardware";
+      shape: HardwareShape;
+      radius: number;
+      tube_radius: number;
+      tilt_deg: number;
+    }
+  | {
+      type: "chain_drape";
+      end_s_offset: number;
+      end_theta_offset_deg: number;
+      full_wrap: boolean;
+      link_count: number;
+      sag: number;
+      thickness: number;
+    }
+  | {
+      type: "lace_frill";
+      width: number;
+      pleats: number;
+      flare_deg: number;
+      layers: number;
+      scallop: number;
+    }
+  | {
+      type: "charm";
+      shape: CharmShape;
+      size: number;
+      drop_length: number;
+    };
+
+export interface AccessoryItemSnapshot {
+  id: string;
+  name: string;
+  enabled: boolean;
+  symmetry: SymmetryMode;
+  anchor: AccessoryAnchorSnapshot;
+  kind: AccessoryKindSnapshot;
+  material: AccessoryMaterialSnapshot;
+  hardware_material?: AccessoryMaterialSnapshot | null;
+}
+
+export interface AccessoryUiMeta {
+  id: string;
+  is_compound: boolean;
+  effective_hardware_material: AccessoryMaterialSnapshot;
+}
+
+export interface BodyUiMeta {
+  external_selected: boolean;
+  has_external_path: boolean;
+  body_input_label: string;
+  mannequin_status_label: string;
+  has_nonzero_joints: boolean;
+}
+
+export type AccessoryShapeParam =
+  | {
+      kind: "leg_strap";
+      field:
+        | { name: "profile"; value: StrapProfile }
+        | { name: "width" | "thickness" | "layers" | "squish"; value: number };
+    }
+  | {
+      kind: "garter_belt";
+      field:
+        | { name: "strap_count" | "waist_s" | "strap_width"; value: number }
+        | { name: "track_welt" | "include_hardware"; value: boolean };
+    }
+  | {
+      kind: "cross_lacing";
+      field:
+        | { name: "crossings" | "span_deg" | "ribbon_width"; value: number }
+        | { name: "include_eyelets"; value: boolean };
+    }
+  | {
+      kind: "bow_ribbon";
+      field:
+        | { name: "loop_width" | "loop_puff" | "tail_length"; value: number }
+        | { name: "double_layer"; value: boolean };
+    }
+  | {
+      kind: "hardware";
+      field:
+        | { name: "shape"; value: HardwareShape }
+        | { name: "radius" | "tube_radius" | "tilt_deg"; value: number };
+    }
+  | {
+      kind: "chain_drape";
+      field:
+        | { name: "full_wrap"; value: boolean }
+        | { name: "sag" | "link_count" | "thickness"; value: number };
+    }
+  | {
+      kind: "lace_frill";
+      field: { name: "width" | "pleats" | "flare_deg" | "layers"; value: number };
+    }
+  | {
+      kind: "charm";
+      field:
+        | { name: "shape"; value: CharmShape }
+        | { name: "size" | "drop_length"; value: number };
+    };
+
+export type AccessoryCommand =
+  | { op: "set_keep_on_preset"; keep: boolean }
+  | { op: "apply_kit"; id: BuiltinAccessoryKit }
+  | { op: "clear_all" }
+  | { op: "add_primitive"; kind: AccessoryPrimitiveKey }
+  | { op: "select"; id: string | null }
+  | { op: "set_enabled"; id: string; enabled: boolean }
+  | { op: "duplicate"; id: string }
+  | { op: "delete"; id: string }
+  | { op: "reorder"; id: string; to_index: number }
+  | { op: "set_symmetry"; id: string; symmetry: SymmetryMode }
+  | { op: "set_anchor_mode"; id: string; mode: AnchorMode }
+  | { op: "set_anchor_parent"; id: string; parent_id: string }
+  | { op: "set_anchor_socket"; id: string; socket: ParentSocket }
+  | { op: "set_anchor_s"; id: string; value: number }
+  | { op: "set_anchor_theta"; id: string; value: number }
+  | { op: "set_anchor_normal_offset"; id: string; value: number }
+  | { op: "set_shape_param"; id: string; param: AccessoryShapeParam }
+  | { op: "apply_material_preset"; id: string; hardware: boolean; preset: AccessoryMaterialPreset }
+  | { op: "set_material_color"; id: string; hardware: boolean; rgb: [number, number, number] }
+  | {
+      op: "set_material_scalar";
+      id: string;
+      hardware: boolean;
+      field: AccessoryMaterialField;
+      value: number;
+    };
+
+export type BodyCommand =
+  | { op: "choose_builtin"; mannequin: BuiltinMannequin }
+  | { op: "reset_to_builtin" }
+  | { op: "set_finish"; finish: MannequinFinish }
+  | { op: "refresh_local_mannequins" }
+  | { op: "select_local_mannequin"; path: string }
+  | { op: "stage_orientation"; orientation: BodyInputOrientation | null }
+  | { op: "stage_units"; units: BodyInputUnits }
+  | { op: "apply_body_input" }
+  | { op: "cancel_body_input_draft" }
+  | { op: "set_animate_walk"; enabled: boolean }
+  | { op: "set_transition_duration"; seconds: number }
+  | { op: "set_knee_bend"; value: number }
+  | { op: "set_hip_shift"; value: number }
+  | { op: "set_heel_arch"; value: number }
+  | { op: "zero_pose_joints" };
+
 export interface RecipeSnapshot {
   body_mesh_path?: string | null;
   body_mesh_required?: boolean;
@@ -337,7 +568,8 @@ export interface RecipeSnapshot {
   };
   pose: {
     preset: PosePreset;
-    mannequin: string;
+    mannequin: BuiltinMannequin;
+    mannequin_finish: MannequinFinish;
     animate_walk: boolean;
     knee_bend: number;
     hip_shift: number;
@@ -352,7 +584,7 @@ export interface RecipeSnapshot {
     [key: string]: unknown;
   };
   industrial: Record<string, unknown>;
-  accessories?: Array<Record<string, unknown>>;
+  accessories?: AccessoryItemSnapshot[];
   [key: string]: unknown;
 }
 
@@ -383,6 +615,8 @@ export interface StudioSnapshot {
   kpi: MetricKpiSnapshot;
   openpbr: OpenPbrSnapshot;
   style_ui: StyleUiMeta;
+  accessories_ui: AccessoryUiMeta[];
+  body_ui: BodyUiMeta;
   local_mannequins: LocalMannequinEntry[];
   wear: WearSnapshot;
 }

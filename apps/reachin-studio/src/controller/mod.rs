@@ -26,7 +26,8 @@ use crate::body_input::BodyInputDraft;
 use crate::export_budget;
 use crate::industrial::Draft;
 
-use self::body_export::optics_export_hint;
+use self::accessories::AccessoryUiMeta;
+use self::body_export::{BodyUiMeta, optics_export_hint};
 use self::charts::{IndustrialUiMeta, MetricKpiSnapshot, OpenPbrSnapshot};
 use self::wear::{WearController, WearSnapshot};
 
@@ -283,6 +284,8 @@ pub struct StudioSnapshot {
     pub kpi: MetricKpiSnapshot,
     pub openpbr: OpenPbrSnapshot,
     pub style_ui: StyleUiMeta,
+    pub accessories_ui: Vec<AccessoryUiMeta>,
+    pub body_ui: BodyUiMeta,
     pub local_mannequins: Vec<LocalMannequinEntry>,
     pub wear: WearSnapshot,
 }
@@ -469,6 +472,8 @@ impl StudioController {
             kpi: MetricKpiSnapshot::from_recipe(&self.recipe),
             openpbr: OpenPbrSnapshot::from_recipe(&self.recipe),
             style_ui: StyleUiMeta::from_recipe(&self.recipe),
+            accessories_ui: AccessoryUiMeta::from_items(&self.recipe.accessories),
+            body_ui: BodyUiMeta::from_controller(self),
             local_mannequins,
             wear: self.wear.snapshot(),
         }

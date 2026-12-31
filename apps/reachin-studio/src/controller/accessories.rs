@@ -4,10 +4,33 @@
 use std::path::Path;
 
 use reachin_core::{
-    AccessoryAnchor, AccessoryItem, AccessoryKind, AccessoryKit, ParentSocket, find_accessory_kit,
+    AccessoryAnchor, AccessoryItem, AccessoryKind, AccessoryKit, AccessoryMaterial, ParentSocket,
+    find_accessory_kit,
 };
+use serde::{Deserialize, Serialize};
 
 use super::StudioController;
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AccessoryUiMeta {
+    pub id: String,
+    pub is_compound: bool,
+    pub effective_hardware_material: AccessoryMaterial,
+}
+
+impl AccessoryUiMeta {
+    pub fn from_items(items: &[AccessoryItem]) -> Vec<Self> {
+        items
+            .iter()
+            .map(|item| Self {
+                id: item.id.clone(),
+                is_compound: item.kind.is_compound(),
+                effective_hardware_material: item.effective_hardware_material(),
+            })
+            .collect()
+    }
+}
 
 pub fn accessory_kit_label(id: &str) -> &'static str {
     match id {
@@ -122,6 +145,22 @@ impl StudioController {
         if self.selected_accessory.as_deref() == Some(target.as_str()) {
             let fallback = self.recipe.accessories.first().map(|a| a.id.clone());
             self.select_accessory(fallback);
+        }
+        true
+    }
+
+    pub fn reorder_accessory(&mut self, id: &str, to_index: usize) -> bool {
+        let Some(from_index) = self.recipe.accessories.iter().position(|a| a.id == id) else {
+            return false;
+        };
+        if to_index >= self.recipe.accessories.len() {
+            return false;
+        }
+        if from_index != to_index {
+            self.mutate(move |rc| {
+                let item = rc.accessories.remove(from_index);
+                rc.accessories.insert(to_index, item);
+            });
         }
         true
     }
