@@ -6,20 +6,109 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use reachin_core::{
-    BodyInputOrientation, BodyInputUnits, BuiltinMannequin, ExportProfile, Recipe,
+    BodyInputOrientation, BodyInputUnits, BuiltinMannequin, ExportProfile, ExternalBodyInput,
+    MannequinFinish, Recipe,
     render_budget::RenderTriangleBudget,
     product_library::{FROZEN_SNAPSHOT_LIMIT, FrozenRecipeSnapshot, snapshot_sha256},
 };
 use reachin_export::{
     DisplayCamera, ExportReport, export_package_with_camera, validate_optics_v1_resolution,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::body_input::{
-    BodyInputDraft, has_external_path, scan_local_mannequins, select_builtin, set_external_path,
+    BodyInputDraft, external_selected, has_external_path, scan_local_mannequins, select_builtin,
+    set_external_path,
 };
 use crate::export_budget;
 
 use super::StudioController;
+
+pub fn body_axes_label(orientation: BodyInputOrientation) -> &'static str {
+    match orientation {
+        BodyInputOrientation::YUpPositiveZ => "Y 上 / +Z 前",
+        BodyInputOrientation::YUpNegativeZ => "Y 上 / −Z 前",
+        BodyInputOrientation::ZUpPositiveY => "Z 上 / +Y 前",
+        BodyInputOrientation::ZUpNegativeY => "Z 上 / −Y 前",
+    }
+}
+
+pub fn body_unit_label(units: BodyInputUnits) -> &'static str {
+    match units {
+        BodyInputUnits::M => "m",
+        BodyInputUnits::Dm => "dm",
+        BodyInputUnits::Cm => "cm",
+        BodyInputUnits::Mm => "mm",
+    }
+}
+
+pub fn body_input_label(input: Option<ExternalBodyInput>) -> String {
+    match input {
+        Some(input) => format!(
+            "{} · {}",
+            body_axes_label(input.orientation),
+            body_unit_label(input.units)
+        ),
+        None => "自动推断".to_string(),
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BodyUiMeta {
+    pub external_selected: bool,
+    pub has_external_path: bool,
+    pub body_input_label: String,
+    pub mannequin_status_label: String,
+    pub has_nonzero_joints: bool,
+}
+
+impl BodyUiMeta {
+    pub fn from_controller(ctrl: &StudioController) -> Self {
+        let rc = &ctrl.recipe;
+        let ext_selected = external_selected(rc);
+        let ext_path = has_external_path(rc);
+        let input_label = body_input_label(rc.body_input);
+        let mannequin_status_label = if ext_selected && !ext_path {
+            format!("请重新导入外部人台（配方：{input_label}）")
+        } else if ctrl.body_mesh_pending {
+            "正在更新预览网格…".to_string()
+        } else if let Some(ref error) = ctrl.body_mesh_error {
+            format!("人台未加载：{error}")
+        } else {
+            match rc.body_mesh_path.as_deref() {
+                Some(p) => {
+                    let name = Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p);
+                    format!("所选人台：{name}（{input_label}）")
+                }
+                None if rc.body_mesh_required || rc.body_input.is_some() => {
+                    "请重新导入外部人台".to_string()
+                }
+                None => match rc.pose.mannequin {
+                    BuiltinMannequin::Cc0FemaleStandard => {
+                        "所选人台：MakeHuman CC0 标准女性下肢".to_string()
+                    }
+                    BuiltinMannequin::Cc0FemaleGeneric => {
+                        "所选人台：MPFB2 CC0 精修关节女性下肢".to_string()
+                    }
+                    BuiltinMannequin::Cc0FemaleAthletic => {
+                        "所选人台：MPFB2 CC0 运动体态女性下肢".to_string()
+                    }
+                },
+            }
+        };
+        let p = &rc.pose;
+        let has_nonzero_joints =
+            p.knee_bend.abs() > 0.005 || p.hip_shift.abs() > 0.005 || p.heel_arch.abs() > 0.005;
+        Self {
+            external_selected: ext_selected,
+            has_external_path: ext_path,
+            body_input_label: input_label,
+            mannequin_status_label,
+            has_nonzero_joints,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrozenSource {
@@ -253,6 +342,26 @@ impl StudioController {
             rc.pose.hip_shift = 0.0;
             rc.pose.heel_arch = 0.0;
         });
+    }
+
+    pub fn set_mannequin_finish(&mut self, finish: MannequinFinish) {
+        self.mutate(move |rc| rc.pose.mannequin_finish = finish);
+    }
+
+    pub fn set_transition_duration(&mut self, seconds: f32) {
+        self.mutate(move |rc| rc.pose.transition_duration = seconds);
+    }
+
+    pub fn set_knee_bend(&mut self, value: f32) {
+        self.mutate(move |rc| rc.pose.knee_bend = value);
+    }
+
+    pub fn set_hip_shift(&mut self, value: f32) {
+        self.mutate(move |rc| rc.pose.hip_shift = value);
+    }
+
+    pub fn set_heel_arch(&mut self, value: f32) {
+        self.mutate(move |rc| rc.pose.heel_arch = value);
     }
 
     // ── Local HDRI Environment Selection (with Supersession Token) ────────────

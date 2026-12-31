@@ -1,6 +1,8 @@
 //! Thin NSH 0.11.1 `#[class]` bridge delegating 100% of Studio domain state
 //! and mutations to `StudioController` via the host-owned `SessionStore`.
 
+mod accessories;
+mod body;
 mod dialogs;
 mod material;
 pub mod session_store;
@@ -221,6 +223,26 @@ impl StudioBridge {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         style::dispatch(&mut ctrl, command)
+    }
+
+    /// Dispatch a validated Accessories-tab mutation and return the updated `StudioSnapshot`.
+    pub fn accessories_dispatch(&self, command: JsonValue) -> Result<JsonValue, String> {
+        let mut ctrl = self
+            .handle
+            .controller
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        accessories::dispatch(&mut ctrl, command)
+    }
+
+    /// Dispatch a validated Body-tab mutation and return the updated `StudioSnapshot`.
+    pub fn body_dispatch(&self, command: JsonValue) -> Result<JsonValue, String> {
+        let mut ctrl = self
+            .handle
+            .controller
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        body::dispatch(&mut ctrl, command)
     }
 
     /// Change bundled scene controls using the same native controller as the Rust UI.
