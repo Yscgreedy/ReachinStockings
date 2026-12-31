@@ -1,9 +1,15 @@
 //! Static constrained reconstruction on an existing render subdivision.
 //! Units: metres. The body is an oriented collider, not a regression target.
-use super::{LinearSubdivisionPlan, SubdivisionError};
-use crate::{GeneratedMesh, conformal_clearance::BodySurface};
-use glam::DVec3;
-use std::collections::BTreeMap;
+use super::{LinearSubdivisionPlan, ReferenceTriangle, Sample, SubdivisionError};
+use crate::{
+    GeneratedMesh,
+    attribute_consistency::{MaterialPartition, classify_lod0_faces},
+    conformal_clearance::BodySurface,
+    style_topology::STYLE_WELD_TOLERANCE,
+};
+use glam::{DVec3, Vec3};
+use reachin_core::StockingSilhouette;
+use std::collections::{BTreeMap, HashMap};
 
 const FLOOR: f64 = 0.0001;
 // The distance function is 1-Lipschitz. Bounding every displacement also
@@ -72,110 +78,278 @@ impl LinearSubdivisionPlan {
         {
             return Err(SubdivisionError::IncompatibleSource);
         }
-        let (mut mesh, _) = self.apply_pair(source, None)?;
-        let mut report = SurfaceReport::default();
-        if self.denominator == 1 || !fitted.contains(&true) {
-            return Ok(ContactSurface { mesh, report });
-        }
-        let collider = BodySurface::new(body);
-        let mut sites: Vec<_> = mesh
+        let (mesh, _) = self.apply_pair(source, None)?;
+        reconstruct_contact_from_refined(
+            source,
+            body,
+            fitted,
+            mesh,
+            self.denominator,
+            &self.samples,
+            &self.references,
+        )
+    }
+}
+
+pub(crate) fn reconstruct_contact_from_refined(
+    source: &GeneratedMesh,
+    body: &GeneratedMesh,
+    fitted: &[bool],
+    mut refined_linear: GeneratedMesh,
+    denominator: u8,
+    samples: &[Sample],
+    references: &[ReferenceTriangle],
+) -> Result<ContactSurface, SubdivisionError> {
+    let coarse_vertices = source.vertices.len();
+    if fitted.len() != source.tri_count()
+        || !source.squish_morph_deltas.is_empty()
+        || body.indices.is_empty()
+        || !body.indices.len().is_multiple_of(3)
+        || body
+            .indices
+            .iter()
+            .any(|&i| i as usize >= body.vertices.len())
+        || body
             .vertices
             .iter()
-            .map(|v| {
-                let x = DVec3::from(v.position.map(f64::from));
-                let n = DVec3::from(v.normal.map(f64::from)).normalize_or_zero();
-                let (q, face) = collider.closest(x);
-                let d = x - q;
-                let gap = d.length();
-                let slope = d.normalize_or_zero().dot(n);
-                Site {
-                    x,
-                    n,
-                    gap,
-                    target: gap,
-                    slope,
-                    free: gap > FLOOR && d.dot(face) > 0. && slope > 0.5,
-                    offset: 0.,
-                }
-            })
-            .collect();
-        // All incident parents must opt in. Single-sided and nonmanifold edges
-        // (including split UV seams) stay fixed, as do all original corners.
-        let mut edges = BTreeMap::<[u32; 2], usize>::new();
-        for (&f, &enabled) in self.coarse_indices.as_chunks::<3>().0.iter().zip(fitted) {
-            for i in 0..3 {
-                let count = edges.entry(super::edge(f[i], f[(i + 1) % 3])).or_default();
-                *count = if enabled {
-                    count.saturating_add(1)
-                } else {
-                    usize::MAX
-                };
-            }
-        }
-        for (k, s) in self.samples.iter().enumerate() {
-            let parents = s.vertices.map(|j| sites[j as usize]);
-            let i = self.coarse_vertices + k;
-            let p = &mut sites[i];
-            p.target = parents
-                .iter()
-                .zip(s.numerator)
-                .map(|(v, w)| v.gap * f64::from(w))
-                .sum::<f64>()
-                / f64::from(self.denominator);
-            p.free &= parents.iter().all(|v| v.free);
-            if s.numerator[2] == 0 {
-                p.free &= edges[&super::edge(s.vertices[0], s.vertices[1])] == 2;
-            }
-        }
-        for p in &mut sites[..self.coarse_vertices] {
-            p.free = false
-        }
-        let faces = self.indices.as_chunks::<3>().0;
-        let mut fans = vec![Vec::new(); sites.len()];
-        for (&face, r) in faces.iter().zip(&self.references) {
-            for k in 0..3 {
-                let i = face[k] as usize;
-                sites[i].free &= fitted[r.source_triangle as usize];
-                fans[i].push(face[(k + 1) % 3] as usize);
-                fans[i].push(face[(k + 2) % 3] as usize);
-            }
-        }
-        for f in &mut fans {
-            f.sort_unstable();
-            f.dedup();
-        }
-        report.free_samples = sites.iter().filter(|s| s.free).count();
-        solve(&mut sites, &fans, &collider);
-        validate(&mut mesh, &mut sites, &collider, &mut report);
-        let mut errors = [0.; 2];
-        for (i, p) in sites.iter().enumerate().filter(|(_, p)| p.free) {
-            let x = position(&mesh, i as u32);
-            let step = x.distance(p.x);
-            if step > 0. {
-                report.moved_samples += 1;
-            }
-            report.max_move_m = report.max_move_m.max(step);
-            errors[0] += (p.gap - p.target).powi(2);
-            errors[1] += (x.distance(collider.closest(x).0) - p.target).powi(2);
-        }
-        let [before, after] = errors.map(|e| (e / report.free_samples.max(1) as f64).sqrt());
-        report.gap_rms_before_m = before;
-        report.gap_rms_after_m = after;
-        // Update only moved samples. Preserve authored frames on protected regions.
-        let mut normals = vec![DVec3::ZERO; sites.len()];
-        for &f in faces {
-            let n = area(f.map(|i| position(&mesh, i)));
-            for i in f {
-                normals[i as usize] += n;
-            }
-        }
-        for ((v, p), n) in mesh.vertices.iter_mut().zip(sites).zip(normals) {
-            if v.position != p.x.as_vec3().to_array() {
-                v.normal = n.normalize_or(p.n).as_vec3().to_array();
-            }
-        }
-        Ok(ContactSurface { mesh, report })
+            .any(|v| v.position.iter().any(|x| !x.is_finite()))
+        || refined_linear.vertices.len() != coarse_vertices + samples.len()
+        || !refined_linear.indices.len().is_multiple_of(3)
+        || refined_linear.tri_count() != references.len()
+    {
+        return Err(SubdivisionError::IncompatibleSource);
     }
+    let mut report = SurfaceReport::default();
+    if denominator == 1 || !fitted.contains(&true) {
+        return Ok(ContactSurface {
+            mesh: refined_linear,
+            report,
+        });
+    }
+    let collider = BodySurface::new(body);
+    let mut sites: Vec<_> = refined_linear
+        .vertices
+        .iter()
+        .map(|v| {
+            let x = DVec3::from(v.position.map(f64::from));
+            let n = DVec3::from(v.normal.map(f64::from)).normalize_or_zero();
+            let (q, face) = collider.closest(x);
+            let d = x - q;
+            let gap = d.length();
+            let slope = d.normalize_or_zero().dot(n);
+            Site {
+                x,
+                n,
+                gap,
+                target: gap,
+                slope,
+                free: gap > FLOOR && d.dot(face) > 0. && slope > 0.5,
+                offset: 0.,
+            }
+        })
+        .collect();
+    // All incident parents must opt in. Single-sided and nonmanifold edges
+    // (including split UV seams) stay fixed, as do all original corners.
+    let mut edges = BTreeMap::<[u32; 2], usize>::new();
+    for (&f, &enabled) in source.indices.as_chunks::<3>().0.iter().zip(fitted) {
+        for i in 0..3 {
+            let count = edges.entry(super::edge(f[i], f[(i + 1) % 3])).or_default();
+            *count = if enabled {
+                count.saturating_add(1)
+            } else {
+                usize::MAX
+            };
+        }
+    }
+    for (k, s) in samples.iter().enumerate() {
+        let parents = s.vertices.map(|j| sites[j as usize]);
+        let i = coarse_vertices + k;
+        let p = &mut sites[i];
+        p.target = parents
+            .iter()
+            .zip(s.numerator)
+            .map(|(v, w)| v.gap * f64::from(w))
+            .sum::<f64>()
+            / f64::from(denominator);
+        p.free &= parents.iter().all(|v| v.free);
+        if s.numerator[2] == 0 {
+            p.free &= edges[&super::edge(s.vertices[0], s.vertices[1])] == 2;
+        }
+    }
+    for p in &mut sites[..coarse_vertices] {
+        p.free = false
+    }
+    let faces = refined_linear.indices.as_chunks::<3>().0;
+    let mut fans = vec![Vec::new(); sites.len()];
+    for (&face, r) in faces.iter().zip(references) {
+        for k in 0..3 {
+            let i = face[k] as usize;
+            sites[i].free &= fitted[r.source_triangle as usize];
+            fans[i].push(face[(k + 1) % 3] as usize);
+            fans[i].push(face[(k + 2) % 3] as usize);
+        }
+    }
+    for f in &mut fans {
+        f.sort_unstable();
+        f.dedup();
+    }
+    report.free_samples = sites.iter().filter(|s| s.free).count();
+    solve(&mut sites, &fans, &collider);
+    validate(&mut refined_linear, &mut sites, &collider, &mut report);
+    let mut errors = [0.; 2];
+    for (i, p) in sites.iter().enumerate().filter(|(_, p)| p.free) {
+        let x = position(&refined_linear, i as u32);
+        let step = x.distance(p.x);
+        if step > 0. {
+            report.moved_samples += 1;
+        }
+        report.max_move_m = report.max_move_m.max(step);
+        errors[0] += (p.gap - p.target).powi(2);
+        errors[1] += (x.distance(collider.closest(x).0) - p.target).powi(2);
+    }
+    let [before, after] = errors.map(|e| (e / report.free_samples.max(1) as f64).sqrt());
+    report.gap_rms_before_m = before;
+    report.gap_rms_after_m = after;
+    // Update only moved samples. Preserve authored frames on protected regions.
+    let faces = refined_linear.indices.as_chunks::<3>().0;
+    let mut normals = vec![DVec3::ZERO; sites.len()];
+    for &f in faces {
+        let n = area(f.map(|i| position(&refined_linear, i)));
+        for i in f {
+            normals[i as usize] += n;
+        }
+    }
+    for ((v, p), n) in refined_linear.vertices.iter_mut().zip(sites).zip(normals) {
+        if v.position != p.x.as_vec3().to_array() {
+            v.normal = n.normalize_or(p.n).as_vec3().to_array();
+        }
+    }
+    Ok(ContactSurface {
+        mesh: refined_linear,
+        report,
+    })
+}
+
+/// Build a conservative mask of ordinary fitted source faces suitable for
+/// contact reconstruction. Excludes `ToeBox`, `Welt`, `Waist`, explicit
+/// `toe_cap_faces`, any face with non-finite vertex positions, and any face
+/// touching an open/nonmanifold edge in the welded physical edge domain.
+pub fn build_fitted_surface_mask(
+    source: &GeneratedMesh,
+    silhouette: &StockingSilhouette,
+    toe_cap_faces: Option<&[bool]>,
+) -> Vec<bool> {
+    let partitions = classify_lod0_faces(source, silhouette, toe_cap_faces);
+    let faces = source.indices.as_chunks::<3>().0;
+    let mut mask: Vec<bool> = partitions
+        .into_iter()
+        .enumerate()
+        .map(|(fi, part)| {
+            if matches!(
+                part,
+                MaterialPartition::ToeBox | MaterialPartition::Welt | MaterialPartition::Waist
+            ) {
+                return false;
+            }
+            if toe_cap_faces
+                .and_then(|m| m.get(fi))
+                .copied()
+                .unwrap_or(false)
+            {
+                return false;
+            }
+            faces[fi].iter().all(|&vi| {
+                source
+                    .vertices
+                    .get(vi as usize)
+                    .is_some_and(|v| v.position.iter().all(|x| x.is_finite()))
+            })
+        })
+        .collect();
+
+    // Weld physical vertex positions using STYLE_WELD_TOLERANCE so UV seams
+    // are recognized as interior edges while true open rims (cuffs, open toes)
+    // and nonmanifold edges keep incidence != 2.
+    let mut points: Vec<Vec3> = Vec::new();
+    let mut cells: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+    let mut remap: Vec<Option<usize>> = vec![None; source.vertices.len()];
+    let eps2 = STYLE_WELD_TOLERANCE * STYLE_WELD_TOLERANCE;
+    let cell_coord = |x: f32| (f64::from(x) / f64::from(STYLE_WELD_TOLERANCE)).floor() as i64;
+
+    for &vi in faces.iter().flatten() {
+        let i = vi as usize;
+        if remap[i].is_some() {
+            continue;
+        }
+        let Some(v) = source.vertices.get(i) else {
+            continue;
+        };
+        let p = Vec3::from_array(v.position);
+        if !p.is_finite() {
+            continue;
+        }
+        let (cx, cy, cz) = (cell_coord(p.x), cell_coord(p.y), cell_coord(p.z));
+        let mut found: Option<usize> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let (Some(ix), Some(iy), Some(iz)) =
+                        (cx.checked_add(dx), cy.checked_add(dy), cz.checked_add(dz))
+                    else {
+                        continue;
+                    };
+                    if let Some(bucket) = cells.get(&(ix, iy, iz)) {
+                        for &pid in bucket {
+                            if points[pid].distance_squared(p) <= eps2 {
+                                found = Some(found.map_or(pid, |old| old.min(pid)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let id = found.unwrap_or_else(|| {
+            let id = points.len();
+            points.push(p);
+            cells.entry((cx, cy, cz)).or_default().push(id);
+            id
+        });
+        remap[i] = Some(id);
+    }
+
+    let mut edge_incidence: HashMap<(usize, usize), usize> = HashMap::new();
+    for tri in faces {
+        let [Some(a), Some(b), Some(c)] = tri.map(|vi| remap.get(vi as usize).copied().flatten())
+        else {
+            continue;
+        };
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let key = (u.min(v), u.max(v));
+            *edge_incidence.entry(key).or_insert(0) += 1;
+        }
+    }
+
+    for (fi, tri) in faces.iter().enumerate() {
+        if !mask[fi] {
+            continue;
+        }
+        let [Some(a), Some(b), Some(c)] = tri.map(|vi| remap.get(vi as usize).copied().flatten())
+        else {
+            mask[fi] = false;
+            continue;
+        };
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let count = edge_incidence
+                .get(&(u.min(v), u.max(v)))
+                .copied()
+                .unwrap_or(0);
+            if count != 2 {
+                mask[fi] = false;
+                break;
+            }
+        }
+    }
+    mask
 }
 
 // Projected coordinate descent. The data term is the linearized signed gap
@@ -414,6 +588,82 @@ mod tests {
         assert!(b.blocks_step([tri[0], tri[1], tri[2], tri[2]], FLOOR));
         assert!(!b.blocks_step([tri[0], tri[1], tri[2], tri[2]], 1e-6));
         assert!(b.nonincident_hit([4, 5, 6], tri.map(|p| p + DVec3::Z * 0.00005)));
+    }
+
+    #[test]
+    fn fitted_surface_mask_excludes_toe_box_welt_waist_and_open_boundaries() {
+        use crate::generate_stocking_assets_with_provenance;
+        for m in BuiltinMannequin::ALL {
+            let body = BodySource::Bundled(m).load().unwrap();
+            for (cut, open_toe) in [
+                (CutType::Pantyhose, false),
+                (CutType::ThighHigh, false),
+                (CutType::ThighHigh, true),
+                (CutType::KneeHigh, false),
+            ] {
+                let mut r = Recipe::default();
+                r.pose.mannequin = m;
+                r.silhouette.cut_type = cut;
+                r.silhouette.s_end = r.default_s_end_for_cut(cut);
+                r.silhouette.open_toe = open_toe;
+                let (assets, provenance) = generate_stocking_assets_with_provenance(&r, body.as_ref());
+                let src = &assets.lod0;
+                let mask = build_fitted_surface_mask(
+                    src,
+                    &r.silhouette,
+                    Some(&provenance.lod0_toe_cap_faces),
+                );
+                assert_eq!(mask.len(), src.tri_count());
+                assert!(mask.contains(&true), "{m:?} {cut:?} {open_toe}");
+                assert!(mask.contains(&false), "{m:?} {cut:?} {open_toe}");
+
+                let parts = classify_lod0_faces(
+                    src,
+                    &r.silhouette,
+                    Some(&provenance.lod0_toe_cap_faces),
+                );
+                for (fi, (&enabled, &part)) in mask.iter().zip(&parts).enumerate() {
+                    if matches!(
+                        part,
+                        MaterialPartition::ToeBox
+                            | MaterialPartition::Welt
+                            | MaterialPartition::Waist
+                    ) {
+                        assert!(!enabled, "{m:?} {cut:?} {open_toe} face {fi} ({part:?})");
+                    }
+                    if provenance.lod0_toe_cap_faces.get(fi).copied().unwrap_or(false) {
+                        assert!(!enabled, "{m:?} {cut:?} {open_toe} toe cap face {fi}");
+                    }
+                }
+
+                // Every open boundary face (welded incidence == 1) must be excluded.
+                let mut edge_counts: HashMap<[i64; 6], usize> = HashMap::new();
+                let quant = |p: [f32; 3]| p.map(|x| (f64::from(x) / f64::from(STYLE_WELD_TOLERANCE)).round() as i64);
+                let edge_key = |a: [i64; 3], b: [i64; 3]| {
+                    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                    [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]]
+                };
+                for tri in src.indices.as_chunks::<3>().0 {
+                    let q = tri.map(|i| quant(src.vertices[i as usize].position));
+                    for (a, b) in [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] {
+                        *edge_counts.entry(edge_key(a, b)).or_insert(0) += 1;
+                    }
+                }
+                for (fi, tri) in src.indices.as_chunks::<3>().0.iter().enumerate() {
+                    let q = tri.map(|i| quant(src.vertices[i as usize].position));
+                    let touches_open = [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])]
+                        .into_iter()
+                        .any(|(a, b)| edge_counts[&edge_key(a, b)] == 1);
+                    if touches_open {
+                        assert!(!mask[fi], "{m:?} {cut:?} {open_toe} open-boundary face {fi}");
+                    }
+                }
+                if open_toe {
+                    let has_open_edge = edge_counts.values().any(|&c| c == 1);
+                    assert!(has_open_edge, "{m:?} {cut:?}: open-toe mesh should have open boundary edges");
+                }
+            }
+        }
     }
 
     #[test]

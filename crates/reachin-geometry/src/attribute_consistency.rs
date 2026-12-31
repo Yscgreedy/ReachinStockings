@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use glam::{Vec2, Vec3};
+use glam::{DVec3, Vec2, Vec3};
 use reachin_body::{
     Skeleton,
     pose::{MAX_JOINTS, evaluate_pose},
@@ -17,7 +17,7 @@ use reachin_core::{CutType, GarmentCutTemplate, PoseParams, StockingSilhouette, 
 use crate::{
     FaceRetention, GarmentVertex, GeneratedMesh, LodSimplificationMap,
     skin_palette::{palette_mat4s, skin_point},
-    render_subdivision::LinearSubdivisionPlan,
+    render_subdivision::{LinearSubdivisionPlan, ReferenceTriangle},
     strain,
     style_topology::STYLE_WELD_TOLERANCE,
 };
@@ -105,8 +105,17 @@ pub fn transfer_partitions_subdivision(
     lod0_partitions: &[MaterialPartition],
     plan: &LinearSubdivisionPlan,
 ) -> Result<Vec<MaterialPartition>, String> {
-    let mut out = Vec::with_capacity(plan.reference_triangles().len());
-    for reference in plan.reference_triangles() {
+    transfer_partitions_refinement(lod0_partitions, plan.reference_triangles())
+}
+
+/// Transfer LOD0 material partitions exactly onto any dyadic refinement using
+/// its `ReferenceTriangle` slice.
+pub fn transfer_partitions_refinement(
+    lod0_partitions: &[MaterialPartition],
+    references: &[ReferenceTriangle],
+) -> Result<Vec<MaterialPartition>, String> {
+    let mut out = Vec::with_capacity(references.len());
+    for reference in references {
         let part = lod0_partitions
             .get(reference.source_triangle as usize)
             .copied()
@@ -352,10 +361,33 @@ pub fn audit_subdivision_strain(
     plan: &LinearSubdivisionPlan,
     reference: Reference,
 ) -> Result<StrainTransferAudit, String> {
-    let denom = f64::from(plan.denominator());
+    audit_refinement_strain(
+        coarse,
+        refined,
+        plan.reference_triangles(),
+        plan.denominator(),
+        reference,
+    )
+}
+
+/// Verify that a dyadic refinement (uniform or adaptive) preserves reference
+/// coordinates (`s_param`), scalar `stretch`, and per-triangle directional
+/// strain tensors (`hoop`, `axial`, `shear`, `area`) against each child's
+/// parent triangle.
+pub fn audit_refinement_strain(
+    coarse: &GeneratedMesh,
+    refined: &GeneratedMesh,
+    references: &[ReferenceTriangle],
+    denominator: u8,
+    reference: Reference,
+) -> Result<StrainTransferAudit, String> {
+    let denom = f64::from(denominator);
+    if denominator == 0 {
+        return Err("refinement strain audit denominator must be positive".into());
+    }
     let coarse_tris = coarse.indices.as_chunks::<3>().0;
     let refined_tris = refined.indices.as_chunks::<3>().0;
-    if refined_tris.len() != plan.reference_triangles().len() {
+    if refined_tris.len() != references.len() {
         return Err("subdivision strain audit triangle count mismatch".into());
     }
     let mut max_stretch_diff = 0.0_f32;
@@ -366,7 +398,7 @@ pub fn audit_subdivision_strain(
     let mut max_area_diff = 0.0_f32;
     let mut triangles_checked = 0usize;
 
-    for (child_ids, ref_tri) in refined_tris.iter().zip(plan.reference_triangles()) {
+    for (child_ids, ref_tri) in refined_tris.iter().zip(references) {
         let parent_ids = coarse_tris
             .get(ref_tri.source_triangle as usize)
             .ok_or("subdivision strain audit parent triangle out of bounds")?;
@@ -411,6 +443,272 @@ pub fn audit_subdivision_strain(
         max_axial_diff,
         max_shear_diff,
         max_area_diff,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdaptiveQualityAudit {
+    pub refined_triangles: usize,
+    pub refined_vertices: usize,
+    pub nonmanifold_edges: usize,
+    pub t_junction_count: usize,
+    pub sliver_triangles: usize,
+    pub flipped_or_collapsed_faces: usize,
+    pub min_angle_deg: f64,
+    pub coarse_min_angle_deg: f64,
+    pub max_aspect_ratio: f64,
+    pub coarse_max_aspect_ratio: f64,
+}
+
+impl AdaptiveQualityAudit {
+    pub fn is_valid(&self) -> bool {
+        self.t_junction_count == 0
+            && self.nonmanifold_edges == 0
+            && self.flipped_or_collapsed_faces == 0
+            && self.sliver_triangles == 0
+    }
+}
+
+fn triangle_metrics(p: [DVec3; 3]) -> Option<(DVec3, f64, f64)> {
+    let e0 = p[1] - p[0];
+    let e1 = p[2] - p[1];
+    let e2 = p[0] - p[2];
+    let cross = e0.cross(-e2);
+    let area2 = cross.length();
+    if !area2.is_finite() || area2 <= 0.0 {
+        return None;
+    }
+    let l0 = e0.length();
+    let l1 = e1.length();
+    let l2 = e2.length();
+    if l0 <= 0.0 || l1 <= 0.0 || l2 <= 0.0 {
+        return None;
+    }
+    let angle = |a: DVec3, b: DVec3| {
+        let denom = a.length() * b.length();
+        if denom <= 0.0 {
+            0.0
+        } else {
+            (a.dot(b) / denom).clamp(-1.0, 1.0).acos().to_degrees()
+        }
+    };
+    let a0 = angle(e0, -e2);
+    let a1 = angle(e1, -e0);
+    let a2 = angle(e2, -e1);
+    let min_angle_deg = a0.min(a1).min(a2);
+    let max_len = l0.max(l1).max(l2);
+    let aspect_ratio = (max_len * max_len) / area2;
+    Some((cross, min_angle_deg, aspect_ratio))
+}
+
+/// Audit a refined mesh for non-manifold welded edges, T-junctions, sliver
+/// triangles, flipped/collapsed faces, and triangle angle/aspect statistics
+/// relative to `coarse`.
+pub fn audit_adaptive_mesh_quality(
+    coarse: &GeneratedMesh,
+    refined: &GeneratedMesh,
+    references: &[ReferenceTriangle],
+) -> Result<AdaptiveQualityAudit, String> {
+    if !coarse.indices.len().is_multiple_of(3) || !refined.indices.len().is_multiple_of(3) {
+        return Err("adaptive quality audit requires triangle index buffers".into());
+    }
+    let coarse_tris = coarse.indices.as_chunks::<3>().0;
+    let refined_tris = refined.indices.as_chunks::<3>().0;
+    if refined_tris.len() != references.len() {
+        return Err("adaptive quality audit reference count mismatch".into());
+    }
+
+    // Weld refined vertices in the physical position domain (STYLE_WELD_TOLERANCE).
+    let mut welded_pos: Vec<DVec3> = Vec::new();
+    let mut weld_cells: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+    let mut remap: Vec<Option<usize>> = vec![None; refined.vertices.len()];
+    let weld_eps = f64::from(STYLE_WELD_TOLERANCE);
+    let weld_eps2 = weld_eps * weld_eps;
+    let weld_coord = |x: f64| (x / weld_eps).floor() as i64;
+
+    for &vi in refined_tris.iter().flatten() {
+        let i = vi as usize;
+        if remap[i].is_some() {
+            continue;
+        }
+        let Some(v) = refined.vertices.get(i) else {
+            continue;
+        };
+        let p = DVec3::from(v.position.map(f64::from));
+        if !p.is_finite() {
+            continue;
+        }
+        let (cx, cy, cz) = (weld_coord(p.x), weld_coord(p.y), weld_coord(p.z));
+        let mut found: Option<usize> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let (Some(ix), Some(iy), Some(iz)) =
+                        (cx.checked_add(dx), cy.checked_add(dy), cz.checked_add(dz))
+                    else {
+                        continue;
+                    };
+                    if let Some(bucket) = weld_cells.get(&(ix, iy, iz)) {
+                        for &pid in bucket {
+                            if welded_pos[pid].distance_squared(p) <= weld_eps2 {
+                                found = Some(found.map_or(pid, |old| old.min(pid)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let id = found.unwrap_or_else(|| {
+            let id = welded_pos.len();
+            welded_pos.push(p);
+            weld_cells.entry((cx, cy, cz)).or_default().push(id);
+            id
+        });
+        remap[i] = Some(id);
+    }
+
+    // Welded physical edge incidence.
+    let mut edge_incidence: HashMap<(usize, usize), usize> = HashMap::new();
+    for tri in refined_tris {
+        let [Some(a), Some(b), Some(c)] = tri.map(|vi| remap.get(vi as usize).copied().flatten())
+        else {
+            continue;
+        };
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            if u == v {
+                continue;
+            }
+            let key = (u.min(v), u.max(v));
+            *edge_incidence.entry(key).or_insert(0) += 1;
+        }
+    }
+    let nonmanifold_edges = edge_incidence.values().filter(|&&c| c > 2).count();
+
+    // T-junction detection via 1 cm spatial vertex grid.
+    const T_JUNCTION_EPS: f64 = 1e-5;
+    const T_JUNCTION_EPS2: f64 = T_JUNCTION_EPS * T_JUNCTION_EPS;
+    const GRID_CELL: f64 = 0.01;
+    let grid_coord = |x: f64| (x / GRID_CELL).floor() as i64;
+    let mut vertex_grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+    for (vid, p) in welded_pos.iter().enumerate() {
+        vertex_grid
+            .entry((grid_coord(p.x), grid_coord(p.y), grid_coord(p.z)))
+            .or_default()
+            .push(vid);
+    }
+    let mut t_junction_count = 0usize;
+    let mut seen_cells: Vec<(i64, i64, i64)> = Vec::new();
+    for &(u, v) in edge_incidence.keys() {
+        let a = welded_pos[u];
+        let b = welded_pos[v];
+        let ab = b - a;
+        let len_sq = ab.length_squared();
+        if !len_sq.is_finite() || len_sq <= T_JUNCTION_EPS2 {
+            continue;
+        }
+        let len = len_sq.sqrt();
+        let steps = (len / GRID_CELL).ceil() as usize;
+        seen_cells.clear();
+        for s in 0..=steps {
+            let t = s as f64 / steps.max(1) as f64;
+            let p = a + ab * t;
+            let (cx, cy, cz) = (grid_coord(p.x), grid_coord(p.y), grid_coord(p.z));
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        if let (Some(ix), Some(iy), Some(iz)) =
+                            (cx.checked_add(dx), cy.checked_add(dy), cz.checked_add(dz))
+                        {
+                            seen_cells.push((ix, iy, iz));
+                        }
+                    }
+                }
+            }
+        }
+        seen_cells.sort_unstable();
+        seen_cells.dedup();
+        for cell in &seen_cells {
+            let Some(bucket) = vertex_grid.get(cell) else {
+                continue;
+            };
+            for &w in bucket {
+                if w == u || w == v {
+                    continue;
+                }
+                let q = welded_pos[w];
+                let t = (q - a).dot(ab) / len_sq;
+                if t > 1e-4 && t < 1.0 - 1e-4 {
+                    let proj = a + ab * t;
+                    if q.distance_squared(proj) < T_JUNCTION_EPS2 {
+                        t_junction_count += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // Coarse triangle metrics.
+    let mut coarse_min_angle = f64::INFINITY;
+    let mut coarse_max_aspect = 0.0_f64;
+    let mut coarse_metrics: Vec<Option<(DVec3, f64, f64)>> = Vec::with_capacity(coarse_tris.len());
+    for tri in coarse_tris {
+        let pos = tri.map(|vi| DVec3::from(coarse.vertices[vi as usize].position.map(f64::from)));
+        let m = triangle_metrics(pos);
+        if let Some((_, ang, ar)) = m {
+            coarse_min_angle = coarse_min_angle.min(ang);
+            coarse_max_aspect = coarse_max_aspect.max(ar);
+        }
+        coarse_metrics.push(m);
+    }
+
+    // Child triangle metrics, flips, and slivers.
+    let mut min_angle = f64::INFINITY;
+    let mut max_aspect = 0.0_f64;
+    let mut flipped_or_collapsed_faces = 0usize;
+    let mut sliver_triangles = 0usize;
+    for (tri, ref_tri) in refined_tris.iter().zip(references) {
+        let parent_idx = ref_tri.source_triangle as usize;
+        let parent = *coarse_metrics
+            .get(parent_idx)
+            .ok_or("adaptive quality audit parent triangle out of bounds")?;
+        let pos = tri.map(|vi| {
+            refined
+                .vertices
+                .get(vi as usize)
+                .map(|v| DVec3::from(v.position.map(f64::from)))
+                .unwrap_or(DVec3::NAN)
+        });
+        let Some((child_cross, child_ang, child_ar)) = triangle_metrics(pos) else {
+            flipped_or_collapsed_faces += 1;
+            continue;
+        };
+        min_angle = min_angle.min(child_ang);
+        max_aspect = max_aspect.max(child_ar);
+        if let Some((parent_cross, parent_ang, _)) = parent {
+            if parent_cross.dot(child_cross) <= 0.0 {
+                flipped_or_collapsed_faces += 1;
+            }
+            if parent_ang >= 15.0 && child_ang < 5.0 {
+                sliver_triangles += 1;
+            }
+        }
+    }
+
+    Ok(AdaptiveQualityAudit {
+        refined_triangles: refined_tris.len(),
+        refined_vertices: refined.vertices.len(),
+        nonmanifold_edges,
+        t_junction_count,
+        sliver_triangles,
+        flipped_or_collapsed_faces,
+        min_angle_deg: if min_angle.is_finite() { min_angle } else { 0.0 },
+        coarse_min_angle_deg: if coarse_min_angle.is_finite() {
+            coarse_min_angle
+        } else {
+            0.0
+        },
+        max_aspect_ratio: max_aspect,
+        coarse_max_aspect_ratio: coarse_max_aspect,
     })
 }
 
@@ -813,5 +1111,95 @@ mod tests {
         let pose_audit = audit_posed_mesh(&cracked, body.skeleton(), &squat).unwrap();
         assert!(!pose_audit.is_valid(1e-3));
         assert!(pose_audit.skin_audit.max_seam_skin_delta > 0.5);
+    }
+
+    #[test]
+    fn adaptive_quality_audit_accepts_clean_mesh_and_catches_tjunction_and_sliver() {
+        let mk_v = |p: [f32; 3]| GarmentVertex {
+            position: p,
+            normal: [0.0, 0.0, 1.0],
+            tangent: [1.0, 0.0, 0.0, 1.0],
+            uv: [p[0], p[1]],
+            stretch: 1.0,
+            s_param: p[1],
+            joints: [0; 4],
+            weights: [1.0, 0.0, 0.0, 0.0],
+        };
+        let coarse = GeneratedMesh {
+            name: "quad".into(),
+            vertices: vec![
+                mk_v([0.0, 0.0, 0.0]),
+                mk_v([0.1, 0.0, 0.0]),
+                mk_v([0.1, 0.1, 0.0]),
+                mk_v([0.0, 0.1, 0.0]),
+            ],
+            quads: Vec::new(),
+            indices: vec![0, 1, 2, 0, 2, 3],
+            squish_morph_deltas: Vec::new(),
+        };
+        let plan = LinearSubdivisionPlan::new(
+            &coarse.indices,
+            coarse.vertex_count(),
+            1,
+            SubdivisionLimits::default(),
+        )
+        .unwrap();
+        let (refined, _) = plan.apply_pair(&coarse, None).unwrap();
+        let clean =
+            audit_adaptive_mesh_quality(&coarse, &refined, plan.reference_triangles()).unwrap();
+        assert!(clean.is_valid(), "{clean:?}");
+        assert_eq!(clean.t_junction_count, 0);
+        assert_eq!(clean.nonmanifold_edges, 0);
+        assert_eq!(clean.sliver_triangles, 0);
+        assert_eq!(clean.flipped_or_collapsed_faces, 0);
+
+        // Negative control 1: T-junction where only triangle 0 is split along
+        // diagonal (0, 2) while triangle 1 keeps the unsplit edge (0, 2).
+        let mut tj = coarse.clone();
+        tj.vertices.push(mk_v([0.05, 0.05, 0.0]));
+        tj.indices = vec![0, 1, 4, 4, 1, 2, 0, 2, 3];
+        let tj_refs = [
+            ReferenceTriangle {
+                source_triangle: 0,
+                corners: [[2, 0, 0], [0, 2, 0], [1, 0, 1]],
+            },
+            ReferenceTriangle {
+                source_triangle: 0,
+                corners: [[1, 0, 1], [0, 2, 0], [0, 0, 2]],
+            },
+            ReferenceTriangle {
+                source_triangle: 1,
+                corners: [[2, 0, 0], [0, 2, 0], [0, 0, 2]],
+            },
+        ];
+        let tj_audit = audit_adaptive_mesh_quality(&coarse, &tj, &tj_refs).unwrap();
+        assert!(!tj_audit.is_valid(), "{tj_audit:?}");
+        assert!(tj_audit.t_junction_count >= 1, "{tj_audit:?}");
+
+        // Negative control 2: sliver triangle (parent min angle 45 deg, child < 5 deg).
+        let mut sliver = coarse.clone();
+        sliver.vertices.push(mk_v([0.005, 0.001, 0.0]));
+        sliver.indices = vec![0, 1, 4, 4, 1, 2, 0, 4, 2, 0, 2, 3];
+        let sliver_refs = [
+            ReferenceTriangle {
+                source_triangle: 0,
+                corners: [[2, 0, 0], [0, 2, 0], [1, 1, 0]],
+            },
+            ReferenceTriangle {
+                source_triangle: 0,
+                corners: [[1, 1, 0], [0, 2, 0], [0, 0, 2]],
+            },
+            ReferenceTriangle {
+                source_triangle: 0,
+                corners: [[2, 0, 0], [1, 1, 0], [0, 0, 2]],
+            },
+            ReferenceTriangle {
+                source_triangle: 1,
+                corners: [[2, 0, 0], [0, 2, 0], [0, 0, 2]],
+            },
+        ];
+        let sliver_audit = audit_adaptive_mesh_quality(&coarse, &sliver, &sliver_refs).unwrap();
+        assert!(!sliver_audit.is_valid(), "{sliver_audit:?}");
+        assert!(sliver_audit.sliver_triangles >= 1, "{sliver_audit:?}");
     }
 }
