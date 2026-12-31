@@ -1,5 +1,6 @@
 //! Opt-in #218 readback of explicitly authored source-corner paths in one
 //! actual #193 generated LOD0 bind mesh. No anatomical/UV path inference.
+mod chart_gradient;
 mod mesh;
 use crate::{chart_reference::{ChartMap, unique_json}, single_leg::resolve_recipe};
 use reachin_core::{
@@ -87,6 +88,7 @@ struct Request {
     binding:Binding,
     size_chart:SizeChart,
     regions:[RegionRequest;6],
+    #[serde(default)] chart_triangles:Option<Vec<chart_gradient::Selection>>,
     #[serde(default)] material:Option<MaterialRequest>,
 }
 #[derive(Deserialize)]
@@ -401,12 +403,17 @@ fn derive(request:&Request,package:&Package,request_sha:String)->Result<(Value,r
     }
     let report=regional_strain::evaluate(&request.size_chart,&regional_strain::Input{version:regional_strain::VERSION,
         size:b.rest_pattern.clone(),body:b.body_asset.clone(),regions:regions.try_into().map_err(|_|"expected six reference regions")?,material:allocation},material.as_ref())?;
-    let value=json!({"version":VERSION,"binding":b,"request_sha256":request_sha,
+    let mut value=json!({"version":VERSION,"binding":b,"request_sha256":request_sha,
         "source_hashes":{"wardrobe_sha256":package.sidecar.wardrobe_sha256,"leg_overrides_sha256":package.sidecar.leg_overrides_sha256,
             "chart_map_sha256":package.sidecar.chart_map_sha256},"material_asset":request.material.as_ref().map(|m|&m.material_asset),
         "scope":"authored reference paths on actual selected generated LOD0 bind mesh, not physical fit or measured body",
         "projection":"sum of absolute edge projections onto supplied unit axis, not end-to-end displacement",
         "chart_coordinate_tolerance":CHART_TOL,"observations":observations,"regional":report});
+    if let Some(selections)=&request.chart_triangles {
+        let gradients=selections.iter().map(|selection|chart_gradient::observe(package,selection))
+            .collect::<Result<Vec<_>,_>>()?;
+        value["chart_gradients"]=json!(gradients);
+    }
     Ok((value,report))
 }
 
@@ -460,6 +467,15 @@ pub(crate) fn verified_fit(package:&Path,input:&Path)->Result<VerifiedFit,String
     let raw=bounded_read(input,MAX_REQUEST)?;
     let request:Request=parse(&raw)?;
     if request.version!=VERSION{return Err("unsupported regional fit request version".into());}
+    if let Some(triangles)=&request.chart_triangles {
+        if triangles.is_empty()||triangles.len()>chart_gradient::MAX_TRIANGLES {
+            return Err("chart gradient requires 1..=256 selected triangles".into());
+        }
+        let mut seen=HashSet::new();
+        if triangles.iter().any(|triangle|!seen.insert(triangle.output_triangle)) {
+            return Err("duplicate chart gradient output triangle".into());
+        }
+    }
     let package=Package::load(package,&request.binding)?;
     let request_sha256=sha(&raw);
     let (value,regional)=derive(&request,&package,request_sha256.clone())?;
@@ -488,6 +504,24 @@ mod tests {
                 needles:NonZeroU32::new(100).unwrap(),courses:NonZeroU32::new(300).unwrap()},CourseEnd::Closed).unwrap();
         let r=chart.from_indices(needle,0.,IndexFraction{index:course,fraction:0.}).unwrap();
         Point{vertex:id,position,support:vec![(source,1_f64.to_bits())],sample:chart.project(&r).unwrap()}
+    }
+    #[test]
+    fn chart_gradient_uses_supplied_seam_lift_without_shortest_path_inference(){
+        let origin=point(0,10,[0.,0.,0.],99,100);
+        let above=point(1,11,[1.,0.,0.],101,100);
+        let forward=point(2,12,[0.,1.,0.],99,103);
+        let edges=chart_gradient::chart_edges(&[origin,above,forward],200.,300.).unwrap();
+        assert!((edges[0][0]-0.004).abs()<1e-12);
+        assert!((edges[1][1]-0.003).abs()<1e-12);
+        let origin=point(0,10,[0.,0.,0.],99,100);
+        let below=point(1,11,[1.,0.,0.],1,100);
+        let forward=point(2,12,[0.,1.,0.],99,103);
+        let edges=chart_gradient::chart_edges(&[origin,below,forward],200.,300.).unwrap();
+        assert!((edges[0][0]+0.196).abs()<1e-12);
+        let origin=point(0,10,[0.,0.,0.],99,100);
+        let alias=point(1,11,[1.,0.,0.],199,100);
+        let forward=point(2,12,[0.,1.,0.],99,103);
+        assert!(chart_gradient::chart_edges(&[origin,alias,forward],200.,300.).is_err());
     }
     #[test]
     fn hoop_requires_a_simple_full_signed_lifted_turn_and_exact_source_closure(){
