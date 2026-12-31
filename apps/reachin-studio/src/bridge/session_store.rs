@@ -2,7 +2,7 @@
 
 #[path = "host_diagnostics.rs"]
 mod host_diagnostics;
-use host_diagnostics::{HostQa, adapter_identity, emit, enabled, token};
+use host_diagnostics::{HostQa, adapter_identity, emit, enabled, resource_receipt, token};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -221,6 +221,16 @@ impl StudioViewportAdapter {
         let mut adapter = NshStockingAdapter::new(runtime.shared, runtime.waker, runtime.bundle);
         let prior_constructions = runtime.renderer_instances.fetch_add(1, Ordering::AcqRel);
         if let Some(qa) = &mut self.qa {
+            // Preserve the outgoing renderer's totals before replacing it. As
+            // with frame events, suppression at the bounded cap is explicit.
+            if let Some(previous) = self.inner.as_ref() {
+                qa.event("renderer_replaced", self.bound_id, json!({
+                    "renderer_ordinal": qa.renderer_creates,
+                    "resources": resource_receipt(previous.resource_qa_snapshot()),
+                }));
+            }
+            qa.resources_changed(None);
+            adapter.enable_resource_qa();
             qa.renderer_creates += 1;
             qa.event("bind_constructed", Some(id), json!({
                 "previous_session": self.bound_id,
@@ -248,7 +258,7 @@ impl Default for StudioViewportAdapter {
 impl Drop for StudioViewportAdapter {
     fn drop(&mut self) {
         if let Some(qa) = &self.qa {
-            qa.finish(self.bound_id);
+            qa.finish(self.bound_id, self.inner.as_ref().and_then(NshStockingAdapter::resource_qa_snapshot));
         }
     }
 }
@@ -314,7 +324,9 @@ impl GpuRenderer for StudioViewportAdapter {
         }
         if let (Some(qa), Some((device_same, queue_same, target, size))) = (&mut self.qa, observed) {
             let encoded = self.inner.as_ref().and_then(NshStockingAdapter::host_qa_encoded_revision);
-            if qa.frames.observe(device_same, queue_same, target, size, encoded.is_some()) {
+            let resources = self.inner.as_ref().and_then(NshStockingAdapter::resource_qa_snapshot);
+            let changed = qa.resources_changed(resources);
+            if qa.frames.observe(device_same, queue_same, target, size, encoded.is_some()) || changed {
                 let snapshot = self.inner.as_ref().map(NshStockingAdapter::host_qa_snapshot);
                 qa.event("frame", self.bound_id, json!({
                     "device_same_as_prepare": device_same,
@@ -324,6 +336,8 @@ impl GpuRenderer for StudioViewportAdapter {
                     "height": size.1,
                     "counts": qa.frames.summary(),
                     "snapshot": snapshot,
+                    "renderer_ordinal": qa.renderer_creates,
+                    "resources": resource_receipt(resources),
                 }));
             }
         }

@@ -870,9 +870,28 @@ fn external_hdri_loads_rotates_and_falls_back_cleanly() {
 
     let shared = Arc::new(Mutex::new(ViewportState::new(recipe.clone())));
     let mut renderer = StockingRenderer::new(shared.clone());
+    assert_eq!(renderer.resource_qa_snapshot(), None);
+    renderer.enable_resource_qa();
+    let check_ibl = |renderer: &StockingRenderer, batches: u64| {
+        let qa = renderer.resource_qa_snapshot().unwrap();
+        assert_eq!(qa.ibl_batches, batches);
+        assert_eq!(qa.ibl_write_returns, batches * 6);
+        assert_eq!(qa.ibl_bytes, batches * 349_440);
+        assert_eq!(qa.prepare_returns, 1);
+        assert_eq!(qa.ibl_key.unwrap().local_revision,
+            renderer.uploaded_ibl_key.as_ref().unwrap().local_revision);
+        qa
+    };
     renderer.prepare(&device, &queue);
+    check_ibl(&renderer, 1);
     let builtin = render_offscreen(&device, &queue, &mut renderer, 256);
     assert!(renderer.uploaded_ibl_key.as_ref().unwrap().local_revision.is_none());
+    let base_resources = check_ibl(&renderer, 1);
+    assert_eq!(base_resources.paired_mesh_uploads, 1);
+    assert_eq!(base_resources.accepted_mesh_uploads, 1);
+    assert_eq!(base_resources.mesh_attempts, 1);
+    assert!(base_resources.body_tris > 0 && base_resources.stocking_tris > 0);
+    assert_eq!(base_resources.input_recipe_revision, renderer.drawn_recipe_revision);
 
     let image = crate::ibl::ExternalHdri::load(&tmp).unwrap();
     let selection = shared.lock().unwrap().begin_hdri_selection();
@@ -883,11 +902,13 @@ fn external_hdri_loads_rotates_and_falls_back_cleanly() {
     let hdri_0 = render_offscreen(&device, &queue, &mut renderer, 256);
     let first_revision = renderer.uploaded_ibl_key.as_ref().unwrap().local_revision;
     assert!(first_revision.is_some(), "expected external HDRI to be active");
+    check_ibl(&renderer, 2);
 
     recipe.style.env_hdri_rotation_deg = 180.0;
     shared.lock().unwrap().set_recipe(recipe.clone());
     let hdri_180 = render_offscreen(&device, &queue, &mut renderer, 256);
     assert_eq!(renderer.uploaded_ibl_key.as_ref().unwrap().local_revision, first_revision);
+    assert_eq!(check_ibl(&renderer, 3).ibl_key.unwrap().rotation_bits, 180.0_f32.to_bits());
 
     let diff_vs_builtin = builtin
         .iter()
@@ -918,12 +939,14 @@ fn external_hdri_loads_rotates_and_falls_back_cleanly() {
     std::fs::write(&tmp, &updated).unwrap();
     let cached = render_offscreen(&device, &queue, &mut renderer, 256);
     assert_frames_match(&hdri_180, &cached, 1, 4, "rendering never reopens a selected file");
+    check_ibl(&renderer, 3);
     let selection = shared.lock().unwrap().begin_hdri_selection();
     let image = crate::ibl::ExternalHdri::load(&tmp).unwrap();
     assert!(shared.lock().unwrap().finish_hdri_selection(selection, Some(image)));
     let reloaded = render_offscreen(&device, &queue, &mut renderer, 256);
     assert_ne!(renderer.uploaded_ibl_key.as_ref().unwrap().local_revision, first_revision);
     assert_ne!(reloaded, hdri_180, "same-file reselection refreshes the preview");
+    check_ibl(&renderer, 4);
 
     // The chooser can report a selection failure and restore built-in light.
     let _ = std::fs::remove_file(&tmp);
@@ -933,4 +956,12 @@ fn external_hdri_loads_rotates_and_falls_back_cleanly() {
     let fallback = render_offscreen(&device, &queue, &mut renderer, 256);
     assert!(renderer.uploaded_ibl_key.as_ref().unwrap().local_revision.is_none());
     assert_frames_match(&builtin, &fallback, 1, 4, "failed HDRI falls back to built-in IBL");
+    let final_resources = check_ibl(&renderer, 5);
+    assert_eq!(final_resources.paired_mesh_uploads, base_resources.paired_mesh_uploads);
+    assert_eq!(final_resources.accepted_mesh_uploads, base_resources.accepted_mesh_uploads);
+    assert_eq!(final_resources.body_tris, base_resources.body_tris);
+    assert_eq!(final_resources.stocking_tris, base_resources.stocking_tris);
+    assert_eq!(final_resources.mesh_failures, 0);
+    assert_eq!(final_resources.stale_mesh_results, 0);
+    assert_eq!(final_resources.input_recipe_revision, renderer.drawn_recipe_revision);
 }

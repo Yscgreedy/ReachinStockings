@@ -439,6 +439,12 @@ impl StockingRenderer {
                 uniform,
                 bind_group,
             });
+            if let Some(qa) = &mut self.resource_qa {
+                qa.accessory_batch_creates = qa.accessory_batch_creates.saturating_add(1);
+            }
+        }
+        if let Some(qa) = &mut self.resource_qa {
+            qa.accessory_rebuilds = qa.accessory_rebuilds.saturating_add(1);
         }
     }
 

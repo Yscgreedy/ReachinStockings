@@ -29,7 +29,7 @@ and private user-authorized visual captures; do not publish user screen data.
 
 Receipts identify the process ID, mounted adapter ID and session ID; attach,
 bind, prepare, sampled render, and drop events. Each mount logs its first frame,
-every 30th render callback, resize or device/queue mismatch until 256 events
+every 30th render callback, resource or input-revision change, resize or device/queue mismatch until 256 events
 have been emitted; the final drop summary still records totals and suppressed
 events. Attach events log the first 30 per session and every 30th thereafter.
 
@@ -60,6 +60,35 @@ events. Attach events log the first 30 per session and every 30th thereafter.
   scoped to this viewport; they are not device-wide descriptor allocation,
   live bind-group count, peak NSH usage, or device-loss telemetry. Do not
   replace NSH's callbacks or invent a binding-peak estimate from these counts.
+- With this same opt-in, `resources` is a per-renderer CPU call-return receipt,
+  not new GPU work. `ibl_write_returns` counts returned calls to the existing
+  IBL `queue.write_texture` loop; `ibl_bytes` sums actual input byte slices,
+  `ibl_batches` counts a loop which returned all its calls. A normal six-mip
+  256×128 Rgba16Float IBL is 349,440 bytes. The safe last key describes builtin
+  lighting plus local selection revision/normalized transform bits, never a
+  file path. Prepare resets that key and performs its bootstrap FashionSoftbox
+  batch; repeated identical keys within that prepare do not write again.
+  These counters do not prove GPU completion, validation, or physical transfer.
+- `mesh_attempts` records the existing mesh build branch; `mesh_failures`
+  records failed asset construction. A paired upload counts body and LOD0
+  buffer creation returns after a successful asset build; accepted uploads
+  are the subset accepted by the guarded mesh publication. Stale outcomes
+  can still have done GPU work and are counted separately. Accessory batch
+  creates count actual pushed nonempty draw batches; accessory rebuilds
+  include completed empty clear with resource prerequisites present.
+  Dynamic restoration is separately counted, not ordinary per-frame vertex
+  updates. Current body/stocking/accessory counts reflect owned draw mesh
+  indices (not device-wide allocations). `input_recipe_revision` is the
+  actual render-input revision from the locked recipe capture; the existing
+  `encoded_recipe_revision` is the draw witness; `requested_recipe_revision`
+  is sampled only after the callback and can race with an edit.
+- Receipts carry renderer ordinal within the mount; an outgoing renderer is
+  sampled before rebind, and the final drop records the last renderer's
+  counters even when frame events are suppressed. Counts reset on renderer
+  replacement, not on ordinary prepare. The existing 256-event cap applies
+  to individual records including replacement; any suppression is explicit
+  in final totals, so a truncated intermediate history is not complete proof.
+  No extra resource retention, uploads, submission, device query or readback.
 - A new mount can construct a new renderer while reusing a session. A stable
   mounted adapter receiving its same session ID must not rebuild. A real
   HMR experiment should verify host PID and session ID, revisions and retained
@@ -82,6 +111,8 @@ error/loss logs and actual adapter identity; stop on actual device loss or
 user activity. Scope a device-wide peak as unavailable unless an authoritative
 host backend measurement is available.
 
-The pure tests establish only opt-in selection, sampling and count behavior,
-and bounded adapter-identity formatting (including the unavailable case);
+The pure tests establish opt-in selection, sampling and resource count behavior,
+and bounded adapter-identity formatting (including the unavailable case). The
+existing offscreen device fixtures also check IBL upload-cache and accessory
+mesh counters without additional renders; they are not the actual NSH host;
 real host/D3D12/HMR acceptance remains open.
