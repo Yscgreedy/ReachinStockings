@@ -518,6 +518,12 @@ pub fn audit_adaptive_mesh_quality(
         return Err("adaptive quality audit reference count mismatch".into());
     }
 
+    for (label, mesh) in [("coarse", coarse), ("refined", refined)] {
+        if mesh.indices.iter().any(|&i| i as usize >= mesh.vertices.len()) {
+            return Err(format!("adaptive quality audit {label} vertex index out of bounds"));
+        }
+    }
+
     // Weld refined vertices in the physical position domain (STYLE_WELD_TOLERANCE).
     let mut welded_pos: Vec<DVec3> = Vec::new();
     let mut weld_cells: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
@@ -620,8 +626,22 @@ pub fn audit_adaptive_mesh_quality(
         if !len_sq.is_finite() || len_sq <= T_JUNCTION_EPS2 {
             continue;
         }
-        let len = len_sq.sqrt();
-        let steps = (len / GRID_CELL).ceil() as usize;
+        let steps = (len_sq.sqrt() / GRID_CELL).ceil() as usize;
+        let is_hanging = |w: usize| {
+            if w == u || w == v {
+                return false;
+            }
+            let q = welded_pos[w];
+            let t = (q - a).dot(ab) / len_sq;
+            t > 1e-4 && t < 1.0 - 1e-4
+                && q.distance_squared(a + ab * t) < T_JUNCTION_EPS2
+        };
+        // A sparse/very long edge may span billions of cells. Scan only the
+        // actual boundary vertices when that is cheaper than visiting cells.
+        if steps > vertex_grid.len().min(4_096) {
+            t_junction_count += boundary_vertices.iter().copied().filter(|&w| is_hanging(w)).count();
+            continue;
+        }
         seen_cells.clear();
         for s in 0..=steps {
             let t = s as f64 / steps.max(1) as f64;
@@ -645,19 +665,7 @@ pub fn audit_adaptive_mesh_quality(
             let Some(bucket) = vertex_grid.get(cell) else {
                 continue;
             };
-            for &w in bucket {
-                if w == u || w == v {
-                    continue;
-                }
-                let q = welded_pos[w];
-                let t = (q - a).dot(ab) / len_sq;
-                if t > 1e-4 && t < 1.0 - 1e-4 {
-                    let proj = a + ab * t;
-                    if q.distance_squared(proj) < T_JUNCTION_EPS2 {
-                        t_junction_count += 1;
-                    }
-                }
-            }
+            t_junction_count += bucket.iter().copied().filter(|&w| is_hanging(w)).count();
         }
     }
 

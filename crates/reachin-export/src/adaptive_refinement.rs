@@ -1,6 +1,10 @@
 //! CPU-only adaptive refinement benchmark runner and artifact writer for Issue #113.
 
-use std::{fs, path::Path};
+use std::{
+    fs::{self, OpenOptions},
+    io::{ErrorKind, Write},
+    path::{Path, PathBuf},
+};
 
 use glam::{Mat4, Vec3};
 use reachin_body::{BodySource, pose::evaluate_pose};
@@ -67,8 +71,8 @@ pub struct AdaptiveBenchmarkOutput {
     pub report: FixedBudgetComparisonReport,
     pub error_map: AdaptiveErrorMap,
     pub budget_report: AdaptiveBudgetReport,
-    pub comparison_report_path: std::path::PathBuf,
-    pub error_map_path: std::path::PathBuf,
+    pub comparison_report_path: PathBuf,
+    pub error_map_path: PathBuf,
 }
 
 fn skin_mesh(
@@ -104,6 +108,67 @@ fn skin_mesh(
     posed
 }
 
+fn output_already_exists(out_dir: &Path) -> String {
+    format!(
+        "Output path '{}' already exists; pass a new directory to --out",
+        out_dir.display()
+    )
+}
+
+fn write_reports(
+    out_dir: &Path,
+    comparison_json: &str,
+    error_map_json: &str,
+) -> Result<(PathBuf, PathBuf), String> {
+    if let Some(parent) = out_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| {
+            format!("Failed to create output parent '{}': {e}", parent.display())
+        })?;
+    }
+    fs::create_dir(out_dir).map_err(|e| {
+        if e.kind() == ErrorKind::AlreadyExists {
+            output_already_exists(out_dir)
+        } else {
+            format!("Failed to reserve output dir '{}': {e}", out_dir.display())
+        }
+    })?;
+
+    let comparison_path = out_dir.join("comparison_report.json");
+    let error_map_path = out_dir.join("error_map.json");
+    let mut created = Vec::with_capacity(2);
+    let write_result = (|| {
+        for (path, contents) in [
+            (&error_map_path, error_map_json),
+            (&comparison_path, comparison_json),
+        ] {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)?;
+            created.push(path);
+            file.write_all(contents.as_bytes())?;
+        }
+        Ok::<_, std::io::Error>(())
+    })();
+    if let Err(err) = write_result {
+        let mut cleanup_failed = false;
+        for path in created.into_iter().rev() {
+            cleanup_failed |= fs::remove_file(path).is_err();
+        }
+        cleanup_failed |= fs::remove_dir(out_dir).is_err();
+        let cleanup_note = if cleanup_failed {
+            "; partial output may remain"
+        } else {
+            ""
+        };
+        return Err(format!(
+            "Failed to write reports in '{}': {err}{cleanup_note}",
+            out_dir.display()
+        ));
+    }
+    Ok((comparison_path, error_map_path))
+}
+
 /// Build the stocking & body meshes for `recipe`, compute the adaptive error map
 /// and fixed-budget comparison report, and write `comparison_report.json` and
 /// `error_map.json` to a fresh directory `out_dir`.
@@ -112,11 +177,10 @@ pub fn run_adaptive_refinement_benchmark(
     request: &AdaptiveBenchmarkRequest,
     out_dir: &Path,
 ) -> Result<AdaptiveBenchmarkOutput, String> {
-    if out_dir.exists() {
-        return Err(format!(
-            "Output directory '{}' already exists; pass a new directory to --out",
-            out_dir.display()
-        ));
+    match fs::symlink_metadata(out_dir) {
+        Ok(_) => return Err(output_already_exists(out_dir)),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Failed to inspect --out '{}': {e}", out_dir.display())),
     }
 
     let mut weights = request.weights;
@@ -199,24 +263,12 @@ pub fn run_adaptive_refinement_benchmark(
         limits,
     )?;
 
-    fs::create_dir_all(out_dir)
-        .map_err(|e| format!("Failed to create output dir '{}': {e}", out_dir.display()))?;
-
-    let comparison_report_path = out_dir.join("comparison_report.json");
     let comparison_json = serde_json::to_string_pretty(&report)
         .map_err(|e| format!("Failed to serialize comparison report: {e}"))?;
-    fs::write(&comparison_report_path, comparison_json).map_err(|e| {
-        format!(
-            "Failed to write '{}': {e}",
-            comparison_report_path.display()
-        )
-    })?;
-
-    let error_map_path = out_dir.join("error_map.json");
     let error_map_json = serde_json::to_string_pretty(&error_map)
         .map_err(|e| format!("Failed to serialize error map: {e}"))?;
-    fs::write(&error_map_path, error_map_json)
-        .map_err(|e| format!("Failed to write '{}': {e}", error_map_path.display()))?;
+    let (comparison_report_path, error_map_path) =
+        write_reports(out_dir, &comparison_json, &error_map_json)?;
 
     Ok(AdaptiveBenchmarkOutput {
         report,

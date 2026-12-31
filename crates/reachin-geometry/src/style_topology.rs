@@ -230,6 +230,22 @@ fn source_weld(mesh: &GeneratedMesh) -> (Weld, Vec<Option<usize>>) {
     (welded, remap)
 }
 
+/// Physical identities for adaptive grading/diagnostics, not exported vertex IDs.
+pub(crate) fn physical_vertex_remap(mesh: &GeneratedMesh) -> Result<Vec<Option<usize>>, String> {
+    let (weld, remap) = source_weld(mesh);
+    if weld.ambiguous_vertices != 0 {
+        return Err("source has ambiguous physical weld vertices".into());
+    }
+    if mesh
+        .indices
+        .iter()
+        .any(|&index| remap.get(index as usize).copied().flatten().is_none())
+    {
+        return Err("source has an unmapped physical vertex".into());
+    }
+    Ok(remap)
+}
+
 type DyadicWeldKey = [(usize, u8); 3];
 
 /// Inspect a refined mesh using its original seam-weld identities and exact

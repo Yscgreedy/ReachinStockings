@@ -13,11 +13,12 @@ use reachin_core::{
 };
 use serde::Serialize;
 
-use super::{PhysicalAdjacency, percentile};
+use super::{PhysicalAdjacency, percentile, plan::preflight_build};
 use crate::{
     GeneratedMesh,
     attribute_consistency::{MaterialPartition, classify_lod0_faces},
     conformal_clearance::BodySurface,
+    render_subdivision::{SubdivisionLimits, check_source_mesh},
     strain,
 };
 
@@ -58,11 +59,11 @@ pub struct AdaptiveErrorMap {
 pub struct AdaptiveSignalInputs<'a> {
     /// Oriented body collider in the same space as `source`.
     pub body_collider: Option<&'a GeneratedMesh>,
-    /// Optional per-source-vertex contact lift/gap magnitude (metres).
+    /// Optional finite per-source-vertex contact lift/gap (metres); the signal uses its magnitude.
     pub contact_gap_m: Option<&'a [f32]>,
     /// Posed copies of the source (same indices and vertex count).
     pub representative_posed_meshes: &'a [&'a GeneratedMesh],
-    /// Optional precomputed non-negative per-face strain magnitude.
+    /// Optional precomputed finite, non-negative per-face strain magnitude.
     pub external_face_strain: Option<&'a [f32]>,
     pub strain_reference: Option<Reference>,
     pub silhouette: &'a StockingSilhouette,
@@ -82,6 +83,34 @@ pub fn partition_name(part: MaterialPartition) -> &'static str {
         MaterialPartition::Welt => "welt",
         MaterialPartition::Waist => "waist",
     }
+}
+
+/// Check public adaptive inputs before indexing geometry or building a BVH.
+/// A body collider need not carry the source garment's render attributes.
+pub(super) fn validate_triangle_mesh(mesh: &GeneratedMesh, role: &str) -> Result<(), String> {
+    if mesh.indices.is_empty() || !mesh.indices.len().is_multiple_of(3) {
+        return Err(format!("{role} requires non-empty triangle indices"));
+    }
+    for (i, v) in mesh.vertices.iter().enumerate() {
+        if v.position.iter().any(|x| !x.is_finite()) {
+            return Err(format!("{role} vertex {i} has a non-finite position"));
+        }
+    }
+    for (i, &[a, b, c]) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+        if [a, b, c].into_iter().any(|vertex| vertex as usize >= mesh.vertex_count()) {
+            return Err(format!("{role} triangle {i} references a missing vertex"));
+        }
+        if a == b || b == c || c == a {
+            return Err(format!("{role} triangle {i} repeats a corner"));
+        }
+        let [a, b, c] = [a, b, c].map(|vertex| {
+            DVec3::from_array(mesh.vertices[vertex as usize].position.map(f64::from))
+        });
+        if (b - a).cross(c - a) == DVec3::ZERO {
+            return Err(format!("{role} triangle {i} is degenerate"));
+        }
+    }
+    Ok(())
 }
 
 fn pos(mesh: &GeneratedMesh, i: u32) -> Vec3 {
@@ -147,19 +176,25 @@ fn contact_signal(
     mesh: &GeneratedMesh,
     inputs: &AdaptiveSignalInputs<'_>,
 ) -> Result<Option<Vec<f32>>, String> {
-    if let Some(lift) = inputs.contact_gap_m
-        && lift.len() != mesh.vertices.len()
-    {
-        return Err(format!(
-            "contact_gap_m length {} != source vertex count {}",
-            lift.len(),
-            mesh.vertices.len()
-        ));
+    if let Some(lift) = inputs.contact_gap_m {
+        if lift.len() != mesh.vertices.len() {
+            return Err(format!(
+                "contact_gap_m length {} != source vertex count {}",
+                lift.len(),
+                mesh.vertices.len()
+            ));
+        }
+        if let Some(vertex) = lift.iter().position(|value| !value.is_finite()) {
+            return Err(format!("contact_gap_m at vertex {vertex} must be finite"));
+        }
     }
     if inputs.body_collider.is_none() && inputs.contact_gap_m.is_none() {
         return Ok(None);
     }
-    let surface = inputs.body_collider.map(BodySurface::new);
+    let surface = inputs.body_collider.map(|body| {
+        validate_triangle_mesh(body, "body collider")?;
+        Ok::<_, String>(BodySurface::new(body))
+    }).transpose()?;
     let gap = |p: DVec3| -> f32 {
         surface.as_ref().map_or(0.0, |s| {
             let (q, _) = s.closest(p);
@@ -230,7 +265,10 @@ fn strain_signal(mesh: &GeneratedMesh, inputs: &AdaptiveSignalInputs<'_>) -> Res
         if external.len() != tri_count {
             return Err(format!("external_face_strain length {} != tri_count {tri_count}", external.len()));
         }
-        return Ok(Some(external.iter().map(|&v| if v.is_finite() && v > 0.0 { v } else { 0.0 }).collect()));
+        if let Some(face) = external.iter().position(|&value| !value.is_finite() || value < 0.0) {
+            return Err(format!("external_face_strain at face {face} must be finite and non-negative"));
+        }
+        return Ok(Some(external.to_vec()));
     }
     if inputs.representative_posed_meshes.is_empty() {
         return Ok(None);
@@ -239,6 +277,11 @@ fn strain_signal(mesh: &GeneratedMesh, inputs: &AdaptiveSignalInputs<'_>) -> Res
     for posed in inputs.representative_posed_meshes {
         if posed.vertices.len() != mesh.vertices.len() || posed.indices != mesh.indices {
             return Err("representative posed mesh does not share the source topology".into());
+        }
+        if posed.vertices.iter().any(|vertex| {
+            vertex.position.iter().chain(&vertex.uv).any(|value| !value.is_finite())
+        }) {
+            return Err("representative posed mesh has non-finite positions or UVs".into());
         }
         for (m, v) in max.iter_mut().zip(pose_strain(mesh, posed, inputs.strain_reference)) {
             if v.is_finite() {
@@ -322,6 +365,22 @@ fn normalize(raw: &[f32]) -> Vec<f32> {
     raw.iter().map(|&v| (v / p95).clamp(0.0, NORM_CLAMP)).collect()
 }
 
+fn weighted_error(multiplier: f32, weights: [f32; 3], signals: [f32; 3]) -> Option<f32> {
+    // Preserve normal f32 rounding (and thus ordinary planner tie-breaking).
+    let channel = |i: usize| if weights[i] > 0.0 { weights[i] * signals[i] } else { 0.0 };
+    let score = multiplier * (channel(0) + channel(1) + channel(2));
+    if score.is_finite() {
+        return Some(score);
+    }
+    // A large finite weight can overflow an intermediate before the final
+    // scaling. Recover a representable result without hiding real overflow.
+    let wide = |i: usize| {
+        if weights[i] > 0.0 { f64::from(weights[i]) * f64::from(signals[i]) } else { 0.0 }
+    };
+    let score = f64::from(multiplier) * (wide(0) + wide(1) + wide(2));
+    (score.is_finite() && score <= f64::from(f32::MAX)).then_some(score as f32)
+}
+
 impl AdaptiveErrorMap {
     /// Compute the error field for `source` under `config`'s weights and
     /// zone multipliers.
@@ -330,6 +389,11 @@ impl AdaptiveErrorMap {
         config: &AdaptiveRefinementConfig,
         inputs: &AdaptiveSignalInputs<'_>,
     ) -> Result<Self, String> {
+        config.validate(source.tri_count())?;
+        preflight_build(source, inputs.body_collider, config.max_level, SubdivisionLimits::default())
+            .map_err(|e| e.to_string())?;
+        validate_triangle_mesh(source, "source")?;
+        check_source_mesh(source, source.vertex_count(), &source.indices).map_err(|e| e.to_string())?;
         let adj = PhysicalAdjacency::build(source)?;
         Self::compute_with(source, config, inputs, &adj)
     }
@@ -351,35 +415,35 @@ impl AdaptiveErrorMap {
         let contact_raw = contact.as_deref().unwrap_or(&zero);
         let strain_raw = strain.as_deref().unwrap_or(&zero);
         let (cn, dn, sn) = (normalize(&curvature), normalize(contact_raw), normalize(strain_raw));
-        let faces = (0..n)
-            .map(|f| {
-                let zone_multiplier = match zones[f] {
-                    Zone::Toe => mult.toe_transition,
-                    Zone::Cuff => mult.cuff,
-                    Zone::Knee => mult.knee,
-                    Zone::Ankle => mult.ankle,
-                    Zone::Default => mult.default_zone,
-                };
-                // A zero weight strictly removes the channel (no 0 * inf risk).
-                let channel = |weight: f32, norm: f32| if weight > 0.0 { weight * norm } else { 0.0 };
-                let combined = zone_multiplier
-                    * (channel(w.curvature, cn[f]) + channel(w.contact, dn[f]) + channel(w.strain, sn[f]));
-                FaceErrorSample {
-                    face_index: f as u32,
-                    partition: partition_name(parts[f]),
-                    is_transition_zone: zones[f] != Zone::Default,
-                    curvature_raw: curvature[f],
-                    contact_raw: contact_raw[f],
-                    strain_raw: strain_raw[f],
-                    curvature_norm: cn[f],
-                    contact_norm: dn[f],
-                    strain_norm: sn[f],
-                    zone_multiplier,
-                    combined_error: if combined.is_finite() { combined } else { 0.0 },
-                    assigned_level: 0,
-                }
-            })
-            .collect();
+        let mut faces = Vec::new();
+        faces.try_reserve_exact(n).map_err(|_| "could not reserve adaptive face error samples")?;
+        for f in 0..n {
+            let zone_multiplier = match zones[f] {
+                Zone::Toe => mult.toe_transition,
+                Zone::Cuff => mult.cuff,
+                Zone::Knee => mult.knee,
+                Zone::Ankle => mult.ankle,
+                Zone::Default => mult.default_zone,
+            };
+            let weights = [w.curvature, w.contact, w.strain];
+            let signals = [cn[f], dn[f], sn[f]];
+            let combined = weighted_error(zone_multiplier, weights, signals)
+                .ok_or_else(|| format!("adaptive combined error for face {f} exceeds finite f32 range"))?;
+            faces.push(FaceErrorSample {
+                face_index: f as u32,
+                partition: partition_name(parts[f]),
+                is_transition_zone: zones[f] != Zone::Default,
+                curvature_raw: curvature[f],
+                contact_raw: contact_raw[f],
+                strain_raw: strain_raw[f],
+                curvature_norm: cn[f],
+                contact_norm: dn[f],
+                strain_norm: sn[f],
+                zone_multiplier,
+                combined_error: combined,
+                assigned_level: 0,
+            });
+        }
         Ok(Self {
             face_count: n,
             weights: w,
@@ -388,5 +452,117 @@ impl AdaptiveErrorMap {
             used_strain_input: strain.is_some(),
             faces,
         })
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::GarmentVertex;
+
+    pub(in crate::adaptive_subdivision) fn unit_triangle() -> GeneratedMesh {
+        GeneratedMesh {
+            name: "adaptive triangle".into(),
+            vertices: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].map(|[x, y]| GarmentVertex {
+                position: [x, y, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+                uv: [x, y],
+                stretch: 1.0,
+                s_param: 0.5,
+                joints: [0; 4],
+                weights: [1.0, 0.0, 0.0, 0.0],
+            }).to_vec(),
+            quads: Vec::new(),
+            indices: vec![0, 1, 2],
+            squish_morph_deltas: Vec::new(),
+        }
+    }
+
+    pub(in crate::adaptive_subdivision) fn config() -> AdaptiveRefinementConfig {
+        AdaptiveRefinementConfig {
+            target_triangles: 4u32.try_into().unwrap(),
+            max_level: 1,
+            weights: AdaptiveMetricWeights { curvature: 0.0, contact: 0.0, strain: 1.0 },
+            zone_multipliers: AdaptivePriorityMultipliers::uniform(),
+            contact_reconstruct: false,
+        }
+    }
+
+    pub(in crate::adaptive_subdivision) fn inputs(
+        silhouette: &StockingSilhouette,
+    ) -> AdaptiveSignalInputs<'_> {
+        AdaptiveSignalInputs {
+            body_collider: None,
+            contact_gap_m: None,
+            representative_posed_meshes: &[],
+            external_face_strain: Some(&[1.0]),
+            strain_reference: None,
+            silhouette,
+            toe_cap_faces: None,
+        }
+    }
+
+    #[test]
+    fn adaptive_signals_validate_triangle_buffers_before_indexing() {
+        let source = unit_triangle();
+        let silhouette = StockingSilhouette::default();
+        for bad_indices in [vec![], vec![0, 1], vec![0, 1, 3], vec![0, 1, 1]] {
+            let body = GeneratedMesh { indices: bad_indices, ..source.clone() };
+            let bad_input = AdaptiveSignalInputs { body_collider: Some(&body), ..inputs(&silhouette) };
+            let error = AdaptiveErrorMap::compute(&source, &config(), &bad_input).unwrap_err();
+            assert!(error.contains("body collider"), "{error}");
+        }
+        let bad_source = GeneratedMesh { indices: vec![0, 1, 3], ..source.clone() };
+        let error = AdaptiveErrorMap::compute(&bad_source, &config(), &inputs(&silhouette)).unwrap_err();
+        assert!(error.contains("source triangle 0 references a missing vertex"), "{error}");
+        let mut bad_body = source.clone();
+        bad_body.vertices[0].position[0] = f32::NAN;
+        let bad_input = AdaptiveSignalInputs { body_collider: Some(&bad_body), ..inputs(&silhouette) };
+        let error = AdaptiveErrorMap::compute(&source, &config(), &bad_input).unwrap_err();
+        assert!(error.contains("body collider vertex 0 has a non-finite position"), "{error}");
+    }
+
+    #[test]
+    fn adaptive_signals_reject_invalid_supplied_samples() {
+        let source = unit_triangle();
+        let silhouette = StockingSilhouette::default();
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let gap = [0.0, invalid, 0.0];
+            let bad_input = AdaptiveSignalInputs { contact_gap_m: Some(&gap), ..inputs(&silhouette) };
+            let error = AdaptiveErrorMap::compute(&source, &config(), &bad_input).unwrap_err();
+            assert!(error.contains("contact_gap_m at vertex 1 must be finite"), "{error}");
+        }
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
+            let strain = [invalid];
+            let bad_input = AdaptiveSignalInputs {
+                external_face_strain: Some(&strain), ..inputs(&silhouette)
+            };
+            let error = AdaptiveErrorMap::compute(&source, &config(), &bad_input).unwrap_err();
+            assert!(error.contains("external_face_strain at face 0 must be finite and non-negative"), "{error}");
+        }
+        let gap = [0.0, -0.001, 0.0];
+        let signed_input = AdaptiveSignalInputs { contact_gap_m: Some(&gap), ..inputs(&silhouette) };
+        let map = AdaptiveErrorMap::compute(&source, &config(), &signed_input).unwrap();
+        assert!(map.used_contact_input && map.faces[0].contact_raw > 0.0);
+    }
+
+    #[test]
+    fn adaptive_signals_reject_invalid_config_and_unrepresentable_score() {
+        let source = unit_triangle();
+        let silhouette = StockingSilhouette::default();
+        let inputs = inputs(&silhouette);
+        let mut cfg = config();
+        cfg.weights.strain = f32::NAN;
+        assert!(AdaptiveErrorMap::compute(&source, &cfg, &inputs).unwrap_err().contains("weights.strain"));
+        cfg.weights.strain = f32::MAX;
+        cfg.zone_multipliers.toe_transition = 2.0;
+        cfg.zone_multipliers.cuff = 2.0;
+        cfg.zone_multipliers.knee = 2.0;
+        cfg.zone_multipliers.ankle = 2.0;
+        cfg.zone_multipliers.default_zone = 2.0;
+        assert!(AdaptiveErrorMap::compute(&source, &cfg, &inputs)
+            .unwrap_err().contains("exceeds finite f32 range"));
+        assert_eq!(weighted_error(0.5, [f32::MAX, 0.0, 0.0], [2.0, 0.0, 0.0]), Some(f32::MAX));
     }
 }

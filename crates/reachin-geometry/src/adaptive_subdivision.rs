@@ -2,19 +2,20 @@
 //! planner, and fixed-budget comparison benchmark.
 //!
 //! The planner never welds UV vertices. Adjacency used for grading is built in
-//! the *physical* domain (positions welded at [`STYLE_WELD_TOLERANCE`]) so that
+//! the *physical* domain (positions welded at [`crate::style_topology::STYLE_WELD_TOLERANCE`]) so that
 //! UV-seam copies are neighbours and receive equal edge subdivision, while the
 //! emitted vertices stay in the original chart index domain. Output is a
 //! linear dyadic refinement; contact reconstruction is a separate opt-in step.
 //! Units: metres. Output meshes need the usual tangent-domain rebuild.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, btree_map::Entry};
 
-use crate::{GeneratedMesh, style_topology::STYLE_WELD_TOLERANCE};
+use crate::{GeneratedMesh, style_topology::physical_vertex_remap};
 
 mod benchmark;
 mod error_field;
 mod plan;
+mod seam_witness;
 
 pub use benchmark::{
     CrossFrameTopologyCheck, FixedBudgetComparisonReport, RegionMetrics, VariantMetrics,
@@ -39,39 +40,39 @@ impl PhysicalAdjacency {
         if mesh.indices.is_empty() || !mesh.indices.len().is_multiple_of(3) {
             return Err("adaptive subdivision requires a non-empty triangle index buffer".into());
         }
-        let tolerance = f64::from(STYLE_WELD_TOLERANCE);
-        let mut keys: HashMap<[i64; 3], u32> = HashMap::new();
-        let mut weld = Vec::with_capacity(mesh.vertices.len());
-        for (i, v) in mesh.vertices.iter().enumerate() {
-            if v.position.iter().any(|x| !x.is_finite()) {
-                return Err(format!("source vertex {i} has a non-finite position"));
-            }
-            let key = v.position.map(|x| (f64::from(x) / tolerance).round() as i64);
-            let next = keys.len() as u32;
-            weld.push(*keys.entry(key).or_insert(next));
-        }
+        let weld = physical_vertex_remap(mesh)?;
         let faces = mesh.indices.as_chunks::<3>().0;
-        let mut edges: BTreeMap<(u32, u32), Vec<u32>> = BTreeMap::new();
-        for (f, tri) in faces.iter().enumerate() {
-            let ids = tri.map(|i| weld.get(i as usize).copied());
-            if ids.iter().any(Option::is_none) {
-                return Err(format!("source triangle {f} references a missing vertex"));
-            }
-            for k in 0..3 {
-                let (a, b) = (ids[k].unwrap_or(0), ids[(k + 1) % 3].unwrap_or(0));
-                if a != b {
-                    edges.entry((a.min(b), a.max(b))).or_default().push(f as u32);
-                }
-            }
+        if u32::try_from(faces.len()).is_err() {
+            return Err("adaptive source face count exceeds u32".into());
         }
+        // Keep one first incidence per physical edge: a third face is not a
+        // valid grading neighborhood, and must not allocate a neighbor clique.
+        let mut edges: BTreeMap<(usize, usize), (usize, usize)> = BTreeMap::new();
         let mut neighbors: Vec<[Vec<u32>; 3]> = vec![Default::default(); faces.len()];
         for (f, tri) in faces.iter().enumerate() {
-            for k in 0..3 {
-                let (a, b) = (weld[tri[k] as usize], weld[tri[(k + 1) % 3] as usize]);
-                if a != b
-                    && let Some(list) = edges.get(&(a.min(b), a.max(b)))
-                {
-                    neighbors[f][k] = list.iter().copied().filter(|&g| g as usize != f).collect();
+            let [Some(a), Some(b), Some(c)] = tri.map(|i| weld.get(i as usize).copied().flatten())
+            else {
+                return Err(format!("source triangle {f} has an unmapped vertex"));
+            };
+            if a == b || b == c || c == a {
+                return Err(format!("source triangle {f} collapses under the physical weld"));
+            }
+            for (k, (a, b)) in [(a, b), (b, c), (c, a)].into_iter().enumerate() {
+                let edge = (a.min(b), a.max(b));
+                match edges.entry(edge) {
+                    Entry::Vacant(entry) => {
+                        entry.insert((f, k));
+                    }
+                    Entry::Occupied(entry) => {
+                        let (previous, corner) = *entry.get();
+                        if !neighbors[previous][corner].is_empty() {
+                            return Err(format!(
+                                "source triangle {f} shares a nonmanifold physical edge"
+                            ));
+                        }
+                        neighbors[previous][corner].push(f as u32);
+                        neighbors[f][k].push(previous as u32);
+                    }
                 }
             }
         }

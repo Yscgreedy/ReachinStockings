@@ -1,4 +1,8 @@
-use std::{fs, path::PathBuf, process::Command};
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Stdio},
+};
 
 use serde_json::Value;
 
@@ -13,6 +17,30 @@ fn temp_dir(name: &str) -> PathBuf {
 
 fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_reachin-cli"))
+}
+
+fn variant_names(report: &Value) -> Vec<&str> {
+    report["variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|variant| variant["name"].as_str().unwrap())
+        .collect()
+}
+
+fn assert_linear_variants(report: &Value) {
+    assert_eq!(
+        variant_names(report),
+        [
+            "coarse_1x",
+            "uniform_linear",
+            "adaptive_linear",
+            "adaptive_geometry_only"
+        ]
+    );
+    for variant in report["variants"].as_array().unwrap() {
+        assert_eq!(variant["reconstruct_ms"], 0.0, "{variant}");
+    }
 }
 
 #[test]
@@ -53,6 +81,17 @@ fn default_4x_contact_reconstruct_writes_valid_reports() {
         error_map["face_count"].as_u64().unwrap() as usize
     );
 
+    assert_eq!(
+        variant_names(&report),
+        [
+            "coarse_1x",
+            "uniform_linear",
+            "uniform_contact_reconstruct",
+            "adaptive_linear",
+            "adaptive_contact_reconstruct",
+            "adaptive_geometry_only"
+        ]
+    );
     let variants = report["variants"].as_array().unwrap();
     let uniform = variants
         .iter()
@@ -91,11 +130,16 @@ fn default_4x_contact_reconstruct_writes_valid_reports() {
     assert!(!adaptive["regions"].as_array().unwrap().is_empty());
 
     // Re-running against an existing --out directory must fail closed.
+    let original_report = fs::read(&report_path).unwrap();
+    let original_error_map = fs::read(&map_path).unwrap();
     let rerun = cli()
         .args(["adaptive-refinement", "--out", out.to_str().unwrap()])
         .output()
         .expect("rerun reachin-cli adaptive-refinement");
     assert!(!rerun.status.success());
+    assert!(String::from_utf8_lossy(&rerun.stderr).contains("already exists"));
+    assert_eq!(fs::read(&report_path).unwrap(), original_report);
+    assert_eq!(fs::read(&map_path).unwrap(), original_error_map);
 
     let _ = fs::remove_dir_all(&out);
 }
@@ -124,8 +168,63 @@ fn geometry_only_disables_strain_input() {
         serde_json::from_str(&fs::read_to_string(out.join("error_map.json")).unwrap()).unwrap();
     assert_eq!(error_map["used_strain_input"], false);
     assert_eq!(error_map["weights"]["strain"], 0.0);
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(out.join("comparison_report.json")).unwrap())
+            .unwrap();
+    assert_linear_variants(&report);
+    assert!(report["cross_frame_check"].is_null());
 
     let _ = fs::remove_dir_all(&out);
+}
+
+#[test]
+fn simultaneous_runs_reserve_one_output_and_omit_unrequested_reconstruction() {
+    let parent = temp_dir("simultaneous");
+    let out = parent.join("nested").join("reports");
+    let start = |weight: &str| {
+        cli()
+            .args([
+                "adaptive-refinement",
+                "--out",
+                out.to_str().unwrap(),
+                "--budget",
+                "8000",
+                "--max-level",
+                "1",
+                "--curvature-weight",
+                weight,
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first = start("0.125");
+    let second = start("0.75");
+    let first = first.wait_with_output().unwrap();
+    let second = second.wait_with_output().unwrap();
+    let (winner, rejected, expected_weight) = match (first.status.success(), second.status.success()) {
+        (true, false) => (first, second, 0.125),
+        (false, true) => (second, first, 0.75),
+        _ => panic!(
+            "expected exactly one successful --out writer: {} / {}",
+            String::from_utf8_lossy(&first.stderr),
+            String::from_utf8_lossy(&second.stderr)
+        ),
+    };
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("already exists"));
+    assert!(String::from_utf8_lossy(&winner.stdout).contains("wrote="));
+
+    let report: Value =
+        serde_json::from_slice(&fs::read(out.join("comparison_report.json")).unwrap()).unwrap();
+    let error_map: Value =
+        serde_json::from_slice(&fs::read(out.join("error_map.json")).unwrap()).unwrap();
+    assert_linear_variants(&report);
+    assert_eq!(report["cross_frame_check"]["poses_checked"], 2);
+    assert_eq!(error_map["weights"]["curvature"], expected_weight);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 2);
+
+    let _ = fs::remove_dir_all(&parent);
 }
 
 #[test]

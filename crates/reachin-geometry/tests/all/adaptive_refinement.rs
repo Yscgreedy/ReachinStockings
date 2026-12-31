@@ -494,6 +494,7 @@ fn paired_squish_endpoints_and_cross_frame_poses_are_invariant() {
     assert!(xframe.all_indices_identical);
     assert!(xframe.all_vertex_counts_identical);
     assert!(xframe.all_seams_valid, "{xframe:?}");
+    assert!(xframe.seam_witnesses_checked > 0, "{xframe:?}");
 }
 
 #[test]
@@ -566,4 +567,147 @@ fn contact_reconstruction_locks_protected_faces() {
             }
         }
     }
+}
+
+fn fixture_mesh(positions: &[[f32; 3]], uv: &[[f32; 2]], indices: &[u32]) -> GeneratedMesh {
+    assert_eq!(positions.len(), uv.len());
+    GeneratedMesh {
+        name: "adaptive_witness_fixture".into(),
+        vertices: positions
+            .iter()
+            .zip(uv)
+            .map(|(&position, &uv)| GarmentVertex {
+                position,
+                normal: [0.0, 0.0, 1.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+                uv,
+                stretch: 1.0,
+                s_param: uv[1],
+                joints: [0; 4],
+                weights: [1.0, 0.0, 0.0, 0.0],
+            })
+            .collect(),
+        quads: Vec::new(),
+        indices: indices.to_vec(),
+        squish_morph_deltas: Vec::new(),
+    }
+}
+
+fn split_edge_fixture(left: [f32; 3], right: [f32; 3]) -> GeneratedMesh {
+    fixture_mesh(
+        &[
+            left,
+            [left[0], left[1] + 0.04, left[2]],
+            [-0.04, 0.01, 0.0],
+            [right[0], right[1] + 0.04, right[2]],
+            right,
+            [0.04, 0.01, 0.0],
+        ],
+        &[[0.375, 0.125], [0.4375, 0.625], [0.0625, 0.25],
+          [0.625, 0.625], [0.5625, 0.125], [0.9375, 0.25]],
+        &[0, 1, 2, 3, 4, 5],
+    )
+}
+
+#[test]
+fn physical_tolerance_grades_true_cross_cell_seams_without_welding_the_chart() {
+    let silhouette = StockingSilhouette::default();
+    let config = AdaptiveRefinementConfig {
+        weights: AdaptiveMetricWeights { curvature: 0.0, contact: 0.0, strain: 1.0 },
+        ..default_config(6, 1, false)
+    };
+    let inputs = AdaptiveSignalInputs {
+        body_collider: None,
+        contact_gap_m: None,
+        representative_posed_meshes: &[],
+        external_face_strain: Some(&[1.0, 0.0]),
+        strain_reference: None,
+        silhouette: &silhouette,
+        toe_cap_faces: None,
+    };
+    // Straddle both the old rounded-grid boundary and the current floor cells.
+    for (left, right) in [(0.49e-6, 0.51e-6), (0.99e-6, 1.01e-6)] {
+        let source = split_edge_fixture([left, 0.0, 0.0], [right, 0.0, 0.0]);
+        let (plan, _, report) =
+            AdaptiveSubdivisionPlan::build(&source, &config, &inputs, SubdivisionLimits::default())
+                .unwrap();
+        assert_eq!(plan.face_levels(), &[1, 0]);
+        assert_eq!(report.actual_triangles, 6);
+        assert_eq!(report.green_transition_faces, 1);
+        let (fine, _) = plan.apply_pair(&source, None).unwrap();
+        assert_eq!(fine.vertex_count(), 10); // separate edge midpoint in each chart
+        assert_eq!(
+            audit_adaptive_mesh_quality(&source, &fine, plan.reference_triangles())
+                .unwrap().t_junction_count,
+            0,
+        );
+
+        let reference = Reference { metres: [0.08, 0.08], frequency: [8.0, 8.0] };
+        let check = |mesh: &GeneratedMesh| {
+            audit_refinement_strain(
+                &source, mesh, plan.reference_triangles(), plan.denominator(), reference,
+            ).unwrap()
+        };
+        let a = check(&fine);
+        assert_eq!(a.triangles_checked, 6);
+        for d in [a.max_hoop_diff, a.max_axial_diff, a.max_shear_diff, a.max_area_diff] {
+            assert!(d <= 1e-4, "{a:?}");
+        }
+        let mut changed = fine;
+        changed.vertices[0].position[0] += 0.004;
+        let a = check(&changed);
+        assert_eq!(a.triangles_checked, 6);
+        assert!(a.max_hoop_diff.max(a.max_axial_diff).max(a.max_shear_diff).max(a.max_area_diff) > 1e-3,
+                "{a:?}");
+    }
+
+    // The old rounded cell calls these diagonally separated copies neighbors.
+    let source = split_edge_fixture([0.49e-6; 3], [-0.49e-6; 3]);
+    let (plan, _, report) =
+        AdaptiveSubdivisionPlan::build(&source, &config, &inputs, SubdivisionLimits::default())
+            .unwrap();
+    assert_eq!(plan.face_levels(), &[1, 0]);
+    assert_eq!(report.actual_triangles, 5);
+    assert_eq!(report.green_transition_faces, 0);
+}
+
+#[test]
+fn fixed_budget_benchmark_measures_t_junction_on_coarse_baseline() {
+    let source = fixture_mesh(
+        &[[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.1, 0.1, 0.0],
+          [0.0, 0.1, 0.0], [0.05, 0.05, 0.0]],
+        &[[0.125, 0.125], [0.875, 0.125], [0.875, 0.875], [0.125, 0.875], [0.5, 0.5]],
+        &[0, 1, 4, 4, 1, 2, 0, 2, 3],
+    );
+    let mut body = source.clone();
+    for v in &mut body.vertices {
+        v.position[2] -= 0.002;
+    }
+    let result = compare_fixed_budget(
+        &source, &body, &default_config(3, 1, false), &[], None,
+        &StockingSilhouette::default(), None, None, SubdivisionLimits::default(),
+    ).unwrap();
+    let coarse = &result.variants[0];
+    assert_eq!(coarse.name, "coarse_1x");
+    assert_eq!(coarse.t_junction_count, 1);
+    assert!(!coarse.style_topology_matches);
+}
+
+#[test]
+fn geometric_quality_audit_bounds_large_coordinate_span_and_invalid_indices() {
+    let source = fixture_mesh(
+        &[[0.0, 0.0, 0.0], [100_000.0, 0.0, 0.0], [100_000.0, 100_000.0, 0.0],
+          [0.0, 100_000.0, 0.0], [50_000.0, 50_000.0, 0.0]],
+        &[[0.125, 0.125], [0.875, 0.125], [0.875, 0.875], [0.125, 0.875], [0.5, 0.5]],
+        &[0, 1, 4, 4, 1, 2, 0, 2, 3],
+    );
+    let plan = reachin_geometry::render_subdivision::LinearSubdivisionPlan::new(
+        &source.indices, source.vertex_count(), 0, SubdivisionLimits::default(),
+    ).unwrap();
+    let refs = plan.reference_triangles();
+    assert_eq!(audit_adaptive_mesh_quality(&source, &source, refs).unwrap().t_junction_count, 1);
+    let mut invalid = source.clone();
+    invalid.indices[0] = source.vertex_count() as u32;
+    assert!(audit_adaptive_mesh_quality(&invalid, &source, refs).is_err());
+    assert!(audit_adaptive_mesh_quality(&source, &invalid, refs).is_err());
 }

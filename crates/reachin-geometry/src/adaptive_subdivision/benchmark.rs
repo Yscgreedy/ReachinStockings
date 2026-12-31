@@ -4,7 +4,7 @@
 //! Adaptive Linear, Adaptive + Contact Reconstruct, and Geometry-Only Adaptive
 //! under a common triangle budget. Reports geometric clearance, normal error,
 //! penetration, wall times, memory estimates, per-partition breakdowns, #111
-//! topology/quality/skin/seam audits, and cross-frame topology invariance.
+//! topology/quality/skin/seam audits and seam retention under fixed-plan skinning.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -22,20 +22,21 @@ use reachin_core::{
 use serde::Serialize;
 
 use super::{
-    AdaptiveSignalInputs, AdaptiveSubdivisionPlan, partition_name, percentile,
+    AdaptiveSignalInputs, AdaptiveSubdivisionPlan, error_field::validate_triangle_mesh,
+    partition_name, percentile, plan::preflight_build, seam_witness::SeamWitness,
 };
 use crate::{
     GeneratedMesh,
     attribute_consistency::{
-        AdaptiveQualityAudit, MaterialPartition, audit_adaptive_mesh_quality, audit_seams,
-        audit_skin_weights, classify_lod0_faces, transfer_partitions_refinement,
+        MaterialPartition, audit_adaptive_mesh_quality, audit_skin_weights, classify_lod0_faces,
+        transfer_partitions_refinement,
     },
     conformal_clearance::BodySurface,
     render_subdivision::{
         LinearSubdivisionPlan, ReferenceTriangle, SubdivisionLimits, build_fitted_surface_mask,
     },
     skin_palette::{palette_mat4s, skin_point},
-    style_topology::inspect_refinement_style_topology,
+    style_topology::{inspect_refinement_style_topology, inspect_style_topology, physical_vertex_remap},
 };
 
 /// Per-partition geometric error and triangle-allocation summary.
@@ -75,20 +76,27 @@ pub struct VariantMetrics {
     pub flipped_or_collapsed_faces: usize,
     pub skin_valid: bool,
     pub seam_valid: bool,
+    /// Gap bound over inherited source-seam chart copies (not a proximity remap).
     pub max_seam_gap_mm: f32,
+    /// Number of source-seam chart copies beyond the group representatives.
+    pub seam_witnesses_checked: usize,
     pub max_physical_level_delta: u8,
     pub budget_report: Option<AdaptiveBudgetReport>,
     pub regions: Vec<RegionMetrics>,
 }
 
-/// Cross-frame topology invariance check across posed deformations.
+/// Skin one fixed plan through the requested poses. Index/count equality is
+/// a fixed-plan retention check, not evidence of independent replanning.
 #[derive(Debug, Clone, Serialize)]
 pub struct CrossFrameTopologyCheck {
     pub poses_checked: usize,
     pub all_indices_identical: bool,
     pub all_vertex_counts_identical: bool,
     pub all_seams_valid: bool,
+    /// Gap bound over inherited source-seam chart copies (not a proximity remap).
     pub max_seam_gap_mm: f32,
+    /// Number of source-seam chart copies beyond the group representatives.
+    pub seam_witnesses_checked: usize,
 }
 
 /// Complete fixed-budget comparison report across all benchmark variants.
@@ -192,160 +200,160 @@ fn summarize_regions(evals: &[SampleEval]) -> Vec<RegionMetrics> {
         .collect()
 }
 
-struct Audits {
-    style_ok: bool,
-    quality: Option<AdaptiveQualityAudit>,
-    skin_ok: bool,
-    seam_ok: bool,
-    max_seam_gap_mm: f32,
+const SEAM_ACCEPTANCE_MM: f32 = 0.05;
+
+struct VariantAudit<'a> {
+    source: &'a GeneratedMesh,
+    linear: &'a GeneratedMesh,
+    references: &'a [ReferenceTriangle],
+    denominator: u8,
+    parts: &'a [MaterialPartition],
+    collider: &'a BodySurface,
+    seam: SeamWitness,
+    linear_style_ok: bool,
 }
 
-fn run_audits(
-    source: &GeneratedMesh,
-    refined: &GeneratedMesh,
-    references: Option<&[ReferenceTriangle]>,
-    denominator: u8,
-    silhouette: &StockingSilhouette,
-) -> Audits {
-    let style_ok = match references {
-        Some(refs) if denominator > 1 => {
-            inspect_refinement_style_topology(source, refined, refs, denominator, silhouette)
-                .map(|t| t.matches_style())
-                .unwrap_or(false)
+impl<'a> VariantAudit<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        source: &'a GeneratedMesh,
+        source_weld: &[Option<usize>],
+        linear: &'a GeneratedMesh,
+        references: &'a [ReferenceTriangle],
+        denominator: u8,
+        silhouette: &'a StockingSilhouette,
+        parts: &'a [MaterialPartition],
+        collider: &'a BodySurface,
+    ) -> Result<Self, String> {
+        if parts.len() != linear.tri_count() {
+            return Err("variant partitions do not cover the linear mesh".into());
         }
-        _ => true,
-    };
-    let quality = references.and_then(|refs| audit_adaptive_mesh_quality(source, refined, refs).ok());
-    let skin_ok = audit_skin_weights(refined).is_valid();
-    let (seam_ok, max_seam_gap_mm) = match audit_seams(refined, refined) {
-        Ok(s) => (s.is_valid(0.05), s.max_seam_gap_mm),
-        Err(_) => (false, f32::NAN),
-    };
-    Audits {
-        style_ok,
-        quality,
-        skin_ok,
-        seam_ok,
-        max_seam_gap_mm,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_variant(
-    name: &'static str,
-    source: &GeneratedMesh,
-    refined: &GeneratedMesh,
-    parts: &[MaterialPartition],
-    collider: &BodySurface,
-    references: Option<&[ReferenceTriangle]>,
-    denominator: u8,
-    estimated_bytes: usize,
-    max_physical_level_delta: u8,
-    budget_report: Option<AdaptiveBudgetReport>,
-    silhouette: &StockingSilhouette,
-    plan_ms: f64,
-    apply_ms: f64,
-    reconstruct_ms: f64,
-) -> VariantMetrics {
-    let evals = evaluate_faces(refined, parts, collider);
-    let gaps: Vec<f32> = evals.iter().map(|e| e.gap_err_mm).collect();
-    let norms: Vec<f32> = evals.iter().map(|e| e.normal_err_deg).collect();
-    let penetration_faces = evals.iter().filter(|e| e.penetrates).count();
-    let min_signed_clearance_mm = evals
-        .iter()
-        .map(|e| e.signed_mm)
-        .fold(f32::INFINITY, f32::min);
-    let audits = run_audits(source, refined, references, denominator, silhouette);
-    let (t_j, nonman, slivers, flipped) = audits
-        .quality
-        .map(|q| {
-            (
-                q.t_junction_count,
-                q.nonmanifold_edges,
-                q.sliver_triangles,
-                q.flipped_or_collapsed_faces,
-            )
-        })
-        .unwrap_or((0, 0, 0, 0));
-
-    VariantMetrics {
-        name,
-        triangles: refined.tri_count(),
-        vertices: refined.vertex_count(),
-        denominator,
-        estimated_bytes,
-        gap_rms_mm: rms(&gaps),
-        gap_p95_mm: percentile(&gaps, 0.95),
-        normal_error_mean_deg: mean(&norms),
-        normal_error_p95_deg: percentile(&norms, 0.95),
-        penetration_faces,
-        min_signed_clearance_mm: if min_signed_clearance_mm.is_finite() {
-            min_signed_clearance_mm
+        validate_triangle_mesh(linear, "linear witness")?;
+        let seam = SeamWitness::build(source, source_weld, linear, references, denominator)?;
+        let linear_style_ok = if denominator == 1 {
+            inspect_style_topology(linear, silhouette).matches_style()
         } else {
-            0.0
-        },
-        plan_ms,
-        apply_ms,
-        reconstruct_ms,
-        total_ms: plan_ms + apply_ms + reconstruct_ms,
-        style_topology_matches: audits.style_ok,
-        t_junction_count: t_j,
-        nonmanifold_edges: nonman,
-        sliver_triangles: slivers,
-        flipped_or_collapsed_faces: flipped,
-        skin_valid: audits.skin_ok,
-        seam_valid: audits.seam_ok,
-        max_seam_gap_mm: audits.max_seam_gap_mm,
-        max_physical_level_delta,
-        budget_report,
-        regions: summarize_regions(&evals),
+            inspect_refinement_style_topology(source, linear, references, denominator, silhouette)
+                .is_ok_and(|t| t.matches_style())
+        };
+        Ok(Self {
+            source,
+            linear,
+            references,
+            denominator,
+            parts,
+            collider,
+            seam,
+            linear_style_ok,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn measure(
+        &self,
+        name: &'static str,
+        actual: &GeneratedMesh,
+        estimated_bytes: usize,
+        max_physical_level_delta: u8,
+        budget_report: Option<AdaptiveBudgetReport>,
+        plan_ms: f64,
+        apply_ms: f64,
+        reconstruct_ms: f64,
+    ) -> Result<VariantMetrics, String> {
+        if self.linear.indices != actual.indices || self.linear.vertex_count() != actual.vertex_count() {
+            return Err(format!("{name}: variant connectivity differs from its linear witness"));
+        }
+        if actual.vertices.iter().any(|v| v.position.iter().any(|x| !x.is_finite())) {
+            return Err(format!("{name}: variant has a non-finite position"));
+        }
+        let chart_matches = SeamWitness::chart_matches(self.linear, actual);
+        let max_seam_gap_mm = self.seam.gap_mm(actual)?;
+        let seam_valid = chart_matches && max_seam_gap_mm <= SEAM_ACCEPTANCE_MM;
+        let quality = audit_adaptive_mesh_quality(self.source, actual, self.references)?;
+
+        let evals = evaluate_faces(actual, self.parts, self.collider);
+        if evals.iter().any(|e| {
+            !e.gap_err_mm.is_finite() || !e.normal_err_deg.is_finite() || !e.signed_mm.is_finite()
+        }) {
+            return Err(format!("{name}: clearance metrics are not finite"));
+        }
+        let gaps: Vec<f32> = evals.iter().map(|e| e.gap_err_mm).collect();
+        let norms: Vec<f32> = evals.iter().map(|e| e.normal_err_deg).collect();
+        let penetration_faces = evals.iter().filter(|e| e.penetrates).count();
+        let min_signed_clearance_mm = evals.iter().map(|e| e.signed_mm).fold(f32::INFINITY, f32::min);
+        Ok(VariantMetrics {
+            name,
+            triangles: actual.tri_count(),
+            vertices: actual.vertex_count(),
+            denominator: self.denominator,
+            estimated_bytes,
+            gap_rms_mm: rms(&gaps),
+            gap_p95_mm: percentile(&gaps, 0.95),
+            normal_error_mean_deg: mean(&norms),
+            normal_error_p95_deg: percentile(&norms, 0.95),
+            penetration_faces,
+            min_signed_clearance_mm,
+            plan_ms,
+            apply_ms,
+            reconstruct_ms,
+            total_ms: plan_ms + apply_ms + reconstruct_ms,
+            style_topology_matches: self.linear_style_ok
+                && seam_valid
+                && quality.nonmanifold_edges == 0
+                && quality.t_junction_count == 0
+                && quality.flipped_or_collapsed_faces == 0,
+            t_junction_count: quality.t_junction_count,
+            nonmanifold_edges: quality.nonmanifold_edges,
+            sliver_triangles: quality.sliver_triangles,
+            flipped_or_collapsed_faces: quality.flipped_or_collapsed_faces,
+            skin_valid: audit_skin_weights(actual).is_valid(),
+            seam_valid,
+            max_seam_gap_mm,
+            seam_witnesses_checked: self.seam.count(),
+            max_physical_level_delta,
+            budget_report,
+            regions: summarize_regions(&evals),
+        })
     }
 }
 
 fn check_cross_frame_topology(
-    refined: &GeneratedMesh,
+    linear: &GeneratedMesh,
+    base: &GeneratedMesh,
+    seam: &SeamWitness,
     skeleton: &Skeleton,
     poses: &[PoseParams],
-) -> CrossFrameTopologyCheck {
-    let base_indices = &refined.indices;
-    let base_verts = refined.vertex_count();
-    let mut all_indices_identical = true;
-    let mut all_vertex_counts_identical = true;
-    let mut all_seams_valid = true;
-    let mut max_seam_gap_mm = 0.0_f32;
+) -> Result<CrossFrameTopologyCheck, String> {
+    let mut all_indices_identical = linear.indices == base.indices;
+    let mut all_vertex_counts_identical = linear.vertex_count() == base.vertex_count();
+    let mut max_seam_gap_mm = seam.gap_mm(base)?;
+    let mut all_seams_valid =
+        SeamWitness::chart_matches(linear, base) && max_seam_gap_mm <= SEAM_ACCEPTANCE_MM;
     for pose in poses {
         let palette = palette_mat4s(&evaluate_pose(skeleton, pose, 0.0));
-        let mut posed = refined.clone();
+        let mut posed = base.clone();
         for v in &mut posed.vertices {
             v.position =
                 skin_point(Vec3::from_array(v.position), &v.joints, &v.weights, &palette)
                     .to_array();
-        }
-        if posed.indices != *base_indices {
-            all_indices_identical = false;
-        }
-        if posed.vertex_count() != base_verts {
-            all_vertex_counts_identical = false;
-        }
-        match audit_seams(refined, &posed) {
-            Ok(audit) => {
-                max_seam_gap_mm = max_seam_gap_mm.max(audit.max_seam_gap_mm);
-                if !audit.is_valid(0.05) {
-                    all_seams_valid = false;
-                }
-            }
-            Err(_) => {
-                all_seams_valid = false;
+            if v.position.iter().any(|x| !x.is_finite()) {
+                return Err("fixed-plan posed mesh has a non-finite position".into());
             }
         }
+        all_indices_identical &= linear.indices == posed.indices;
+        all_vertex_counts_identical &= linear.vertex_count() == posed.vertex_count();
+        max_seam_gap_mm = max_seam_gap_mm.max(seam.gap_mm(&posed)?);
+        all_seams_valid &=
+            SeamWitness::chart_matches(linear, &posed) && max_seam_gap_mm <= SEAM_ACCEPTANCE_MM;
     }
-    CrossFrameTopologyCheck {
+    Ok(CrossFrameTopologyCheck {
         poses_checked: poses.len(),
         all_indices_identical,
         all_vertex_counts_identical,
         all_seams_valid,
         max_seam_gap_mm,
-    }
+        seam_witnesses_checked: seam.count(),
+    })
 }
 
 fn largest_uniform_level(original: usize, target: usize, max_level: u8) -> u8 {
@@ -361,7 +369,9 @@ fn largest_uniform_level(original: usize, target: usize, max_level: u8) -> u8 {
 
 /// Compare Coarse, Uniform Linear, Uniform + Contact Reconstruct, Adaptive
 /// Linear, Adaptive + Contact Reconstruct, and Geometry-Only Adaptive at a
-/// shared triangle budget.
+/// shared triangle budget. The contact variants and all contact reconstruction
+/// solves are omitted unless requested. Clearance is sampled at face centroids,
+/// not a target-gap deviation or a projected-silhouette measurement.
 #[allow(clippy::too_many_arguments)]
 pub fn compare_fixed_budget(
     source: &GeneratedMesh,
@@ -376,34 +386,15 @@ pub fn compare_fixed_budget(
 ) -> Result<FixedBudgetComparisonReport, String> {
     let coarse_triangles = source.tri_count();
     config.validate(coarse_triangles)?;
+    preflight_build(source, Some(body), config.max_level, limits).map_err(|e| e.to_string())?;
+    validate_triangle_mesh(source, "benchmark source")?;
+    validate_triangle_mesh(body, "benchmark collider")?;
+    let source_weld = physical_vertex_remap(source)?;
     let target_triangles = u32::from(config.target_triangles) as usize;
     let uniform_level = largest_uniform_level(coarse_triangles, target_triangles, config.max_level);
 
-    let collider = BodySurface::new(body);
-    let lod0_parts = classify_lod0_faces(source, silhouette, toe_cap_faces);
-    let fitted_mask = build_fitted_surface_mask(source, silhouette, toe_cap_faces);
-
-    let mut variants = Vec::with_capacity(6);
-
-    // 1. Coarse (1x)
-    variants.push(build_variant(
-        "coarse_1x",
-        source,
-        source,
-        &lod0_parts,
-        &collider,
-        None,
-        1,
-        0,
-        0,
-        None,
-        silhouette,
-        0.0,
-        0.0,
-        0.0,
-    ));
-
-    // 2. Uniform Linear & 3. Uniform + Contact Reconstruct
+    // Honor the linear planner's output limits before allocating the collider
+    // or the coarse/refined benchmark witnesses.
     let t0 = Instant::now();
     let uplan = LinearSubdivisionPlan::new(
         &source.indices,
@@ -413,63 +404,64 @@ pub fn compare_fixed_budget(
     )
     .map_err(|e| e.to_string())?;
     let u_plan_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
     let t1 = Instant::now();
     let (u_mesh, _) = uplan.apply_pair(source, None).map_err(|e| e.to_string())?;
     let u_apply_ms = t1.elapsed().as_secs_f64() * 1000.0;
-    let u_parts = transfer_partitions_refinement(&lod0_parts, uplan.reference_triangles())?;
 
-    variants.push(build_variant(
-        "uniform_linear",
-        source,
-        &u_mesh,
-        &u_parts,
-        &collider,
-        Some(uplan.reference_triangles()),
-        uplan.denominator(),
-        uplan.stats().estimated_bytes,
-        0,
-        None,
-        silhouette,
-        u_plan_ms,
-        u_apply_ms,
-        0.0,
-    ));
+    let collider = BodySurface::new(body);
+    let lod0_parts = classify_lod0_faces(source, silhouette, toe_cap_faces);
+    let fitted_mask = config.contact_reconstruct.then(|| {
+        build_fitted_surface_mask(source, silhouette, toe_cap_faces)
+    });
+    let mut variants = Vec::with_capacity(if config.contact_reconstruct { 6 } else { 4 });
 
-    let t2 = Instant::now();
-    let static_source_clone;
-    let static_source = if source.squish_morph_deltas.is_empty() {
-        source
-    } else {
-        static_source_clone = GeneratedMesh {
-            squish_morph_deltas: Vec::new(),
-            ..source.clone()
-        };
-        &static_source_clone
-    };
-    let u_contact = uplan
-        .reconstruct_contact(static_source, body, &fitted_mask)
-        .map_err(|e| e.to_string())?;
-    let u_recon_ms = t2.elapsed().as_secs_f64() * 1000.0;
+    // Coarse is audited with real identity provenance, including T-junctions.
+    {
+        let coarse_refs = (0..coarse_triangles)
+            .map(|i| ReferenceTriangle {
+                source_triangle: i as u32,
+                corners: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            })
+            .collect::<Vec<_>>();
+        let audit = VariantAudit::new(
+            source, &source_weld, source, &coarse_refs, 1, silhouette, &lod0_parts, &collider,
+        )?;
+        variants.push(audit.measure("coarse_1x", source, 0, 0, None, 0.0, 0.0, 0.0)?);
+    }
 
-    variants.push(build_variant(
-        "uniform_contact_reconstruct",
-        source,
-        &u_contact.mesh,
-        &u_parts,
-        &collider,
-        Some(uplan.reference_triangles()),
-        uplan.denominator(),
-        uplan.stats().estimated_bytes,
-        0,
-        None,
-        silhouette,
-        u_plan_ms,
-        u_apply_ms,
-        u_recon_ms,
-    ));
+    // Uniform linear, with optionally reconstructed positions in the same chart.
+    {
+        let u_parts = transfer_partitions_refinement(&lod0_parts, uplan.reference_triangles())?;
+        let audit = VariantAudit::new(
+            source, &source_weld, &u_mesh, uplan.reference_triangles(),
+            uplan.denominator(), silhouette, &u_parts, &collider,
+        )?;
+        let bytes = uplan.stats().estimated_bytes;
+        variants.push(audit.measure("uniform_linear", &u_mesh, bytes, 0, None, u_plan_ms, u_apply_ms, 0.0)?);
 
-    // 4. Adaptive Linear & 5. Adaptive + Contact Reconstruct
+        if let Some(fitted) = &fitted_mask {
+            let t = Instant::now();
+            let static_source_clone;
+            let static_source = if source.squish_morph_deltas.is_empty() {
+                source
+            } else {
+                static_source_clone = GeneratedMesh {
+                    squish_morph_deltas: Vec::new(),
+                    ..source.clone()
+                };
+                &static_source_clone
+            };
+            let contact = uplan.reconstruct_contact(static_source, body, fitted)
+                .map_err(|e| e.to_string())?;
+            variants.push(audit.measure(
+                "uniform_contact_reconstruct", &contact.mesh, bytes, 0, None,
+                u_plan_ms, u_apply_ms, t.elapsed().as_secs_f64() * 1000.0,
+            )?);
+        }
+    }
+    drop(u_mesh);
+    drop(uplan);
+
     let full_inputs = AdaptiveSignalInputs {
         body_collider: Some(body),
         contact_gap_m: None,
@@ -479,57 +471,42 @@ pub fn compare_fixed_budget(
         silhouette,
         toe_cap_faces,
     };
-    let t3 = Instant::now();
-    let (aplan, _amap, areport) =
-        AdaptiveSubdivisionPlan::build(source, config, &full_inputs, limits)?;
-    let a_plan_ms = t3.elapsed().as_secs_f64() * 1000.0;
+    let cross_frame_check = {
+        let t = Instant::now();
+        let (aplan, _, areport) = AdaptiveSubdivisionPlan::build(source, config, &full_inputs, limits)?;
+        let plan_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let t = Instant::now();
+        let (linear, _) = aplan.apply_pair(source, None).map_err(|e| e.to_string())?;
+        let apply_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let parts = transfer_partitions_refinement(&lod0_parts, aplan.reference_triangles())?;
+        let audit = VariantAudit::new(
+            source, &source_weld, &linear, aplan.reference_triangles(), aplan.denominator(),
+            silhouette, &parts, &collider,
+        )?;
+        let bytes = aplan.stats().estimated_bytes;
+        let level_delta = aplan.physical_adjacency_max_level_delta();
+        variants.push(audit.measure(
+            "adaptive_linear", &linear, bytes, level_delta, Some(areport), plan_ms, apply_ms, 0.0,
+        )?);
+        let contact = if let Some(fitted) = &fitted_mask {
+            let t = Instant::now();
+            let surface = aplan.reconstruct_contact(source, body, fitted).map_err(|e| e.to_string())?;
+            variants.push(audit.measure(
+                "adaptive_contact_reconstruct", &surface.mesh, bytes, level_delta,
+                Some(areport), plan_ms, apply_ms, t.elapsed().as_secs_f64() * 1000.0,
+            )?);
+            Some(surface)
+        } else {
+            None
+        };
+        let pose_base = contact.as_ref().map_or(&linear, |surface| &surface.mesh);
+        cross_frame_skeleton_and_poses
+            .map(|(skeleton, poses)| check_cross_frame_topology(&linear, pose_base, &audit.seam, skeleton, poses))
+            .transpose()?
+    };
 
-    let t4 = Instant::now();
-    let (a_mesh, _) = aplan.apply_pair(source, None).map_err(|e| e.to_string())?;
-    let a_apply_ms = t4.elapsed().as_secs_f64() * 1000.0;
-    let a_parts = transfer_partitions_refinement(&lod0_parts, aplan.reference_triangles())?;
-
-    variants.push(build_variant(
-        "adaptive_linear",
-        source,
-        &a_mesh,
-        &a_parts,
-        &collider,
-        Some(aplan.reference_triangles()),
-        aplan.denominator(),
-        aplan.stats().estimated_bytes,
-        aplan.physical_adjacency_max_level_delta(),
-        Some(areport),
-        silhouette,
-        a_plan_ms,
-        a_apply_ms,
-        0.0,
-    ));
-
-    let t5 = Instant::now();
-    let a_contact = aplan
-        .reconstruct_contact(source, body, &fitted_mask)
-        .map_err(|e| e.to_string())?;
-    let a_recon_ms = t5.elapsed().as_secs_f64() * 1000.0;
-
-    variants.push(build_variant(
-        "adaptive_contact_reconstruct",
-        source,
-        &a_contact.mesh,
-        &a_parts,
-        &collider,
-        Some(aplan.reference_triangles()),
-        aplan.denominator(),
-        aplan.stats().estimated_bytes,
-        aplan.physical_adjacency_max_level_delta(),
-        Some(areport),
-        silhouette,
-        a_plan_ms,
-        a_apply_ms,
-        a_recon_ms,
-    ));
-
-    // 6. Geometry-Only Adaptive (no strain inputs)
+    // Geometry-only adaptive deliberately omits strain; contact, if on, uses
+    // the same opt-in solve policy as the full-signal variant.
     let geom_config = AdaptiveRefinementConfig {
         target_triangles: RenderTriangleCount::try_from(target_triangles as u32)
             .map_err(|e| e.to_string())?,
@@ -547,50 +524,29 @@ pub fn compare_fixed_budget(
         silhouette,
         toe_cap_faces,
     };
-    let t6 = Instant::now();
-    let (gplan, _gmap, greport) =
-        AdaptiveSubdivisionPlan::build(source, &geom_config, &geom_inputs, limits)?;
-    let g_plan_ms = t6.elapsed().as_secs_f64() * 1000.0;
-
-    let t7 = Instant::now();
-    let (g_mesh, _) = gplan.apply_pair(source, None).map_err(|e| e.to_string())?;
-    let g_apply_ms = t7.elapsed().as_secs_f64() * 1000.0;
-    let g_parts = transfer_partitions_refinement(&lod0_parts, gplan.reference_triangles())?;
-
-    let t8 = Instant::now();
-    let g_contact = gplan
-        .reconstruct_contact(source, body, &fitted_mask)
-        .map_err(|e| e.to_string())?;
-    let g_recon_ms = t8.elapsed().as_secs_f64() * 1000.0;
-
-    let g_final = if geom_config.contact_reconstruct {
-        &g_contact.mesh
+    let t = Instant::now();
+    let (gplan, _, greport) = AdaptiveSubdivisionPlan::build(source, &geom_config, &geom_inputs, limits)?;
+    let plan_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now();
+    let (linear, _) = gplan.apply_pair(source, None).map_err(|e| e.to_string())?;
+    let apply_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let parts = transfer_partitions_refinement(&lod0_parts, gplan.reference_triangles())?;
+    let audit = VariantAudit::new(
+        source, &source_weld, &linear, gplan.reference_triangles(), gplan.denominator(),
+        silhouette, &parts, &collider,
+    )?;
+    let (contact, reconstruct_ms) = if let Some(fitted) = &fitted_mask {
+        let t = Instant::now();
+        let surface = gplan.reconstruct_contact(source, body, fitted).map_err(|e| e.to_string())?;
+        (Some(surface), t.elapsed().as_secs_f64() * 1000.0)
     } else {
-        &g_mesh
+        (None, 0.0)
     };
-    variants.push(build_variant(
-        "adaptive_geometry_only",
-        source,
-        g_final,
-        &g_parts,
-        &collider,
-        Some(gplan.reference_triangles()),
-        gplan.denominator(),
-        gplan.stats().estimated_bytes,
-        gplan.physical_adjacency_max_level_delta(),
-        Some(greport),
-        silhouette,
-        g_plan_ms,
-        g_apply_ms,
-        if geom_config.contact_reconstruct {
-            g_recon_ms
-        } else {
-            0.0
-        },
-    ));
-
-    let cross_frame_check = cross_frame_skeleton_and_poses
-        .map(|(skeleton, poses)| check_cross_frame_topology(&a_contact.mesh, skeleton, poses));
+    let actual = contact.as_ref().map_or(&linear, |surface| &surface.mesh);
+    variants.push(audit.measure(
+        "adaptive_geometry_only", actual, gplan.stats().estimated_bytes,
+        gplan.physical_adjacency_max_level_delta(), Some(greport), plan_ms, apply_ms, reconstruct_ms,
+    )?);
 
     Ok(FixedBudgetComparisonReport {
         coarse_triangles,

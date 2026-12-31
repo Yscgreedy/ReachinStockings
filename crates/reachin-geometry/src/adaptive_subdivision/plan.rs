@@ -6,13 +6,17 @@
 //! split at the exact midpoint, so the mesh has no T-junctions.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 
 use reachin_core::adaptive_refinement::{
     AdaptiveBudgetReport, AdaptiveBudgetShortfall, AdaptiveRefinementConfig,
+    MAX_ADAPTIVE_SUBDIVISION_LEVEL,
 };
 
-use super::{AdaptiveErrorMap, AdaptiveSignalInputs, PhysicalAdjacency};
+use super::{
+    AdaptiveErrorMap, AdaptiveSignalInputs, FaceErrorSample, PhysicalAdjacency,
+    error_field::validate_triangle_mesh,
+};
 use crate::{
     GarmentVertex, GeneratedMesh,
     render_subdivision::{
@@ -240,9 +244,67 @@ fn check_budget(resource: &'static str, required: usize, limit: usize) -> Result
     }
 }
 
+fn multiply(a: usize, b: usize) -> Result<usize> {
+    a.checked_mul(b).ok_or(SubdivisionError::Overflow)
+}
+
+fn reserve<T>(capacity: usize) -> Result<Vec<T>> {
+    let mut output = Vec::new();
+    output.try_reserve_exact(capacity).map_err(|_| SubdivisionError::Allocation)?;
+    Ok(output)
+}
+
+/// Conservative helper estimate, not an allocator/RSS limit. Physical
+/// adjacency admits at most one other face per edge. Include weld and edge
+/// map storage, the optional collider BVH, signals/error map and temporary
+/// level-closure log, queue, hash map and heap. Caller-owned inputs and other
+/// concurrently held meshes are outside the helper budget.
+pub(super) fn preflight_build(
+    source: &GeneratedMesh,
+    collider: Option<&GeneratedMesh>,
+    max_level: u8,
+    limits: SubdivisionLimits,
+) -> Result<usize> {
+    let ceiling = SubdivisionLimits::default();
+    let faces = source.tri_count();
+    check_budget("vertices", source.vertex_count(), limits.max_vertices.min(ceiling.max_vertices))?;
+    check_budget("triangles", faces, limits.max_triangles.min(ceiling.max_triangles))?;
+    // Per-level growth: retained heap entries, speculative raises and each
+    // raise's queued face and at most three neighbours. Allow spare capacity.
+    let growth = multiply(
+        2,
+        size_of::<HeapEntry>() + size_of::<(usize, u8)>() + 4 * size_of::<usize>(),
+    )?;
+    let per_face = add(
+        768 + size_of::<Adj>() + size_of::<FaceErrorSample>(),
+        multiply(usize::from(max_level) + 1, growth)?,
+    )?;
+    let mut scratch = add(multiply(source.vertex_count(), 256)?, multiply(faces, per_face)?)?;
+    if let Some(body) = collider {
+        // The BVH stores promoted positions, bounds, indices and split nodes.
+        scratch = add(scratch, multiply(body.tri_count(), 512)?)?;
+    }
+    check_budget("helper bytes", scratch, limits.max_bytes.min(ceiling.max_bytes))?;
+    Ok(scratch)
+}
+
+const MAX_DIVISIONS: usize = 1 << MAX_ADAPTIVE_SUBDIVISION_LEVEL;
+const GRID_WIDTH: usize = MAX_DIVISIONS + 1;
+
+struct ChartEdgeSamples {
+    corners: [u32; 2],
+    // Bit s requests step s along the lower-to-higher index edge.
+    steps: u8,
+    ids: [Option<u32>; MAX_DIVISIONS - 1],
+}
+
 struct Emitter {
     indices: Vec<u32>,
     references: Vec<ReferenceTriangle>,
+}
+
+fn green_edge(levels: &[u8], adj: &[Adj], face: usize) -> Option<usize> {
+    (0..3).find(|&k| adj[face][k].iter().any(|&g| levels[g as usize] > levels[face]))
 }
 
 impl AdaptiveSubdivisionPlan {
@@ -255,6 +317,9 @@ impl AdaptiveSubdivisionPlan {
     ) -> std::result::Result<(Self, AdaptiveErrorMap, AdaptiveBudgetReport), String> {
         let original = source.tri_count();
         config.validate(original)?;
+        let scratch = preflight_build(source, inputs.body_collider, config.max_level, limits)
+            .map_err(|e| e.to_string())?;
+        validate_triangle_mesh(source, "source")?;
         check_source_mesh(source, source.vertices.len(), &source.indices).map_err(|e| e.to_string())?;
         let adj = PhysicalAdjacency::build(source)?;
         let mut map = AdaptiveErrorMap::compute_with(source, config, inputs, &adj)?;
@@ -264,7 +329,8 @@ impl AdaptiveSubdivisionPlan {
         for (sample, &level) in map.faces.iter_mut().zip(&levels) {
             sample.assigned_level = level;
         }
-        let plan = Self::emit(source, levels, &adj.neighbors, limits).map_err(|e| e.to_string())?;
+        let plan = Self::emit(source, levels, &adj.neighbors, scratch, limits)
+            .map_err(|e| e.to_string())?;
         let actual = plan.stats.triangles;
         let mut level_face_counts = [0usize; 4];
         for &l in &plan.levels {
@@ -301,30 +367,78 @@ impl AdaptiveSubdivisionPlan {
         source: &GeneratedMesh,
         levels: Vec<u8>,
         adj: &[Adj],
+        planner_scratch: usize,
         limits: SubdivisionLimits,
     ) -> Result<Self> {
         let ceiling = SubdivisionLimits::default();
         let max_bytes = limits.max_bytes.min(ceiling.max_bytes);
-        let vertex_count = source.vertices.len();
+        let vertex_count = source.vertex_count();
         let faces = source.indices.as_chunks::<3>().0;
-        for (triangle, &[a, b, c]) in faces.iter().enumerate() {
-            if a == b || b == c || c == a {
-                return Err(SubdivisionError::RepeatedCorner { triangle });
-            }
-            if [a, b, c].iter().any(|&i| i as usize >= vertex_count) {
-                return Err(SubdivisionError::InvalidIndices);
-            }
-        }
         let triangles = total_cost(&levels, adj);
         check_budget("triangles", triangles, limits.max_triangles.min(ceiling.max_triangles))?;
+        let output_indices = multiply(triangles, 3)?;
         let max_used = levels.iter().copied().max().unwrap_or(0);
         let d = 1u8 << max_used;
-        let mut em = Emitter {
-            indices: Vec::with_capacity(triangles * 3),
-            references: Vec::with_capacity(triangles),
-        };
-        let mut samples: Vec<Sample> = Vec::new();
-        let mut edge_ids: BTreeMap<(u32, u32, u8), u32> = BTreeMap::new();
+
+        // Count and deduplicate only coarse chart edges here. No refined
+        // indices, references, or samples are allocated before their limits
+        // pass; use chart indices, never welded physical vertex IDs.
+        let edge_capacity = if max_used > 0 { source.indices.len() } else { 0 };
+        let edge_bytes = bytes_of::<ChartEdgeSamples>(edge_capacity)?;
+        let planning_and_edges = add(planner_scratch, edge_bytes)?;
+        check_budget("helper bytes", planning_and_edges, max_bytes)?;
+        let mut edges = reserve(edge_capacity)?;
+        let mut interior_samples = 0;
+        for (f, &corners) in faces.iter().enumerate() {
+            let n = 1usize << levels[f];
+            interior_samples = add(interior_samples, (n - 1) * n.saturating_sub(2) / 2)?;
+            let green = green_edge(&levels, adj, f);
+            for k in 0..3 {
+                let stride = (d >> levels[f]) >> u8::from(green == Some(k));
+                if stride < d {
+                    let a = corners[k];
+                    let b = corners[(k + 1) % 3];
+                    let steps = (stride..d).step_by(usize::from(stride)).fold(0u8, |mask, s| mask | (1 << s));
+                    edges.push(ChartEdgeSamples {
+                        corners: [a.min(b), a.max(b)], steps, ids: [None; MAX_DIVISIONS - 1],
+                    });
+                }
+            }
+        }
+        edges.sort_unstable_by_key(|edge| edge.corners);
+        edges.dedup_by(|next, previous| {
+            if next.corners == previous.corners {
+                previous.steps |= next.steps;
+                true
+            } else {
+                false
+            }
+        });
+        let sample_count = edges.iter().try_fold(interior_samples, |total, edge| {
+            add(total, edge.steps.count_ones() as usize)
+        })?;
+        let vertices = add(vertex_count, sample_count)?;
+        check_budget("vertices", vertices, limits.max_vertices.min(ceiling.max_vertices))?;
+        let index_bytes = bytes_of::<u32>(output_indices)?;
+        let mesh_bytes = add(
+            add(bytes_of::<GarmentVertex>(vertices)?, bytes_of::<[f32; 3]>(vertices)?)?,
+            index_bytes,
+        )?;
+        let estimated_bytes = [
+            planning_and_edges,
+            bytes_of::<u8>(levels.len())?,
+            bytes_of::<u32>(source.indices.len())?,
+            index_bytes,
+            bytes_of::<Sample>(sample_count)?,
+            bytes_of::<ReferenceTriangle>(triangles)?,
+            multiply(2, mesh_bytes)?,
+        ]
+        .into_iter()
+        .try_fold(0, add)?;
+        check_budget("helper bytes", estimated_bytes, max_bytes)?;
+
+        let mut em = Emitter { indices: reserve(output_indices)?, references: reserve(triangles)? };
+        let mut samples = reserve(sample_count)?;
         for (f, &corners) in faces.iter().enumerate() {
             let green_count = (0..3)
                 .filter(|&k| adj[f][k].iter().any(|&g| levels[g as usize] > levels[f]))
@@ -334,8 +448,8 @@ impl AdaptiveSubdivisionPlan {
                 "face {f} (level {}) has {green_count} green edges",
                 levels[f]
             );
-            let green = (0..3).find(|&k| adj[f][k].iter().any(|&g| levels[g as usize] > levels[f]));
-            let mut interior: BTreeMap<[u8; 3], u32> = BTreeMap::new();
+            let green = green_edge(&levels, adj, f);
+            let mut interior = [[None; GRID_WIDTH]; GRID_WIDTH];
             let mut vid = |bary: [u8; 3]| -> u32 {
                 if let Some(k) = bary.iter().position(|&w| w == d) {
                     return corners[k];
@@ -348,13 +462,15 @@ impl AdaptiveSubdivisionPlan {
                         (corners[b], corners[a], bary[a])
                     };
                     let next = (vertex_count + samples.len()) as u32;
-                    return *edge_ids.entry((lo, hi, step)).or_insert_with(|| {
+                    let edge = edges.binary_search_by_key(&[lo, hi], |edge| edge.corners)
+                        .expect("chart edge counted before emission");
+                    return *edges[edge].ids[usize::from(step - 1)].get_or_insert_with(|| {
                         samples.push(Sample { vertices: [lo, hi, lo], numerator: [d - step, step, 0] });
                         next
                     });
                 }
                 let next = (vertex_count + samples.len()) as u32;
-                *interior.entry(bary).or_insert_with(|| {
+                *interior[usize::from(bary[1])][usize::from(bary[2])].get_or_insert_with(|| {
                     samples.push(Sample { vertices: corners, numerator: bary });
                     next
                 })
@@ -364,37 +480,24 @@ impl AdaptiveSubdivisionPlan {
             let bary = |b: usize, c: usize| [((n - b - c) * stride) as u8, (b * stride) as u8, (c * stride) as u8];
             for b in 0..n {
                 for c in 0..n - b {
-                    let mut tris = vec![[bary(b, c), bary(b + 1, c), bary(b, c + 1)]];
+                    em.push(f as u32, [bary(b, c), bary(b + 1, c), bary(b, c + 1)], green, &mut vid);
                     if c + 1 < n - b {
-                        tris.push([bary(b + 1, c), bary(b + 1, c + 1), bary(b, c + 1)]);
-                    }
-                    for tri in tris {
-                        em.push(f as u32, tri, green, &mut vid);
+                        em.push(f as u32, [bary(b + 1, c), bary(b + 1, c + 1), bary(b, c + 1)], green, &mut vid);
                     }
                 }
             }
         }
         debug_assert_eq!(em.references.len(), triangles);
-        let vertices = add(vertex_count, samples.len())?;
-        check_budget("vertices", vertices, limits.max_vertices.min(ceiling.max_vertices))?;
-        let index_bytes = bytes_of::<u32>(em.indices.len())?;
-        let mesh_bytes = add(
-            add(bytes_of::<GarmentVertex>(vertices)?, bytes_of::<[f32; 3]>(vertices)?)?,
-            index_bytes,
-        )?;
-        let plan_bytes = add(
-            add(bytes_of::<u32>(source.indices.len())?, index_bytes)?,
-            add(bytes_of::<Sample>(samples.len())?, bytes_of::<ReferenceTriangle>(triangles)?)?,
-        )?;
-        let estimated_bytes = add(plan_bytes, mesh_bytes.checked_mul(2).ok_or(SubdivisionError::Overflow)?)?;
-        check_budget("helper bytes", estimated_bytes, max_bytes)?;
+        debug_assert_eq!(samples.len(), sample_count);
+        let mut coarse_indices = reserve(source.indices.len())?;
+        coarse_indices.extend_from_slice(&source.indices);
         let max_level_delta = (0..faces.len())
             .flat_map(|f| adj[f].iter().flatten().map(move |&g| (f, g as usize)))
             .map(|(f, g)| levels[f].abs_diff(levels[g]))
             .max()
             .unwrap_or(0);
         Ok(Self {
-            coarse_indices: source.indices.clone(),
+            coarse_indices,
             coarse_vertices: vertex_count,
             denominator: d,
             indices: em.indices,
@@ -590,9 +693,9 @@ impl Emitter {
         };
         if let Some(k) = green {
             let opposite = (k + 2) % 3;
-            let on_edge: Vec<usize> = (0..3).filter(|&i| tri[i][opposite] == 0).collect();
-            if on_edge.len() == 2 {
-                let third = (0..3).find(|i| !on_edge.contains(i)).unwrap_or(0);
+            let outside = tri.map(|corner| corner[opposite] != 0);
+            if let [true, false, false] | [false, true, false] | [false, false, true] = outside {
+                let third = outside.iter().position(|&corner| corner).unwrap_or(0);
                 // Rotate so the two edge corners come first, keeping winding.
                 let (a, b, c) = (tri[(third + 1) % 3], tri[(third + 2) % 3], tri[third]);
                 let m: [u8; 3] = std::array::from_fn(|i| (a[i] + b[i]) / 2);
@@ -602,5 +705,51 @@ impl Emitter {
             }
         }
         emit(tri);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adaptive_subdivision::error_field::tests::{config, inputs, unit_triangle};
+    use reachin_core::StockingSilhouette;
+
+    #[test]
+    fn adaptive_build_preflights_bytes_and_exact_vertex_count() {
+        let source = unit_triangle();
+        let silhouette = StockingSilhouette::default();
+        let inputs = inputs(&silhouette);
+        let limits = SubdivisionLimits { max_bytes: 0, ..SubdivisionLimits::default() };
+        let error = AdaptiveSubdivisionPlan::build(&source, &config(), &inputs, limits).unwrap_err();
+        assert!(error.contains("helper bytes, limit is 0"), "{error}");
+
+        let limits = SubdivisionLimits { max_vertices: 5, ..SubdivisionLimits::default() };
+        let error = AdaptiveSubdivisionPlan::build(&source, &config(), &inputs, limits).unwrap_err();
+        assert!(error.contains("6 vertices, limit is 5"), "{error}");
+        let limits = SubdivisionLimits { max_vertices: 6, ..limits };
+        let (plan, _, _) = AdaptiveSubdivisionPlan::build(&source, &config(), &inputs, limits).unwrap();
+        assert_eq!((plan.stats().vertices, plan.stats().triangles), (6, 4));
+        let limits = SubdivisionLimits { max_bytes: plan.stats().estimated_bytes - 1, ..limits };
+        let error = AdaptiveSubdivisionPlan::build(&source, &config(), &inputs, limits).unwrap_err();
+        assert!(error.contains("helper bytes"), "{error}");
+    }
+
+    #[test]
+    fn adaptive_emission_prepass_deduplicates_shared_chart_edge() {
+        let mut source = unit_triangle();
+        source.vertices.push(GarmentVertex {
+            position: [0.0, -1.0, 0.0],
+            uv: [0.0, -1.0],
+            ..source.vertices[2]
+        });
+        source.indices.extend([1, 0, 3]);
+        let adj = [[vec![1], vec![], vec![]], [vec![0], vec![], vec![]]];
+        let limits = SubdivisionLimits { max_vertices: 7, ..SubdivisionLimits::default() };
+        let plan = AdaptiveSubdivisionPlan::emit(&source, vec![1, 0], &adj, 0, limits).unwrap();
+        assert_eq!((plan.stats().vertices, plan.stats().triangles), (7, 6));
+        let sample = plan.samples.iter().position(|s| s.vertices == [0, 1, 0]).unwrap();
+        let midpoint = (source.vertex_count() + sample) as u32;
+        assert!(plan.indices[..12].contains(&midpoint));
+        assert!(plan.indices[12..].contains(&midpoint));
     }
 }

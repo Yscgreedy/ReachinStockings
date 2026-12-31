@@ -1,6 +1,6 @@
 # 自适应渲染细分与固定预算对比（#113）
 
-本文记录 #113 自适应渲染细分（错误场评估、2:1 Red-Green 一致性细分、固定三角形预算对比基准）以及 `reachin-cli adaptive-refinement` 子命令的设计契约、复现命令、实测数据与已知限制。文中数值来自本次实际运行记录。
+本文记录 #113 自适应渲染细分（错误场评估、2:1 Red-Green 一致性细分、固定三角形预算对比基准）以及 `reachin-cli adaptive-refinement` 子命令的设计契约、复现命令、实测数据与已知限制。下方数值为初版实际运行的历史对照，不代替修复后提交的验收回执。
 
 ## 目标与边界
 
@@ -9,7 +9,7 @@
   - 仅作用于静态渲染网格快照，不修改物理模拟网格、配方默认值、C ABI 或宿主默认渲染管线。
   - 通过 `reachin-export::adaptive_refinement` 保持 `reachin-cli` 仅依赖 `reachin-core` / `reachin-textile` / `reachin-export` 的 CPU 边界，不引入 `wgpu` 或新外部依赖。
   - 导出时仍需在宿主/导出管线前按常规流程重建切线域（tangent domain）。
-  - 静态接触重建（`--contact-reconstruct`）为显式可选步骤，运行时在静态工作副本上剥离 `squish_morph_deltas` 以满足 #110 契约。
+  - 仅在指定 `--contact-reconstruct` 时运行静态接触重建，并输出 `uniform_contact_reconstruct` 和 `adaptive_contact_reconstruct` 两个对照变体；`adaptive_geometry_only` 也仅在该标志开启时重建。默认只生成线性对照，从线性自适应结果做跨姿势检查。这个开关不控制细分评分使用的接触距离信号。
 
 ## 误差信号与区域优先级
 
@@ -39,8 +39,8 @@
 ## 2:1 Red-Green 一致性细分
 
 - **物理边焊缝邻接，图集索引域发射**：`PhysicalAdjacency` 在 `STYLE_WELD_TOLERANCE` 容差下的焊缝位置域建立邻接关系，使 UV 接缝两侧副本互为邻居并获得一致的边细分等级；而发射出的新顶点与三角形仍保留在原始 UV 图集索引域内，避免跨接缝 T 形裂缝且不焊接 UV。
-- **2:1 渐变封闭与 Red-Green 过渡**：规划器强制任意物理相邻面的细分等级差 `max_physical_level_delta <= 1`，对仅有一条边被相邻高等级面剖分的粗面使用 Green 过渡分裂，保证流形性（`nonmanifold_edges == 0`）。
-- **跨帧拓扑不变性**：`compare_fixed_budget` 在代表性姿势下验证蒙皮变形前后索引缓冲区、顶点数及接缝间隙一致性。
+- **2:1 渐变封闭与 Red-Green 过渡**：规划器强制任意物理相邻面的细分等级差 `max_physical_level_delta <= 1`，对仅有一条边被相邻高等级面剖分的粗面使用 Green 过渡分裂；网格质量仍以实际审计为准。
+- **固定细分方案跨姿势检查**：`compare_fixed_budget` 比较代表性姿势蒙皮前后的索引缓冲区、顶点数与接缝间隙，不验证每帧独立重新规划仍会得到相同拓扑。
 
 ## 复现命令
 
@@ -64,27 +64,33 @@ cargo build --locked --release -p reachin-cli
   --out /path/to/new-dir-16000
 ```
 
-可选参数：`--recipe <path.rsk.json>`（与 `--preset` 互斥）、`--curvature-weight`、`--contact-weight`、`--strain-weight`、`--geometry-only`、`--body` / `--body-axes` / `--body-units`。输出目录 `--out` 必须为尚不存在的新目录，否则命令失败关闭；成功后写入：
+可选参数：`--recipe <path.rsk.json>`（与 `--preset` 互斥）、`--curvature-weight`、`--contact-weight`、`--strain-weight`、`--geometry-only`、`--body` / `--body-axes` / `--body-units`。输出路径 `--out` 必须尚不存在。并发使用同一路径时，只有一次运行可取得该目录；已存在的路径和报告文件均不会被覆盖。失败后的清理仅尝试移除本次创建的报告和空目录；若清理失败，错误会提示可能留有部分输出。成功后写入：
 
 - `<out>/comparison_report.json`（`FixedBudgetComparisonReport`）
 - `<out>/error_map.json`（`AdaptiveErrorMap`）
 
-## 实测固定预算对比（macOS release，`sheer_20d_black`）
+## 报告指标的口径
 
-输入：内置 `sheer_20d_black` 预设与默认 CC0 人台，`coarse_triangles = 5306`，`max_level = 2`，启用 `--contact-reconstruct`。
+- 间隙 RMS/P95 使用有效袜体三角面质心到最近身体表面的**绝对距离**，每面一票；它不是对拟合目标、物理厚度或轮廓的误差。穿透列统计与身体表面发生三角形相交的面，不是连续碰撞认证。
+- `estimated_bytes` 是细分规划自身的估算，不代表整个基准进程的内存峰值。`total_ms` 为规划、应用和接触重建的分项之和，不包含全部审计、I/O 或 CLI 墙钟耗时。
+- `seam_witnesses_checked` 是预期接缝组中非代表条目参与核验的数量；为零时不代表存在接缝且已验证通过。
+
+## 历史固定预算对比（初版 macOS release，`sheer_20d_black`）
+
+输入：内置 `sheer_20d_black` 预设与默认 CC0 人台，`coarse_triangles = 5306`，`max_level = 2`，启用 `--contact-reconstruct`。表格仅保留初版预算、误差与耗时供对照；初版未执行的粗网格质量审计及自参照接缝检查不构成有效证据，修复结果请按上方命令重测。
 
 ### 场景 A：`--budget 4x`（`target_triangles = 21224`，`uniform_level = 1`）
 
-`assign_levels` 使用按边际误差/新增三角面比值排序的确定性 `BinaryHeap` 优先队列分配预算，`used_contact_input = true`，`used_strain_input = true`，`level_face_counts = [2280, 2544, 482, 0]`，`green_transition_faces = 726`，`max_physical_level_delta = 1`，预算利用率 `100.00%`。
+`assign_levels` 使用按 `error / 4^level` 排序的确定性 `BinaryHeap` 分配预算，并单独校验封闭后实际面数；排序分数不包含封闭成本。初版回执中 `used_contact_input = true`，`used_strain_input = true`，`level_face_counts = [2280, 2544, 482, 0]`，`green_transition_faces = 726`，`max_physical_level_delta = 1`，预算利用率 `100.00%`。
 
-| 变体 | 三角面数 | 间隙 RMS (mm) | 间隙 P95 (mm) | 法线均值误差 (°) | 穿透面 | 非流形边 | T-junction | 总耗时 (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `coarse_1x` | 5306 | 4.1835 | 8.3672 | 12.749 | 0 | 0 | 0 | 0.00 |
-| `uniform_linear` | 21224 | 4.2097 | 8.4066 | 12.813 | 0 | 0 | 0 | 1.38 |
-| `uniform_contact_reconstruct` | 21224 | 4.2137 | 8.4336 | 12.854 | 0 | 0 | 0 | 63.45 |
-| `adaptive_linear` | 21224 | 4.8583 | 8.4784 | 23.398 | 0 | 0 | 0 | 27.20 |
-| `adaptive_contact_reconstruct` | 21224 | 4.8606 | 8.4789 | 23.414 | 0 | 0 | 0 | 69.36 |
-| `adaptive_geometry_only` | 21223 | 4.7865 | 8.3418 | 24.240 | 0 | 0 | 0 | 68.41 |
+| 变体 | 三角面数 | 间隙 RMS (mm) | 间隙 P95 (mm) | 法线均值误差 (°) | 穿透面 | 构建计时 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `coarse_1x` | 5306 | 4.1835 | 8.3672 | 12.749 | 0 | 0.00 |
+| `uniform_linear` | 21224 | 4.2097 | 8.4066 | 12.813 | 0 | 1.38 |
+| `uniform_contact_reconstruct` | 21224 | 4.2137 | 8.4336 | 12.854 | 0 | 63.45 |
+| `adaptive_linear` | 21224 | 4.8583 | 8.4784 | 23.398 | 0 | 27.20 |
+| `adaptive_contact_reconstruct` | 21224 | 4.8606 | 8.4789 | 23.414 | 0 | 69.36 |
+| `adaptive_geometry_only` | 21223 | 4.7865 | 8.3418 | 24.240 | 0 | 68.41 |
 
 #### `--budget 4x` 区域面数与误差对比（`uniform_contact_reconstruct` vs `adaptive_contact_reconstruct`）
 
@@ -101,18 +107,18 @@ cargo build --locked --release -p reachin-cli
 
 ### 场景 B：`--budget 16000`（`target_triangles = 16000`，`uniform_level = 0`）
 
-由于均匀 1 级细分需要 `21224 > 16000` 三角面，均匀细分只能停留在 `5306` 面；自适应细分通过 `level_face_counts = [2640, 2499, 167, 0]` 与 `green_transition_faces = 547` 精确达到 `16000` 面（100.00% 预算利用率），`max_physical_level_delta = 1`，`skin_valid = true`，`seam_valid = true`，`max_seam_gap_mm = 0.0`。
+由于均匀 1 级细分需要 `21224 > 16000` 三角面，均匀细分只能停留在 `5306` 面；自适应细分通过 `level_face_counts = [2640, 2499, 167, 0]` 与 `green_transition_faces = 547` 精确达到 `16000` 面（100.00% 预算利用率），`max_physical_level_delta = 1`。
 
-| 变体 | 三角面数 | 间隙 RMS (mm) | 间隙 P95 (mm) | 法线均值误差 (°) | 穿透面 | 非流形边 | T-junction | 总耗时 (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `coarse_1x` | 5306 | 4.1835 | 8.3672 | 12.749 | 0 | 0 | 0 | 0.00 |
-| `uniform_linear` | 5306 | 4.1835 | 8.3672 | 12.749 | 0 | 0 | 0 | 0.09 |
-| `uniform_contact_reconstruct` | 5306 | 4.1835 | 8.3672 | 12.749 | 0 | 0 | 0 | 0.16 |
-| `adaptive_linear` | 16000 | 4.8480 | 8.6561 | 23.282 | 0 | 0 | 0 | 26.23 |
-| `adaptive_contact_reconstruct` | 16000 | 4.8506 | 8.6561 | 23.300 | 0 | 0 | 0 | 58.67 |
-| `adaptive_geometry_only` | 15999 | 4.8851 | 8.7486 | 24.456 | 0 | 0 | 0 | 57.03 |
+| 变体 | 三角面数 | 间隙 RMS (mm) | 间隙 P95 (mm) | 法线均值误差 (°) | 穿透面 | 构建计时 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `coarse_1x` | 5306 | 4.1835 | 8.3672 | 12.749 | 0 | 0.00 |
+| `uniform_linear` | 5306 | 4.1835 | 8.3672 | 12.749 | 0 | 0.09 |
+| `uniform_contact_reconstruct` | 5306 | 4.1835 | 8.3672 | 12.749 | 0 | 0.16 |
+| `adaptive_linear` | 16000 | 4.8480 | 8.6561 | 23.282 | 0 | 26.23 |
+| `adaptive_contact_reconstruct` | 16000 | 4.8506 | 8.6561 | 23.300 | 0 | 58.67 |
+| `adaptive_geometry_only` | 15999 | 4.8851 | 8.7486 | 24.456 | 0 | 57.03 |
 
-跨帧拓扑检查（`Squat` / `HighHeel` 共 2 个姿势）：`all_indices_identical = true`，`all_vertex_counts_identical = true`，`all_seams_valid = true`，`max_seam_gap_mm = 0.0`。
+跨帧检查使用 `Squat` / `HighHeel` 两个姿势；接缝与拓扑审计以重测回执为准。
 
 #### `--budget 16000` 区域面数分布（`uniform_contact_reconstruct` vs `adaptive_contact_reconstruct`）
 
@@ -132,5 +138,5 @@ cargo build --locked --release -p reachin-cli
 ## 已知限制
 
 - **仅静态快照**：规划器与接触重建均针对单帧静态网格运行，未接入实时 GPU 自适应细分管线或连续动画自碰撞认证。
-- **T-junction 检查口径**：`attribute_consistency::audit_adaptive_mesh_quality` 仅在开放边界边（`incidence == 1`）与边界顶点间执行 T-junction 邻近检查，避免把内置人台上极窄的合法内部三角形误报为裂缝；在上述 `4x` 与 `16000` 实测中所有变体均满足 `t_junction_count = 0`、`nonmanifold_edges = 0`、`sliver_triangles = 0`。
+- **T-junction 检查口径**：`attribute_consistency::audit_adaptive_mesh_quality` 仅在开放边界边（`incidence == 1`）与边界顶点间执行 T-junction 邻近检查，避免把内置人台上极窄的合法内部三角形误报为裂缝；此项是开放边界几何诊断，不是连续无碰撞认证。
 - **未在本地运行的宿主检查**：本次仅在 macOS CPU 环境完成 `reachin-cli` 集成测试、clippy 检查与 release 基准测量；未运行 GPU 渲染、Windows MSVC、Unreal Engine 或 Blender 5.3 宿主验收。
