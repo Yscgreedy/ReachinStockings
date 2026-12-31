@@ -127,6 +127,9 @@ class FakeGitHub:
     def read(self, path):
         return self.data[path]
 
+    def pull_request(self, number):
+        return self.read(f"pulls/{number}")
+
     def checkout_log(self, job, step_number):
         assert step_number == 2
         return self.logs[job]
@@ -239,7 +242,84 @@ class ShadowTest(unittest.TestCase):
 
     def test_missing_step_log_keeps_all(self):
         self.api.logs.pop(JOB)
-        self.rejects("evidence-unavailable-or-invalid")
+        self.assertEqual(self.assess()["diagnostic"], {
+            "stage": "checkout-step-logs", "cause": "invalid-shape",
+        })
+
+
+    def test_wrong_exact_merge_sha_keeps_full(self):
+        self.data[f"pulls/{PR}"]["merge_commit_sha"] = HEAD
+        self.rejects("pr-not-exact-owner-squash")
+
+    def test_pr_detail_requests_legacy_api_on_only_that_endpoint(self):
+        import json
+        api = shadow.GitHub("test-only")
+        with patch.object(api, "_open") as request:
+            response = request.return_value.__enter__.return_value
+            response.headers = {"X-GitHub-Api-Version-Selected": shadow.PR_DETAIL_VERSION}
+            response.read.return_value = json.dumps(self.data[f"pulls/{PR}"]).encode()
+            self.assertEqual(api.pull_request(PR)["merge_commit_sha"], AFTER)
+            request.assert_called_once_with(f"https://api.github.com/repos/{shadow.REPOSITORY}/pulls/{PR}",
+                                            auth=True, version="2022-11-28",
+                                            accept="application/vnd.github.raw+json")
+            response.headers["X-GitHub-Api-Version-Selected"] = "2026-03-10"
+            with self.assertRaisesRegex(shadow.KeepFull, "^pr-detail-api-version-mismatch$"):
+                api.pull_request(PR)
+
+    def test_http_error_diagnostic_never_echoes_url_or_reason(self):
+        import urllib.error
+        error = urllib.error.HTTPError("https://api.github.com/?secret=do-not-print", 403,
+                                       "raw error do-not-print", {}, None)
+        with patch.object(self.api, "read", side_effect=error):
+            self.assertEqual(self.assess(), {
+                "mode": "shadow-only", "assessment": "keep-full",
+                "reason": "evidence-unavailable-or-invalid",
+                "diagnostic": {"stage": "squash-commit", "cause": "http-error", "http_status": 403},
+            })
+
+    def test_http_protocol_error_never_echoes_response_line(self):
+        import http.client
+        error = http.client.BadStatusLine("untrusted-response-do-not-print")
+        with patch.object(self.api, "read", side_effect=error):
+            self.assertEqual(self.assess(), {
+                "mode": "shadow-only", "assessment": "keep-full",
+                "reason": "evidence-unavailable-or-invalid",
+                "diagnostic": {"stage": "squash-commit", "cause": "http-protocol-error"},
+            })
+
+    def test_missing_pull_field_reports_redacted_schema_stage(self):
+        self.data[f"pulls/{PR}"].pop("merge_commit_sha")
+        self.assertEqual(self.assess()["diagnostic"], {
+            "stage": "pr-detail", "cause": "invalid-shape",
+        })
+
+    def test_replay_uses_only_fixed_historical_sample(self):
+        import json
+        with patch.object(shadow, "assess", return_value={"assessment": "keep-full"}) as assessed:
+            report = shadow.assess_event(self.api, "workflow_dispatch",
+                                         {"repository": REPOSITORY, "inputs": {}},
+                                         shadow.MAIN_REF, HEAD, self.policy)
+            self.assertEqual(report["sample"], "historical-pr-411")
+            args = assessed.call_args.args
+            self.assertEqual(args[1], "push")
+            self.assertEqual(args[2]["before"], shadow.REPLAY_BEFORE)
+            self.assertEqual(args[2]["after"], shadow.REPLAY_AFTER)
+            self.assertEqual(args[3], shadow.REPLAY_AFTER)
+            self.assertFalse(args[2]["forced"])
+        self.assertNotIn(HEAD, json.dumps(report))
+
+    def test_replay_rejects_branch_repo_or_input_override(self):
+        for repo, ref, inputs in (
+            (REPOSITORY, "refs/heads/untrusted", {}),
+            (dict(REPOSITORY, id=99), shadow.MAIN_REF, {}),
+            (REPOSITORY, shadow.MAIN_REF, {"sha": HEAD}),
+        ):
+            with self.subTest(repo=repo, ref=ref, inputs=inputs), patch.object(shadow, "assess") as assessed:
+                report = shadow.assess_event(self.api, "workflow_dispatch", {"repository": repo, "inputs": inputs},
+                                             ref, HEAD, self.policy)
+                self.assertEqual(report["reason"], "not-a-main-only-historical-replay")
+                self.assertEqual(report["assessment"], "keep-full")
+                assessed.assert_not_called()
 
     def test_credential_redirect_is_rejected_and_never_followed(self):
         import email.message

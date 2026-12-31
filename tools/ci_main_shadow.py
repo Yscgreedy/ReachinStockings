@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import concurrent.futures
+from contextlib import contextmanager
 import datetime as dt
+import http.client
 import json
 import os
 import re
@@ -28,6 +30,13 @@ GATES = {"asset-tests", "windows-studio-and-exports", "addon"}
 POLICY = Path(__file__).with_name("ci_main_shadow_policy.json")
 WORKFLOW = ".github/workflows/main-ci-shadow.yml"
 FRESHNESS = dt.timedelta(days=3)
+MAIN_REF = "refs/heads/main"
+API_VERSION = "2026-03-10"
+PR_DETAIL_VERSION = "2022-11-28"
+# Fixed, already-merged natural PR. Never checkout or execute that sample.
+REPLAY_BEFORE = "861d6962f5239d23cfa3ce21d21ada27d35331eb"
+REPLAY_AFTER = "b0392390772a9182d22aa3cbaf86dd90232a8efa"
+REPLAY_LABEL = "historical-pr-411"
 
 # Only these job classes are considered. The rule/CI scaffolding, smoke,
 # device, specialized audits and Blender artifact chain are never candidates.
@@ -109,6 +118,32 @@ class KeepFull(RuntimeError):
     """Only constant, redacted reason codes are exposed."""
 
 
+class EvidenceUnavailable(Exception):
+    def __init__(self, stage, cause, http_status=None):
+        self.diagnostic = {"stage": stage, "cause": cause}
+        if type(http_status) is int and 100 <= http_status <= 599:
+            self.diagnostic["http_status"] = http_status
+
+
+@contextmanager
+def evidence_stage(stage):
+    # Never serialize exception messages, request paths, response fields, or raw logs.
+    try:
+        yield
+    except urllib.error.HTTPError as error:
+        raise EvidenceUnavailable(stage, "http-error", error.code) from None
+    except http.client.HTTPException:
+        raise EvidenceUnavailable(stage, "http-protocol-error") from None
+    except (urllib.error.URLError, TimeoutError):
+        raise EvidenceUnavailable(stage, "network-or-timeout") from None
+    except OSError:
+        raise EvidenceUnavailable(stage, "io-error") from None
+    except (json.JSONDecodeError, UnicodeError):
+        raise EvidenceUnavailable(stage, "invalid-encoding-or-json") from None
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError):
+        raise EvidenceUnavailable(stage, "invalid-shape") from None
+
+
 def require(condition, reason):
     if not condition:
         raise KeepFull(reason)
@@ -149,14 +184,14 @@ class GitHub:
         self.token = token
         self.opener = urllib.request.build_opener(NoRedirect())
 
-    def _open(self, url, auth):
-        headers = {
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "ReachinStockings-main-ci-shadow",
-            "X-GitHub-Api-Version": "2026-03-10",
-        }
+    def _open(self, url, auth, version=API_VERSION, accept="application/vnd.github+json"):
+        headers = {"User-Agent": "ReachinStockings-main-ci-shadow"}
         if auth:
-            headers["Authorization"] = f"Bearer {self.token}"
+            headers.update({
+                "Accept": accept,
+                "Authorization": f"Bearer {self.token}",
+                "X-GitHub-Api-Version": version,
+            })
         return self.opener.open(urllib.request.Request(url, headers=headers), timeout=12)
 
     @staticmethod
@@ -167,6 +202,17 @@ class GitHub:
 
     def _api(self, path):
         return self._open(f"https://api.github.com/repos/{REPOSITORY}/{path}", auth=True)
+
+    def pull_request(self, number):
+        # The live 2026-03-10 PR shape omits merge_commit_sha. Pin PR detail
+        # separately and keep exact merge SHA validation. raw+json is a supported
+        # PR detail representation and separates it from generic JSON requests.
+        url = f"https://api.github.com/repos/{REPOSITORY}/pulls/{positive(number)}"
+        with self._open(url, auth=True, version=PR_DETAIL_VERSION,
+                        accept="application/vnd.github.raw+json") as response:
+            selected = response.headers.get("X-GitHub-Api-Version-Selected")
+            require(selected in (None, PR_DETAIL_VERSION), "pr-detail-api-version-mismatch")
+            return json.loads(self._read(response, 8_000_000))
 
     def read(self, path):
         with self._api(path) as response:
@@ -182,7 +228,8 @@ class GitHub:
                 return self._read(response, 128_000).decode("utf-8-sig")
         except urllib.error.HTTPError as error:
             with error:
-                require(error.code == 302, "checkout-step-log-unavailable")
+                if error.code != 302:
+                    raise
                 target = error.headers.get("Location", "")
         uri = urllib.parse.urlsplit(target)
         host = uri.hostname or ""
@@ -319,86 +366,99 @@ def validate_job(job, run, checks, enabled, merged_at):
 
 
 def observe(api, event_name, event, expected_head, policy):
-    require(event_name == "push" and event["ref"] == "refs/heads/main"
-            and event["repository"]["id"] == REPO_ID
-            and event["repository"]["full_name"] == REPOSITORY
-            and event["repository"]["default_branch"] == "main"
-            and event["forced"] is False and event["deleted"] is False and event["created"] is False,
-            "not-a-normal-main-push")
-    before, after = oid(event["before"]), oid(event["after"])
-    require(after == expected_head and before != after, "push-head-mismatch")
-    squash = api.read(f"git/commits/{after}")
-    tree = validate_commit(squash, after, [before])
-    related = api.read(f"commits/{after}/pulls?per_page=100")
-    require(isinstance(related, list) and len(related) == 1, "ambiguous-associated-pr")
-    number = positive(related[0]["number"])
-    pr = api.read(f"pulls/{number}")
-    require(pr["number"] == number and pr["merged"] is True and pr["state"] == "closed"
-            and pr["merge_commit_sha"] == after and pr["base"]["ref"] == "main"
-            and pr["base"]["sha"] == before and pr["base"]["repo"]["id"] == REPO_ID
-            and pr["head"]["repo"]["id"] == REPO_ID and pr["user"]["id"] == OWNER_ID,
-            "pr-not-exact-owner-squash")
-    merged_at, created_at = timestamp(pr["merged_at"]), timestamp(pr["created_at"])
-    head = oid(pr["head"]["sha"])
-    paths = compare_paths(api.read(f"compare/{before}...{after}?per_page=100"), before, after, pr)
-    route = classify_paths(paths)
-    require(route["full_run"] is False, "classifier-conservative-full-run")
-    bypass_visibility = validate_ruleset(api.read(f"rulesets/{RULESET_ID}"), merged_at)
-    verify_policy_entries(api.read(f"git/trees/{tree}?recursive=1"), policy)
+    with evidence_stage("push-event"):
+        require(event_name == "push" and event["ref"] == MAIN_REF
+                and event["repository"]["id"] == REPO_ID
+                and event["repository"]["full_name"] == REPOSITORY
+                and event["repository"]["default_branch"] == "main"
+                and event["forced"] is False and event["deleted"] is False and event["created"] is False,
+                "not-a-normal-main-push")
+        before, after = oid(event["before"]), oid(event["after"])
+        require(after == expected_head and before != after, "push-head-mismatch")
+    with evidence_stage("squash-commit"):
+        squash = api.read(f"git/commits/{after}")
+        tree = validate_commit(squash, after, [before])
+    with evidence_stage("pr-association"):
+        related = api.read(f"commits/{after}/pulls?per_page=100")
+        require(isinstance(related, list) and len(related) == 1, "ambiguous-associated-pr")
+        number = positive(related[0]["number"])
+    with evidence_stage("pr-detail"):
+        pr = api.pull_request(number)
+        require(pr["number"] == number and pr["merged"] is True and pr["state"] == "closed"
+                and pr["merge_commit_sha"] == after and pr["base"]["ref"] == "main"
+                and pr["base"]["sha"] == before and pr["base"]["repo"]["id"] == REPO_ID
+                and pr["head"]["repo"]["id"] == REPO_ID and pr["user"]["id"] == OWNER_ID,
+                "pr-not-exact-owner-squash")
+        merged_at, created_at = timestamp(pr["merged_at"]), timestamp(pr["created_at"])
+        head = oid(pr["head"]["sha"])
+    with evidence_stage("commit-diff"):
+        paths = compare_paths(api.read(f"compare/{before}...{after}?per_page=100"), before, after, pr)
+    with evidence_stage("classifier"):
+        route = classify_paths(paths)
+        require(route["full_run"] is False, "classifier-conservative-full-run")
+    with evidence_stage("ruleset"):
+        bypass_visibility = validate_ruleset(api.read(f"rulesets/{RULESET_ID}"), merged_at)
+    with evidence_stage("policy-tree"):
+        verify_policy_entries(api.read(f"git/trees/{tree}?recursive=1"), policy)
 
-    expected = {
-        path: spec for path, spec in policy["workflows"].items()
-        if "pr_paths" in spec and (not spec["pr_paths"] or any(
-            matches_pattern(p, rule) for p in paths for rule in spec["pr_paths"]
-        ))
-    }
-    runs = payload_list(api.read(f"actions/runs?head_sha={head}&event=pull_request&per_page=100"),
-                        "workflow_runs")
-    by_path = {run["path"]: run for run in runs}
-    require(len(by_path) == len(runs) and by_path.keys() == expected.keys(),
-            "missing-ambiguous-or-unexpected-pr-workflow")
-    check_rows = payload_list(api.read(f"commits/{head}/check-runs?filter=all&per_page=100"), "check_runs")
-    checks = {row["id"]: row for row in check_rows}
-    require(len(checks) == len(check_rows), "ambiguous-check-runs")
+        expected = {
+            path: spec for path, spec in policy["workflows"].items()
+            if "pr_paths" in spec and (not spec["pr_paths"] or any(
+                matches_pattern(p, rule) for p in paths for rule in spec["pr_paths"]
+            ))
+        }
+    with evidence_stage("workflow-runs"):
+        runs = payload_list(api.read(f"actions/runs?head_sha={head}&event=pull_request&per_page=100"),
+                            "workflow_runs")
+        by_path = {run["path"]: run for run in runs}
+        require(len(by_path) == len(runs) and by_path.keys() == expected.keys(),
+                "missing-ambiguous-or-unexpected-pr-workflow")
+    with evidence_stage("check-runs"):
+        check_rows = payload_list(api.read(f"commits/{head}/check-runs?filter=all&per_page=100"), "check_runs")
+        checks = {row["id"]: row for row in check_rows}
+        require(len(checks) == len(check_rows), "ambiguous-check-runs")
 
-    proofs, candidates, verified_runs, not_executed = [], [], [], []
-    for path, spec in sorted(expected.items()):
-        run = by_path[path]
-        run_id = positive(run["id"])
-        require(run["workflow_id"] == spec["id"] and run["event"] == "pull_request"
-                and run["status"] == "completed" and run["conclusion"] == "success"
-                and run["head_sha"] == head and run["head_branch"] == pr["head"]["ref"]
-                and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
-                and run["run_attempt"] == 1 and not run.get("referenced_workflows")
-                and max(created_at, merged_at - FRESHNESS) <= timestamp(run["created_at"])
-                <= timestamp(run["updated_at"]) <= merged_at, "untrusted-stale-or-retried-pr-run")
-        require(all(link["number"] == number and link["head"]["sha"] == head
-                    and link["base"]["sha"] == before for link in run.get("pull_requests", [])),
-                "run-pull-request-mismatch")
-        jobs = payload_list(api.read(f"actions/runs/{run_id}/attempts/1/jobs?per_page=100"), "jobs")
-        require({j["name"] for j in jobs} == set(spec["jobs"]) and len(jobs) == len(spec["jobs"]),
-                "required-job-set-changed")
-        for job in jobs:
-            name = job["name"]
-            enabled = route[JOB_SWITCH[name]] if name in JOB_SWITCH else True
-            evidence = validate_job(job, run, checks, enabled, merged_at)
-            if evidence:
-                jid, step, seconds = evidence
-                proofs.append((jid, step))
-                if name in CANDIDATES:
-                    lane, preserve_cache = CANDIDATES[name]
-                    candidates.append({"job": name, "lane": lane, "pr_job_seconds": seconds,
-                                       "preserve_trusted_cache_build_if_needed": preserve_cache})
-            elif not enabled:
-                not_executed.append(f"{path.rsplit('/', 1)[-1]}:{name}")
-        verified_runs.append({"workflow": path, "run_id": run_id})
-    require(bool(proofs), "no-checkout-proof")
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        merge_heads = set(pool.map(lambda x: checkout_head(api.checkout_log(*x), number), proofs))
-    require(len(merge_heads) == 1, "jobs-tested-different-merge-commits")
-    tested = merge_heads.pop()
-    require(validate_commit(api.read(f"git/commits/{tested}"), tested, [before, head]) == tree,
-            "tested-tree-does-not-match-squash")
+    with evidence_stage("workflow-jobs"):
+        proofs, candidates, verified_runs, not_executed = [], [], [], []
+        for path, spec in sorted(expected.items()):
+            run = by_path[path]
+            run_id = positive(run["id"])
+            require(run["workflow_id"] == spec["id"] and run["event"] == "pull_request"
+                    and run["status"] == "completed" and run["conclusion"] == "success"
+                    and run["head_sha"] == head and run["head_branch"] == pr["head"]["ref"]
+                    and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
+                    and run["run_attempt"] == 1 and not run.get("referenced_workflows")
+                    and max(created_at, merged_at - FRESHNESS) <= timestamp(run["created_at"])
+                    <= timestamp(run["updated_at"]) <= merged_at, "untrusted-stale-or-retried-pr-run")
+            require(all(link["number"] == number and link["head"]["sha"] == head
+                        and link["base"]["sha"] == before for link in run.get("pull_requests", [])),
+                    "run-pull-request-mismatch")
+            jobs = payload_list(api.read(f"actions/runs/{run_id}/attempts/1/jobs?per_page=100"), "jobs")
+            require({j["name"] for j in jobs} == set(spec["jobs"]) and len(jobs) == len(spec["jobs"]),
+                    "required-job-set-changed")
+            for job in jobs:
+                name = job["name"]
+                enabled = route[JOB_SWITCH[name]] if name in JOB_SWITCH else True
+                evidence = validate_job(job, run, checks, enabled, merged_at)
+                if evidence:
+                    jid, step, seconds = evidence
+                    proofs.append((jid, step))
+                    if name in CANDIDATES:
+                        lane, preserve_cache = CANDIDATES[name]
+                        candidates.append({"job": name, "lane": lane, "pr_job_seconds": seconds,
+                                           "preserve_trusted_cache_build_if_needed": preserve_cache})
+                elif not enabled:
+                    not_executed.append(f"{path.rsplit('/', 1)[-1]}:{name}")
+            verified_runs.append({"workflow": path, "run_id": run_id})
+    with evidence_stage("checkout-step-logs"):
+        require(bool(proofs), "no-checkout-proof")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            merge_heads = set(pool.map(lambda x: checkout_head(api.checkout_log(*x), number), proofs))
+        require(len(merge_heads) == 1, "jobs-tested-different-merge-commits")
+        tested = merge_heads.pop()
+    with evidence_stage("tested-merge-commit"):
+        require(validate_commit(api.read(f"git/commits/{tested}"), tested, [before, head]) == tree,
+                "tested-tree-does-not-match-squash")
     return {
         "mode": "shadow-only", "assessment": "exact-pr-test-receipts",
         "pr": number, "base": before, "main": after, "test_merge": tested, "tree": tree,
@@ -415,9 +475,32 @@ def assess(api, event_name, event, expected_head, policy):
         report = observe(api, event_name, event, expected_head, policy)
     except KeepFull as error:
         report = {"mode": "shadow-only", "assessment": "keep-full", "reason": str(error)}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        # Do not log response bodies, redirect URLs, tokens or untrusted fields.
-        report = {"mode": "shadow-only", "assessment": "keep-full", "reason": "evidence-unavailable-or-invalid"}
+    except EvidenceUnavailable as error:
+        report = {"mode": "shadow-only", "assessment": "keep-full",
+                  "reason": "evidence-unavailable-or-invalid", "diagnostic": error.diagnostic}
+    return report
+
+
+def assess_event(api, event_name, event, ref, expected_head, policy):
+    if event_name != "workflow_dispatch":
+        return assess(api, event_name, event, expected_head, policy)
+    try:
+        with evidence_stage("historical-replay-event"):
+            repo = event["repository"]
+            require(ref == MAIN_REF and repo["id"] == REPO_ID
+                    and repo["full_name"] == REPOSITORY and repo["default_branch"] == "main"
+                    and not event.get("inputs"), "not-a-main-only-historical-replay")
+            oid(expected_head)
+        sample = {"ref": MAIN_REF, "repository": repo, "forced": False,
+                  "deleted": False, "created": False, "before": REPLAY_BEFORE, "after": REPLAY_AFTER}
+        report = assess(api, "push", sample, REPLAY_AFTER, policy)
+    except KeepFull as error:
+        report = {"mode": "shadow-only", "assessment": "keep-full", "reason": str(error)}
+    except EvidenceUnavailable as error:
+        report = {"mode": "shadow-only", "assessment": "keep-full",
+                  "reason": "evidence-unavailable-or-invalid", "diagnostic": error.diagnostic}
+    # Historical success is separate from live merge eligibility and savings.
+    report["sample"] = REPLAY_LABEL
     return report
 
 
@@ -426,7 +509,8 @@ def main():
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
         policy = json.loads(POLICY.read_text(encoding="utf-8"))
         api = GitHub(os.environ["GH_TOKEN"])
-        report = assess(api, os.environ["GITHUB_EVENT_NAME"], event, os.environ["GITHUB_SHA"], policy)
+        report = assess_event(api, os.environ["GITHUB_EVENT_NAME"], event,
+                              os.environ["GITHUB_REF"], os.environ["GITHUB_SHA"], policy)
     except (OSError, ValueError, KeyError):
         report = {"mode": "shadow-only", "assessment": "keep-full", "reason": "observer-input-unavailable"}
     result = json.dumps(report, indent=2, sort_keys=True)

@@ -1,5 +1,6 @@
 name: Main CI shadow
 on:
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
@@ -22,7 +23,7 @@ jobs:
       - name: Verify shadow verifier fixtures
         run: python3 -B -m unittest discover -s tools -p test_ci_main_shadow.py -v
   observe:
-    if: github.event_name == 'push'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 4
     permissions:
