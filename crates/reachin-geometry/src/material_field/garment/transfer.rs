@@ -57,12 +57,13 @@ impl Transfer<'_> {
                 exact: true,
             });
         }
-        let MaterialPoint::Leg(sample) = address else {
-            return Err(FieldError::Outside);
-        };
         if !allow_approximate {
             return Err(FieldError::Outside);
         }
+        let sample = match address {
+            MaterialPoint::Leg(sample) => sample,
+            MaterialPoint::Patch(p) => return self.panel(&p),
+        };
         let field = self
             .fields
             .iter()
@@ -97,5 +98,43 @@ impl Transfer<'_> {
             weights,
             exact: false,
         })
+    }
+
+    fn panel(&self, p: &Address) -> Result<Destination, FieldError> {
+        let mut hit = None;
+        for (face, f) in self.garment.faces(self.target).iter().enumerate() {
+            let Coverage::Panel(c) = &f.coverage else {
+                continue;
+            };
+            if c[0].chart != p.chart {
+                continue;
+            }
+            let [a, b, d] = c.each_ref().map(|v| DVec2::from_array(v.canonical_uv));
+            let v = DVec2::from_array(p.canonical_uv) - a;
+            let det = (b - a).perp_dot(d - a);
+            let x = v.perp_dot(d - a) / det;
+            let y = (b - a).perp_dot(v) / det;
+            let w = DVec3::new(1. - x - y, x, y);
+            if !w.is_finite() || w.min_element() < -1e-12 {
+                continue;
+            }
+            if hit.is_some() {
+                return Err(FieldError::Ambiguous);
+            }
+            let w = w.max(DVec3::ZERO);
+            let weights = (w / w.element_sum()).to_array();
+            let check = p.chart.lookup(c, weights, UParity::Native)?;
+            if DVec2::from_array(check.canonical_uv).distance(DVec2::from_array(p.canonical_uv))
+                > 1e-9
+            {
+                return Err(FieldError::Outside);
+            }
+            hit = Some(Destination {
+                face,
+                weights,
+                exact: false,
+            });
+        }
+        hit.ok_or(FieldError::Outside)
     }
 }

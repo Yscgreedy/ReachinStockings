@@ -141,6 +141,13 @@ fn lod_point_transfer() {
         let w = [0.25, 0.5, 0.25];
         assert!(transfer.map(0, [0.; 3], true).is_err());
         let mut counts = [0; 4];
+        let mut distances = Vec::new();
+        let position = |l, face: usize, weights: [f64; 3]| {
+            let mesh = g.mesh(l);
+            let [a, b, c] = mesh.indices.as_chunks::<3>().0[face]
+                .map(|i| DVec3::from(mesh.vertices[i as usize].position.map(f64::from)));
+            a * weights[0] + b * weights[1] + c * weights[2]
+        };
         for source in 0..g.faces(Level::Base).len() {
             let strict = transfer.map(source, w, false);
             if let Some(FaceRetention::Retained { output_triangle }) = g.fate(level, source) {
@@ -159,6 +166,31 @@ fn lod_point_transfer() {
             match transfer.map(source, w, true) {
                 Ok(dst) => {
                     assert!(!dst.exact);
+                    distances.push(
+                        1000.
+                            * position(Level::Base, source, w).distance(position(
+                                level,
+                                dst.face,
+                                dst.weights,
+                            )),
+                    );
+                    if let crate::stitch_tracking::MaterialPoint::Patch(src) =
+                        g.lookup(Level::Base, source, w).unwrap()
+                    {
+                        let crate::stitch_tracking::MaterialPoint::Patch(out) =
+                            g.lookup(level, dst.face, dst.weights).unwrap()
+                        else {
+                            panic!()
+                        };
+                        assert_eq!(src.chart, out.chart);
+                        assert!(
+                            DVec2::from_array(src.declared_rest_mm)
+                                .distance(DVec2::from_array(out.declared_rest_mm))
+                                < 1e-6
+                        );
+                        counts[1] += 1;
+                        continue;
+                    }
                     let leg = |l, f, b| match g.lookup(l, f, b).unwrap() {
                         crate::stitch_tracking::MaterialPoint::Leg(m) => m,
                         _ => panic!(),
@@ -178,8 +210,15 @@ fn lod_point_transfer() {
                 Err(e) => panic!("{source}: {e:?}"),
             }
         }
+        distances.sort_by(f64::total_cmp);
+        println!(
+            "approximate displacement in mm p95 {} max {}",
+            distances[distances.len() * 95 / 100],
+            distances.last().unwrap()
+        );
         println!("{level:?} [exact, approximate, outside, ambiguous] {counts:?}");
-        assert!(counts[0] > 0 && counts[1] > 0 && counts[2] > 0);
+        assert!(counts[0] > 0 && counts[1] > 0);
+        assert!(counts[3] <= 5 && counts[2] + counts[3] <= g.faces(Level::Base).len() / 100);
     }
 }
 
@@ -194,6 +233,8 @@ fn seam_and_region_cut_preserve_phase() {
         turn,
         p: DVec3::ZERO,
         cap: false,
+        tip: None,
+        saddle: None,
         toe: false,
         shared: false,
     };
@@ -235,5 +276,71 @@ fn no_render_uv_dependency() {
         assert_eq!(a.side, b.side);
         assert_eq!(a.turn.to_bits(), b.turn.to_bits());
         assert_eq!(a.s, b.s);
+    }
+}
+
+#[test]
+fn shared_panel_edges() {
+    use std::collections::HashMap;
+    for mannequin in reachin_core::BuiltinMannequin::ALL {
+        let mut r = Recipe::default();
+        r.pose.mannequin = mannequin;
+        r.silhouette.cut_type = reachin_core::CutType::Pantyhose;
+        r.silhouette.s_end = 1.;
+        let body = BodySource::Bundled(mannequin).load().unwrap();
+        let g = generate(&r, body.as_ref(), key()).unwrap();
+        for level in [Level::Base, Level::Medium, Level::Coarse] {
+            let mut vertices = HashMap::new();
+            let mut shared = [0; 2];
+            let mut local = 0;
+            for (f, ids) in g
+                .faces(level)
+                .iter()
+                .zip(g.mesh(level).indices.as_chunks::<3>().0)
+            {
+                let Coverage::Panel(c) = &f.coverage else {
+                    continue;
+                };
+                if c[0].chart.identity().chart_id.starts_with("local-") {
+                    local += 1;
+                    continue;
+                }
+                let idx = usize::from(c[0].chart.identity().owner == Owner::SharedCrotch);
+                for (&id, addr) in ids.iter().zip(c.iter()) {
+                    if let Some(other) =
+                        vertices.insert((id, idx, addr.chart.identity().chart_id.clone()), addr)
+                    {
+                        assert_eq!(other, addr);
+                        shared[idx] += 1;
+                    }
+                }
+            }
+            println!("{mannequin:?} {level:?} shared {shared:?} local {local}");
+            assert_eq!(local, 0);
+            assert!(shared.into_iter().all(|n| n > 0));
+            if level == Level::Base {
+                continue;
+            }
+            let transfer = g.transfer(level).unwrap();
+            let mut results = [[0; 4]; 2];
+            for (i, f) in g.faces(Level::Base).iter().enumerate() {
+                let Coverage::Panel(c) = &f.coverage else {
+                    continue;
+                };
+                let idx = usize::from(c[0].chart.identity().owner == Owner::SharedCrotch);
+                match transfer.map(i, [0.25, 0.5, 0.25], true) {
+                    Ok(d) => results[idx][usize::from(!d.exact)] += 1,
+                    Err(FieldError::Outside) => results[idx][2] += 1,
+                    Err(FieldError::Ambiguous) => results[idx][3] += 1,
+                    Err(e) => panic!("{e:?}"),
+                }
+            }
+            println!("toe/saddle {results:?}");
+            assert_eq!(&results[0][2..], &[0, 0]);
+            for [exact, approximate, outside, ambiguous] in results {
+                assert!(approximate > 0 && exact > 0);
+                assert!(exact + approximate > 6 * (outside + ambiguous));
+            }
+        }
     }
 }

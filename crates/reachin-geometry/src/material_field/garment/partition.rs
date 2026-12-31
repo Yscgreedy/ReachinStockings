@@ -7,6 +7,8 @@ pub(super) struct Seed {
     pub s: f64,
     pub turn: f64,
     pub cap: bool,
+    pub tip: Option<DVec2>,
+    pub saddle: Option<DVec2>,
     pub toe: bool,
     pub shared: bool,
 }
@@ -30,6 +32,8 @@ pub(super) fn seed_mesh(mesh: &GeneratedMesh) -> Vec<Seed> {
                 s,
                 turn: f64::NAN,
                 cap: false,
+                tip: None,
+                saddle: None,
                 toe: false,
                 shared: false,
             }

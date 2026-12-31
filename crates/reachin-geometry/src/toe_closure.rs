@@ -108,6 +108,7 @@ pub struct RidgeLod {
 
 #[derive(Debug)]
 pub(crate) struct SourceRidge {
+    pub last_ring: Vec<u32>,
     pub cap_vertices: std::ops::Range<u32>,
     pub side: ConstructorSide,
     pub vertices: Vec<u32>,
@@ -360,6 +361,7 @@ mod tests {
         let trace = BuildTrace {
             attempted_wrap: true,
             ridges: vec![SourceRidge {
+                last_ring: vec![],
                 side: ConstructorSide::PositiveX,
                 vertices: vec![10, 11, 12, 13],
                 cap_vertices: 10..14,

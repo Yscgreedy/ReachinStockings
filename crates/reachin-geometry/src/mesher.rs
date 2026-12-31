@@ -353,6 +353,7 @@ pub fn generate_stocking_assets_with_provenance(
         Some(&mut diagnostic),
         None,
         Some(&mut prov_out),
+        None,
     );
     solve_assets_contact(recipe, &mut assets);
     let mut provenance = prov_out.unwrap_or(AssetProvenance {
@@ -631,7 +632,7 @@ pub(crate) fn build_unsolved_observed(
     recipe: &Recipe, body: &dyn BodyProfile, diagnostic: Option<&mut ToeClosureDiagnostic>,
     cap: Option<&mut crate::toe_closure::CapMap>,
 ) -> StockingAssetSet {
-    build_unsolved_with_provenance(recipe, body, diagnostic, cap, None)
+    build_unsolved_with_provenance(recipe, body, diagnostic, cap, None, None)
 }
 
 fn build_simplification_map(
@@ -663,12 +664,13 @@ fn build_simplification_map(
     }
 }
 
-fn build_unsolved_with_provenance(
+pub(crate) fn build_unsolved_with_provenance(
     recipe: &Recipe,
     body: &dyn BodyProfile,
     diagnostic: Option<&mut ToeClosureDiagnostic>,
     cap: Option<&mut crate::toe_closure::CapMap>,
     provenance_out: Option<&mut Option<AssetProvenance>>,
+    material_trace: Option<&mut BuildTrace>,
 ) -> StockingAssetSet {
     let sil = &recipe.silhouette;
     let [s_start, s_end] = sil.coverage_bounds();
@@ -810,8 +812,12 @@ fn build_unsolved_with_provenance(
             if let Some(cap) = cap {
                 cap.capture(&trace, [&lod1_map, &lod2_map]);
             }
-            *diagnostic = crate::toe_closure::observe(trace, [&lod0.indices, &lod1.indices, &lod2.indices],
+            if let Some(out) = material_trace {
+                *out = trace;
+            } else {
+                *diagnostic = crate::toe_closure::observe(trace, [&lod0.indices, &lod1.indices, &lod2.indices],
                 [&lod1_map, &lod2_map]);
+            }
         }
         return StockingAssetSet {
             contact:None,

@@ -5,8 +5,7 @@
 //! body, chart construction or cut changes. Render UVs are never sampled.
 use super::{FaceDomain, FieldError, MaterialField};
 use crate::{
-    FaceRetention, GeneratedMesh, LodSimplificationMap, StockingAssetSet,
-    generate_stocking_assets_with_provenance, mesher::bind_leg,
+    FaceRetention, GeneratedMesh, LodSimplificationMap, StockingAssetSet, mesher::bind_leg,
 };
 use glam::{DVec2, DVec3};
 use reachin_body::{BodyProfile, LegSide};
@@ -20,6 +19,8 @@ use reachin_core::{
         patch::{Address, Identity, Owner, PatchChart},
     },
 };
+mod foot;
+mod panels;
 mod partition;
 mod transfer;
 use partition::{Seed, seed_mesh, split};
@@ -56,8 +57,7 @@ pub enum Missing {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Coverage {
     Leg(Vec<Piece>),
-    /// Independent bounded islands at hard joins. No inferred continuity
-    /// between adjacent panels or across a sewn toe ridge.
+    /// Bounded charts. A local-* identity marks an isolated fallback.
     Panel(Box<[Address; 3]>),
     Unmapped(Missing),
 }
@@ -264,7 +264,7 @@ fn bands(recipe: &Recipe, key: &AssetRef) -> Result<Vec<Band>, String> {
                     side: product_side(side),
                     chart_id: format!("nominal-{region:?}"),
                     region,
-                    mapping_version: 1,
+                    mapping_version: 2,
                 },
                 key.clone(),
                 rest,
@@ -312,7 +312,7 @@ fn panel(
         Identity {
             piece_id: "garment".into(),
             chart_id: format!("local-{level:?}-{i}"),
-            mapping_version: 1,
+            mapping_version: 2,
             rest_pattern: key.clone(),
             owner,
         },
@@ -339,6 +339,7 @@ struct Builder<'a> {
     recipe: &'a Recipe,
     key: &'a AssetRef,
     charts: &'a [Band],
+    saddle: Option<panels::Saddle>,
 }
 
 impl Builder<'_> {
@@ -353,7 +354,17 @@ impl Builder<'_> {
         let side = seed[0]
             .side
             .filter(|&s| seed.iter().all(|v| v.side == Some(s)));
-        if cap {
+        if cap || seed.iter().all(|s| s.tip.is_some()) {
+            if seed.iter().any(|s| s.tip.is_some())
+                && let Ok(c) = panels::toe(
+                    side.ok_or(Missing::UnknownOwner)?,
+                    seed,
+                    self.key,
+                    self.recipe,
+                )
+            {
+                return Ok(c);
+            }
             return panel(
                 Owner::Toe(product_side(side.ok_or(Missing::UnknownOwner)?)),
                 p,
@@ -367,6 +378,11 @@ impl Builder<'_> {
             && self.recipe.silhouette.cut_type == reachin_core::CutType::Pantyhose
             && seed.iter().all(|v| v.shared || v.side.is_some())
         {
+            if let Some(s) = &self.saddle
+                && let Ok(c) = s.project(seed, self.key, self.recipe)
+            {
+                return Ok(c);
+            }
             return panel(Owner::SharedCrotch, p, self.key, level, i, self.recipe);
         }
         let side = side.ok_or(Missing::UnknownOwner)?;
@@ -459,11 +475,23 @@ impl Builder<'_> {
 /// bodies. The nominal partition covers the stocking shell, not accessories.
 pub fn generate(recipe: &Recipe, body: &dyn BodyProfile, key: AssetRef) -> Result<Garment, String> {
     let charts = bands(recipe, &key)?;
-    let (assets, prov) = generate_stocking_assets_with_provenance(recipe, body);
+    let mut trace = crate::toe_closure::BuildTrace::default();
+    let mut diagnostic = crate::toe_closure::ToeClosureDiagnostic::default();
+    let mut prov = None;
+    let mut assets = crate::mesher::build_unsolved_with_provenance(
+        recipe,
+        body,
+        Some(&mut diagnostic),
+        None,
+        Some(&mut prov),
+        Some(&mut trace),
+    );
+    let prov = prov.ok_or("missing material provenance")?;
     let builder = Builder {
         recipe,
         key: &key,
         charts: &charts,
+        saddle: panels::Saddle::new(&assets.lod0),
     };
     let mut seeds = seed_mesh(&assets.lod0);
     let tris = assets.lod0.indices.as_chunks::<3>().0;
@@ -474,14 +502,11 @@ pub fn generate(recipe: &Recipe, body: &dyn BodyProfile, key: AssetRef) -> Resul
             }
         }
     }
-    // Only the actual closing ridge needs a bounded patch. Transition
-    // rings remain part of the foot chart. Include seam copies explicitly.
-    for ridge in &prov.toe_closure.ridges {
-        for point in &ridge.lods[0].points {
-            for &id in &point.exact_vertices {
-                seeds[id as usize].cap = true;
-            }
-        }
+    let roots = foot::relax(&assets.lod0, &mut seeds, &trace);
+    if recipe.silhouette.cut_type == reachin_core::CutType::Pantyhose
+        && let Some(s) = &builder.saddle
+    {
+        s.smooth(&assets.lod0, &mut seeds, &roots);
     }
     if prov.lod1.is_none() {
         for v in &mut seeds {
@@ -517,6 +542,7 @@ pub fn generate(recipe: &Recipe, body: &dyn BodyProfile, key: AssetRef) -> Resul
         &base,
         prov.lod2.as_ref(),
     )?;
+    crate::mesher::solve_assets_contact(recipe, &mut assets);
     Ok(Garment {
         assets,
         charts,
