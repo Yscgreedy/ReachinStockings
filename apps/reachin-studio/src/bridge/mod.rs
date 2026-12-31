@@ -8,11 +8,11 @@ mod style;
 use nsh_core::JsonValue;
 use nsh_core::prelude::{Instance, Registry, class};
 use nsh_gpu::GpuRegistry;
-use reachin_core::{BuiltinMannequin, CutType, LightingPreset, StyleProfile};
+use reachin_core::{BuiltinMannequin, CutType, LightingPreset, PosePreset, StyleProfile};
 use reachin_export::wear_targets::Adjustment;
 use serde::Deserialize;
 
-use crate::controller::OpenPbrOverrideField;
+use crate::controller::{OpenPbrOverrideField, PoseAdjustmentField};
 use crate::controller::wear::WearAction;
 
 use self::session_store::{SessionHandle, StudioViewportAdapter};
@@ -56,6 +56,10 @@ enum SceneCommand {
     ChooseBuiltin { mannequin: BuiltinMannequin },
     SetCut { cut: CutType },
     SetLighting { lighting: LightingPreset },
+    SetPosePreset { preset: PosePreset },
+    SetPoseAdjustment { field: PoseAdjustmentField, value: f64 },
+    SetWalk { enabled: bool },
+    ZeroPoseJoints {},
     ApplyKit { id: String },
     ClearAccessories {},
 }
@@ -213,7 +217,7 @@ impl StudioBridge {
     }
 
     /// Change bundled scene controls using the same native controller as the Rust UI.
-    /// Invalid variants/fields and unknown kit IDs are rejected before mutation.
+    /// Invalid variants/fields, adjustment bounds, and unknown kit IDs are rejected before mutation.
     pub fn scene_dispatch(&self, command: JsonValue) -> Result<JsonValue, String> {
         let cmd: SceneCommand = serde_json::from_value(command)
             .map_err(|e| format!("invalid scene command: {e}"))?;
@@ -222,6 +226,18 @@ impl StudioBridge {
             SceneCommand::ChooseBuiltin { mannequin } => ctrl.choose_builtin(mannequin),
             SceneCommand::SetCut { cut } => ctrl.set_cut_type(cut),
             SceneCommand::SetLighting { lighting } => ctrl.set_lighting(lighting),
+            SceneCommand::SetPosePreset { preset } => {
+                // This panel offers the six static diagnostic poses. The native legacy
+                // cycle still supports all eight; no implicit remapping or extra commands.
+                if !matches!(preset, PosePreset::APose | PosePreset::Relaxed | PosePreset::Contrapposto
+                    | PosePreset::Seated | PosePreset::SeatedCrossed | PosePreset::Squat) {
+                    return Err("unsupported static scene pose preset".to_owned());
+                }
+                ctrl.set_pose_preset(preset);
+            }
+            SceneCommand::SetPoseAdjustment { field, value } => ctrl.set_pose_adjustment(field, value)?,
+            SceneCommand::SetWalk { enabled } => ctrl.set_walk(enabled),
+            SceneCommand::ZeroPoseJoints {} => ctrl.zero_pose_joints(),
             SceneCommand::ApplyKit { id } => {
                 if !ctrl.apply_accessory_kit(&id) {
                     return Err("unknown built-in accessory kit".to_owned());

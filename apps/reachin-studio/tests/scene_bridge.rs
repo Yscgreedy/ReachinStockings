@@ -48,6 +48,19 @@ fn scene_bridge_bundled_commands_and_refusals_preserve_unrelated_state() {
         json!({"op":"clear_accessories","id":"french_garter"}),
         json!({"op":"set_cut","cut":null}),
         json!({"op":"replace","recipe":{}}),
+        json!({"op":"set_pose_preset","preset":"unknown"}),
+        json!({"op":"set_pose_preset","preset":"walk_stride"}),
+        json!({"op":"set_pose_preset","preset":"high_heel"}),
+        json!({"op":"set_pose_preset","preset":"squat","extra":true}),
+        json!({"op":"set_pose_adjustment","field":"unknown","value":0.5}),
+        json!({"op":"set_pose_adjustment","field":"knee_bend","value":-0.01}),
+        json!({"op":"set_pose_adjustment","field":"heel_arch","value":1.01}),
+        json!({"op":"set_pose_adjustment","field":"hip_shift","value":-1.01}),
+        json!({"op":"set_pose_adjustment","field":"transition_duration","value":1.21}),
+        json!({"op":"set_pose_adjustment","field":"knee_bend","value":"NaN"}),
+        json!({"op":"set_pose_adjustment","field":"knee_bend","value":null}),
+        json!({"op":"set_walk","enabled":"false"}),
+        json!({"op":"zero_pose_joints","value":0}),
     ] {
         refuse(bad);
     }
@@ -98,9 +111,55 @@ fn scene_bridge_bundled_commands_and_refusals_preserve_unrelated_state() {
     assert!(cleared["recipe"]["accessories"].as_array().is_none_or(Vec::is_empty));
     assert!(cleared["selected_accessory"].is_null());
     invariant(&cleared);
+    // Pose operations preserve complete unrelated recipe fields, independent wear and camera.
+    // Start nonzero to prove selecting a preset does not silently erase fine-tuning.
+    for (field, value) in [("knee_bend", 0.3_f64), ("hip_shift", -0.4), ("heel_arch", 0.2),
+        ("transition_duration", 0.8), ("hip_shift", -1.0), ("hip_shift", 1.0),
+        ("transition_duration", 0.0), ("transition_duration", 1.2)] {
+        let before = bridge.snapshot().unwrap();
+        let rev = bridge.recipe_revision();
+        let res = bridge.scene_dispatch(json!({"op":"set_pose_adjustment","field":field,"value":value})).unwrap();
+        let mut expected = before["recipe"].clone();
+        expected["pose"][field] = serialized(value as f32);
+        assert_eq!(res["recipe"], expected);
+        assert_eq!(bridge.recipe_revision(), rev + 1);
+        invariant(&res);
+    }
+    for preset in ["a_pose", "relaxed", "contrapposto", "seated", "seated_crossed", "squat"] {
+        let before = bridge.snapshot().unwrap();
+        let rev = bridge.recipe_revision();
+        let walking = bridge.scene_dispatch(json!({"op":"set_walk","enabled":true})).unwrap();
+        let mut expected = before["recipe"].clone();
+        expected["pose"]["animate_walk"] = json!(true);
+        assert_eq!(walking["recipe"], expected);
+        assert_eq!(bridge.recipe_revision(), rev + 1);
+        let res = bridge.scene_dispatch(json!({"op":"set_pose_preset","preset":preset})).unwrap();
+        expected["pose"]["preset"] = json!(preset);
+        expected["pose"]["animate_walk"] = json!(false);
+        assert_eq!(res["recipe"], expected);
+        assert_eq!(bridge.recipe_revision(), rev + 2);
+        invariant(&res);
+    }
+    let before = bridge.snapshot().unwrap();
+    let rev = bridge.recipe_revision();
+    let walking = bridge.scene_dispatch(json!({"op":"set_walk","enabled":true})).unwrap();
+    let mut expected = before["recipe"].clone();
+    expected["pose"]["animate_walk"] = json!(true);
+    assert_eq!(walking["recipe"], expected);
+    let stopped = bridge.scene_dispatch(json!({"op":"set_walk","enabled":false})).unwrap();
+    expected["pose"]["animate_walk"] = json!(false);
+    assert_eq!(stopped["recipe"], expected);
+    let zeroed = bridge.scene_dispatch(json!({"op":"zero_pose_joints"})).unwrap();
+    for field in ["knee_bend","hip_shift","heel_arch"] {
+        expected["pose"][field] = serialized(0.0_f32);
+    }
+    assert_eq!(zeroed["recipe"], expected);
+    assert_eq!(bridge.recipe_revision(), rev + 3);
+    refuse(json!({"op":"set_pose_adjustment","field":"knee_bend","value":5.0}));
+    invariant(&zeroed);
     let reattached = StudioBridge::attach_or_create(key.clone());
     assert_eq!(reattached.session_id(), session);
-    assert_eq!(reattached.snapshot().unwrap(), cleared);
+    assert_eq!(reattached.snapshot().unwrap(), zeroed);
     drop(reattached);
     drop(bridge);
     StudioBridge::reset_session(key);
