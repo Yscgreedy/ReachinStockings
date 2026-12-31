@@ -1,5 +1,5 @@
-use reachin_core::{ACCESSORY_KITS, BuiltinMannequin, CutType, LightingPreset, find_accessory_kit};
-use reachin_studio::bridge::StudioBridge;
+use reachin_core::{ACCESSORY_KITS, BuiltinMannequin, CutType, LightingPreset, PatternType, StyleProfile, WeaveType, find_accessory_kit, industrial::IndustrialSpec};
+use reachin_studio::{bridge::{StudioBridge, session_store}, industrial::Draft};
 use serde_json::{Value, json};
 
 fn serialized<T: serde::Serialize>(value: T) -> Value {
@@ -61,6 +61,13 @@ fn scene_bridge_bundled_commands_and_refusals_preserve_unrelated_state() {
         json!({"op":"set_pose_adjustment","field":"knee_bend","value":null}),
         json!({"op":"set_walk","enabled":"false"}),
         json!({"op":"zero_pose_joints","value":0}),
+        json!({"op":"set_weave","weave":"unknown"}),
+        json!({"op":"set_weave","weave":"fishnet","denier":80}),
+        json!({"op":"set_weave","weave":null}),
+        json!({"op":"set_pattern","pattern":"unknown"}),
+        json!({"op":"set_pattern","pattern":"none","color":0}),
+        json!({"op":"set_style_profile","profile":"unknown"}),
+        json!({"op":"set_style_profile","profile":"anime_npr","lighting":"high_key"}),
     ] {
         refuse(bad);
     }
@@ -157,10 +164,81 @@ fn scene_bridge_bundled_commands_and_refusals_preserve_unrelated_state() {
     assert_eq!(bridge.recipe_revision(), rev + 3);
     refuse(json!({"op":"set_pose_adjustment","field":"knee_bend","value":5.0}));
     invariant(&zeroed);
+    // Native fixture stages a deliberately unmatched draft. Same-weave is a true
+    // no-op; a different weave replaces both committed spec and draft by design.
+    let handle = session_store::attach_or_create(&key);
+    let appearance_invariant = |state: &Value| {
+        for field in ["wear", "active_camera", "selected_accessory", "body_input_draft", "hdri_name"] {
+            assert_eq!(state[field], zeroed[field], "{field}");
+        }
+        assert_eq!(bridge.camera_revision(), camera_rev);
+        assert_eq!(bridge.session_id(), session);
+    };
+    for linked in [false, true] {
+        bridge.set_denier_linked(linked);
+        // Existing manual fixture is 80D; linking is the existing native control.
+        let current: WeaveType = serde_json::from_value(bridge.snapshot().unwrap()["recipe"]["textile"]["weave_type"].clone()).unwrap();
+        let start = WeaveType::ALL.iter().position(|v| *v == current).unwrap();
+        for weave in WeaveType::ALL.into_iter().cycle().skip(start + 1).take(4) {
+            let before = bridge.snapshot().unwrap();
+            let current = before["recipe"]["textile"]["weave_type"].clone();
+            let mut draft: Draft = serde_json::from_value(before["industrial_draft"].clone()).unwrap();
+            draft.fabric[0] = "unapplied test value".into();
+            handle.controller.lock().unwrap().stage_industrial_draft(draft.clone());
+            let staged = bridge.snapshot().unwrap();
+            let rev = bridge.recipe_revision();
+            let same = bridge.scene_dispatch(json!({"op":"set_weave","weave":current})).unwrap();
+            assert_eq!(same, staged);
+            assert_eq!(bridge.recipe_revision(), rev);
+            refuse(json!({"op":"set_weave","weave":"fishnet","extra":true}));
+            let mut expected = staged["recipe"].clone();
+            assert_ne!(expected["textile"]["weave_type"], serialized(weave));
+            let spec = IndustrialSpec::for_weave_default(weave);
+            expected["textile"]["weave_type"] = serialized(weave);
+            expected["industrial"] = serialized(&spec);
+            if linked {
+                expected["textile"]["denier"] = serialized(spec.estimated_denier().expect("built-in yarn density"));
+            }
+            let res = bridge.scene_dispatch(json!({"op":"set_weave","weave":weave})).unwrap();
+            assert_eq!(res["recipe"], expected);
+            assert_eq!(res["industrial_draft"], serialized(Draft::new(&spec)));
+            assert_eq!(res["denier_linked"], linked);
+            if !linked { assert_eq!(res["recipe"]["textile"]["denier"], 80.); }
+            assert_eq!(bridge.recipe_revision(), rev + 1);
+            appearance_invariant(&res);
+        }
+    }
+    let before = bridge.snapshot().unwrap();
+    for pattern in PatternType::ALL {
+        let prev = bridge.snapshot().unwrap();
+        let rev = bridge.recipe_revision();
+        let mut expected = prev["recipe"].clone();
+        expected["textile"]["pattern"] = serialized(pattern);
+        let res = bridge.scene_dispatch(json!({"op":"set_pattern","pattern":pattern})).unwrap();
+        assert_eq!(res["recipe"], expected);
+        assert_eq!(res["industrial_draft"], before["industrial_draft"]);
+        assert_eq!(bridge.recipe_revision(), rev + 1);
+        appearance_invariant(&res);
+    }
+    let restored = bridge.scene_dispatch(json!({"op":"set_pattern","pattern":before["recipe"]["textile"]["pattern"]})).unwrap();
+    assert_eq!(restored["recipe"], before["recipe"]);
+    for profile in StyleProfile::ALL {
+        let rev = bridge.recipe_revision();
+        let mut expected = before["recipe"].clone();
+        expected["style"]["profile"] = serialized(profile);
+        let res = bridge.scene_dispatch(json!({"op":"set_style_profile","profile":profile})).unwrap();
+        assert_eq!(res["recipe"], expected);
+        assert_eq!(res["industrial_draft"], before["industrial_draft"]);
+        assert_eq!(bridge.recipe_revision(), rev + 1);
+        appearance_invariant(&res);
+    }
+    let final_state = bridge.scene_dispatch(json!({"op":"set_style_profile","profile":before["recipe"]["style"]["profile"]})).unwrap();
+    assert_eq!(final_state["recipe"], before["recipe"]);
     let reattached = StudioBridge::attach_or_create(key.clone());
     assert_eq!(reattached.session_id(), session);
-    assert_eq!(reattached.snapshot().unwrap(), zeroed);
+    assert_eq!(reattached.snapshot().unwrap(), final_state);
     drop(reattached);
+    drop(handle);
     drop(bridge);
     StudioBridge::reset_session(key);
 }

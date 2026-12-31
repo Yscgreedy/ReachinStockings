@@ -613,10 +613,6 @@ impl StudioController {
         self.mutate(Recipe::clear_legacy_decoration);
     }
 
-    pub fn set_animate_walk(&mut self, animate: bool) {
-        self.mutate(|rc| rc.pose.animate_walk = animate);
-    }
-
     pub fn set_thigh_squish(&mut self, squish: f32) {
         self.mutate(|rc| rc.silhouette.thigh_squish = squish);
     }

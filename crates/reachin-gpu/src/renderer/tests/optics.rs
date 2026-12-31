@@ -769,6 +769,10 @@ fn verify_accessories_showcase_render() {
     use reachin_core::find_accessory_kit;
 
     let Some((device, queue)) = request_test_device() else {
+        assert!(
+            std::env::var_os("REACHIN_REQUIRE_GPU_TESTS").is_none(),
+            "No GPU adapter available for the requested accessory resource test"
+        );
         eprintln!("skipping GPU test: no adapter available");
         return;
     };
@@ -788,6 +792,7 @@ fn verify_accessories_showcase_render() {
 
     let shared = Arc::new(Mutex::new(ViewportState::new(recipe)));
     let mut renderer = StockingRenderer::new(shared.clone());
+    renderer.enable_resource_qa();
 
     let tile = 512u32;
     let width = tile * 2;
@@ -820,6 +825,16 @@ fn verify_accessories_showcase_render() {
 
     let stats = shared.lock().unwrap().stats;
     assert!(stats.accessory_tris > 0, "expected rendered accessory triangles");
+    let qa = renderer.resource_qa_snapshot().unwrap();
+    assert_eq!(qa.ibl_batches, 1);
+    assert_eq!(qa.mesh_attempts, 1);
+    assert_eq!(qa.paired_mesh_uploads, 1);
+    assert_eq!(qa.accepted_mesh_uploads, 1);
+    assert_eq!(qa.accessory_rebuilds, 1);
+    assert_eq!(qa.accessory_batch_creates, qa.accessory_batches);
+    assert!(qa.accessory_batches > 0);
+    assert_eq!(qa.accessory_tris, stats.accessory_tris as u64);
+    assert_eq!(qa.input_recipe_revision, renderer.drawn_recipe_revision);
 
     let out_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../exports/verify_accessories_showcase.png");

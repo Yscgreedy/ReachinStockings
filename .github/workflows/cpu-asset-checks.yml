@@ -299,6 +299,7 @@ jobs:
           camera::tests::
           viewport_state_tests::
           renderer::kinematic_area::tests::
+          renderer::resource_qa::tests::resource_qa_distinguishes_work_from_accepted_meshes_and_complete_ibl_batches
           renderer::tests::uniforms_struct_is_16_byte_aligned
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
       - name: Verify stocking WGSL source binding and uniform layout contract

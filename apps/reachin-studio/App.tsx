@@ -1,6 +1,5 @@
 import {
   cleanup,
-  type KeyEvent,
   type MouseEvent,
   mount,
   type PressEvent,
@@ -16,7 +15,6 @@ import { Card } from "./ui/src/components/Card";
 import { Segmented } from "./ui/src/components/Segmented";
 import { MaterialPanel } from "./ui/src/MaterialPanel";
 import { BottomDock } from "./ui/src/shell/BottomDock";
-import { dispatchStudioShortcut } from "./ui/src/shell/shortcuts";
 import { TopHeader } from "./ui/src/shell/TopHeader";
 import { StyleTab } from "./ui/src/tabs/StyleTab";
 import { INSPECTOR_TABS, INSPECTOR_WIDTH, THEME } from "./ui/src/theme";
@@ -212,10 +210,6 @@ function App() {
       });
   };
 
-  const handleKeyDown = (e: KeyEvent) => {
-    dispatchStudioShortcut(e, bridge, refreshSnapshot);
-  };
-
   const handlePressDown = (e: PressEvent) => {
     dragging = true;
     lastX = e.position.x;
@@ -262,7 +256,6 @@ function App() {
         flexDirection: "row",
         backgroundColor: THEME.bgCanvas,
       }}
-      onKeyDown={handleKeyDown}
     >
       {/* Left Column: TopHeader + Live 3D wgpu Viewport + BottomDock */}
       <View style={{ flex: 1, flexDirection: "column" }}>
