@@ -1,29 +1,29 @@
 # `reachin-cli` Command Reference
 
-Verified against `main` (`6bd637ccfbee07ea91bf6d418d71813f726695c4`) in [`crates/reachin-cli/src/main.rs`](../crates/reachin-cli/src/main.rs) (`main` dispatch). The table covers all 20 top-level commands. Run with `cargo run --locked -p reachin-cli -- <command> ...`. With no command or an unknown command, the usage is printed and the process exits unsuccessfully; `product-library --help` has its own successful help entry.
+Verified against `main` (`d427521fcc95bfa60109228b3d8a183959881f35`) in [`crates/reachin-cli/src/main.rs`](../crates/reachin-cli/src/main.rs) (`main` dispatch). The table covers all 20 top-level commands. Run with `cargo run --locked -p reachin-cli -- <command> ...`. With no command or an unknown command, the usage is printed and the process exits unsuccessfully; `product-library --help` has its own successful help entry.
 
 | Command | Dispatch line | Handler | Role |
 | --- | --- | --- | --- |
-| `export` | 927 | inline | Export a single preset, recipe, or industrial spec package |
-| `export-all` | 1048 | inline | Export all built-in presets |
-| `list-presets` | 915 | inline | List built-in stocking presets |
-| `list-accessory-kits` | 921 | inline | List built-in accessory kits |
-| `product-library` | 843 | `product_commands::run` → `library::run` | Add, index, copy, freeze and resolve local Product V1 revisions |
-| `migrate-product` | 843 | `product_commands::run` | Migrate a recipe to a namespaced product document |
-| `export-product` | 843 | `product_commands::run` | Export a product document package |
-| `material-look` | 852 | `material_look::run` | `list` or `apply` material look profiles |
-| `pattern-layers` | 856 | `pattern_layers::run` | Compose, edit, copy, or reorder retained design swatch pattern layers (builtin, PNG, limited SVG) |
-| `export-source-address` | 860 | `source_address::run` | Export an authored neutral LOD0 source-address map package |
-| `export-charted-pair` | 867 | `charted_pair::run` | Export neutral charted-pair GLB, recipe, and receipt |
-| `single-leg` | 874 | `single_leg::run` | Export a single-leg package with optional chart/dye layers |
-| `single-leg-damage` | 878 | `damage_leg::run` | Export a single-leg package with zero or one active local hole/thinning mark |
-| `regional-fit` | 882 | `regional_fit::run` | Compute regional fit report for a single-leg package |
-| `wear-targets` | 886 | `wear_targets::run` | Evaluate wear targets against a single-leg fit request |
-| `yarn-sample` | 890 | `yarn_sample` | Export yarn sample data from an industrial spec |
-| `validate-industrial` | 894 | `validate_industrial` | Validate an industrial spec or recipe (optional `--coupon-json`) |
-| `dynamic-experiment` | 901 | `run_dynamic_experiment` | Run knee/ankle dynamic experiment (optional `--ablation`) |
-| `decoupled-dynamics` | 908 | `run_decoupled_dynamics` | Run decoupled dynamics report (`--max-level 0\|1\|2`) |
-| `adaptive-refinement` | 915 | `adaptive_refinement::run` | Run fixed-budget adaptive refinement benchmark and write `comparison_report.json` + `error_map.json` (see [ADAPTIVE_REFINEMENT.md](ADAPTIVE_REFINEMENT.md)) |
+| `export` | 938 | inline | Export a single preset, recipe, or industrial spec package |
+| `export-all` | 1059 | inline | Export all built-in presets |
+| `list-presets` | 926 | inline | List built-in stocking presets |
+| `list-accessory-kits` | 932 | inline | List built-in accessory kits |
+| `product-library` | 847 | `product_commands::run` → `library::run` | Add, index, copy, freeze and resolve local Product V1 revisions |
+| `migrate-product` | 847 | `product_commands::run` | Migrate a recipe to a namespaced product document |
+| `export-product` | 847 | `product_commands::run` | Export a product document package |
+| `material-look` | 856 | `material_look::run` | `list` or `apply` material look profiles |
+| `pattern-layers` | 860 | `pattern_layers::run` | Compose, edit, copy, or reorder retained design swatch pattern layers (builtin, PNG, limited SVG) |
+| `export-source-address` | 864 | `source_address::run` | Export an authored neutral LOD0 source-address map package |
+| `export-charted-pair` | 871 | `charted_pair::run` | Export neutral charted-pair GLB, recipe, and receipt |
+| `single-leg` | 878 | `single_leg::run` | Export a single-leg package with optional chart/dye layers |
+| `single-leg-damage` | 882 | `damage_leg::run` | Export a single-leg package with zero or one active local hole/thinning mark |
+| `regional-fit` | 886 | `regional_fit::run` | Compute regional fit report for a single-leg package |
+| `wear-targets` | 890 | `wear_targets::run` | Evaluate wear targets against a single-leg fit request |
+| `yarn-sample` | 894 | `yarn_sample` | Export yarn sample data from an industrial spec |
+| `validate-industrial` | 898 | `validate_industrial` | Validate an industrial spec or recipe (optional `--coupon-json`) |
+| `dynamic-experiment` | 905 | `run_dynamic_experiment` | Run knee/ankle dynamic experiment (optional `--ablation`) |
+| `decoupled-dynamics` | 912 | `run_decoupled_dynamics` | Run decoupled dynamics report (`--max-level 0\|1\|2`) |
+| `adaptive-refinement` | 919 | `adaptive_refinement::run` | Run fixed-budget adaptive refinement benchmark and write `comparison_report.json` + `error_map.json` (see [ADAPTIVE_REFINEMENT.md](ADAPTIVE_REFINEMENT.md)) |
 
 ## Export and body routing
 

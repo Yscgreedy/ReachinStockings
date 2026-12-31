@@ -9,7 +9,7 @@
 ```powershell
 python tools/check_hosiery_samples.py
 python -m unittest discover -s tools -p test_skin_metrics.py
-cargo run --release -p reachin-export --example skin_coupling > target/skin232.json
+cargo run --locked --release -p reachin-export --example skin_coupling > target/skin232.json
 $env:BLENDER_USER_RESOURCES = "$PWD/target/skin232-profile"
 & 'C:/Program Files/Blender Foundation/Blender 5.3/blender.exe' -b --factory-startup --python-exit-code 1 --python tools/render_skin_coupling.py -- --inputs target/skin232.json --out target/skin232-final --samples 32
 python tools/skin_metrics.py target/skin232-final

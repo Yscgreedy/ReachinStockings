@@ -104,27 +104,27 @@ arbitrary GLB verification is implied.
 
 ## All Exported Functions Index (`reachin_ffi.h`)
 
-Verified against `main` at `6bd637ccfbee07ea91bf6d418d71813f726695c4`: 37/37 exact match between `REACHIN_FFI_API` declarations in [`crates/reachin-ffi/include/reachin_ffi.h`](../crates/reachin-ffi/include/reachin_ffi.h) and `pub extern "C" fn` / `pub unsafe extern "C" fn` exports in `crates/reachin-ffi/src/`.
+Verified against `main` at `d427521fcc95bfa60109228b3d8a183959881f35`: 37/37 exact match between `REACHIN_FFI_API` declarations in [`crates/reachin-ffi/include/reachin_ffi.h`](../crates/reachin-ffi/include/reachin_ffi.h) and `pub extern "C" fn` / `pub unsafe extern "C" fn` exports in `crates/reachin-ffi/src/` (`lib.rs`, `multi_item.rs`, `native_attachment.rs`, `charted_pair.rs`; PR `#411` split types/handles and the 10 `multi_item` exports out of `lib.rs`).
 
 | Group | Function | Header line | Rust export |
 | --- | --- | --- | --- |
-| Version & Error | `reachin_abi_version` | 248 | `src/lib.rs:623` |
-| Version & Error | `reachin_abi_is_compatible` | 249 | `src/lib.rs:635` |
-| Version & Error | `reachin_last_error_message` | 250 | `src/lib.rs:640` |
-| Version & Error | `reachin_last_error_len` | 251 | `src/lib.rs:645` |
-| Version & Error | `reachin_clear_last_error` | 252 | `src/lib.rs:650` |
-| Version & Error | `reachin_live_handle_count` | 253 | `src/lib.rs:655` |
-| Static Assets | `reachin_generate_static_assets` | 262 | `src/lib.rs:669` |
-| Static Assets | `reachin_static_assets_free` | 266 | `src/lib.rs:828` |
-| Static Assets | `reachin_assets_get_info` | 327 | `src/lib.rs:875` |
-| Static Assets | `reachin_assets_get_lod_mesh` | 331 | `src/lib.rs:895` |
-| Static Assets | `reachin_assets_get_alignment` | 336 | `src/lib.rs:938` |
-| Static Assets | `reachin_assets_get_material` | 340 | `src/lib.rs:964` |
-| Static Assets | `reachin_assets_get_texture_u8` | 344 | `src/lib.rs:984` |
-| Static Assets | `reachin_assets_get_displacement_u16` | 349 | `src/lib.rs:1091` |
-| Static Assets | `reachin_assets_get_topology_warning` | 356 | `src/lib.rs:1150` |
-| Static Assets | `reachin_assets_get_tangent_warning` | 362 | `src/lib.rs:1168` |
-| Static Assets | `reachin_assets_get_render_budget_json_v1` | 375 | `src/lib.rs:843` |
+| Version & Error | `reachin_abi_version` | 248 | `src/lib.rs:152` |
+| Version & Error | `reachin_abi_is_compatible` | 249 | `src/lib.rs:164` |
+| Version & Error | `reachin_last_error_message` | 250 | `src/lib.rs:169` |
+| Version & Error | `reachin_last_error_len` | 251 | `src/lib.rs:174` |
+| Version & Error | `reachin_clear_last_error` | 252 | `src/lib.rs:179` |
+| Version & Error | `reachin_live_handle_count` | 253 | `src/lib.rs:184` |
+| Static Assets | `reachin_generate_static_assets` | 262 | `src/lib.rs:198` |
+| Static Assets | `reachin_static_assets_free` | 266 | `src/lib.rs:357` |
+| Static Assets | `reachin_assets_get_info` | 327 | `src/lib.rs:404` |
+| Static Assets | `reachin_assets_get_lod_mesh` | 331 | `src/lib.rs:424` |
+| Static Assets | `reachin_assets_get_alignment` | 336 | `src/lib.rs:467` |
+| Static Assets | `reachin_assets_get_material` | 340 | `src/lib.rs:493` |
+| Static Assets | `reachin_assets_get_texture_u8` | 344 | `src/lib.rs:513` |
+| Static Assets | `reachin_assets_get_displacement_u16` | 349 | `src/lib.rs:620` |
+| Static Assets | `reachin_assets_get_topology_warning` | 356 | `src/lib.rs:679` |
+| Static Assets | `reachin_assets_get_tangent_warning` | 362 | `src/lib.rs:697` |
+| Static Assets | `reachin_assets_get_render_budget_json_v1` | 375 | `src/lib.rs:372` |
 | Native Attachment | `reachin_generate_native_attachment_v1` | 275 | `src/native_attachment.rs:30` |
 | Native Attachment | `reachin_generate_dyed_native_attachment_v1` | 288 | `src/native_attachment.rs:97` |
 | Native Attachment | `reachin_generate_native_pose_optics_v1` | 300 | `src/native_attachment.rs:162` |
@@ -132,16 +132,16 @@ Verified against `main` at `6bd637ccfbee07ea91bf6d418d71813f726695c4`: 37/37 exa
 | Charted Pair V1 | `reachin_verify_charted_pair_v1` | 314 | `src/charted_pair.rs:22` |
 | Charted Pair V1 | `reachin_charted_pair_get_texture_v1` | 320 | `src/charted_pair.rs:67` |
 | Charted Pair V1 | `reachin_charted_pair_free_v1` | 324 | `src/charted_pair.rs:121` |
-| Optics V1 | `reachin_eval_opacity_v1` | 382 | `src/lib.rs:1187` |
-| Optics V1 | `reachin_filament_from_v1_rgb8` | 389 | `src/lib.rs:1213` |
-| Optics V1 | `reachin_sample_filament` | 398 | `src/lib.rs:1263` |
-| Multi-Item V1 | `reachin_multi_item_capabilities_v1` | 417 | `src/lib.rs:1462` |
-| Multi-Item V1 | `reachin_live_multi_item_handle_count` | 418 | `src/lib.rs:1467` |
-| Multi-Item V1 | `reachin_generate_multi_item_v1` | 419 | `src/lib.rs:1545` |
-| Multi-Item V1 | `reachin_multi_item_apply_edit_v1` | 433 | `src/lib.rs:1619` |
-| Multi-Item V1 | `reachin_multi_item_bundle_free` | 444 | `src/lib.rs:1695` |
-| Multi-Item V1 | `reachin_multi_item_get_manifest_json_v1` | 445 | `src/lib.rs:1706` |
-| Multi-Item V1 | `reachin_multi_item_get_item_count_v1` | 450 | `src/lib.rs:1730` |
-| Multi-Item V1 | `reachin_multi_item_get_item_id_v1` | 454 | `src/lib.rs:1750` |
-| Multi-Item V1 | `reachin_multi_item_borrow_bilateral_body_v1` | 473 | `src/lib.rs:1785` |
-| Multi-Item V1 | `reachin_multi_item_borrow_item_assets_v1` | 478 | `src/lib.rs:1819` |
+| Optics V1 | `reachin_eval_opacity_v1` | 382 | `src/lib.rs:716` |
+| Optics V1 | `reachin_filament_from_v1_rgb8` | 389 | `src/lib.rs:742` |
+| Optics V1 | `reachin_sample_filament` | 398 | `src/lib.rs:792` |
+| Multi-Item V1 | `reachin_multi_item_capabilities_v1` | 417 | `src/multi_item.rs:173` |
+| Multi-Item V1 | `reachin_live_multi_item_handle_count` | 418 | `src/multi_item.rs:178` |
+| Multi-Item V1 | `reachin_generate_multi_item_v1` | 419 | `src/multi_item.rs:256` |
+| Multi-Item V1 | `reachin_multi_item_apply_edit_v1` | 433 | `src/multi_item.rs:330` |
+| Multi-Item V1 | `reachin_multi_item_bundle_free` | 444 | `src/multi_item.rs:406` |
+| Multi-Item V1 | `reachin_multi_item_get_manifest_json_v1` | 445 | `src/multi_item.rs:417` |
+| Multi-Item V1 | `reachin_multi_item_get_item_count_v1` | 450 | `src/multi_item.rs:441` |
+| Multi-Item V1 | `reachin_multi_item_get_item_id_v1` | 454 | `src/multi_item.rs:461` |
+| Multi-Item V1 | `reachin_multi_item_borrow_bilateral_body_v1` | 473 | `src/multi_item.rs:496` |
+| Multi-Item V1 | `reachin_multi_item_borrow_item_assets_v1` | 478 | `src/multi_item.rs:530` |

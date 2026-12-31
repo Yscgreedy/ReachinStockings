@@ -21,11 +21,12 @@ ReachinStockings 以现有薄丝袜的 Rust 版型、织物和材料响应为基
 | --- | --- |
 | [reachin-core](../crates/reachin-core/src) | 配方与预设、工业规格、针织与包覆、张力和应变、OpenPBR 参数。共享算法还分布在下面几个库中。 |
 | [reachin-body](../crates/reachin-body/src) | 人台来源、坐标对齐、参考骨架和姿态。外部角色的原骨架和权重仍归宿主管理。 |
-| [reachin-geometry](../crates/reachin-geometry/src) | 贴合、裁切、拓扑、参考应变、接触与动态实验。静态入口为 `generate_stocking_assets_for_body`。 |
+| [reachin-geometry](../crates/reachin-geometry/src) | 贴合、裁切、拓扑、参考应变、自适应细分（`adaptive_subdivision/`）、连续/审计接触（`continuous_contact/`）与动态实验。静态入口为 `generate_stocking_assets_for_body`。 |
 | [reachin-textile](../crates/reachin-textile/src/baker.rs) | CPU 织物贴图烘焙，含 `bake_with_field` 和可选 Optics V1。 |
 | [reachin-export](../crates/reachin-export/src/lib.rs) | `generate_static_assets` 与文件导出共享 CPU 编译流程。`export_package_with_camera` 另负责人体文件加载、展示场景和文件交付。依赖上述四库，无 wgpu 依赖。 |
-| [reachin-gpu](../crates/reachin-gpu/src) | wgpu 实时渲染和光学诊断。依赖 core、body、geometry，WGSL 内仍混有材料计算和影棚补偿。 |
-| [Studio](../apps/reachin-studio) 与 [CLI](../crates/reachin-cli) | Studio 用 NSH、GPU 和导出库，CLI 直接使用 core 与 export。两者继续支持现有工程流。 |
+| [reachin-ffi](../crates/reachin-ffi/src) | 版本化 C ABI 共享库（`lib.rs`、`types.rs`、`handle.rs`、`multi_item.rs`、`native_attachment.rs`、`charted_pair.rs`），无 wgpu / NSH / 宿主 SDK 依赖。 |
+| [reachin-gpu](../crates/reachin-gpu/src) | 零 NSH 依赖的 wgpu 实时渲染（`renderer.rs` 及 `renderer/{passes,pipelines,prepare,resources,types}.rs`）与光学诊断；WGSL 内仍混有材料计算和影棚补偿。 |
+| [Studio](../apps/reachin-studio) 与 [CLI](../crates/reachin-cli) | Studio 为独立 Cargo 工作区（隔离 `nsh-*` 依赖），包含 Rust 控制器（`src/controller/`）、薄桥接（`src/bridge/`）、模块化旧视图（`src/ui/`），以及 NSH 0.11.1 混合 TSX 脚手架（工作区根目录的 `App.tsx`、`App.test.tsx`，TypeScript 支撑模块位于 `ui/src/`）；CLI 直接使用 core、geometry 与 export。两者继续支持现有工程流。 |
 
 ## 目标数据流
 

@@ -3,7 +3,7 @@
 > 本文定义导出包的角度遮挡近似。[CPU 光学参考与扫角向量](OPTICAL_REFERENCE.md) 分别验证此格式和单丝方向响应。原生插件的验证范围见[路线图](ROADMAP.md)。
 
 ```sh
-cargo run --release -p reachin-cli -- export --preset sheer_20d_black --out exports/optics --resolution 512 --optics-v1
+cargo run --locked --release -p reachin-cli -- export --preset sheer_20d_black --out exports/optics --resolution 512 --optics-v1
 ```
 
 `--optics-v1` 可用于 CLI 的 `export` 或 `export-all`，且宏贴图边长须在 256–1024。启用后，导出配方记录 `export.optics_v1: true`，因此使用 `--recipe` 回烘不必重复传标志。更大的导出须关闭此选项（对已启用的配方，将该字段设为 `false`）。以 `manifest.json` 的 `optics.version == 1` 为准；没有此字段时，不读取目录中可能遗留的同名文件。

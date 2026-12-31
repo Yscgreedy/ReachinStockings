@@ -27,7 +27,7 @@
 
 汇总门禁 `asset-tests`（`if: ${{ always() }}`）严格校验：`docs-and-samples` 必须 `success`；每个受控 job 在对应输出为 `'true'` 时必须 `success`，仅在输出显式为 `'false'` 时允许 `skipped`；缺失输出、意外跳过、失败或取消均失败。
 
-### `windows-checks.yml`（分类 job + 五个 Windows job + 汇总门禁 `windows-studio-and-exports`）
+### `windows-checks.yml`（分类 job + 六个 Windows job + 汇总门禁 `windows-studio-and-exports`）
 
 | Job | 门控输出 | 实际执行 |
 | --- | --- | --- |
@@ -39,7 +39,7 @@
 | `windows-static-wear-replay` | `win_wear` | 400 mm 静态穿着 CLI 与独立工作区 Studio 控制器重放（`--manifest-path apps/reachin-studio/Cargo.toml`）；纯 TSX 白名单也保留该门禁，直到 TSX 绑定层具有等价实际重放；缓存根工作区与 Studio 工作区（`windows-static-wear-replay-opt1-v2`） |
 | `windows-required-device-bundle` | `win_device` | 必需 GPU 设备的 bundle、静态图、微闪光、独立高光与接触诊断 |
 
-汇总门禁 `windows-studio-and-exports`（`if: ${{ always() }}`）要求 `classify` 必须 `success`，五个 Windows job 仅在对应输出显式为 `'false'` 且非 `FULL_RUN=true` 时允许 `skipped`，否则必须 `success`。
+汇总门禁 `windows-studio-and-exports`（`if: ${{ always() }}`）要求 `classify` 必须 `success`，六个 Windows job 仅在对应输出显式为 `'false'` 且非 `FULL_RUN=true` 时允许 `skipped`，否则必须 `success`。
 
 ### `blender-native.yml`（分类 job + 六个 Blender/Release job + 汇总门禁 `addon`）
 

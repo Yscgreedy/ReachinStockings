@@ -6,9 +6,9 @@
 
 | 字段 | 内容 |
 | --- | --- |
-| 状态 | 已提议 / 作者本地原型实测完成（Option A）；Phase 2/3 的依赖升级前置已由 `#406` 合入满足，`#399` 实机 D3D12 视口验收仍开放 |
-| 关联 Issue / PR | `#399`（开放中；`nsh-* 0.11.0 -> 0.11.1` 的升级 PR `#406` 已合入，真实 NSH 视口连续交互验收待补）、`#400`（开放中；Studio UI 架构解耦与重构） |
-| 主线参考基线 | 历史源码审计基线 `main` @ `6704a17`（当时锁定 `nsh 0.11.0`）；依赖升级后 `main` @ `c9fcbeb9` 锁定 `nsh 0.11.1` |
+| 状态 | 已提议 / 部分落地（Option A）：`#406`（`nsh 0.11.1`）、`#408`（纯控制器）、`#409`（独立工作区与 CI 分流）、`#410`（NSH 0.11.1 混合 TSX 脚手架与 `studio-ui-typecheck`/`studio-ui-checks`）、`#411`（`ui.rs` 巨石拆分为 `src/ui/*.rs`）已合入 `main`；`#399`/`#400` 实机 D3D12 视口/HMR 验收及 Phase 3.1+ 标签页迁移仍开放 |
+| 关联 Issue / PR | `#399`（开放中；真实 NSH 视口连续交互验收待补）、`#400`（开放中；Phase 3.1+ 迁移与退役旧视图待补） |
+| 主线参考基线 | 历史源码审计基线 `main` @ `6704a17`（当时锁定 `nsh 0.11.0`）；依赖升级后 `main` @ `c9fcbeb9` 锁定 `nsh 0.11.1`；当前文档核对基线 `main` @ `d427521` |
 | 本地实测环境 | 作者本地 Windows MSVC（`rustc 1.100.1`、`clippy 0.1.100`）、`nsh 0.11.1 (9b9260c)`、`NVIDIA GeForce RTX 4060 Laptop GPU (Dx12)` |
 | 验收边界说明 | 本文档为纯文档决策边界修订（Tier-0 `docs-only`），不关闭 `#399` 或 `#400`。第 3 节的 D3D12 源码计数是静态估算，第 3、4 节的本地运行记录均为**作者本地 Windows MSVC + RTX 4060 Dx12 实测报告**，不等同于 GitHub Actions CI 复现夹具或跨主机长期压测验收；独立可复现性需由后续最小可运行夹具与 CI 回执补齐 |
 
@@ -314,7 +314,7 @@ flowchart TD
 | --- | --- | --- |
 | **Phase 1** | **PR 1.1（`#399` / `#406`）** | `#406` 已升级 `nsh-*` 至 `0.11.1` 并合入 `main`（`c9fcbeb9`）；`#399` 仍开放，真实挂载 NSH D3D12 视口连续缩放/高频切换/峰值分配与 `device-loss` 验收待补（Phase 2/3 实机验收条件） |
 | **Phase 1** | **PR 1.2（本 ADR，`#407`）** | 冻结 `ADR-001` 并更新 `docs/README.md` 与 `docs/STUDIO.md` 索引；`ci_change_classifier.py` 确认 `tier: 0`（`docs-only`）；样本与 OpenPBR 映射脚本通过（不关闭 `#399`/`#400`） |
-| **Phase 2** | **PR 2.1（纯 Rust 控制器抽离）** | 从 `ui.rs` 提取零 NSH 的 `StudioController` 与 `WearController`（覆盖 22 个状态字段、10 项延迟滑块、统计快照 DTO）；保留 `windows-static-wear-replay` 原精确路径的 `Runtime` / `Panel` 双腿 400 mm 输入、动作、输出信号与 CLI 字节验证，新增独立或组合纯控制器回放；4 项 `industrial_panel` 测试 + 新增纯 Rust 控制器单测全部通过 |
-| **Phase 2** | **PR 2.2（Workspace 拆离 + CI 解耦）** | 依赖升级 `#406` 已合入；保持未结 `#399` 的实机验收要求，剥离独立 `apps/reachin-studio` Cargo Workspace 与 `Cargo.lock`（完整迁入根继承元数据与依赖）；迁移 `Launch-Studio.cmd`、`AGENTS.md`、Windows CI `--manifest-path` 及 5 处文档命令（`README.md:19`、`docs/STATIC_WEAR_TARGETS.md:132`、`docs/INDUSTRIAL.md:8`、`docs/BUNDLE_SCATTERING.md:141`、`docs/BUNDLE_FOOTPRINT.md:71`）；落地覆盖上游传递闭包的 `win_studio_rust` 与 `blender-native.yml` `classify` 门禁 |
-| **Phase 3** | **PR 3.0（Option A TSX 脚手架）** | 原子落地最小可复现夹具与脚手架（`nsh.json`、`tsconfig.json`、`App.tsx`、`App.test.tsx`、`bridge/mod.rs` 稳定 `sessionKey` HMR 保活与 7 项原生对话框）、`Launch-Studio.cmd --dev` 双模式及 `studio-ui-checks` CI lane；实测 `nsh check`、`nsh test`、D3D12 视口与 `windows-studio-and-exports` 全绿 |
-| **Phase 3** | **PR 3.1+（按 Tab 渐进迁移与退役）** | 按标签页分批迁移款式、材质、配饰、人台、导出面板及 2D Canvas 截面/张力曲线；将 `ui.rs:3842-3867` 剩余 2 项单测迁入纯 Rust 模块；等价 TSX 控件绑定层回归已覆盖双腿 400 mm 输入、动作、输出与 CLI 字节且全部功能对等验收后退役 `ui.rs` 与旧 Rust UI 模块 |
+| **Phase 2** | **PR 2.1（纯 Rust 控制器抽离）** | **已合入 `main`（`#408`）**。从 `ui.rs` 提取零 NSH 的 `StudioController` 与 `WearController`（覆盖 22 个状态字段、10 项延迟滑块、统计快照 DTO）；保留 `windows-static-wear-replay` 原精确路径的 `Runtime` / `Panel` 双腿 400 mm 输入、动作、输出信号与 CLI 字节验证，新增独立或组合纯控制器回放；4 项 `industrial_panel` 测试 + 新增纯 Rust 控制器单测全部通过 |
+| **Phase 2** | **PR 2.2（Workspace 拆离 + CI 解耦）** | **已合入 `main`（`#409`）**。依赖升级 `#406` 已合入；保持未结 `#399` 的实机验收要求，剥离独立 `apps/reachin-studio` Cargo Workspace 与 `Cargo.lock`（完整迁入根继承元数据与依赖）；迁移 `Launch-Studio.cmd`、`AGENTS.md`、Windows CI `--manifest-path` 及 5 处文档命令（`README.md:19`、`docs/STATIC_WEAR_TARGETS.md:132`、`docs/INDUSTRIAL.md:8`、`docs/BUNDLE_SCATTERING.md:141`、`docs/BUNDLE_FOOTPRINT.md:71`）；落地覆盖上游传递闭包的 `win_studio_rust` 与 `blender-native.yml` `classify` 门禁 |
+| **Phase 3** | **PR 3.0（Option A TSX 脚手架）** | **已合入 `main`（`#410`）**。落地 `nsh.json`、`tsconfig.json`、`App.tsx`、`App.test.tsx`、`bridge/mod.rs` 稳定 `sessionKey` 复用与 7 项原生对话框、`Launch-Studio.cmd --dev` 双模式及 `studio-ui-typecheck`/`studio-ui-checks` CI lane；无头测试已通过，真实 D3D12 视口与文件热更新保活仍待 `#399`/`#400` 验收 |
+| **Phase 3** | **PR 3.1+（按 Tab 渐进迁移与退役）** | **进行中（`#411` 已将 `ui.rs` 拆分为 `apps/reachin-studio/src/ui/*.rs`，`ui.rs` 降至 545 行）**。按标签页分批迁移款式、材质、配饰、人台、导出面板及 2D Canvas 截面/张力曲线；将剩余单测迁入纯 Rust 模块；等价 TSX 控件绑定层回归覆盖双腿 400 mm 输入、动作、输出与 CLI 字节且全部功能对等验收后退役旧 Rust UI 模块 |

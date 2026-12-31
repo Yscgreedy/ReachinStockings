@@ -4,7 +4,7 @@
 
 The angular parity probe in [OPTICAL_REFERENCE](OPTICAL_REFERENCE.md) covers
 the fiber reflection budget and directional lobe. This additional test calls
-the separate, actual production shader function **eval_filament_glint**
+the separate, actual production shader function [`eval_filament_glint`](../crates/reachin-gpu/src/shaders/stocking/geometry_patterns.wgsl)
 directly. It does not substitute a new lobe, modify the renderer, or measure
 absolute reflectance.
 
@@ -63,7 +63,7 @@ adjacent hashed cells at zero degrees, and maximum adjacent-active-cell
 difference across the complete sweep. It also records adapter type, explicit
 hardware status and actual CPU/GPU comparison error. These are linear shader
 signal statistics, not image flicker measurements or an SLA for frame time.
-The existing full-scene near/mid/far tests in filament_tests.rs still cover
+The existing full-scene near/mid/far tests in [`filament_tests.rs`](../crates/reachin-gpu/src/renderer/filament_tests.rs) still cover
 motion and spatial filtering in the complete preview. Real paired
 thin-hosiery angular R/T measurements are still unavailable (see
 [CALIBRATION](CALIBRATION.md)). #22 remains open for those scientific and

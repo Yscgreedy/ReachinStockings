@@ -1,12 +1,12 @@
 # `tools/` Script Index
 
-Initially verified against `main` (`6bd637ccfbee07ea91bf6d418d71813f726695c4`). Updated for #185; covers all 117 top-level scripts (33 test modules) and eight scripts in `reference_studio/` (two test modules); fixtures are listed separately. A role in this index does not imply the script runs on every PR or that a synthetic fixture constitutes measured textile calibration.
+Verified against `main` (`d427521fcc95bfa60109228b3d8a183959881f35`). Covers all 122 top-level scripts (`.py`/`.cjs`/`.rs`, including 36 `test_*.py` modules) plus `ci_main_shadow_policy.json`, 4 helper modules in `compare_blender_studio_lib/`, and 8 scripts in `reference_studio/` (2 test modules); fixtures are listed separately. A role in this index does not imply the script runs on every PR or that a synthetic fixture constitutes measured textile calibration.
 
 ## CI Gates & Packaging
 
 - Contract & schema: `asset_contract.py`, `check_product_export.py`, `check_glb_delivery.cjs`, `check_openpbr_mapping_catalog.py`, `check_hosiery_samples.py`, `check_joint_lod.py`
-- Active CI tier classification: `ci_change_classifier.py` (see [CI tiered skipping and Merge Queue](../docs/CI_TIERS.md)); `--github-output` enables active lane gating in `cpu-asset-checks.yml` and `windows-checks.yml` (default without it remains `report-only`).
-- Calibration, optics & audit: `calibrate.py`, `filament_reference.py`, `identifiability.py`, `measure_optical_coupon.py`, [`check_inverse_coupon.py`](../docs/inverse-coupon.md), `check_yarn_compression_cycle.py`, `compare_blender_studio.py`, `contact_surface_audit.py`
+- Active CI tier classification & main shadow reporting: `ci_change_classifier.py` (see [CI tiered skipping and Merge Queue](../docs/CI_TIERS.md)); `--github-output` enables active lane gating in `cpu-asset-checks.yml`, `windows-checks.yml`, and `blender-native.yml` (default without it remains `report-only`). Report-only main CI shadow observer: `ci_main_shadow.py` with pinned policy snapshot `ci_main_shadow_policy.json` (used by `main-ci-shadow.yml`).
+- Calibration, optics & audit: `calibrate.py`, `filament_reference.py`, `identifiability.py`, `measure_optical_coupon.py`, [`check_inverse_coupon.py`](../docs/inverse-coupon.md), `check_yarn_compression_cycle.py`, `compare_blender_studio.py` (helpers in [`compare_blender_studio_lib/`](compare_blender_studio_lib/): `__init__.py`, `metrics.py`, `reporting.py`, `validation.py`), `contact_surface_audit.py`
 - Bundled by `plugins/blender/build_zip.py` (lines 29-30): `reachin_single_leg_package.py` (strict preflight and ephemeral vertex-ID transport), `import_single_leg_blender.py` (opt-in standard glTF single-leg import)
 
 ## Blender 5.3 Host and Exchange Checks
@@ -24,9 +24,9 @@ Initially verified against `main` (`6bd637ccfbee07ea91bf6d418d71813f726695c4`). 
 
 ## Unit Tests
 
-35 top-level test modules:
+36 top-level test modules:
 
-- Core, contract & calibration: `test_analytic_curvature.py`, `test_asset_contract.py`, `test_calibrate.py`, `test_check_product_export.py`, `test_check_hosiery_samples.py`, `test_check_image_observations.py`, `test_check_yarn_compression_cycle.py`, `test_ci_change_classifier.py`, `test_compare_blender_studio.py`, `test_contact_surface_audit.py`
+- Core, contract & calibration: `test_analytic_curvature.py`, `test_asset_contract.py`, `test_calibrate.py`, `test_check_product_export.py`, `test_check_hosiery_samples.py`, `test_check_image_observations.py`, `test_check_yarn_compression_cycle.py`, `test_ci_change_classifier.py`, `test_ci_main_shadow.py`, `test_compare_blender_studio.py`, `test_contact_surface_audit.py`
 - Blender & optical checks: `test_blender_import_fit.py`, `test_blender_micro_normal.py`, `test_blender_single_leg.py`, `test_check_blender53_exchange.py`, `test_grazing.py`, `test_highlight_sweep_pairs.py`, `test_measure_dual_reference.py`, `test_measure_optical_coupon.py`, `test_render_binding_experiment.py`, `test_run_hosiery_blender.py`, `test_run_hosiery_samples.py`, `test_skin_metrics.py`, `test_verify_blender53_seam.py`
 - Fixtures, curvature & toe: `test_local_curvature_feasibility.py`, `test_pattern_layer_fixture.py`, `test_stitch_chart_fixture.py`, `test_toe_contact_experiment.py`, `test_toe_front_overlap.py`, `test_toe_gap_diagnostic.py`
 - Backing, curved optics, skin, highlight and certified-stack diagnostics: `test_backing_path_metrics.py`, `test_certified_stack_blender.py`, `test_curved_optics.py`, `test_highlight_profiles.py`, `test_skin_lit_response_metrics.py`, `test_strain_gradient_metrics.py`

@@ -57,4 +57,4 @@ Tests:
     cargo test --locked -p reachin-export --test all cuff_handoff::
 
 For the Blender selected-body fit safeguard and its native, pre-indented-body
-negative control, see the [Blender cuff fixture](../plugins/blender/README.md#袜口与已塑形人体49).
+negative control, see the [Blender cuff fixture](../plugins/blender/docs/RIG_DYE_AND_OPTICS.md#袜口与已塑形人体49).

@@ -5,7 +5,7 @@
 - Request schema: [multi-item-request.v1.schema.json](schemas/multi-item-request.v1.schema.json)
 - Manifest schema: [multi-item-manifest.v1.schema.json](schemas/multi-item-manifest.v1.schema.json)
 - Rust module: `reachin_export::multi_item`
-- C ABI header: [reachin_ffi.h](../crates/reachin-ffi/include/reachin_ffi.h)
+- C ABI header: [reachin_ffi.h](../crates/reachin-ffi/include/reachin_ffi.h)（实现：`crates/reachin-ffi/src/multi_item.rs`）
 
 ## 接口保证
 - Strictly additive on top of C ABI v1.0.0: existing ABI 1.0 structs, flags, `REACHIN_ABI_MAJOR`/`MINOR`, and `reachin_live_handle_count()` remain unchanged.
@@ -36,6 +36,6 @@ CI links the C11 client to the built shared library on Linux and loads the built
 该符号。两种缓冲都由 bundle 持有，在释放 bundle 后失效。其他组合报告
 `REACHIN_STATUS_NOT_AVAILABLE` 并清空视图；不选择或臆测一个可替代人体。
 
-Blender 5.3 安装版 [Independent Bilateral](../plugins/blender/README.md#独立双腿交付225165)
+Blender 5.3 安装版 [Independent Bilateral](../plugins/blender/docs/IMPORT_AND_PACKAGING.md#独立双腿交付225165)
 通过该视图与每件原有静态借用视图生成真实原生网格和分离材质，交付 LOD0。
 它不实现同侧叠穿、共有上下层光学、外部角色或额外宿主映射。

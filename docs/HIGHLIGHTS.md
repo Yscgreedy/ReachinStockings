@@ -12,7 +12,7 @@ Studio 材质页的「主高光与微结构」提供四个独立开关。配方�
 主高光宽度由 `--specular-roughness` 控制，强度由 `--specular-weight` 控制，涂层另用 `--coat-weight`、`--coat-roughness`。各向异性改变能量分布，同一视角的峰值也会随之改变。粗糙度和方向烘焙不会改写 Optics V1。微法线仍能影响最终着色法线和可见反射。
 
 ```shell
-cargo run -p reachin-cli -- export --preset sheer_20d_black --out target/highlight-demo --optics-v1 --specular-roughness 0.32 --specular-weight 1 --anisotropy 0.85 --axis-rotation 0.5 --micro-normal 0.6 --roughness-variation 0.3
+cargo run --locked -p reachin-cli -- export --preset sheer_20d_black --out target/highlight-demo --optics-v1 --specular-roughness 0.32 --specular-weight 1 --anisotropy 0.85 --axis-rotation 0.5 --micro-normal 0.6 --roughness-variation 0.3
 ```
 
 ## 保留已有配方的高光编辑
@@ -67,7 +67,7 @@ Reachin 侧栏启用 **Rebuild Material** 后打开 **Edit Highlight Controls**�
 使用隔离的 Blender 用户目录，脚本会安装临时构建的插件。输出目录须为新目录。下面以 Windows 的共享库为例。
 
 ```shell
-cargo build --release -p reachin-ffi
+cargo build --locked --release -p reachin-ffi
 blender -b --factory-startup --python-exit-code 1 --python plugins/blender/render_highlight_sweep.py -- --lib target/release/reachin_ffi.dll --out target/highlight-sweep
 ```
 

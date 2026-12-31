@@ -1,5 +1,7 @@
 # PatternLayer V1 · #190，独立输入与显式遮罩求值
 
+章节导航：[身份、来源、坐标与工艺](#身份来源坐标与工艺) · [双阶段共享求值](#双阶段共享求值) · [旧图案与缓存依赖诊断](#旧图案与缓存依赖诊断) · [冻结样例与验收](#冻结样例与验收) · [CLI 内置图案样片](#cli-内置图案样片与连续编辑) · [CLI PNG 蒙版 #191](#cli-的-png-数据与亮度蒙版191仍开放) · [CLI 静态 SVG 覆盖蒙版 #392](#cli-静态-svg-覆盖蒙版191-局部支持)
+
 本阶段新增 `reachin_core::pattern_layer::PatternLayers`，一个可独立保存、
 严格校验的**单件织花数据**及共享合成样片求值。不向 `Recipe`、Product、
 Wardrobe、现有 GPU/WGSL、baker、ABI 或资产导出增加字段/自动行为；
@@ -17,7 +19,8 @@ Wardrobe、现有 GPU/WGSL、baker、ABI 或资产导出增加字段/自动行�
 - 来源是已有 builtin 程序图案 ID，或精确引用声明的 mask asset：
   id+非零 revision+内容 SHA-256，Raster PNG（线性灰度、线性 alpha、
   指定传递函数的 RGB 亮度），SVG/重复单元/合成遮罩（标准化线性 coverage）。这些都是来源
-  元数据，不是本模块已经实现 PNG/SVG 解码、矢量光栅化或资产存储管理。
+  元数据，`reachin_core::pattern_layer` 本身不执行 PNG/SVG 解码、矢量光栅化或资产存储管理。
+  后续 `reachin_export::pattern_masks` 与 `reachin-cli`（见下文 [PNG 蒙版](#cli-的-png-数据与亮度蒙版191仍开放) 与 [静态 SVG 覆盖蒙版](#cli-静态-svg-覆盖蒙版191-局部支持)，`#191`/`#392`）已实现有界静态 PNG 解码与受限静态 SVG 栅格化。
   丢失、错误版本、重复 ID、未支持来源编码拒绝，内容 SHA 为调用方
   声明的不可变身份，下文 CLI 的 PNG 加载器负责验真内容。
 - 仅目前合成的单位局部设计面 `(u,v)∈[0,1]²`：Full 或闭合 Rect，区域
@@ -102,8 +105,7 @@ python3 -m unittest discover -s tools -p test_pattern_layer_fixture.py -v
 cargo test --locked -p reachin-core --lib pattern_layer::tests::
 ```
 
-本地环境没有 Rust 工具链，本项没有编译或运行 Rust 测试；实际 CI
-仍须通过新的核心测试和原有 CPU/资产门禁。合成数值精度容差不代表
+`#190` 初始提交说明：该核心提交编写时的本地环境没有 Rust 工具链，未在当地编译或运行 Rust 测试；托管 CI 须通过核心测试、CLI `pattern_layers::` 和原有 CPU/资产门禁。合成数值精度容差不代表
 实物标定，也不证明 Blender/UE/Studio 消费、真实材质、实际旧导出
 位级结果（生产代码路径未改）。#190 实际配方/穿戴/跨宿主接入仍开放。
 

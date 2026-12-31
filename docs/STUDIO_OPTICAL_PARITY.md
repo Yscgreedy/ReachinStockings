@@ -4,7 +4,7 @@
 
 本工具用同一份 [#60 冻结样本](../validation/asset-v1/black.rsk.json)（`sheer_20d_black`、`cc0_female_standard`、小腿角点 `1660`、512² 贴图像素 `(223, 405)`）分两层核对 Studio 生产 WGSL 与 [#62 CPU 参考](OPTICAL_REFERENCE.md)：
 
-1. **第 1 层（线性材料探针）**：复用生产 [`stocking.wgsl`](../crates/reachin-gpu/src/shaders/stocking.wgsl) 的 `filament_budget` 与 `filament_lobe`。导出遮挡使用独立的 Optics V1 WGSL 实现（有效烘焙像素），不是 Studio 片元着色路径。CPU 与 compute shader 使用同一组 `f32` 方向向量，避免把后端三角函数误差混入材质对照。在线性空间内扫 14 组 × 357 个角度（`θ ∈ [-89°, 89°]`，步长 `0.5°`），不叠加灯光台、条灯增益、Charlie 绒光或色调映射。
+1. **第 1 层（线性材料探针）**：复用生产 [`stocking/lighting_brdf.wgsl`](../crates/reachin-gpu/src/shaders/stocking/lighting_brdf.wgsl) 的 `filament_budget` 与 `filament_lobe`。导出遮挡使用独立的 Optics V1 WGSL 实现（有效烘焙像素），不是 Studio 片元着色路径。CPU 与 compute shader 使用同一组 `f32` 方向向量，避免把后端三角函数误差混入材质对照。在线性空间内扫 14 组 × 357 个角度（`θ ∈ [-89°, 89°]`，步长 `0.5°`），不叠加灯光台、条灯增益、Charlie 绒光或色调映射。
 2. **第 2 层（Studio 屏幕合成对照）**：复用 `capture_optical_diagnostic_pair`（关闭景深、辉光、飞丝、动态、配饰），在固定 `256×256` 小腿镜头下分别抓取基准、材料变化（`denier=40, oiliness=0.75`）与仅切换灯光（`fashion_softbox → high_key`）三组对照。
 
 ## 复现命令
@@ -33,7 +33,7 @@ cargo test --locked --release -p reachin-textile --all-targets
 | 项目 | 容差上限 | 说明 |
 | --- | --- | --- |
 | `v1_t`、`hole`、`yarn`、`reflected`、`residual` | `1e-6` | 沿用 #60 材料标量容差 |
-| GPU `directional` | `5e-6` | 容纳 GPU `f32` 超越函数（如 `exp`）在陡峭高斯 `filament_lobe` 上的舍入误差及 `stocking.wgsl`（`0.39894228`）与 `optics.rs`（`0.398_942_3`）常数差 |
+| GPU `directional` | `5e-6` | 容纳 GPU `f32` 超越函数（如 `exp`）在陡峭高斯 `filament_lobe` 上的舍入误差及 `stocking/lighting_brdf.wgsl`（`0.39894228`）与 `optics.rs`（`0.398_942_3`）常数差 |
 | `peak_deg`、`fwhm_deg` | `0.5°` | 允许一个扫描步长 |
 | 正视遮挡 vs `alpha` | `1/255 + 1e-6` | 允许一次 8 位量化舍入 |
 
