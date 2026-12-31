@@ -74,6 +74,7 @@ public:
         GetAlignment = LoadSymbol<decltype(GetAlignment)>(Handle, TEXT("reachin_assets_get_alignment"));
         LastError = LoadSymbol<decltype(LastError)>(Handle, TEXT("reachin_last_error_message"));
         LastErrorLength = LoadSymbol<decltype(LastErrorLength)>(Handle, TEXT("reachin_last_error_len"));
+        GetRenderBudgetJson = LoadSymbol<decltype(GetRenderBudgetJson)>(Handle, TEXT("reachin_assets_get_render_budget_json_v1"));
         if (!Generate || !Release || !GetLod || !GetAlignment || !LastError || !LastErrorLength)
         {
             Error = TEXT("The ReachinStockings DLL is missing one or more required ABI functions.");
@@ -122,6 +123,7 @@ public:
     decltype(&reachin_assets_get_info) GetInfo = nullptr;
     decltype(&reachin_assets_get_material) GetMaterial = nullptr;
     decltype(&reachin_assets_get_texture_u8) GetTexture = nullptr;
+    decltype(&reachin_assets_get_render_budget_json_v1) GetRenderBudgetJson = nullptr;
     uint32 Capabilities = 0;
     decltype(&reachin_last_error_message) LastError = nullptr;
     decltype(&reachin_last_error_len) LastErrorLength = nullptr;
@@ -251,6 +253,25 @@ bool GenerateCoreMesh(const FString& Recipe, const TArray<float>& Positions,
     Candidate.bHasTangents = (View.flags & REACHIN_LOD_HAS_TANGENTS) != 0;
     Candidate.Vertices.Append(View.vertices, static_cast<int32>(View.vertex_count));
     Candidate.Indices.Append(View.indices, static_cast<int32>(View.index_count));
+    if (Library.GetRenderBudgetJson)
+    {
+        const char* JsonPtr = nullptr;
+        size_t JsonLen = 0;
+        Status = Library.GetRenderBudgetJson(Assets.Value, &JsonPtr, &JsonLen);
+        if (Status == REACHIN_STATUS_OK)
+        {
+            if (JsonPtr && JsonLen > 0 && JsonLen <= static_cast<size_t>(MAX_int32))
+            {
+                const FUTF8ToTCHAR BudgetJson(JsonPtr, static_cast<int32>(JsonLen));
+                Candidate.RenderBudgetJson = FString(BudgetJson.Length(), BudgetJson.Get());
+            }
+        }
+        else if (Status != REACHIN_STATUS_NOT_AVAILABLE)
+        {
+            Error = Library.Failure(TEXT("Could not read render budget receipt"), Status);
+            return false;
+        }
+    }
     if (bCaptureMaterial)
     {
         ReachinAssetsInfo Info{};
