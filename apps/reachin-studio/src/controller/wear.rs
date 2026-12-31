@@ -252,4 +252,64 @@ mod tests {
         let back: WearSnapshot = serde_json::from_str(&json).expect("deserialize wear snapshot");
         assert_eq!(back, snap);
     }
+
+    #[test]
+    #[ignore = "requires both generated 400 mm packages, see STATIC_WEAR_TARGETS.md"]
+    fn controller_replays_both_cli_fixtures() {
+        use std::path::PathBuf;
+
+        let mut wear = WearController::new();
+        let roots = ["REACHIN_WEAR_LEFT", "REACHIN_WEAR_RIGHT"]
+            .map(|key| PathBuf::from(std::env::var_os(key).unwrap()));
+        for (index, root) in roots.iter().enumerate() {
+            wear.set_paths([
+                root.join("knee-high-400").display().to_string(),
+                root.join("fit-request.json").display().to_string(),
+                root.join("wear-state-request.json").display().to_string(),
+            ]);
+            assert_eq!(
+                wear.execute(WearAction::Open).unwrap(),
+                "已验证资产与快照"
+            );
+            assert_eq!(wear.selected(), index);
+            wear.execute(WearAction::Step(isize::MIN)).unwrap();
+            for step in 0..=4 {
+                if step > 0 {
+                    wear.execute(WearAction::Step(1)).unwrap();
+                }
+                assert!(wear.summary().contains(&format!("{step}/4")));
+                if step == 2 {
+                    assert!(wear.warnings().contains("overlap"));
+                }
+                if step == 3 {
+                    assert!(wear.quantities().contains("堆积预留 40.0"));
+                }
+                let out = root.join(format!("controller-{}-{step}.json", std::process::id()));
+                wear.set_output(out.display().to_string());
+                assert_eq!(
+                    wear.execute(WearAction::Report).unwrap(),
+                    "已保存诊断与褶皱交接报告"
+                );
+                assert_eq!(
+                    std::fs::read(&out).unwrap(),
+                    std::fs::read(root.join(format!("cli-{step}.json"))).unwrap()
+                );
+                std::fs::remove_file(out).unwrap();
+            }
+        }
+        wear.execute(WearAction::Edit(Adjustment::HeightMm(-10.0)))
+            .unwrap();
+        assert!(wear.summary().contains("高度 390.0"));
+        wear.execute(WearAction::Edit(Adjustment::TwistDeg(5.0)))
+            .unwrap();
+        assert!(wear.summary().contains("扭转 5.0°"));
+        assert!(wear.summary().contains("高度 390.0"));
+        wear.execute(WearAction::Select(0)).unwrap();
+        assert_eq!(wear.selected(), 0);
+        assert!(wear.summary().contains("高度 400.0"));
+        wear.execute(WearAction::Select(1)).unwrap();
+        assert_eq!(wear.selected(), 1);
+        wear.execute(WearAction::Edit(Adjustment::Reset)).unwrap();
+        assert!(wear.summary().contains("高度 400.0"));
+    }
 }

@@ -482,6 +482,35 @@ export type BodyCommand =
   | { op: "set_heel_arch"; value: number }
   | { op: "zero_pose_joints" };
 
+export type NormalConvention = "direct_x" | "open_g_l";
+export type ExportFitBasis = "preview_shape" | "target_neutral";
+export type RenderBudgetPreset = "off" | "original" | "fourfold" | "sixteenfold";
+
+export type RenderTriangleBudgetSnapshot =
+  | { mode: "original" }
+  | { mode: "4x" }
+  | { mode: "16x" }
+  | { mode: "custom"; triangles: number };
+
+export interface ExportUiMeta {
+  frozen_recipe_copy: boolean;
+  render_budget_label: string;
+  is_custom_render_budget: boolean;
+  resolutions: [number, number, number, number, number];
+}
+
+export type ExportCommand =
+  | { op: "set_normal_convention"; convention: NormalConvention }
+  | { op: "set_fit_basis"; basis: ExportFitBasis }
+  | { op: "set_macro_resolution"; resolution: number }
+  | { op: "set_optics_v1"; enabled: boolean }
+  | { op: "set_gltf_weighted_sheen"; enabled: boolean }
+  | { op: "set_require_style_topology"; strict: boolean }
+  | { op: "set_display_scene"; enabled: boolean }
+  | { op: "set_render_budget_preset"; preset: RenderBudgetPreset }
+  | { op: "set_render_budget_target"; text: string }
+  | { op: "apply_custom_render_budget"; text: string };
+
 export interface RecipeSnapshot {
   body_mesh_path?: string | null;
   body_mesh_required?: boolean;
@@ -550,9 +579,17 @@ export interface RecipeSnapshot {
     [key: string]: unknown;
   };
   export: {
+    normal_convention: NormalConvention;
     macro_resolution: number;
+    micro_resolution: number;
+    export_lods: boolean;
+    export_body_squish_morph: boolean;
     optics_v1?: boolean;
-    render_triangle_budget?: unknown;
+    gltf_weighted_sheen?: boolean;
+    require_style_topology?: boolean;
+    display_scene?: boolean;
+    fit_basis?: ExportFitBasis;
+    render_triangle_budget?: RenderTriangleBudgetSnapshot | null;
     [key: string]: unknown;
   };
   industrial: Record<string, unknown>;
@@ -589,6 +626,7 @@ export interface StudioSnapshot {
   style_ui: StyleUiMeta;
   accessories_ui: AccessoryUiMeta[];
   body_ui: BodyUiMeta;
+  export_ui: ExportUiMeta;
   local_mannequins: LocalMannequinEntry[];
   wear: WearSnapshot;
 }

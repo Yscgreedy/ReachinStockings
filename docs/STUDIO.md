@@ -3,9 +3,9 @@
 [启动 Studio](../README.md#预览) · [工业规格与单位](INDUSTRIAL.md) · [导出资产](EXPORT.md) · [UI 架构决策 (ADR-001)](adr/ADR-001-studio-ui-architecture.md)
 
 > [!NOTE]
-> Studio 为独立 Cargo 工作区（`apps/reachin-studio/Cargo.toml` + `Cargo.lock`），代码已按无框架控制器（`src/controller/`）、薄桥接层（`src/bridge/`）和拆分后的视图子模块（`src/ui/`）分层；`src/ui.rs` 已降至 545 行（`#408`–`#411`）。
-> Windows 常规预览与 `--build-only` 继续运行锁定依赖的 Release Rust Studio（`.\Launch-Studio.cmd`）；已安装 `nsh 0.11.1` CLI 的开发者可运行 `.\Launch-Studio.cmd --dev`（调用 `nsh run apps\reachin-studio`）体验 Option A Hybrid TSX 热重载壳层，详参 [ADR-001](adr/ADR-001-studio-ui-architecture.md)。
-> 开发壳层在同一个 Rust 宿主中复用控制器、视口状态和修订号；同一个视口适配器重复收到相同会话 ID 时不重建渲染器。卸载后重挂视口会创建新渲染器，重启 Rust 宿主则会丢失内存会话。无头测试只验证桥接与绑定行为；真实 D3D12 视口及文件热更新保活仍待 [#400](https://github.com/Yscgreedy/ReachinStockings/issues/400) 验证。
+> Studio 为独立 `[lib]`-only Cargo 工作区（`apps/reachin-studio/Cargo.toml` + `Cargo.lock`），代码按无框架纯 Rust 控制器（`src/controller/`）、薄桥接层（`src/bridge/`）与 NSH 0.11.1 Native TSX 五标签界面（`App.tsx` + `ui/src/tabs/{StyleTab,MaterialTab,AccessoriesTab,BodyTab,ExportTab}.tsx`）分层；旧版 Rust UI（`src/main.rs`、`src/ui.rs`、`src/accessories_ui.rs`、`src/ui/`）已在 [#400](https://github.com/Yscgreedy/ReachinStockings/issues/400) 退役。
+> Windows 启动脚本 `Launch-Studio.cmd` 统一使用 `nsh 0.11.1` CLI：默认无参运行 `nsh package` 打包并启动原生 Studio；`--build-only` 仅打包不启动；`--dev` 运行 `nsh run apps\reachin-studio` 提供 TSX 热重载；`--release-dev` 运行 `nsh run --release apps\reachin-studio` 跳过完整 LTO 打包以便本地快速测试，详参 [ADR-001](adr/ADR-001-studio-ui-architecture.md)。
+> 开发壳层在同一个 Rust 宿主中复用控制器、视口状态和修订号；同一个视口适配器重复收到相同会话 ID 时不重建渲染器。卸载后重挂视口会创建新渲染器，重启 Rust 宿主则会丢失内存会话。无头 QuickJS 与 Rust 桥接测试覆盖全部五个标签页及状态隔离；真实 D3D12 视口及文件热更新保活需在本地 Windows 桌面另行验收。
 
 Option A TSX 的右侧滚动检查器可打开「静态穿着回放」。输入单腿包目录、分区请求及穿着快照后，按实际资产侧别载入独立回放；支持步进、目标高度/扭转调整、恢复、追加 JSON 命令及保存新的快照/诊断报告。此面板只使用同一 Rust WearController，不改变视口或材质。Windows Hosted 门禁使用同次运行的实际 400 mm CLI 左右腿包，在挂载的 TSX 中产生十份报告并逐字节与 CLI 比较；属于 headless 输入/会话/导出验证，不是实际 D3D12 窗口、热重载或渲染验收。
 

@@ -7,7 +7,7 @@
 所有工业参数采用单一物理来源耦合：`OpenPbrSurface::from_recipe()` 统一计入聚合物/DPF/包覆/织物纱线长度密度光学修正（`stocking.wgsl` 与 `baker.rs` 同步读取，不重复叠加）；`effective_tension_profile()` 仅对 `Source::Nominal` 施加弹性刚度耦合，保持 `Source::Measured` 标定曲线逐位不变。
 
 切换预设或重新载入配方会重建草稿。预设保留设计旦数，改变成纱估算值时联动更新。导入时如果保存的光学旦数与成纱估算不同，Studio 会保留手动覆盖。
-样例、织法默认及重新载入配方若减少组分数，纱线面板会将失效的组分选择恢复为主纱 / 芯丝。Windows / macOS 可运行 `cargo test --manifest-path apps/reachin-studio/Cargo.toml industrial_panel_`：测试挂载实际材质面板，向其控件派发按下、文本更改与提交事件，并核对实时配方、单位/DPF 显示、组分选择、SCY/DCY 分层螺距与 ACY 网络点、缺失工艺、未限幅成纱估算和光学联动；不启动原生窗口或 GPU 渲染，也不证明实物标定结果。
+样例、织法默认及重新载入配方若减少组分数，纱线面板会将失效的组分选择恢复为主纱 / 芯丝。Windows / macOS 可运行 `cargo test --locked --manifest-path apps/reachin-studio/Cargo.toml controller::industrial::tests`、`cargo test --locked --manifest-path apps/reachin-studio/Cargo.toml --test material_bridge` 以及 `nsh test apps/reachin-studio/ui/src/MaterialTab.test.tsx`：测试覆盖控制器草稿不变量、桥接原子拒绝以及挂载实际 TSX 材质面板后的交互，核对实时配方、单位/DPF 显示、组分选择、SCY/DCY 分层螺距与 ACY 网络点、缺失工艺、未限幅成纱估算和光学联动；不启动原生窗口或 GPU 渲染，也不证明实物标定结果。
 
 ## 全预设统一工业管线
 

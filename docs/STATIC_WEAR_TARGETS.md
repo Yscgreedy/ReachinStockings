@@ -129,11 +129,11 @@ log=$(mktemp)
 REACHIN_KEEP_WEAR_FIXTURE=1 cargo test --locked -p reachin-cli --test single_leg_cli actual_400mm -- --nocapture >"$log" &&
 REACHIN_WEAR_LEFT="$(sed -n 's/^wear fixture Left //p' "$log")" \
 REACHIN_WEAR_RIGHT="$(sed -n 's/^wear fixture Right //p' "$log")" \
-cargo test --locked --manifest-path apps/reachin-studio/Cargo.toml --bin reachin-studio \
-  ui::wear::tests::studio_replays_both_cli_fixtures -- --exact --include-ignored
+cargo test --locked --manifest-path apps/reachin-studio/Cargo.toml --lib \
+  controller::wear::tests::controller_replays_both_cli_fixtures -- --exact --include-ignored
 cat "$log"
 ```
 
 每侧逐步比对基线、下滑、重叠拒绝、踝部预留、恢复五份报告的完整字节。
-Windows CI 显式执行这项 Studio 控制器测试，并检查测试确实运行成功。
+Windows CI 显式执行这项 Studio 控制器测试（`--lib`）并在 `studio-ui-checks` 中通过 `App.test.tsx` 的挂载 TSX 穿着回放校验同一组 400 mm 夹具与逐字节对照。
 它还检查单侧调整和恢复，未做屏幕像素对比。

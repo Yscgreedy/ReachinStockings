@@ -36,7 +36,7 @@ Core geometry uses right-handed Y-up coordinates in meters. Host adapters (`plug
 | Modify GLB / PBR / static export | `crates/reachin-export/src/`, `docs/EXPORT.md` | `cargo test --locked -p reachin-export` + the Node validator invocation in `cpu-asset-checks.yml` on a generated package |
 | Change C ABI header or exports | `crates/reachin-ffi/include/reachin_ffi.h`, `crates/reachin-ffi/src/`, `docs/C_ABI.md` | C11 `-fsyntax-only` check + `cargo test --locked -p reachin-ffi` |
 | Add or update CLI subcommand | `crates/reachin-cli/src/main.rs`, `docs/CLI_REFERENCE.md` | `cargo test --locked -p reachin-cli` |
-| Edit Studio desktop app | `apps/reachin-studio/src/`, `docs/STUDIO.md` | `cargo test --locked --manifest-path apps/reachin-studio/Cargo.toml` |
+| Edit Studio desktop app | `apps/reachin-studio/src/{controller,bridge}/`, `apps/reachin-studio/ui/src/`, `docs/STUDIO.md` | `cargo test --locked --manifest-path apps/reachin-studio/Cargo.toml` + `nsh check apps/reachin-studio` + `nsh test apps/reachin-studio` |
 | Pattern assets / product library | `crates/reachin-cli/src/pattern_layers/`, `crates/reachin-cli/src/product_commands/`, `validation/pattern-layer-v1/README.md`, `docs/PRODUCT_LIBRARY.md` | `cargo test --locked -p reachin-cli --test all -- pattern_layers:: product_library_commands::` |
 | Wardrobe replay / cache | `crates/reachin-core/src/wardrobe_replay.rs`, `crates/reachin-geometry/src/bin/reachin-wardrobe.rs`, `validation/wardrobe-v1/README.md` | `cargo test --locked -p reachin-core --test all wardrobe_replay::` + `cargo test --locked -p reachin-geometry --test all -- wardrobe_cache:: wardrobe_cli::` |
 | Update docs or `tools/` scripts | `docs/README.md`, `tools/README.md`, `.github/workflows/` | `python3 tools/check_hosiery_samples.py` + `tools/check_openpbr_mapping_catalog.py` |
@@ -55,7 +55,7 @@ cargo test --locked --manifest-path apps/reachin-studio/Cargo.toml
 cargo clippy --locked --manifest-path apps/reachin-studio/Cargo.toml --no-deps --all-targets -- -D warnings
 ```
 
-- **Windows Studio build check**: `.\Launch-Studio.cmd --build-only` (invokes `cargo.exe build --locked --release --manifest-path apps\reachin-studio\Cargo.toml`)
+- **Windows Studio build check**: `.\Launch-Studio.cmd --build-only` (invokes `nsh package apps\reachin-studio --target windows -o apps\reachin-studio\.nsh\out`, requires `nsh 0.11.1`; use `.\Launch-Studio.cmd --dev` for TSX hot-reload or `--release-dev` for fast local release testing)
 - **C ABI header syntax check (Linux/macOS)**: `cc -std=c11 -Wall -Wextra -Werror -x c -fsyntax-only -I crates/reachin-ffi/include crates/reachin-ffi/include/reachin_ffi.h`
 - **CPU-only environments**: run the 7-crate CPU test slice above plus `tools/check_openpbr_mapping_catalog.py` and relevant `python3 -m unittest` suites under `tools/`; record GPU, Windows, and Blender 5.3 checks as not run locally. Claim CI verification only after the relevant checks actually pass on the reviewed revision; distinguish synthetic or source-only diagnostics from host and measured-textile acceptance.
 

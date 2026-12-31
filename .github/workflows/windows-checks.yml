@@ -106,7 +106,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: "apps/reachin-studio -> target"
-          shared-key: windows-studio-rust-opt1-v1
+          shared-key: windows-studio-rust-opt1-v2
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Run standalone Studio Rust tests and verify the bridge receipts
         shell: pwsh
@@ -117,15 +117,35 @@ jobs:
           foreach ($test in @(
             'native_module_generates_complete_typescript_declarations',
             'session_store_preserves_state_across_bridge_reattach_and_counts_adapter_binds',
-            'scene_bridge_bundled_commands_and_refusals_preserve_unrelated_state'
+            'material_override_bridge_checks_all_eight_fields_before_mutating',
+            'scene_bridge_bundled_commands_and_refusals_preserve_unrelated_state',
+            'style_bridge_commands_refusals_and_ui_meta_preserve_unrelated_state',
+            'style_ui_meta_tracks_legacy_decoration_and_clear_removes_it',
+            'material_bridge_look_and_render_ops_and_atomic_refusals',
+            'material_bridge_yarn_mechanics_deferred_staging_and_private_draft_invariants',
+            'accessories_bridge_kits_primitives_layer_ops_and_anchors',
+            'accessories_bridge_all_eight_shape_variants_materials_and_atomic_refusals',
+            'body_bridge_models_finish_joints_draft_and_allowlist_enforcement',
+            'export_bridge_profile_budget_optics_and_atomic_refusals',
+            'frozen_product_import_updates_export_ui_meta_and_enforces_fresh_copy_save_guard'
           )) {
             if (@($receipt | Where-Object { [string]$_ -ceq "test $test ... ok" }).Count -ne 1) {
               throw "Required Studio bridge test did not pass exactly once: $test"
             }
           }
-      - name: Build standalone Studio binary
-        run: cargo +stable-x86_64-pc-windows-msvc build --locked --manifest-path apps/reachin-studio/Cargo.toml
-      - run: .\Launch-Studio.cmd --help
+      - name: Build standalone Studio native library
+        run: cargo +stable-x86_64-pc-windows-msvc build --locked --manifest-path apps/reachin-studio/Cargo.toml --lib
+      - name: Verify Launch-Studio.cmd CLI help
+        shell: pwsh
+        run: |
+          $help = (& .\Launch-Studio.cmd --help 2>&1) -join "`n"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host $help
+          foreach ($flag in @('--build-only', '--dev', '--release-dev')) {
+            if (-not $help.Contains($flag)) {
+              throw "Launch-Studio.cmd --help missing expected flag: $flag"
+            }
+          }
 
   # Option A Hybrid TSX + QuickJS type checks, declaration generation, and headless UI tests.
   studio-ui-typecheck:
@@ -210,7 +230,7 @@ jobs:
         if: steps.nsh-rust-cache.outputs.cache-hit != 'true'
         with:
           workspaces: "apps/reachin-studio -> target"
-          shared-key: windows-studio-rust-opt1-v1
+          shared-key: windows-studio-rust-opt1-v2
           save-if: false
       - name: Restore NSH Go TypeScript 7.0.2 compiler
         id: nsh-tsc-cache
@@ -388,8 +408,20 @@ jobs:
           )
           $appTest = 'apps/reachin-studio/App.test.tsx'
           $sceneTest = 'apps/reachin-studio/ui/src/ScenePanel.test.tsx'
+          $requiredTabTests = @(
+            'apps/reachin-studio/ui/src/StyleTab.test.tsx',
+            'apps/reachin-studio/ui/src/MaterialTab.test.tsx',
+            'apps/reachin-studio/ui/src/AccessoriesTab.test.tsx',
+            'apps/reachin-studio/ui/src/BodyTab.test.tsx',
+            'apps/reachin-studio/ui/src/ExportTab.test.tsx'
+          )
           if ($tests.Count -eq 0 -or $appTest -cnotin $tests -or $sceneTest -cnotin $tests) {
             throw "No tracked Studio TSX tests, or required test missing: $appTest / $sceneTest"
+          }
+          foreach ($tabTest in $requiredTabTests) {
+            if ($tabTest -cnotin $tests) {
+              throw "Required Studio tab test file missing: $tabTest"
+            }
           }
 
           # NSH verbose Cargo progress is on stderr; stdout is versioned JSON.
@@ -432,6 +464,15 @@ jobs:
             throw "Required NSH test did not pass exactly once: $sceneTest / $sceneName"
           }
           Write-Host "NSH passed: $sceneTest / $sceneName"
+          foreach ($tabTest in $requiredTabTests) {
+            $tabFiles = @($report.files | Where-Object { $_.file.Replace([char]92,[char]47) -ceq $tabTest })
+            $passedTests = @($tabFiles[0].tests | Where-Object { $_.status -ceq 'passed' })
+            $failedTests = @($tabFiles[0].tests | Where-Object { $_.status -cne 'passed' })
+            if ($tabFiles.Count -ne 1 -or $passedTests.Count -lt 1 -or $failedTests.Count -ne 0) {
+              throw "Required Studio tab test file did not pass cleanly: $tabTest"
+            }
+            Write-Host "NSH passed: $tabTest ($($passedTests.Count) tests)"
+          }
           Write-Host "NSH summary: $($report.summary.passed) passed, $($report.summary.failed) failed, $($report.summary.skipped) skipped"
       - name: Verify mounted TSX exports against the original CLI reports
         shell: pwsh
@@ -453,7 +494,7 @@ jobs:
           workspaces: |
             . -> target
             apps/reachin-studio -> target
-          shared-key: windows-static-wear-replay-opt1-v2
+          shared-key: windows-static-wear-replay-opt1-v3
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       # The replay invokes two package-specific test targets. Build those
       # feature sets here so its 4-minute cap measures the live replay.
@@ -462,7 +503,7 @@ jobs:
         run: |
           cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-cli --test single_leg_cli --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path apps/reachin-studio/Cargo.toml --bin reachin-studio --no-run
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path apps/reachin-studio/Cargo.toml --lib --no-run
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Replay both actual 400 mm CLI packages in the Studio controller
         timeout-minutes: 4
@@ -479,9 +520,9 @@ jobs:
           $env:REACHIN_WEAR_LEFT = $left[0].Matches[0].Groups[1].Value
           $env:REACHIN_WEAR_RIGHT = $right[0].Matches[0].Groups[1].Value
           $receipt = Join-Path $env:RUNNER_TEMP 'studio-static-wear-replay.log'
-          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path apps/reachin-studio/Cargo.toml --bin reachin-studio ui::wear::tests::studio_replays_both_cli_fixtures -- --exact --include-ignored 2>&1 | Tee-Object -FilePath $receipt
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path apps/reachin-studio/Cargo.toml --lib controller::wear::tests::controller_replays_both_cli_fixtures -- --exact --include-ignored 2>&1 | Tee-Object -FilePath $receipt
           if ($LASTEXITCODE -ne 0) { throw 'Studio controller replay failed' }
-          if (@(Select-String -LiteralPath $receipt -Pattern '^test ui::wear::tests::studio_replays_both_cli_fixtures \.\.\. ok$').Count -ne 1) { throw 'Required actual Studio controller test did not run' }
+          if (@(Select-String -LiteralPath $receipt -Pattern '^test controller::wear::tests::controller_replays_both_cli_fixtures \.\.\. ok$').Count -ne 1) { throw 'Required actual Studio controller test did not run' }
           if ('${{ needs.classify.outputs.studio_ui }}' -eq 'true') {
             .\ci\windows\studio-tsx-wear-fixtures.ps1 -Mode Stage -Root (Join-Path $env:RUNNER_TEMP 'reachin-tsx-wear-fixture')
           }

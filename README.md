@@ -16,8 +16,8 @@ ReachinStockings 用 Rust 生成针织袜类网格、织物与材质。Studio �
 
 ## 预览
 
-- **macOS**：安装 Rust 后，在项目根目录运行 `cargo run --locked --release --manifest-path apps/reachin-studio/Cargo.toml`。
-- **Windows x64**：安装 Rust 的 MSVC 工具链和 Visual Studio C++ Build Tools（含 Windows SDK），并使用支持 Direct3D 12 的显卡和驱动。在仓库目录双击 `Launch-Studio.cmd`，或在 PowerShell 运行 `.\Launch-Studio.cmd`。它使用锁定依赖构建并启动 Release 版；若只想构建，运行 `.\Launch-Studio.cmd --build-only`。首次构建可能需要下载 Cargo 依赖。若预览不可用，仍可通过下方 CLI 导出，无需 GPU。
+- **macOS**：安装 Rust 和 `nsh 0.11.1` CLI 后，在项目根目录运行 `nsh run --release apps/reachin-studio`（热重载开发可用 `nsh run apps/reachin-studio`，打包 `.app` 可用 `nsh package apps/reachin-studio --target macos -o apps/reachin-studio/.nsh/out`）。
+- **Windows x64**：安装 Rust 的 MSVC 工具链、Visual Studio C++ Build Tools（含 Windows SDK）和 `nsh 0.11.1` CLI，并使用支持 Direct3D 12 的显卡和驱动。在仓库目录双击 `Launch-Studio.cmd`，或在 PowerShell 运行 `.\Launch-Studio.cmd`。默认调用 `nsh package` 打包并启动原生 TSX Studio；仅打包运行 `.\Launch-Studio.cmd --build-only`，TSX 热重载开发运行 `.\Launch-Studio.cmd --dev`，本地快速 Release 运行 `.\Launch-Studio.cmd --release-dev`。首次构建可能需要下载 Cargo 依赖。若预览不可用，仍可通过下方 CLI 导出，无需 GPU。
 
 选择 20D 薄袜，在「材质 → 外观」调整透肤和丝光。查看[材质面板与高光参数](docs/STUDIO.md)或[工业规格与预设](docs/INDUSTRIAL.md)。
 
@@ -53,6 +53,8 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 ```sh
 cargo test --locked --manifest-path apps/reachin-studio/Cargo.toml
 cargo clippy --locked --manifest-path apps/reachin-studio/Cargo.toml --no-deps --all-targets -- -D warnings
+nsh check apps/reachin-studio
+nsh test apps/reachin-studio
 ```
 
 样品校验命令只校验四类样品输入和哈希。运行 `cargo test --locked -p reachin-gpu sheer_detail_is_reserved_for_macro_views` 可生成三档视距对照图 `exports/sheer_distance.png`。没有可用的 wgpu 适配器时会跳过离屏渲染。

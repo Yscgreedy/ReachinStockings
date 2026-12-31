@@ -44,7 +44,7 @@ test("mounted TSX 5-tab Studio shell, StyleTab, and BottomDock control native st
 
     await app.press("id:tab-export");
     expect(app.accessibility("id:tab-export")?.selected).toBe(true);
-    expect(app.shows("工程导出与配方管理")).toBe(true);
+    expect(app.shows("工程资产导出")).toBe(true);
 
     await app.press("id:tab-style");
     expect(app.accessibility("id:tab-style")?.selected).toBe(true);

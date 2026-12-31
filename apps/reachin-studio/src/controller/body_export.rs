@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use reachin_core::{
-    BodyInputOrientation, BodyInputUnits, BuiltinMannequin, ExportProfile, ExternalBodyInput,
-    MannequinFinish, Recipe,
-    render_budget::RenderTriangleBudget,
+    BodyInputOrientation, BodyInputUnits, BuiltinMannequin, ExportFitBasis, ExportProfile,
+    ExternalBodyInput, MannequinFinish, NormalConvention, Recipe,
     product_library::{FROZEN_SNAPSHOT_LIMIT, FrozenRecipeSnapshot, snapshot_sha256},
+    render_budget::RenderTriangleBudget,
 };
 use reachin_export::{
     DisplayCamera, ExportReport, export_package_with_camera, validate_optics_v1_resolution,
@@ -514,7 +514,35 @@ impl StudioController {
         Ok(())
     }
 
-    // ── Export-Only Render Triangle Budget & Asset Export ─────────────────────
+    // ── Export Profile Settings & Export-Only Render Triangle Budget ──────────
+
+    pub fn set_normal_convention(&mut self, convention: NormalConvention) {
+        self.mutate(move |rc| rc.export.normal_convention = convention);
+    }
+
+    pub fn set_fit_basis(&mut self, basis: ExportFitBasis) {
+        self.mutate(move |rc| rc.export.fit_basis = basis);
+    }
+
+    pub fn set_macro_resolution(&mut self, resolution: u32) {
+        self.mutate(move |rc| rc.export.macro_resolution = resolution);
+    }
+
+    pub fn set_optics_v1(&mut self, enabled: bool) {
+        self.mutate(move |rc| rc.export.optics_v1 = enabled);
+    }
+
+    pub fn set_gltf_weighted_sheen(&mut self, enabled: bool) {
+        self.mutate(move |rc| rc.export.gltf_weighted_sheen = enabled);
+    }
+
+    pub fn set_require_style_topology(&mut self, strict: bool) {
+        self.mutate(move |rc| rc.export.require_style_topology = strict);
+    }
+
+    pub fn set_display_scene(&mut self, enabled: bool) {
+        self.mutate(move |rc| rc.export.display_scene = enabled);
+    }
 
     pub fn set_render_budget_target(&mut self, target: String) {
         self.render_budget_target = target;

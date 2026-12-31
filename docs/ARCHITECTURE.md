@@ -26,7 +26,7 @@ ReachinStockings 以现有薄丝袜的 Rust 版型、织物和材料响应为基
 | [reachin-export](../crates/reachin-export/src/lib.rs) | `generate_static_assets` 与文件导出共享 CPU 编译流程。`export_package_with_camera` 另负责人体文件加载、展示场景和文件交付。依赖上述四库，无 wgpu 依赖。 |
 | [reachin-ffi](../crates/reachin-ffi/src) | 版本化 C ABI 共享库（`lib.rs`、`types.rs`、`handle.rs`、`multi_item.rs`、`native_attachment.rs`、`charted_pair.rs`），无 wgpu / NSH / 宿主 SDK 依赖。 |
 | [reachin-gpu](../crates/reachin-gpu/src) | 零 NSH 依赖的 wgpu 实时渲染（`renderer.rs` 及 `renderer/{passes,pipelines,prepare,resources,types}.rs`）与光学诊断；WGSL 内仍混有材料计算和影棚补偿。 |
-| [Studio](../apps/reachin-studio) 与 [CLI](../crates/reachin-cli) | Studio 为独立 Cargo 工作区（隔离 `nsh-*` 依赖），包含 Rust 控制器（`src/controller/`）、薄桥接（`src/bridge/`）、模块化旧视图（`src/ui/`），以及 NSH 0.11.1 混合 TSX 脚手架（工作区根目录的 `App.tsx`、`App.test.tsx`，TypeScript 支撑模块位于 `ui/src/`）；CLI 直接使用 core、geometry 与 export。两者继续支持现有工程流。 |
+| [Studio](../apps/reachin-studio) 与 [CLI](../crates/reachin-cli) | Studio 为独立 `[lib]`-only Cargo 工作区（隔离 `nsh-*` 依赖），包含纯 Rust 控制器（`src/controller/`）、薄桥接（`src/bridge/`），以及 NSH 0.11.1 混合 TSX 五标签界面（工作区根目录的 `App.tsx`、`App.test.tsx`，界面与测试位于 `ui/src/`）；CLI 直接使用 core、geometry 与 export。两者继续支持现有工程流。 |
 
 ## 目标数据流
 
