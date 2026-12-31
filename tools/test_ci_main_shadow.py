@@ -152,6 +152,7 @@ class ShadowTest(unittest.TestCase):
     def test_exact_result_estimates_no_activation(self):
         report = self.assess()
         self.assertEqual(report["assessment"], "exact-pr-test-receipts")
+        self.assertNotIn("diagnostic", report)
         self.assertEqual(report["test_merge"], MERGE)
         self.assertEqual(report["candidate_pr_runner_seconds_proxy"], 60)
         self.assertEqual([row["job"] for row in report["candidates"]], ["python-qa"])
@@ -187,9 +188,126 @@ class ShadowTest(unittest.TestCase):
         self.data[DIFF]["files"] = []
         self.rejects("incomplete-change-list")
 
-    def test_workflow_blob_changed_keeps_all(self):
+    def mismatch(self):
+        report = self.assess()
+        diagnostic = report.pop("diagnostic")
+        self.assertEqual(report, {
+            "mode": "shadow-only", "assessment": "keep-full",
+            "reason": "unreviewed-workflow-or-classifier-revision",
+        })
+        self.assertEqual(diagnostic["stage"], "policy-tree")
+        return diagnostic
+
+    def test_pinned_input_cannot_mask_nonworkflow_in_workflows(self):
+        path = "tools/ci_change_classifier.py"
+        tree = self.data[f"git/trees/{TREE}?recursive=1"]
+        tree["tree"].append({"path": path, "mode": "100644", "sha": AFTER})
+        self.policy["inputs"][path] = ["100644", AFTER]
+        with patch.object(shadow, "policy_diagnostic") as diagnostic:
+            shadow.verify_policy_entries(tree, self.policy)
+            diagnostic.assert_not_called()
+
+        self.policy["workflows"][path] = {"blob": BLOB}
+        with self.assertRaisesRegex(shadow.KeepFull, "^unreviewed-workflow-or-classifier-revision$"):
+            shadow.verify_policy_entries(tree, self.policy)
+        change, = self.mismatch()["changes"]
+        self.assertEqual((change["path"], change["change"]), (path, "removed"))
+
+        self.policy["inputs"][path] = ["100644", BEFORE]
+        changes = self.mismatch()["changes"]
+        self.assertEqual([(row["path"], row["change"]) for row in changes],
+                         [(path, "removed"), (path, "changed")])
+
+    def test_diagnostic_cannot_override_prior_rejection(self):
         self.data[f"git/trees/{TREE}?recursive=1"]["tree"][0]["sha"] = BEFORE
+        del self.policy["inputs"]
         self.rejects("unreviewed-workflow-or-classifier-revision")
+
+    def test_workflow_and_pinned_input_both_changed(self):
+        rows = self.data[f"git/trees/{TREE}?recursive=1"]["tree"]
+        path = "tools/ci_change_classifier.py"
+        rows[0]["sha"] = BEFORE
+        rows.append({"path": path, "mode": "100644", "sha": AFTER})
+        self.policy["inputs"][path] = ["100644", BLOB]
+        changes = self.mismatch()["changes"]
+        self.assertEqual([(row["path"], row["actual"]["sha"]) for row in changes],
+                         [(WF, BEFORE), (path, AFTER)])
+
+    def test_all_policy_scopes_reported_in_path_order(self):
+        actions, classifier = ".github/actions", "tools/ci_change_classifier.py"
+        extra = ".github/workflows/new.yml"
+        self.policy["inputs"] = {actions: ["040000", TREE], classifier: ["100644", BLOB]}
+        rows = self.data[f"git/trees/{TREE}?recursive=1"]["tree"]
+        rows[0]["sha"] = BEFORE
+        rows.extend([
+            {"path": extra, "mode": "100644", "sha": HEAD},
+            {"path": shadow.WORKFLOW, "mode": "100644", "sha": HEAD},
+            {"path": actions, "mode": "040000", "sha": AFTER},
+            {"path": actions + "/test/action.yml", "mode": "100644", "sha": HEAD},
+        ])
+        result = self.mismatch()
+        rows.reverse()
+        self.assertEqual(self.mismatch(), result)
+        self.assertEqual(result["total"], 4)
+        self.assertFalse(result["truncated"])
+        changes = result["changes"]
+        self.assertEqual([(c["path"], c["change"]) for c in changes], [
+            (actions, "changed"), (WF, "changed"), (extra, "added"), (classifier, "removed"),
+        ])
+        self.assertEqual(changes[0]["expected"], {"mode": "040000", "sha": TREE})
+        self.assertEqual(changes[0]["actual"], {"mode": "040000", "sha": AFTER})
+        self.assertEqual(changes[1]["actual"], {"mode": "100644", "sha": BEFORE})
+        self.assertIsNone(changes[2]["expected"])
+        self.assertIsNone(changes[3]["actual"])
+
+    def test_pinned_input_alone_and_missing_evidence(self):
+        path = "tools/ci_change_classifier.py"
+        self.policy["inputs"][path] = ["100644", BLOB]
+        rows = self.data[f"git/trees/{TREE}?recursive=1"]["tree"]
+        rows.append({"path": path, "mode": "100644", "sha": BLOB})
+        self.assertEqual(self.assess()["assessment"], "exact-pr-test-receipts")
+        rows[-1]["sha"] = AFTER
+        change, = self.mismatch()["changes"]
+        self.assertEqual((change["path"], change["change"]), (path, "changed"))
+        del rows[-1]["sha"]
+        report = self.assess()
+        self.assertEqual(report["assessment"], "keep-full")
+        self.assertEqual(report["reason"], "evidence-unavailable-or-invalid")
+        self.assertEqual(report["diagnostic"], {"stage": "policy-tree", "cause": "invalid-shape"})
+
+    def test_mode_only_and_missing_workflow(self):
+        rows = self.data[f"git/trees/{TREE}?recursive=1"]["tree"]
+        rows[0]["mode"] = "100755"
+        change, = self.mismatch()["changes"]
+        self.assertEqual(change["change"], "changed")
+        self.assertEqual(change["actual"], {"mode": "100755", "sha": BLOB})
+        rows.clear()
+        self.assertEqual(self.mismatch()["changes"][0]["change"], "removed")
+
+    def test_policy_diagnostic_bound(self):
+        rows = self.data[f"git/trees/{TREE}?recursive=1"]["tree"]
+        rows.extend({"path": f".github/workflows/{i:02}.yml", "mode": "100644", "sha": BLOB}
+                    for i in reversed(range(32)))
+        result = self.mismatch()
+        self.assertFalse(result["truncated"])
+        rows.append({"path": ".github/workflows/z.yml", "mode": "100644", "sha": HEAD})
+        more = self.mismatch()
+        self.assertEqual(more["total"], 33)
+        self.assertTrue(more["truncated"])
+        self.assertEqual(len(more["changes"]), 32)
+        self.assertEqual(more["changes"], result["changes"])
+
+    def test_unreliable_tree_and_earlier_rejection(self):
+        tree = self.data[f"git/trees/{TREE}?recursive=1"]
+        tree["tree"].append({"path": ".github/workflows/secret\n", "mode": "secret", "sha": "secret"})
+        self.assertNotIn("secret", str(self.mismatch()))
+        tree["truncated"] = True
+        self.rejects("truncated-tree")
+        tree["truncated"] = False
+        tree["tree"].append(tree["tree"][0])
+        self.assertEqual(self.assess()["diagnostic"], {"stage": "policy-tree", "cause": "invalid-shape"})
+        self.data[DIFF]["files"][0]["status"] = "removed"
+        self.rejects("ambiguous-or-destructive-diff")
 
     def test_missing_specialty_run_keeps_all(self):
         new = ".github/workflows/specialty.yml"

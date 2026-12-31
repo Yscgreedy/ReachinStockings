@@ -118,6 +118,12 @@ class KeepFull(RuntimeError):
     """Only constant, redacted reason codes are exposed."""
 
 
+class PolicyMismatch(KeepFull):
+    def __init__(self, diagnostic):
+        super().__init__("unreviewed-workflow-or-classifier-revision")
+        self.diagnostic = diagnostic
+
+
 class EvidenceUnavailable(Exception):
     def __init__(self, stage, cause, http_status=None):
         self.diagnostic = {"stage": stage, "cause": cause}
@@ -313,16 +319,62 @@ def compare_paths(comp, before, after, pr):
     return paths
 
 
+def fingerprint(entry):
+    if entry is None:
+        return None
+    mode, sha = entry
+    # Never echo arbitrary API strings to logs or the Markdown summary.
+    return {
+        "mode": mode if mode in ("040000", "100644", "100755", "120000", "160000") else None,
+        "sha": sha if isinstance(sha, str) and SHA.fullmatch(sha) else None,
+    }
+
+
 def verify_policy_entries(source_tree, policy):
     require(source_tree["truncated"] is False, "truncated-tree")
     entries = {e["path"]: (e["mode"], e["sha"]) for e in source_tree["tree"]}
+    if len(entries) != len(source_tree["tree"]):
+        raise ValueError("duplicate tree path")
     actual = {
-        path: blob for path, blob in entries.items()
+        path: entry for path, entry in entries.items()
         if path.startswith(".github/workflows/") and path != WORKFLOW
     }
-    require(actual == {path: ("100644", spec["blob"]) for path, spec in policy["workflows"].items()}
-            and all(entries.get(path) == tuple(value) for path, value in policy["inputs"].items()),
-            "unreviewed-workflow-or-classifier-revision")
+    expected = {path: ("100644", spec["blob"]) for path, spec in policy["workflows"].items()}
+    # Keep the original trust predicates separate, including short-circuit order.
+    if actual == expected and all(entries.get(path) == tuple(value)
+                                  for path, value in policy["inputs"].items()):
+        return
+
+    # A malformed later input must never supersede an established rejection.
+    try:
+        diagnostic = policy_diagnostic(actual, expected, entries, policy["inputs"])
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise KeepFull("unreviewed-workflow-or-classifier-revision") from None
+    raise PolicyMismatch(diagnostic)
+
+
+def policy_diagnostic(actual, expected, entries, inputs):
+    """Compare each scope independently, only after the trust check failed."""
+    differences = [
+        (path, expected.get(path), actual.get(path))
+        for path in actual.keys() | expected.keys() if actual.get(path) != expected.get(path)
+    ]
+    for path, value in inputs.items():
+        pinned = tuple(value)
+        if entries.get(path) != pinned:
+            differences.append((path, pinned, entries.get(path)))
+
+    differences.sort(key=lambda row: row[0])
+    changes = []
+    for path, before, after in differences[:32]:
+        changes.append({
+            "path": path if re.fullmatch(r"[A-Za-z0-9_./-]{1,256}", path) else "[redacted]",
+            "change": "added" if before is None else "removed" if after is None else "changed",
+            "expected": fingerprint(before),
+            "actual": fingerprint(after),
+        })
+    return {"stage": "policy-tree", "total": len(differences),
+            "truncated": len(differences) > len(changes), "changes": changes}
 
 
 def validate_job(job, run, checks, enabled, merged_at):
@@ -473,6 +525,9 @@ def observe(api, event_name, event, expected_head, policy):
 def assess(api, event_name, event, expected_head, policy):
     try:
         report = observe(api, event_name, event, expected_head, policy)
+    except PolicyMismatch as error:
+        report = {"mode": "shadow-only", "assessment": "keep-full",
+                  "reason": str(error), "diagnostic": error.diagnostic}
     except KeepFull as error:
         report = {"mode": "shadow-only", "assessment": "keep-full", "reason": str(error)}
     except EvidenceUnavailable as error:
