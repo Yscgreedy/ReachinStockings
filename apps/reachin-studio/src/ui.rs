@@ -154,12 +154,7 @@ pub fn StudioApp() -> impl IntoElement {
         pose_seg = pose_seg.child(compact_seg_item(
             pose_label(preset),
             move || !c1.recipe.get().pose.animate_walk && c1.recipe.get().pose.preset == preset,
-            move || {
-                c2.mutate(|r| {
-                    r.pose.animate_walk = false;
-                    r.pose.preset = preset;
-                });
-            },
+            move || c2.exec(|ctrl| ctrl.set_pose_preset(preset)),
         ));
     }
     let mut light_seg = segmented_well();
