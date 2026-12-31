@@ -7,7 +7,7 @@ pub mod session_store;
 use nsh_core::JsonValue;
 use nsh_core::prelude::{Instance, Registry, class};
 use nsh_gpu::GpuRegistry;
-use reachin_core::{BuiltinMannequin, CutType, LightingPreset, PosePreset, StyleProfile};
+use reachin_core::{BuiltinMannequin, CutType, LightingPreset, PatternType, PosePreset, StyleProfile, WeaveType};
 use reachin_export::wear_targets::Adjustment;
 use serde::Deserialize;
 
@@ -55,6 +55,9 @@ enum SceneCommand {
     ChooseBuiltin { mannequin: BuiltinMannequin },
     SetCut { cut: CutType },
     SetLighting { lighting: LightingPreset },
+    SetWeave { weave: WeaveType },
+    SetPattern { pattern: PatternType },
+    SetStyleProfile { profile: StyleProfile },
     SetPosePreset { preset: PosePreset },
     SetPoseAdjustment { field: PoseAdjustmentField, value: f64 },
     SetWalk { enabled: bool },
@@ -215,6 +218,9 @@ impl StudioBridge {
             SceneCommand::ChooseBuiltin { mannequin } => ctrl.choose_builtin(mannequin),
             SceneCommand::SetCut { cut } => ctrl.set_cut_type(cut),
             SceneCommand::SetLighting { lighting } => ctrl.set_lighting(lighting),
+            SceneCommand::SetWeave { weave } => ctrl.set_weave_type(weave),
+            SceneCommand::SetPattern { pattern } => { ctrl.mutate(|rc| rc.textile.pattern = pattern); }
+            SceneCommand::SetStyleProfile { profile } => ctrl.set_style_profile(profile),
             SceneCommand::SetPosePreset { preset } => {
                 // This panel offers the six static diagnostic poses. The native legacy
                 // cycle still supports all eight; no implicit remapping or extra commands.
