@@ -172,7 +172,7 @@ def compare_claim(actual, claimed, label):
         require(type(actual) is type(claimed) and actual == claimed, f"{label}: measurement status differs")
 
 
-def check_view(name, settings, folder, report, chart, materials):
+def check_view(name, settings, folder, report, chart, materials, face_rows=None):
     closure_isolation = report["schema"] == "reachin-blender-full-leg-strain.v2"
     seed0, seed1 = report["sample_settings"]["seeds"]
     require(seed0 != seed1, "duplicate seed labels")
@@ -308,16 +308,25 @@ def check_view(name, settings, folder, report, chart, materials):
                         and control["isolated_material_delta_status"] == "within_engineering_tolerance",
                         "isolated Alpha first-hit or paired intervention exceeds tolerance")
             check_beauty_row(row["lights"], frames, keep)
+            if face_rows is not None:
+                from strain_face_response import face_response
+                face_rows.append(face_response(name, region, band, keep, fi, rel, mu, optics, captures, isolated))
     return int(accepted.sum()), set(by_key)
 
 
-def run(folder, pinned_receipt):
+def run(folder, pinned_receipt, face_report=None):
     require(bpy.app.version[:2] == (5, 3), "replay requires Blender 5.3")
     path = checked_file(folder, "full_leg_strain_receipt.json", pinned_receipt)
     report = json.loads(path.read_bytes())
     require(report["schema"] in ("reachin-blender-full-leg-strain.v1", "reachin-blender-full-leg-strain.v2"),
             "unexpected report schema")
     closure_isolation = report["schema"] == "reachin-blender-full-leg-strain.v2"
+    face_rows = None
+    if face_report is not None:
+        require(closure_isolation, "face report requires v2 isolated Alpha controls")
+        require(not face_report.resolve().is_relative_to(folder.resolve()), "write face report outside evidence")
+        require(not face_report.exists(), "face report already exists")
+        face_rows = []
     if closure_isolation:
         require(report["closure_protocol"] == {
             "id": CLOSURE_PROTOCOL, "materials": CLOSURE_MATERIAL_NAMES,
@@ -375,7 +384,7 @@ def run(folder, pinned_receipt):
                     "source chart metric mismatch")
         covered, groups = 0, set()
         for name, settings in report["camera_views"].items():
-            n, measured = check_view(name, settings, folder, report, chart, materials)
+            n, measured = check_view(name, settings, folder, report, chart, materials, face_rows)
             require(not groups & measured, "duplicate ROI reported across camera views")
             covered += n
             groups |= measured
@@ -383,6 +392,14 @@ def run(folder, pinned_receipt):
     if closure_isolation:
         rows = [row for view in report["camera_views"].values() for row in view["regions"]]
         print("FULL_LEG_ISOLATED_GRADIENT_REPLAY", json.dumps(isolated_gradient_proof(rows)), flush=True)
+    if face_rows is not None:
+        payload = dict(schema="reachin-strain-face-response.v1", receipt_sha256=pinned_receipt,
+                       seeds=report["sample_settings"]["seeds"], states=["legacy", "refreshed"],
+                       metric_columns=["hoop_ratio", "axial_ratio", "area_ratio", "shear_cos_difference"],
+                       cohorts=face_rows, unobserved_regions=["toe_tip", "upper_thigh"])
+        encoded = json.dumps(payload, allow_nan=False, sort_keys=True)
+        with face_report.open("x", encoding="utf-8") as output:
+            output.write(encoded + "\n")
     print("BLENDER53_FULL_LEG_STRAIN_REPLAY_PASS", json.dumps({
         "cohorts": len(groups), "pixels": covered, "receipt_sha256": pinned_receipt,
         "closure_isolation": closure_isolation,
@@ -394,5 +411,6 @@ if __name__ == "__main__":
     args.add_argument("--evidence", type=Path, required=True)
     args.add_argument("--receipt-sha256", required=True,
                       help="trusted hash from the original successful host run, not the evidence folder")
+    args.add_argument("--face-report", type=Path, help="new JSON path outside v2 evidence")
     parsed = args.parse_args(sys.argv[sys.argv.index("--") + 1:])
-    run(parsed.evidence.resolve(), parsed.receipt_sha256)
+    run(parsed.evidence.resolve(), parsed.receipt_sha256, parsed.face_report)

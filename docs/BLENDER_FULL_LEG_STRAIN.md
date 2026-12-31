@@ -182,3 +182,31 @@ Alpha 控制约 0.056 一致到该区域均值的几万分之一；Diffuse 类�
 也不表示默认灯光下的最终画面有 0.060 来自某一物理机制。不能把工程
 背板试验当作真实织物 BRDF、积分透射、实物接触或跨宿主一致性验证。
 本流程不修改生产材质，不以消除完整增益−隔离 Alpha 的差作为调参目标。
+
+### v2 可选逐面配对复算（#232 / #218）
+
+在 Blender 5.3 Hosted 环境按上文生成 v2 捕获后，以原始日志的可信散列复算。
+新文件须在证据目录外，不允许覆盖。省略该选项时仍执行原流程。
+
+```sh
+python3 -m unittest discover -s tools -p 'test_strain*.py'
+blender --background --factory-startup --python-exit-code 1 \
+  --python tools/replay_blender53_full_leg_strain.py -- \
+  --evidence "$work/evidence" --receipt-sha256 "$trusted_capture_sha256" \
+  --face-report "$work/face-response.json"
+```
+
+捕获时，按配对人体三角形交点的重心坐标还原中立人体上的位置，由该位置划分区域。
+逐面复算沿用可信 v2 捕获的配对身份和区域标签，不重新投射射线，也不从袜面独立推断
+解剖分区。须从可信捕获日志另取 SHA-256；输出的 `receipt_sha256` 仅供追溯，
+不能充当签名或独立的真实性证明。展示图像值和完整材质相机增益都不能当作物理透射率。
+
+仅在全部原有验收通过后写出。核对五区三档各组的面内像素数之和加上
+`fallback_excluded` 等于 `usable_pixels`。任一状态回退到 baked Alpha 的射线
+均排除，整组回退标为不可观测；趾尖和大腿上段不在采集范围。原有缺组拒绝仍生效。
+按相机、部位、视角档与 `source_chart.npz` 零起始面号读取，每面给出相对中立的
+环向、轴向、面积倍率与剪切余弦差，及同组同面射线的平均角度和两态 coverage R。
+各差值先逐射线用 Refreshed 减 Legacy，再按像素等权平均。首交点估算为标量，
+两组线性 RGB 按 seeds 顺序分别列出隔离 Alpha 和完整材质的白减黑背板增益变化。
+同面可跨组，单像素面也保留；报告供定位对应关系，不能据此认定单面显著性、
+覆盖率独立因果效应或实物透射率。
