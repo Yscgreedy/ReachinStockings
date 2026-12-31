@@ -172,6 +172,16 @@ pub const CAMERA_VIEWPOINTS: [CameraViewpoint; 5] = [
     },
 ];
 
+/// The existing Body-tab posing controls, expressed as checked native values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PoseAdjustmentField {
+    KneeBend,
+    HipShift,
+    HeelArch,
+    TransitionDuration,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OpenPbrOverrideField {
     CoatWeight,
@@ -754,6 +764,14 @@ impl StudioController {
         });
     }
 
+    /// Static preset selection always exits walk mode; authored fine-tuning is retained.
+    pub fn set_pose_preset(&mut self, preset: PosePreset) {
+        self.mutate(|rc| {
+            rc.pose.animate_walk = false;
+            rc.pose.preset = preset;
+        });
+    }
+
     pub fn cycle_pose_preset(&mut self) {
         self.mutate(|rc| {
             let idx = PosePreset::ALL
@@ -763,6 +781,30 @@ impl StudioController {
             rc.pose.animate_walk = false;
             rc.pose.preset = PosePreset::ALL[(idx + 1) % PosePreset::ALL.len()];
         });
+    }
+
+    pub fn set_walk(&mut self, enabled: bool) {
+        self.mutate(|rc| rc.pose.animate_walk = enabled);
+    }
+
+    /// Check the existing UI's bounds before mutating the native recipe.
+    pub fn set_pose_adjustment(&mut self, field: PoseAdjustmentField, value: f64) -> Result<(), String> {
+        let (min, max) = match field {
+            PoseAdjustmentField::HipShift => (-1.0, 1.0),
+            PoseAdjustmentField::TransitionDuration => (0.0, 1.2),
+            _ => (0.0, 1.0),
+        };
+        if !value.is_finite() || !(min..=max).contains(&value) {
+            return Err(format!("pose adjustment must be finite in [{min},{max}]"));
+        }
+        let value = value as f32;
+        self.mutate(|rc| match field {
+            PoseAdjustmentField::KneeBend => rc.pose.knee_bend = value,
+            PoseAdjustmentField::HipShift => rc.pose.hip_shift = value,
+            PoseAdjustmentField::HeelArch => rc.pose.heel_arch = value,
+            PoseAdjustmentField::TransitionDuration => rc.pose.transition_duration = value,
+        });
+        Ok(())
     }
 
     pub fn toggle_walk(&mut self) {

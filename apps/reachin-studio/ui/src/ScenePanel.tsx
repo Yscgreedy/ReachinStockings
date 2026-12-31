@@ -1,7 +1,7 @@
 import { Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type {
-  BuiltinAccessoryKit, BuiltinMannequin, SceneCommand, SceneCut, SceneLighting, StudioSnapshot,
+  BuiltinAccessoryKit, BuiltinMannequin, SceneCommand, SceneCut, SceneLighting, ScenePose, ScenePoseAdjustment, StudioSnapshot,
 } from "./types";
 
 const BODIES: ReadonlyArray<[BuiltinMannequin, string]> = [
@@ -19,6 +19,17 @@ const LIGHTS: ReadonlyArray<[SceneLighting, string]> = [
 const KITS: ReadonlyArray<[BuiltinAccessoryKit, string]> = [
   ["french_garter", "法式吊袜带"], ["tech_harness_chain", "机能腿环链"],
   ["lolita_frill_bow", "洛丽塔花边结"], ["ballet_lacing", "芭蕾交叉系带"],
+];
+
+const POSES: ReadonlyArray<[ScenePose, string]> = [
+  ["a_pose", "A-Pose"], ["relaxed", "放松"], ["contrapposto", "重心侧移"],
+  ["seated", "坐姿"], ["seated_crossed", "坐姿交叠"], ["squat", "深蹲"],
+];
+const ADJUSTMENTS: ReadonlyArray<{ field: ScenePoseAdjustment; label: string; min: number; max: number; seconds?: boolean }> = [
+  { field: "knee_bend", label: "屈膝幅度", min: 0, max: 1 },
+  { field: "hip_shift", label: "重心偏移", min: -1, max: 1 },
+  { field: "heel_arch", label: "高跟足弓", min: 0, max: 1 },
+  { field: "transition_duration", label: "动作过渡时长", min: 0, max: 1.2, seconds: true },
 ];
 
 function SceneButton(props: { id: string; label: string; selected?: boolean; onPress: () => void }) {
@@ -77,6 +88,36 @@ export function ScenePanel(props: {
     <Text testID="scene-accessories" style={{ color: "#b6bdcc", fontSize: 11 }}>
       {`配饰 ${recipe().accessories?.length ?? 0} · 当前 ${props.snapshot.selected_accessory ?? "无"}`}
     </Text>
+    <Heading label="姿态与关节微调" />
+    <Text testID="scene-pose-current" style={{ color: "#b6bdcc", fontSize: 11 }}>
+      {`当前姿态：${recipe().pose.preset} · ${recipe().pose.animate_walk ? "行走循环开" : "行走循环关"}`}
+    </Text>
+    <Text style={{ color: "#b6bdcc", fontSize: 11 }}>选择静态姿态会停止行走循环，保留已设关节微调；标准姿态可先点击归零。</Text>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+      {POSES.map(([id, label]) => <SceneButton id={`scene-pose-${id}`} label={label}
+        selected={!recipe().pose.animate_walk && recipe().pose.preset === id}
+        onPress={() => props.dispatch({ op: "set_pose_preset", preset: id })} />)}
+      <SceneButton id="scene-walk" label="行走循环" selected={recipe().pose.animate_walk}
+        onPress={() => props.dispatch({ op: "set_walk", enabled: !recipe().pose.animate_walk })} />
+      <SceneButton id="scene-zero-pose" label="关节归零"
+        onPress={() => props.dispatch({ op: "zero_pose_joints" })} />
+    </View>
+    {ADJUSTMENTS.map(({ field, label, min, max, seconds }) => {
+      const setStep = (delta: number) => {
+        const current = recipe().pose[field];
+        const next = Math.min(max, Math.max(min, current + delta));
+        if (Math.fround(next) !== Math.fround(current)) {
+          props.dispatch({ op: "set_pose_adjustment", field, value: next });
+        }
+      };
+      return <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+        <Text testID={`scene-${field}-value`} style={{ flex: 1, color: "#b6bdcc", fontSize: 11 }}>
+          {`${label} ${seconds ? recipe().pose[field].toFixed(2) + "s" : (recipe().pose[field] * 100).toFixed(0) + "%"}`}
+        </Text>
+        <SceneButton id={`scene-${field}-minus`} label={seconds ? "-0.1s" : "-10%"} onPress={() => setStep(-0.1)} />
+        <SceneButton id={`scene-${field}-plus`} label={seconds ? "+0.1s" : "+10%"} onPress={() => setStep(0.1)} />
+      </View>;
+    })}
     <Text testID="scene-stats" style={{ color: "#b6bdcc", fontSize: 11 }}>{props.snapshot.stats_detail}</Text>
     {props.snapshot.body_mesh_error && <Text testID="scene-mesh-error" style={{ color: "#f1ac83", fontSize: 11 }}>{props.snapshot.body_mesh_error}</Text>}
     <Text testID="scene-status" style={{ color: "#b6bdcc", fontSize: 11 }}>{`最近操作状态：${props.snapshot.export_status}`}</Text>
