@@ -1,12 +1,14 @@
 //! Pure-Rust body mannequin, HDRI, recipe persistence, render budget, and export
 //! controller methods on `StudioController` (zero NSH dependencies).
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use reachin_core::{
     BodyInputOrientation, BodyInputUnits, BuiltinMannequin, ExportProfile, Recipe,
     render_budget::RenderTriangleBudget,
+    product_library::{FROZEN_SNAPSHOT_LIMIT, FrozenRecipeSnapshot, snapshot_sha256},
 };
 use reachin_export::{
     DisplayCamera, ExportReport, export_package_with_camera, validate_optics_v1_resolution,
@@ -18,6 +20,84 @@ use crate::body_input::{
 use crate::export_budget;
 
 use super::StudioController;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrozenSource {
+    canonical_path: PathBuf,
+    sha256: String,
+    len: usize,
+}
+
+pub struct LoadedFrozenProduct {
+    snapshot: FrozenRecipeSnapshot,
+    source: FrozenSource,
+}
+
+/// Read only the bounded, exact local file selected by the operator.
+pub fn read_frozen_product(path: &Path) -> Result<LoadedFrozenProduct, String> {
+    if !std::fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
+        return Err("expected a regular snapshot file".into());
+    }
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("expected a regular snapshot file".into());
+    }
+    let mut text = String::new();
+    file.take((FROZEN_SNAPSHOT_LIMIT + 1) as u64)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    let snapshot = FrozenRecipeSnapshot::checked(&text)?;
+    let source = FrozenSource {
+        canonical_path: std::fs::canonicalize(path).map_err(|e| e.to_string())?,
+        sha256: snapshot.snapshot_sha256.clone(),
+        len: text.len(),
+    };
+    Ok(LoadedFrozenProduct { snapshot, source })
+}
+
+/// Save a legacy design as before, but a frozen-source editing session may
+/// create only a new file (including when the selected path is a source alias).
+pub fn write_recipe_file(
+    path: &Path,
+    recipe: &Recipe,
+    fresh_only: bool,
+    protected: &[FrozenSource],
+) -> Result<(), String> {
+    let json = recipe.to_json_pretty().map_err(|e| e.to_string())?;
+    if fresh_only {
+        let mut file = std::fs::File::create_new(path)
+            .map_err(|e| format!("冻结产品的编辑副本必须保存到新文件：{e}"))?;
+        file.write_all(json.as_bytes()).map_err(|e| e.to_string())
+    } else {
+        // Even after a normal Recipe is reopened, never knowingly overwrite a
+        // previously imported snapshot (including an unchanged hard-link alias).
+        if !protected.is_empty() {
+            match std::fs::metadata(path) {
+                Ok(meta) => {
+                    let canonical = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+                    let protected_path = protected.iter().any(|s| s.canonical_path == canonical);
+                    let mut protected_bytes = false;
+                    if meta.is_file() && protected.iter().any(|s| s.len as u64 == meta.len()) {
+                        let mut bytes = Vec::new();
+                        std::fs::File::open(path)
+                            .map_err(|e| e.to_string())?
+                            .take((FROZEN_SNAPSHOT_LIMIT + 1) as u64)
+                            .read_to_end(&mut bytes)
+                            .map_err(|e| e.to_string())?;
+                        let digest = snapshot_sha256(&bytes);
+                        protected_bytes = protected.iter().any(|s| s.sha256 == digest);
+                    }
+                    if protected_path || protected_bytes {
+                        return Err("不能覆盖已导入的冻结产品；请选择新的配方文件。".into());
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        std::fs::write(path, json).map_err(|e| e.to_string())
+    }
+}
 
 pub const EXPORT_RESOLUTIONS: [u32; 5] = [256, 512, 1024, 2048, 4096];
 
@@ -239,11 +319,50 @@ impl StudioController {
                     .estimated_denier()
                     .is_some_and(|d| (d - r.textile.denier).abs() < 1e-4);
                 self.set_loaded_recipe(r);
+                self.frozen_recipe_copy = false;
                 self.export_status = format!("已加载配方：{display_name}");
                 Ok(())
             }
             Err(err) => {
                 let msg = format!("配方格式错误：{err}");
+                self.export_status = msg.clone();
+                Err(msg)
+            }
+        }
+    }
+
+    /// Commit only an already validated snapshot as the editable legacy recipe.
+    /// No library mutation or continued reference to the original happens.
+    pub fn load_frozen_product(&mut self, loaded: LoadedFrozenProduct) {
+        let LoadedFrozenProduct { snapshot, source } = loaded;
+        let r = snapshot.recipe;
+        self.denier_linked = r
+            .industrial
+            .estimated_denier()
+            .is_some_and(|d| (d - r.textile.denier).abs() < 1e-4);
+        self.set_loaded_recipe(r);
+        self.frozen_recipe_copy = true;
+        if !self.frozen_sources.contains(&source) {
+            self.frozen_sources.push(source);
+        }
+        self.export_status = format!(
+            "冻结产品 {}@{} · 材料 {}@{}（SHA-256 {}）已载入为编辑副本；声明来源：{}；许可：{}；仅保存新配方文件。",
+            snapshot.instance.id, snapshot.instance.revision,
+            snapshot.material.id, snapshot.material.revision, snapshot.snapshot_sha256,
+            snapshot.provenance.source.chars().take(80).collect::<String>(),
+            snapshot.provenance.license.chars().take(80).collect::<String>(),
+        );
+    }
+
+    #[allow(dead_code)]
+    pub fn load_frozen_product_from_path(&mut self, path: &Path) -> Result<(), String> {
+        match read_frozen_product(path) {
+            Ok(snapshot) => {
+                self.load_frozen_product(snapshot);
+                Ok(())
+            }
+            Err(err) => {
+                let msg = format!("冻结产品导入失败：{err}");
                 self.export_status = msg.clone();
                 Err(msg)
             }
@@ -267,12 +386,13 @@ impl StudioController {
 
     #[allow(dead_code)]
     pub fn save_recipe_to_path(&mut self, path: &Path) -> Result<(), String> {
-        let json = self.recipe.to_json_pretty().map_err(|e| {
-            let msg = format!("保存失败：{e}");
-            self.export_status = msg.clone();
-            msg
-        })?;
-        std::fs::write(path, json).map_err(|e| {
+        write_recipe_file(
+            path,
+            &self.recipe,
+            self.frozen_recipe_copy,
+            &self.frozen_sources,
+        )
+        .map_err(|e| {
             let msg = format!("保存失败：{e}");
             self.export_status = msg.clone();
             msg
@@ -583,6 +703,105 @@ mod tests {
         assert_eq!(ctrl.recipe, saved);
         assert!(ctrl.denier_linked);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn frozen_product_import_roundtrip_and_fresh_copy_guard() {
+        use reachin_core::{
+            product::ProductDocument,
+            product_library::{ProductLibrary, Provenance},
+        };
+        use serde_json::Value;
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("reachin_frozen_copy_{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let source = include_str!("../../../../validation/asset-v1/black.rsk.json");
+        let mut recipe: Value = serde_json::from_str(source).unwrap();
+        let first = ProductDocument::migrate_json("studio-frozen", source).unwrap();
+        // A distinct material and product revision, from a legitimate legacy copy.
+        recipe["industrial"]["components"][1]["linear_density"] = 16.0.into();
+        recipe["textile"]["denier"] = 30.0.into();
+        let second = ProductDocument::migrate_json("studio-frozen", &recipe.to_string()).unwrap();
+        fn revision_two(v: &mut Value) {
+            match v {
+                Value::Object(map) => {
+                    if map.contains_key("revision") {
+                        map.insert("revision".into(), 2.into());
+                    }
+                    for item in map.values_mut() {
+                        revision_two(item);
+                    }
+                }
+                Value::Array(rows) => rows.iter_mut().for_each(revision_two),
+                _ => {}
+            }
+        }
+        let mut v = serde_json::to_value(second).unwrap();
+        revision_two(&mut v);
+        let second = ProductDocument::from_json(&v.to_string()).unwrap();
+        let origin = Provenance { source: "test fixture".into(), license: "unknown".into() };
+        let mut lib = ProductLibrary::default();
+        lib.insert(first.clone(), origin.clone()).unwrap();
+        lib.insert(second.clone(), origin.clone()).unwrap();
+        let first_path = dir.join("rev1.json");
+        let second_path = dir.join("rev2.json");
+        let snapshot1 = lib.freeze(&first.instance.key).unwrap();
+        let snapshot2 = lib.freeze(&second.instance.key).unwrap();
+        fs::write(&first_path, &snapshot1).unwrap();
+        fs::write(&second_path, &snapshot2).unwrap();
+        let mut ctrl = StudioController::new_default();
+        for (path, doc) in [(&first_path, &first), (&second_path, &second)] {
+            let checked = read_frozen_product(path).unwrap().snapshot;
+            let expected = doc.to_recipe_json().unwrap();
+            assert_eq!(checked.receipt()["recipe_json"], expected);
+            assert_eq!(checked.instance, doc.instance.key);
+            assert_eq!(checked.material, doc.material.key);
+            ctrl.load_frozen_product_from_path(path).unwrap();
+            assert_eq!(ctrl.recipe, Recipe::from_json(&expected).unwrap());
+            assert_eq!(ctrl.shared.lock().unwrap().recipe, ctrl.recipe);
+            assert!(ctrl.frozen_recipe_copy);
+        }
+        let before = ctrl.recipe.clone();
+        let revision = ctrl.shared.lock().unwrap().recipe_revision;
+        let invalid = dir.join("invalid.json");
+        for malformed in [format!("{snapshot2}\n"), lib.to_json().unwrap(), " ".repeat(FROZEN_SNAPSHOT_LIMIT+1)] {
+            fs::write(&invalid, malformed).unwrap();
+            assert!(ctrl.load_frozen_product_from_path(&invalid).is_err());
+            assert_eq!(ctrl.recipe, before);
+            assert_eq!(ctrl.shared.lock().unwrap().recipe_revision, revision);
+            assert!(ctrl.frozen_recipe_copy);
+        }
+        let cotton = ProductDocument::from_json(include_str!(
+            "../../../../validation/product-v1/plain-cotton.json"
+        )).unwrap();
+        let cot_key = cotton.instance.key.clone();
+        lib.insert(cotton, origin).unwrap();
+        fs::write(&invalid, lib.freeze(&cot_key).unwrap()).unwrap();
+        assert!(ctrl.load_frozen_product_from_path(&invalid).is_err());
+        assert_eq!(ctrl.recipe, before);
+        assert_eq!(ctrl.shared.lock().unwrap().recipe_revision, revision);
+        ctrl.set_manual_denier(42.0);
+        let edited = ctrl.recipe.clone();
+        assert!(ctrl.save_recipe_to_path(&first_path).is_err());
+        assert!(ctrl.save_recipe_to_path(&second_path).is_err());
+        let alias = dir.join("hardlink.json");
+        fs::hard_link(&second_path,&alias).unwrap();
+        assert!(ctrl.save_recipe_to_path(&alias).is_err());
+        assert_eq!(fs::read_to_string(&first_path).unwrap(), snapshot1);
+        assert_eq!(fs::read_to_string(&second_path).unwrap(), snapshot2);
+        let copy = dir.join("editable.rsk.json");
+        ctrl.save_recipe_to_path(&copy).unwrap();
+        assert!(ctrl.save_recipe_to_path(&copy).is_err());
+        assert_eq!(fs::read_to_string(&copy).unwrap(), edited.to_json_pretty().unwrap());
+        ctrl.load_recipe_from_path(&copy).unwrap();
+        assert_eq!(ctrl.recipe, edited);
+        assert!(!ctrl.frozen_recipe_copy);
+        ctrl.save_recipe_to_path(&copy).unwrap(); // unchanged legacy overwrite semantics
+        assert!(ctrl.save_recipe_to_path(&first_path).is_err());
+        assert!(ctrl.save_recipe_to_path(&second_path).is_err());
+        assert!(ctrl.save_recipe_to_path(&alias).is_err());
+        assert_eq!(fs::read_to_string(&second_path).unwrap(), snapshot2);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

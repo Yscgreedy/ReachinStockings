@@ -136,3 +136,36 @@ cargo test --locked --offline -p reachin-cli --test all -- product_library:: pro
 
 The CLI test drops the original library, reads the snapshot from disk, exports
 the resolved black fixture and compares the emitted Recipe to the input.
+
+## Studio: editable recipe copy from a frozen snapshot
+
+In the default native Rust Studio's Export tab, choose **导入冻结产品为编辑副本…**
+and select a canonical single-project file produced by `product-library freeze`.
+The existing CLI `snapshot-recipe` and Studio use the same checked conversion:
+1 MiB maximum, exact singleton canonical bytes, resolved pinned revisions, supported
+legacy compilation only and no normalization of the accepted Recipe. The status
+reports instance/material revisions, the input SHA-256 and declared provenance
+(source/license). These are not signatures or independent proof of rights.
+
+Studio loads the resolved legacy Recipe into its normal viewport/controller.
+This is an editable **copy**, not a live library link: editing does not update
+a frozen project, and saving a Recipe does not preserve all Product V1 metadata
+or write a new product-library revision. Neither the TSX developer shell nor UE
+is claimed to provide this import control.
+
+While the frozen-derived copy is active, save only to a **new** .rsk.json path.
+Reopen that file with the normal Recipe opener to resume ordinary overwrite
+behavior. Within the same Studio process, previously imported source canonical
+paths and unchanged byte-identical aliases are still refused by the Recipe save
+entrypoints. Ordinary Recipe sessions that have never imported a frozen snapshot
+keep the existing save behavior. This protection is not persisted across restart
+and is not a guarantee against concurrent/adversarial filesystem substitution.
+
+The controller regression imports two locally generated black-fixture revisions
+with distinct material density and optical denier, checks the same receipt as the
+CLI conversion and unchanged viewport Recipe, rejects invalid/noncanonical,
+multiple-root, unsupported and oversized sources without replacing the working
+design, edits and saves a fresh Recipe, and reopens it. Both source snapshots
+remain unchanged, including refusal of their hard-link alias. Actual native
+dialog interaction, cross-machine rights and physical material calibration are
+outside that regression.
