@@ -338,12 +338,47 @@ test("mounted TSX MaterialTab covers all 4 sub-tabs, deferred sliders, and Canva
     // witnesses zero-revision staging of all ten fabric/response fields.
     const revBeforeStage = bridge.recipeRevision;
     const curveBefore = bridge.getTensionCurve() as TensionCurveData;
+    // Nominal previous_peak=[1,1]: a stiffness edit alone cannot introduce
+    // unloading history (native chart only emits a segment above 1.05).
+    expect(curveBefore.unload_segment).toBe(null);
     await app.drag("id:mech-tension-0-thumb", { x: 30, y: 0 });
     expect(bridge.recipeRevision).toBe(revBeforeStage + 1);
     const curveAfter = bridge.getTensionCurve() as TensionCurveData;
     expect(curveAfter.summary_text !== curveBefore.summary_text).toBe(true);
-    expect(curveAfter.unload_segment !== null).toBe(true);
+    expect(curveAfter.unload_segment).toBe(null);
     expect(text("tension-curve-summary")).toBe(curveAfter.summary_text);
+
+    // The actual authored prior-peak control supplies unloading history;
+    // exercise both chart DTO branches without enabling dynamic VBD.
+    const peak = async (value: string) => {
+      await app.press("id:mech-tension-2-value-btn");
+      await app.clear("id:mech-tension-2-input");
+      await app.paste("id:mech-tension-2-input", { text: value });
+      await app.submit("id:mech-tension-2-input");
+    };
+    const priorPeak = () => ((snap().recipe.industrial as Record<string, unknown>)
+      .tension as { previous_peak: [number, number] }).previous_peak;
+    expect(priorPeak()).toEqual([1, 1]);
+    const peakRev = bridge.recipeRevision;
+    await peak("1.5");
+    expect(bridge.recipeRevision).toBe(peakRev + 1);
+    expect(priorPeak()).toEqual([1.5, 1]);
+    const withUnload = bridge.getTensionCurve() as TensionCurveData;
+    const segment = withUnload.unload_segment;
+    const load = withUnload.load_at_1_5x;
+    if (!segment || !load) throw new Error("Authored prior peak must produce native unload segment");
+    expect(segment[0][0]).toBe(1.5);
+    expect(Number.isFinite(segment[0][1]) && segment[0][1] > 0).toBe(true);
+    close(segment[0][1], load[0]);
+    expect(segment[1]).toEqual([1.125, 0]);
+    const unloadCanvas = app.layout("id:tension-curve-canvas");
+    expect(unloadCanvas !== null && unloadCanvas.width > 0 && unloadCanvas.height === 116).toBe(true);
+    expect(text("tension-curve-summary")).toBe(withUnload.summary_text);
+    expect(snap().industrial_draft.dynamics.enabled).toBe(false);
+    await peak("1");
+    expect(bridge.recipeRevision).toBe(peakRev + 2);
+    expect(priorPeak()).toEqual([1, 1]);
+    expect((bridge.getTensionCurve() as TensionCurveData).unload_segment).toBe(null);
 
     // An out-of-band private stage changes the draft but not revision. A stale
     // mounted slider must not adopt it or commit it on release.
