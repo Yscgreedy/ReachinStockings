@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Value, json};
+use nsh_gpu::wgpu;
 
 const MAX_EVENTS: u64 = 256;
 const SAMPLE_INTERVAL: u64 = 30;
@@ -24,6 +25,41 @@ pub(super) fn token(value: &impl Hash) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     value.hash(&mut hash);
     hash.finish()
+}
+
+// Keep local diagnostic records bounded, single-line and independent of
+// adapter naming conventions. Do not include machine bus identifiers.
+fn bounded_adapter_text(value: &str) -> Value {
+    const MAX_CHARS: usize = 128;
+    let text: String = value.chars().take(MAX_CHARS)
+        .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
+        .collect();
+    json!({
+        "text": text,
+        "truncated": value.chars().nth(MAX_CHARS).is_some(),
+    })
+}
+
+/// Identity only from the adapter supplied as the origin of NSH's prepared
+/// device. A bare context explicitly has no authoritative adapter identity.
+pub(super) fn adapter_identity(info: Option<&wgpu::AdapterInfo>) -> Value {
+    let Some(info) = info else {
+        return json!({
+            "status": "unavailable",
+            "source": "nsh_gpu_context_origin",
+        });
+    };
+    json!({
+        "status": "available",
+        "source": "nsh_gpu_context_origin",
+        "backend": format!("{:?}", info.backend),
+        "name": bounded_adapter_text(&info.name),
+        "vendor": info.vendor,
+        "device": info.device,
+        "device_type": format!("{:?}", info.device_type),
+        "driver": bounded_adapter_text(&info.driver),
+        "driver_info": bounded_adapter_text(&info.driver_info),
+    })
 }
 
 pub(super) fn emit(event: &str, mount: Option<u64>, session: Option<u32>, data: Value) {
@@ -141,6 +177,29 @@ impl HostQa {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_qa_adapter_identity_is_authoritative_or_unavailable() {
+        assert_eq!(adapter_identity(None), json!({
+            "status": "unavailable", "source": "nsh_gpu_context_origin",
+        }));
+        let mut info = wgpu::AdapterInfo::new(wgpu::DeviceType::DiscreteGpu, wgpu::Backend::Dx12);
+        info.name = "Fixture GPU".into();
+        info.vendor = 0x10de;
+        info.device = 0x1234;
+        info.driver = "fixture\nDriver".into();
+        info.driver_info = "界".repeat(129);
+        let receipt = adapter_identity(Some(&info));
+        assert_eq!(receipt["status"], "available");
+        assert_eq!(receipt["source"], "nsh_gpu_context_origin");
+        assert_eq!(receipt["backend"], "Dx12");
+        assert_eq!(receipt["device_type"], "DiscreteGpu");
+        assert_eq!(receipt["vendor"], 0x10de);
+        assert_eq!(receipt["device"], 0x1234);
+        assert_eq!(receipt["name"], json!({"text": "Fixture GPU", "truncated": false}));
+        assert_eq!(receipt["driver"], json!({"text": "fixture\u{FFFD}Driver", "truncated": false}));
+        assert_eq!(receipt["driver_info"], json!({"text": "界".repeat(128), "truncated": true}));
+    }
 
     #[test]
     fn host_qa_only_exact_opt_in() {

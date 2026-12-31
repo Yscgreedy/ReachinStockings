@@ -7,14 +7,24 @@ launcher. The isolated development checkout should use pinned NSH 0.11.1.
 From a fresh, owner-authorized Windows worktree, once the host is idle:
 
 ```powershell
+git rev-parse HEAD
+Get-Command nsh
+nsh --version  # require the pinned 0.11.1 CLI before continuing
 $env:REACHIN_STUDIO_HOST_QA = '1'
-.\Launch-Studio.cmd --dev 2>&1 | Tee-Object -FilePath studio-host-qa.log
-Remove-Item Env:REACHIN_STUDIO_HOST_QA
+try {
+    nsh -v run apps\reachin-studio --target windows --trace 2>&1 |
+        Tee-Object -FilePath studio-host-qa.log
+} finally {
+    Remove-Item Env:REACHIN_STUDIO_HOST_QA
+}
 ```
 
 Only exact `1` enables the `STUDIO_HOST_QA` JSON-line stream. Normal use leaves
 it unset. Existing `--build-only` and ordinary Release Rust launch are
-unchanged. Preserve the isolated checkout SHA, pinned NSH version, host logs,
+unchanged. For this acceptance use the verbose native-host command above, not
+headless: NSH's quiet successful child path may suppress raw stderr receipts.
+`--trace` logs commit timings; it is not adapter identity. Preserve the
+isolated checkout SHA, pinned NSH version, host logs,
 and private user-authorized visual captures; do not publish user screen data.
 
 Receipts identify the process ID, mounted adapter ID and session ID; attach,
@@ -34,10 +44,18 @@ events. Attach events log the first 30 per session and every 30th thereafter.
   The recorded counts distinguish render callbacks and encoded witnesses;
   neither independently establishes OS presentation. A visual capture and
   return-to-baseline comparison remain necessary.
-- Adapter identity/backend/vendor is not available from the current
-  `GpuContext` path. Record authoritative NSH adapter selection/driver logs
-  or equivalent host telemetry separately; WARP or a newly created wgpu
-  adapter cannot prove the mounted physical device.
+- `prepare.adapter_identity` queries only the adapter borrowed from
+  NSH's `GpuContext::adapter()` origin. Pinned NSH 0.11.1 builds that context
+  with the selected device's adapter and instance. A present origin records
+  backend, name, vendor/device IDs, device type and driver/driver info
+  (text fields capped at 128 characters, with control characters replaced
+  and truncation indicated); a missing origin explicitly reports
+  `status=unavailable`. No new adapter is requested or retained. Combine
+  the origin receipt with subsequent direct device/queue equality in the
+  same mount and prepare sequence. For physical D3D12 acceptance require
+  Dx12 and a real hardware adapter, not WARP; if unavailable, corroborate
+  with authoritative host telemetry, never substitute a separately created
+  adapter.
 - Prepare, renderer construction, bind reuse and adapter drop counters are
   scoped to this viewport; they are not device-wide descriptor allocation,
   live bind-group count, peak NSH usage, or device-loss telemetry. Do not
@@ -52,7 +70,10 @@ Suggested owner-idle acceptance: start one small mounted dev window, record
 hardware adapter/device origin and limit; alternate accepted material, mesh,
 texture and accessory controls with a settled visual/encoded frame witness
 between batches, cycle window sizes and minimize/restore, then edit an actual
-TSX-only visible label repeatedly while preserving the viewport key. Use the
+TSX-only visible label repeatedly while preserving the viewport key. NSH
+0.11.1 defaults to explicit reload: wait for “Update ready · Reload” and
+click it or press Ctrl+R (do not enable automatic reload for this check).
+Record the actual visible label and receipt after each reload. Use the
 existing public controls where available and an isolated QA panel forwarding
 existing controller operations for unavailable controls (not a second render
 device). Return to the same recipe and camera and compare the viewport crop
@@ -61,5 +82,6 @@ error/loss logs and actual adapter identity; stop on actual device loss or
 user activity. Scope a device-wide peak as unavailable unless an authoritative
 host backend measurement is available.
 
-The pure counter tests establish only opt-in selection, sampling and count
-behavior; real host/D3D12/HMR acceptance remains open.
+The pure tests establish only opt-in selection, sampling and count behavior,
+and bounded adapter-identity formatting (including the unavailable case);
+real host/D3D12/HMR acceptance remains open.

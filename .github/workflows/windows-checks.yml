@@ -414,7 +414,8 @@ jobs:
           foreach ($test in @(
             'renders Studio controls and preserves state when another bridge wrapper attaches',
             'camera drag binding clears the selected preset only for accepted orbit or pan',
-            'mounted TSX wear replay matches both generated CLI packages'
+            'mounted TSX wear replay matches both generated CLI packages',
+            'mounted TSX material overrides use native seeds and preserve other state'
           )) {
             $results = @($appResults[0].tests | Where-Object { $_.name -ceq $test })
             if ($results.Count -ne 1 -or $results[0].status -cne 'passed') {
