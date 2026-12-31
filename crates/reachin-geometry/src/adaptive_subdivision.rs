@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, btree_map::Entry};
 use crate::{GeneratedMesh, style_topology::physical_vertex_remap};
 
 mod benchmark;
+mod common_source;
 mod error_field;
 mod plan;
 mod seam_witness;
@@ -21,6 +22,7 @@ pub use benchmark::{
     CrossFrameTopologyCheck, FixedBudgetComparisonReport, RegionMetrics, VariantMetrics,
     compare_fixed_budget,
 };
+pub use common_source::CommonSourceMetrics;
 pub use error_field::{
     AdaptiveErrorMap, AdaptiveSignalInputs, FaceErrorSample, partition_name,
 };
