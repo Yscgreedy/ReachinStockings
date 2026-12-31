@@ -10,6 +10,7 @@ use reachin_body::BodySource;
 use reachin_geometry::material_field::garment::generate;
 use std::sync::{Arc, Mutex};
 
+mod dynamic;
 mod motion;
 
 const LEVELS: [Level; 3] = [Level::Base, Level::Medium, Level::Coarse];
@@ -302,7 +303,8 @@ fn regional_lod_and_bend_sweep() {
     for (contact, dynamic, expected) in [
         (true, false, Level::Base),
         (false, false, Level::Coarse),
-        (false, true, Level::Base),
+        (false, true, Level::Coarse),
+        (true, true, Level::Coarse),
         (false, false, Level::Coarse),
     ] {
         recipe.industrial.tension.as_mut().unwrap().contact = contact;

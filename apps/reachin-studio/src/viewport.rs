@@ -112,6 +112,8 @@ impl NshStockingAdapter {
             "encoded_recipe_revision": drawn,
             "requested_recipe_revision": state.recipe_revision,
             "sampled_camera_revision": state.camera_revision,
+            "shell_lod": self.inner.drawn_shell_level().map(|level| level as usize),
+            "shell_transition": self.inner.shell_transition_active(),
             "sampled_mesh": {
                 "lod0_tris": state.stats.lod0_tris,
                 "lod0_quads": state.stats.lod0_quads,

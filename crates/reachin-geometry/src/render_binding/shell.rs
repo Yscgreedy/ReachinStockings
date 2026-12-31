@@ -64,11 +64,69 @@ fn bind_roots(
         .collect()
 }
 
+/// Validated gather maps. Keep these alongside the exact assets they came
+/// from. A missing map disables only that render budget.
+pub struct ShellBindings([Result<Vec<u32>, Unbound>; 2]);
+
+impl ShellBindings {
+    pub fn from_garment(garment: &Garment) -> Self {
+        let physical = garment.mesh(Level::Base);
+        Self(
+            [Level::Medium, Level::Coarse]
+                .map(|l| bind_roots(physical, garment.mesh(l), garment.faces(l))),
+        )
+    }
+
+    /// UV-only path. Capture collapse provenance without requiring an atlas.
+    pub fn generate(recipe: &Recipe, body: &dyn BodyProfile) -> (crate::StockingAssetSet, Self) {
+        let (assets, provenance) = crate::generate_stocking_assets_with_provenance(recipe, body);
+        let maps = [
+            (&assets.lod1, provenance.lod1),
+            (&assets.lod2, provenance.lod2),
+        ]
+        .map(|(mesh, map)| {
+            let map = map.ok_or(Unbound::IndependentGrid)?;
+            if mesh.indices.is_empty()
+                || map.vertex_destinations.len() != assets.lod0.vertices.len()
+            {
+                return Err(Unbound::InvalidTopology);
+            }
+            let mut roots = vec![None; mesh.vertices.len()];
+            for (id, dst) in map.vertex_destinations.into_iter().enumerate() {
+                if let Some(dst) = dst
+                    && dst.exact
+                {
+                    let slot = roots
+                        .get_mut(dst.vertex as usize)
+                        .ok_or(Unbound::InvalidTopology)?;
+                    if slot.replace(id as u32).is_some() {
+                        return Err(Unbound::ConflictingRoot);
+                    }
+                }
+            }
+            roots
+                .into_iter()
+                .map(|r| r.ok_or(Unbound::MissingRoot))
+                .collect()
+        });
+        (assets, Self(maps))
+    }
+
+    pub fn roots(&self, level: Level) -> Result<Option<&[u32]>, Unbound> {
+        let map = match level {
+            Level::Base => return Ok(None),
+            Level::Medium => &self.0[0],
+            Level::Coarse => &self.0[1],
+        };
+        map.as_deref().map(Some).map_err(|e| *e)
+    }
+}
+
 pub struct ShellDynamics {
     garment: Garment,
     solver: LocalDynamicSolver,
     base: RenderSurfaceBinding,
-    lower: [Result<Vec<u32>, Unbound>; 2],
+    lower: ShellBindings,
 }
 
 impl ShellDynamics {
@@ -84,8 +142,7 @@ impl ShellDynamics {
         let physical = garment.mesh(Level::Base);
         let base =
             RenderSurfaceBinding::bind_same_mesh(physical, None).map_err(|e| e.to_string())?;
-        let lower = [Level::Medium, Level::Coarse]
-            .map(|l| bind_roots(physical, garment.mesh(l), garment.faces(l)));
+        let lower = ShellBindings::from_garment(&garment);
         let solver = LocalDynamicSolver::new(garment.assets(), body.skeleton(), recipe, cfg);
         Ok(Self {
             garment,
@@ -130,7 +187,7 @@ pub struct ShellFrame<'a> {
     state: PhysicalFrameSnapshot,
     posed: GeneratedMesh,
     garment: &'a Garment,
-    lower: &'a [Result<Vec<u32>, Unbound>; 2],
+    lower: &'a ShellBindings,
 }
 
 /// Owned output in the requested render order or an explicit full LOD0
@@ -154,12 +211,7 @@ impl ShellFrame<'_> {
     /// None means identity. Never use approximate material lookup as a
     /// physical binding, even when the chart returns a unique nearby hit.
     pub fn roots(&self, level: Level) -> Result<Option<&[u32]>, Unbound> {
-        let map = match level {
-            Level::Base => return Ok(None),
-            Level::Medium => &self.lower[0],
-            Level::Coarse => &self.lower[1],
-        };
-        map.as_deref().map(Some).map_err(|e| *e)
+        self.lower.roots(level)
     }
 
     pub fn render(&self, level: Level) -> PosedShell {

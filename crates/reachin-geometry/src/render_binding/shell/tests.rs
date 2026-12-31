@@ -1,4 +1,5 @@
 use super::*;
+mod interior;
 use reachin_body::BodySource;
 use reachin_core::{
     dynamics::{DynamicConfig, DynamicRegion},
@@ -131,7 +132,7 @@ fn invalid_roots_reject_the_whole_budget_and_keep_identity_available() {
         bind_roots(base, mesh, &faces),
         Err(Unbound::IndependentGrid)
     );
-    let roots = sim.lower[0].as_ref().unwrap();
+    let roots = sim.lower.0[0].as_ref().unwrap();
     let tri = mesh.indices.as_chunks::<3>().0[0].map(|i| roots[i as usize]);
     faces[0].origin = Origin::Rebuilt([tri[1], tri[0], tri[2]]);
     assert_eq!(
@@ -144,7 +145,7 @@ fn invalid_roots_reject_the_whole_budget_and_keep_identity_available() {
         bind_roots(base, &extra, g.faces(Level::Medium)),
         Err(Unbound::MissingRoot)
     );
-    sim.lower[0] = Err(Unbound::IndependentGrid);
+    sim.lower.0[0] = Err(Unbound::IndependentGrid);
     let frame = sim.capture().unwrap();
     let output = frame.render(Level::Medium);
     assert_eq!(output.fallback, Some(Unbound::IndependentGrid));

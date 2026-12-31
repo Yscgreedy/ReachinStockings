@@ -39,7 +39,7 @@ impl StockingRenderer {
     }
 
     /// Pin the shell for matched-camera comparisons. The body and accessories
-    /// stay fixed. Contact and local dynamics require the original LOD0 order.
+    /// stay fixed. Static contact still requires the original LOD0 order.
     pub fn set_shell_level(&mut self, level: Level) {
         self.requested_level = Some(level);
         self.fade = None;
@@ -68,7 +68,7 @@ impl StockingRenderer {
         force: bool,
         fade_time: Option<f32>,
     ) {
-        if force || dynamic || self.requested_level.is_some() || fade_time.is_none() {
+        if force || self.requested_level.is_some() || fade_time.is_none() {
             self.fade = None;
         }
         let Some(assets) = &self.dynamic_assets else {
@@ -77,19 +77,20 @@ impl StockingRenderer {
         let requested = self
             .requested_level
             .unwrap_or_else(|| auto_level(self.draw_level, distance));
-        let level =
-            if dynamic || assets.contact.is_some() || shell(assets, requested).indices.is_empty() {
-                Level::Base
-            } else {
-                requested
-            };
-        let clock = fade_time.filter(|now| {
-            now.is_finite()
-                && !force
-                && !dynamic
-                && self.requested_level.is_none()
-                && assets.contact.is_none()
-        });
+        let blocked = if dynamic {
+            self.shell_bindings
+                .as_ref()
+                .is_none_or(|b| b.roots(requested).is_err())
+        } else {
+            assets.contact.is_some()
+        };
+        let level = if blocked || shell(assets, requested).indices.is_empty() {
+            Level::Base
+        } else {
+            requested
+        };
+        let clock = fade_time
+            .filter(|now| now.is_finite() && !force && !blocked && self.requested_level.is_none());
         // Reverse in place at the same weights. A third mesh waits for the
         // pair to settle, so fast scrolling never needs three scene draws.
         if let (Some(now), Some(fade)) = (clock, self.fade.as_mut())
@@ -125,7 +126,11 @@ impl StockingRenderer {
             &mesh.vertices,
             &mesh.indices,
             true,
-            assets.contact.as_ref(),
+            if dynamic {
+                None
+            } else {
+                assets.contact.as_ref()
+            },
         ));
     }
 

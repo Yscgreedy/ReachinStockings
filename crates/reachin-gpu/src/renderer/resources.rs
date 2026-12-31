@@ -352,7 +352,8 @@ impl StockingRenderer {
         let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("reachin_vb"),
             contents: bytemuck::cast_slice(draw_vertices),
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST
+                | if cfg!(test) { wgpu::BufferUsages::COPY_SRC } else { wgpu::BufferUsages::empty() },
         });
         let index = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("reachin_ib"),
@@ -372,6 +373,7 @@ impl StockingRenderer {
         self.stocking_mesh = None;
         self.accessory_batches.clear();
         self.streams = None;
+        self.shell_bindings = None;
         self.dynamic_assets = None;
         self.dynamic_solver = None;
         self.dynamic_mesh_scratch = None;
@@ -475,6 +477,8 @@ impl StockingRenderer {
         };
         self.skeleton = body.skeleton().clone();
         self.streams = None;
+        use reachin_geometry::render_binding::shell::ShellBindings;
+        self.shell_bindings = None;
         let assets = if self.use_knit(recipe) {
             use reachin_geometry::material_field::garment;
             let build = if self.stabilize_knit { garment::generate_preview } else { garment::generate };
@@ -487,7 +491,14 @@ impl StockingRenderer {
             self.streams = Some([Base, Medium, Coarse].map(|level| {
                 super::knit::KnitStream::new(&chart, level).stabilized(self.stabilize_knit)
             }));
+            if crate::dynamic_config(recipe).is_some() {
+                self.shell_bindings = Some(ShellBindings::from_garment(&chart));
+            }
             chart.into_assets()
+        } else if crate::dynamic_config(recipe).is_some() {
+            let (assets, bindings) = ShellBindings::generate(recipe, body.as_ref());
+            self.shell_bindings = Some(bindings);
+            assets
         } else {
             generate_stocking_assets_for_body(recipe, body.as_ref())
         };

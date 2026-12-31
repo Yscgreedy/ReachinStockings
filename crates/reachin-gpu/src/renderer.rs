@@ -6,6 +6,7 @@ use reachin_core::{GarmentCutTemplate, OpenPbrSurface};
 
 use crate::{MeshStats, SharedViewportState};
 
+mod dynamic_shell;
 mod kinematic_area;
 mod knit;
 mod lod_fade;
@@ -112,6 +113,7 @@ pub struct StockingRenderer {
     last_local_pose: Option<LocalPose>,
     transition_from_local: Option<LocalPose>,
     active_transition_id: u64,
+    shell_bindings: Option<reachin_geometry::render_binding::shell::ShellBindings>,
     dynamic_assets: Option<reachin_geometry::StockingAssetSet>,
     dynamic_solver: Option<reachin_geometry::dynamics::LocalDynamicSolver>,
     dynamic_mesh_scratch: Option<reachin_geometry::GeneratedMesh>,
@@ -275,6 +277,7 @@ impl StockingRenderer {
             last_local_pose: None,
             transition_from_local: None,
             active_transition_id: 0,
+            shell_bindings: None,
             dynamic_assets: None,
             dynamic_solver: None,
             dynamic_mesh_scratch: None,
@@ -361,6 +364,7 @@ impl StockingRenderer {
         let mesh_key = MeshKey {
             body_source: BodySource::from_recipe(&recipe),
             body_revision,
+            dynamic: crate::dynamic_config(&recipe).is_some(),
             knit: self.use_knit(&recipe).then(|| (recipe.industrial.clone(), self.stabilize_knit)),
             silhouette: recipe.silhouette.clone(),
             contact: crate::contact_mesh_key(&recipe),
@@ -438,6 +442,7 @@ impl StockingRenderer {
         let leaving_solver = active_dyn_cfg.is_none() && self.dynamic_solver.is_some();
         let fade_time = (format != HDR_FORMAT && recipe.style.debug_view == reachin_core::DebugViewMode::Shaded)
             .then_some(time_sec);
+        let previous_level = self.draw_level;
         self.select_shell(device, camera.distance, active_dyn_cfg.is_some(), rebuilding || leaving_solver, fade_time);
         let stream = self.streams.as_ref().map(|s| &s[self.draw_level as usize]);
         let mut dynamic_palette = None;
@@ -486,21 +491,24 @@ impl StockingRenderer {
                     cfg.region,
                     solver.time_sec(),
                 );
-                if (advanced || need_init)
-                    && let Some(mesh) = &self.stocking_mesh
+                // A paused switch creates a new buffer too. Both sides of a
+                // fade consume the same pose, metrics and physical gap samples.
+                if (advanced || need_init || previous_level != self.draw_level)
+                    && let (Some(assets), Some(mesh), Some(bindings)) =
+                        (&self.dynamic_assets, &self.stocking_mesh, &self.shell_bindings)
                 {
+                    scratch.vertices.copy_from_slice(&assets.lod0.vertices);
                     let gaps = solver.write_posed_mesh(scratch);
-                    let mut gpu_verts: Vec<GpuVertex> =
-                        scratch.vertices.iter().map(GpuVertex::from).collect();
-                    let metrics = reachin_geometry::strain::vertex_metrics(
-                        &scratch.vertices,
-                        &scratch.indices,
-                    );
-                    for ((v, metric), gap) in gpu_verts.iter_mut().zip(metrics).zip(gaps) {
-                        v.metric = metric;
-                        v.gap = gap;
+                    let physical = dynamic_shell::vertices(scratch, &gaps);
+                    let upload = |level, target: &MeshBuffers| {
+                        let stream = self.streams.as_ref().map(|s| &s[level as usize]);
+                        dynamic_shell::upload(queue, target, stream, &physical, bindings,
+                            knit::shell(assets, level), level);
+                    };
+                    upload(self.draw_level, mesh);
+                    if let Some(fade) = &self.fade {
+                        upload(fade.level, &fade.mesh);
                     }
-                    knit::write_vertices(stream, queue, &mesh.vertex, &gpu_verts);
                 }
                 let summary = solver.summarize("live", phase);
                 let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -573,7 +581,8 @@ impl StockingRenderer {
         {
             knit::write_vertices(stream, queue, &mesh.vertex, area.vertices());
         }
-        if let Some(fade) = &mut self.fade
+        if !dynamic_pre_posed
+            && let Some(fade) = &mut self.fade
             && fabric_reference.is_some()
             && recipe.textile.weave_type == reachin_core::WeaveType::PlainSheerNylon
             && let Some(assets) = &self.dynamic_assets
