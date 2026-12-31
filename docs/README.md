@@ -47,7 +47,7 @@
 ### 人体与几何
 
 - [中立人体语义](../validation/body-semantic-v1/README.md) · [跨 LOD 骨架与形态目标传递](RIG_TRANSFER.md) · [参考坐标诊断](REFERENCE_CHART.md)
-- [显式松弛参考面](REFERENCE_SURFACE.md) · [静态接触约束下的渲染面重建](CONTACT_SURFACE.md) · [渲染网格与物理网格绑定实验](RENDER_BINDING_EXPERIMENT.md)
+- [显式松弛参考面](REFERENCE_SURFACE.md) · [静态接触约束下的渲染面重建](CONTACT_SURFACE.md) · [自适应渲染细分与固定预算对比](ADAPTIVE_REFINEMENT.md) · [渲染网格与物理网格绑定实验](RENDER_BINDING_EXPERIMENT.md)
 - [解析曲面重建实验](ANALYTIC_CURVATURE_EXPERIMENT.md) · [局部曲率拟合的失败案例](LOCAL_CURVATURE_FEASIBILITY.md)
 
 ### 足部与袜尖

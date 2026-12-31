@@ -13,6 +13,7 @@ struct FCoreMesh
     TOptional<ReachinBodyAlignment> Alignment;
     bool bHasTangents = false;
     TOptional<FNativeMaterialPayload> Material;
+    TOptional<FString> RenderBudgetJson;
 };
 
 FString PluginRelativePath(const TCHAR* Relative);

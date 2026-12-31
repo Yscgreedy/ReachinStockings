@@ -7,7 +7,8 @@
 use crate::{GarmentVertex, GeneratedMesh};
 
 mod contact_surface;
-pub use contact_surface::{ContactSurface, SurfaceReport};
+pub use contact_surface::{ContactSurface, SurfaceReport, build_fitted_surface_mask};
+pub(crate) use contact_surface::reconstruct_contact_from_refined;
 
 const MAX_LEVELS: u8 = 3;
 const MAX_DIVISIONS: usize = 1 << MAX_LEVELS;
@@ -108,9 +109,9 @@ impl std::fmt::Display for SubdivisionError {
 impl std::error::Error for SubdivisionError {}
 
 #[derive(Debug, Clone, Copy)]
-struct Sample {
-    vertices: [u32; 3],
-    numerator: [u8; 3],
+pub(crate) struct Sample {
+    pub(crate) vertices: [u32; 3],
+    pub(crate) numerator: [u8; 3],
 }
 
 #[derive(Debug)]
@@ -161,7 +162,7 @@ fn copy_slice<T: Copy>(source: &[T]) -> Result<Vec<T>> {
     Ok(result)
 }
 
-fn edge(a: u32, b: u32) -> [u32; 2] {
+pub(crate) fn edge(a: u32, b: u32) -> [u32; 2] {
     [a.min(b), a.max(b)]
 }
 
@@ -405,27 +406,7 @@ impl LinearSubdivisionPlan {
     }
 
     fn check_source(&self, mesh: &GeneratedMesh) -> Result<()> {
-        if mesh.vertices.len() != self.coarse_vertices || mesh.indices != self.coarse_indices {
-            return Err(SubdivisionError::IncompatibleSource);
-        }
-        if (!mesh.squish_morph_deltas.is_empty()
-            && mesh.squish_morph_deltas.len() != mesh.vertices.len())
-            || mesh.squish_morph_deltas.iter().flatten().any(|v| !v.is_finite())
-        {
-            return Err(SubdivisionError::InvalidMorphDeltas);
-        }
-        for (vertex, v) in mesh.vertices.iter().enumerate() {
-            if v.position.iter().chain(&v.normal).chain(&v.tangent).chain(&v.uv).any(|x| !x.is_finite())
-                || !v.stretch.is_finite()
-                || !v.s_param.is_finite()
-                || v.normal.iter().all(|&x| x == 0.0)
-                || v.weights.iter().any(|&x| !x.is_finite() || x < 0.0)
-                || (v.weights.into_iter().map(f64::from).sum::<f64>() - 1.0).abs() > 1e-4
-            {
-                return Err(SubdivisionError::InvalidVertex { vertex });
-            }
-        }
-        Ok(())
+        check_source_mesh(mesh, self.coarse_vertices, &self.coarse_indices)
     }
 
     fn refine(&self, mesh: &GeneratedMesh) -> Result<GeneratedMesh> {
@@ -471,7 +452,35 @@ impl LinearSubdivisionPlan {
     }
 }
 
-fn blend<const N: usize>(values: [[f32; N]; 3], w: [f64; 3]) -> [f32; N] {
+pub(crate) fn check_source_mesh(
+    mesh: &GeneratedMesh,
+    expected_vertices: usize,
+    expected_indices: &[u32],
+) -> Result<()> {
+    if mesh.vertices.len() != expected_vertices || mesh.indices != expected_indices {
+        return Err(SubdivisionError::IncompatibleSource);
+    }
+    if (!mesh.squish_morph_deltas.is_empty()
+        && mesh.squish_morph_deltas.len() != mesh.vertices.len())
+        || mesh.squish_morph_deltas.iter().flatten().any(|v| !v.is_finite())
+    {
+        return Err(SubdivisionError::InvalidMorphDeltas);
+    }
+    for (vertex, v) in mesh.vertices.iter().enumerate() {
+        if v.position.iter().chain(&v.normal).chain(&v.tangent).chain(&v.uv).any(|x| !x.is_finite())
+            || !v.stretch.is_finite()
+            || !v.s_param.is_finite()
+            || v.normal.iter().all(|&x| x == 0.0)
+            || v.weights.iter().any(|&x| !x.is_finite() || x < 0.0)
+            || (v.weights.into_iter().map(f64::from).sum::<f64>() - 1.0).abs() > 1e-4
+        {
+            return Err(SubdivisionError::InvalidVertex { vertex });
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn blend<const N: usize>(values: [[f32; N]; 3], w: [f64; 3]) -> [f32; N] {
     std::array::from_fn(|i| {
         (f64::from(values[0][i]) * w[0]
             + f64::from(values[1][i]) * w[1]
@@ -479,12 +488,12 @@ fn blend<const N: usize>(values: [[f32; N]; 3], w: [f64; 3]) -> [f32; N] {
     })
 }
 
-fn unit(x: [f64; 3]) -> Option<[f32; 3]> {
+pub(crate) fn unit(x: [f64; 3]) -> Option<[f32; 3]> {
     let length = dot(x, x).sqrt();
     (length.is_finite() && length > 1e-8).then(|| x.map(|v| (v / length) as f32))
 }
 
-fn skin(source: [GarmentVertex; 3], bary: [f64; 3]) -> ([u16; 4], [f32; 4]) {
+pub(crate) fn skin(source: [GarmentVertex; 3], bary: [f64; 3]) -> ([u16; 4], [f32; 4]) {
     let mut influences = [(0u16, 0f64); 12];
     let mut len = 0;
     for (vertex, corner_weight) in source.iter().zip(bary) {
@@ -531,7 +540,7 @@ fn uv_determinant(vertices: [&GarmentVertex; 3]) -> f64 {
     (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0])
 }
 
-fn check_refined_faces(
+pub(crate) fn check_refined_faces(
     source: &GeneratedMesh,
     vertices: &[GarmentVertex],
     indices: &[u32],

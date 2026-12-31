@@ -7,6 +7,7 @@
 //! Coordinate contract: canonical right-handed Y-up meters (+X left, +Z forward).
 //! Ownership boundary: CPU-only static asset export with no `wgpu` dependency.
 
+pub mod adaptive_refinement;
 pub mod attribute_audit;
 pub mod charted_pair;
 mod blender_knit_axis;

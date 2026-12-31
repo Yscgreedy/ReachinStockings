@@ -6,6 +6,7 @@
 //! owns pure domain types/parameters, not body IO, meshing, or UI.
 
 pub mod accessory;
+pub mod adaptive_refinement;
 pub mod covered;
 pub mod dynamics;
 pub mod fabric;

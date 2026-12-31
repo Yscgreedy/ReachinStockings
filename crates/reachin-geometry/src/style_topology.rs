@@ -3,7 +3,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use glam::{DVec3, Vec3};
 use reachin_core::{CutType, StockingSilhouette};
 
-use crate::{GeneratedMesh, render_subdivision::LinearSubdivisionPlan};
+use crate::{
+    GeneratedMesh,
+    render_subdivision::{LinearSubdivisionPlan, ReferenceTriangle},
+};
 
 /// Weld UV seam copies for the diagnostic only; never modify exported geometry.
 /// Coordinates are in the mesh's position units.
@@ -227,6 +230,22 @@ fn source_weld(mesh: &GeneratedMesh) -> (Weld, Vec<Option<usize>>) {
     (welded, remap)
 }
 
+/// Physical identities for adaptive grading/diagnostics, not exported vertex IDs.
+pub(crate) fn physical_vertex_remap(mesh: &GeneratedMesh) -> Result<Vec<Option<usize>>, String> {
+    let (weld, remap) = source_weld(mesh);
+    if weld.ambiguous_vertices != 0 {
+        return Err("source has ambiguous physical weld vertices".into());
+    }
+    if mesh
+        .indices
+        .iter()
+        .any(|&index| remap.get(index as usize).copied().flatten().is_none())
+    {
+        return Err("source has an unmapped physical vertex".into());
+    }
+    Ok(remap)
+}
+
 type DyadicWeldKey = [(usize, u8); 3];
 
 /// Inspect a refined mesh using its original seam-weld identities and exact
@@ -242,7 +261,8 @@ pub fn inspect_subdivision_style_topology(
     silhouette: &StockingSilhouette,
 ) -> Result<StyleTopology, String> {
     let (source_welded, source_remap) = source_weld(source);
-    let coarse = inspect_welded_style_topology(source, silhouette, &source_welded, &source_remap);
+    let (coarse, coarse_face_pieces) =
+        inspect_welded_style_topology_with_pieces(source, silhouette, &source_welded, &source_remap);
     if !coarse.matches_style() {
         return Err("source seam topology cannot be certified for render subdivision".into());
     }
@@ -255,14 +275,84 @@ pub fn inspect_subdivision_style_topology(
     {
         return Err("refined mesh does not match the dyadic reference dimensions".into());
     }
+    inspect_refinement_style_topology_inner(
+        source,
+        refined,
+        plan.reference_triangles(),
+        denom,
+        silhouette,
+        &coarse,
+        &coarse_face_pieces,
+        &source_welded,
+        &source_remap,
+    )
+}
 
+/// Inspect a non-uniform (adaptive) dyadic refinement using the same coarse
+/// seam-weld identities and exact dyadic barycentric witness checks as
+/// [`inspect_subdivision_style_topology`], but computing expected per-piece
+/// triangle counts from `references` instead of assuming uniform `denom^2`
+/// multiplication on every coarse triangle.
+pub fn inspect_refinement_style_topology(
+    source: &GeneratedMesh,
+    refined: &GeneratedMesh,
+    references: &[ReferenceTriangle],
+    denominator: u8,
+    silhouette: &StockingSilhouette,
+) -> Result<StyleTopology, String> {
+    let (source_welded, source_remap) = source_weld(source);
+    let (coarse, coarse_face_pieces) =
+        inspect_welded_style_topology_with_pieces(source, silhouette, &source_welded, &source_remap);
+    if !coarse.matches_style() {
+        return Err("source seam topology cannot be certified for render subdivision".into());
+    }
+    if denominator <= 1
+        || !refined.indices.len().is_multiple_of(3)
+        || references.len() != refined.tri_count()
+    {
+        return Err("refined mesh does not match the dyadic reference dimensions".into());
+    }
+    inspect_refinement_style_topology_inner(
+        source,
+        refined,
+        references,
+        denominator,
+        silhouette,
+        &coarse,
+        &coarse_face_pieces,
+        &source_welded,
+        &source_remap,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inspect_refinement_style_topology_inner(
+    source: &GeneratedMesh,
+    refined: &GeneratedMesh,
+    references: &[ReferenceTriangle],
+    denom: u8,
+    silhouette: &StockingSilhouette,
+    coarse: &StyleTopology,
+    coarse_face_pieces: &[Option<usize>],
+    source_welded: &Weld,
+    source_remap: &[Option<usize>],
+) -> Result<StyleTopology, String> {
     let mut fine_welded = Weld::default();
     let mut fine_remap = vec![None; refined.vertices.len()];
     let mut identities = HashMap::<DyadicWeldKey, usize>::new();
+    let mut expected_piece_sizes = vec![0usize; coarse.pieces.len()];
     let source_faces = source.indices.as_chunks::<3>().0;
-    for (face, reference) in refined.indices.as_chunks::<3>().0.iter().zip(plan.reference_triangles()) {
-        let source_face = source_faces.get(reference.source_triangle as usize)
+    for (face, reference) in refined.indices.as_chunks::<3>().0.iter().zip(references) {
+        let source_tri = reference.source_triangle as usize;
+        let source_face = source_faces
+            .get(source_tri)
             .ok_or("invalid subdivision source face")?;
+        let piece_id = coarse_face_pieces
+            .get(source_tri)
+            .copied()
+            .flatten()
+            .ok_or("unmapped subdivision source face piece")?;
+        expected_piece_sizes[piece_id] += 1;
         let source_ids = source_face.map(|i| source_remap[i as usize]);
         let [Some(a), Some(b), Some(c)] = source_ids else {
             return Err("unmapped subdivision source corner".into());
@@ -320,8 +410,6 @@ pub fn inspect_subdivision_style_topology(
     let fine = inspect_welded_style_topology(refined, silhouette, &fine_welded, &fine_remap);
     // Actual pieces are measured from the refined face graph. In particular
     // no faces, boundary loops or pieces may disappear through the inherited weld.
-    let mut expected_piece_sizes: Vec<_> = coarse.pieces.iter()
-        .map(|piece| piece.triangles * usize::from(denom).pow(2)).collect();
     let mut actual_piece_sizes: Vec<_> = fine.pieces.iter().map(|piece| piece.triangles).collect();
     expected_piece_sizes.sort_unstable();
     actual_piece_sizes.sort_unstable();
@@ -337,6 +425,15 @@ fn inspect_welded_style_topology(
     welded: &Weld,
     remap: &[Option<usize>],
 ) -> StyleTopology {
+    inspect_welded_style_topology_with_pieces(mesh, silhouette, welded, remap).0
+}
+
+fn inspect_welded_style_topology_with_pieces(
+    mesh: &GeneratedMesh,
+    silhouette: &StockingSilhouette,
+    welded: &Weld,
+    remap: &[Option<usize>],
+) -> (StyleTopology, Vec<Option<usize>>) {
     let bounds = silhouette.coverage_bounds();
     let pantyhose = silhouette.cut_type == CutType::Pantyhose;
     let expected_pieces = if pantyhose { 1 } else { 2 };
@@ -351,21 +448,25 @@ fn inspect_welded_style_topology(
     let mut faces = FaceSets::default();
     let mut seen_faces = HashSet::new();
     let mut edges: HashMap<(usize, usize), Edge> = HashMap::new();
+    let mut face_set_ids: Vec<Option<usize>> = Vec::with_capacity(mesh.indices.len() / 3);
 
     for tri in mesh.indices.as_chunks::<3>().0 {
         let resolved = tri.map(|index| remap.get(index as usize).copied().flatten());
         let [Some(a), Some(b), Some(c)] = resolved else {
             invalid_faces += 1;
+            face_set_ids.push(None);
             continue;
         };
         let [pa, pb, pc] = [a, b, c].map(|i| welded.points[i].position);
         let area = (pb - pa).cross(pc - pa);
         if !area.is_finite() {
             invalid_faces += 1;
+            face_set_ids.push(None);
             continue;
         }
         if a == b || b == c || c == a || area.length_squared() == 0.0 {
             collapsed_faces += 1;
+            face_set_ids.push(None);
             continue;
         }
 
@@ -375,6 +476,7 @@ fn inspect_welded_style_topology(
             duplicate_faces += 1;
         }
         let face = faces.insert();
+        face_set_ids.push(Some(face));
         for (i, j) in [(a, b), (b, c), (c, a)] {
             let edge = edges.entry((i.min(j), i.max(j))).or_insert(Edge {
                 first_face: face,
@@ -389,6 +491,15 @@ fn inspect_welded_style_topology(
     for i in 0..faces.0.len() {
         pieces.entry(faces.root(i)).or_default().topology.triangles += 1;
     }
+    let root_to_piece: HashMap<usize, usize> = pieces
+        .keys()
+        .enumerate()
+        .map(|(piece_idx, &root)| (root, piece_idx))
+        .collect();
+    let face_pieces = face_set_ids
+        .into_iter()
+        .map(|opt| opt.map(|f| root_to_piece[&faces.root(f)]))
+        .collect();
 
     let mut nonmanifold_edges = 0;
     for ((a, b), edge) in edges {
@@ -408,16 +519,19 @@ fn inspect_welded_style_topology(
             piece.topology
         })
         .collect();
-    StyleTopology {
-        expected_pieces,
-        expected_lower_loops_per_piece,
-        pieces,
-        invalid_faces,
-        collapsed_faces,
-        duplicate_faces,
-        ambiguous_weld_vertices: welded.ambiguous_vertices,
-        nonmanifold_edges,
-    }
+    (
+        StyleTopology {
+            expected_pieces,
+            expected_lower_loops_per_piece,
+            pieces,
+            invalid_faces,
+            collapsed_faces,
+            duplicate_faces,
+            ambiguous_weld_vertices: welded.ambiguous_vertices,
+            nonmanifold_edges,
+        },
+        face_pieces,
+    )
 }
 
 #[cfg(test)]

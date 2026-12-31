@@ -1,3 +1,4 @@
+mod adaptive_refinement;
 mod compression_coupon;
 mod continuous_contact;
 mod knee_section;
