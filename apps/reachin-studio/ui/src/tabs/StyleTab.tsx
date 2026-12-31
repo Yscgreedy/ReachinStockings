@@ -12,6 +12,15 @@ function lerpBound([min, max]: readonly [number, number], fraction: number): num
   return min + (max - min) * t;
 }
 
+/** Normalized coverage fractions can retain their number while the cut and
+ * anatomical bounds change. Those edits must invalidate an old drag. */
+export function coverageGestureKey(snapshot: StudioSnapshot): string {
+  const sil = snapshot.recipe.silhouette;
+  const meta = snapshot.style_ui;
+  return JSON.stringify([sil.cut_type, sil.open_toe, snapshot.recipe.pose.mannequin,
+    meta.coverage_start_edit_bounds, meta.coverage_end_edit_bounds]);
+}
+
 export function StyleTab(props: {
   snapshot: StudioSnapshot;
   styleError: string | null;
@@ -39,6 +48,10 @@ export function StyleTab(props: {
           </Text>
         }
       >
+        <StepperSlider testID="style-denier" label="光学旦数 Denier"
+          accessibilityLabel="Optical Denier" value={props.snapshot.recipe.textile.denier}
+          min={5} max={180} step={1} buttonStep={1} editable
+          formatValue={(v) => `${v}D`} onCommit={props.onApplyDenier} />
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           {QUICK_DENIERS.map((d) => (
             <ActionButton
@@ -165,6 +178,7 @@ export function StyleTab(props: {
             step={0.01}
             buttonStep={0.05}
             value={meta().coverage_start_fraction}
+            gestureKey={coverageGestureKey(props.snapshot)}
             formatValue={(f) =>
               `${(lerpBound(meta().coverage_start_edit_bounds, f) * 100).toFixed(1)}%`
             }
@@ -189,6 +203,7 @@ export function StyleTab(props: {
           step={0.01}
           buttonStep={0.05}
           value={meta().coverage_end_fraction}
+          gestureKey={coverageGestureKey(props.snapshot)}
           formatValue={(f) =>
             `${(lerpBound(meta().coverage_end_edit_bounds, f) * 100).toFixed(1)}%`
           }

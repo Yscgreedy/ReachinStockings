@@ -123,11 +123,18 @@ jobs:
             'style_ui_meta_tracks_legacy_decoration_and_clear_removes_it',
             'material_bridge_look_and_render_ops_and_atomic_refusals',
             'material_bridge_yarn_mechanics_deferred_staging_and_private_draft_invariants',
+            'material_deferred_guard_rejects_stale_and_preserves_exact_draft',
             'accessories_bridge_kits_primitives_layer_ops_and_anchors',
             'accessories_bridge_all_eight_shape_variants_materials_and_atomic_refusals',
             'body_bridge_models_finish_joints_draft_and_allowlist_enforcement',
             'export_bridge_profile_budget_optics_and_atomic_refusals',
-            'frozen_product_import_updates_export_ui_meta_and_enforces_fresh_copy_save_guard'
+            'frozen_product_import_updates_export_ui_meta_and_enforces_fresh_copy_save_guard',
+            'controller::body_export::tests::optics_export_hint_requires_explicit_resolution_choice',
+            'controller::charts::tests::srgb_channel_roundtrip_preserves_all_bytes',
+            'controller::industrial::tests::industrial_numeric_units_denier_link_and_provenance_invariants',
+            'controller::industrial::tests::sample_reset_and_craft_preset_keep_valid_draft_and_covering',
+            'controller::industrial::tests::covering_reports_and_modeled_density_remain_distinct_from_optical_clamp',
+            'controller::wear::tests::empty_slots_do_not_edit_or_save'
           )) {
             if (@($receipt | Where-Object { [string]$_ -ceq "test $test ... ok" }).Count -ne 1) {
               throw "Required Studio bridge test did not pass exactly once: $test"
@@ -152,7 +159,9 @@ jobs:
     needs: classify
     if: needs.classify.outputs.studio_ui == 'true'
     runs-on: windows-latest
-    timeout-minutes: 16
+    # A first real release runner build uses NSH's own fat-LTO runner profile.
+    # Keep the existing typecheck step cap and bound packaging independently.
+    timeout-minutes: 65
     env:
       NSH_VERSION: &nsh-version "0.11.1"
       NSH_CLI_SHA256: &nsh-cli-sha "1FD76C6694523373CDCC0E7FDC9C9C18D3E8D4E8BD88E7C925D0A51134435BE6"
@@ -281,6 +290,53 @@ jobs:
           path: ${{ steps.nsh-paths.outputs.tsc_dir }}
           key: ${{ steps.nsh-tsc-cache.outputs.cache-primary-key }}
 
+      - name: Restore independent NSH Windows package runner cache
+        id: nsh-package-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            apps/reachin-studio/.nsh/rust/Cargo.lock
+            apps/reachin-studio/target/runner/.fingerprint
+            apps/reachin-studio/target/runner/build
+            apps/reachin-studio/target/runner/deps
+            apps/reachin-studio/target/x86_64-pc-windows-msvc/runner/.fingerprint
+            apps/reachin-studio/target/x86_64-pc-windows-msvc/runner/build
+            apps/reachin-studio/target/x86_64-pc-windows-msvc/runner/deps
+          key: windows-studio-package-runner-fat-lto-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.NSH_CLI_SHA256 }}-${{ steps.nsh-paths.outputs.rustc_commit }}-${{ hashFiles('Cargo.toml', '.cargo/config.toml', 'crates/**/Cargo.toml', 'apps/reachin-studio/Cargo.toml', 'apps/reachin-studio/Cargo.lock', 'apps/reachin-studio/nsh.json') }}
+      - name: Test deterministic package validation and build real Windows Studio package
+        timeout-minutes: 45
+        shell: pwsh
+        run: |
+          .\ci\windows\studio-package.ps1 -Mode SelfTest
+          $name = "ci-package-${{ github.run_id }}-${{ github.run_attempt }}"
+          .\ci\windows\studio-package.ps1 -Mode BuildOnly -OutputName $name
+          $receiptPath = "apps/reachin-studio/.nsh/out/$name/studio-package-receipt.json"
+          $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+          $tree = (& git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $receipt.schema -ne 1 -or
+              $receipt.source_commit -cne $env:GITHUB_SHA -or $receipt.source_tree -cne $tree -or
+              $receipt.source_dirty -ne $false -or $receipt.nsh -cnotmatch '^nsh 0\.11\.1(?:\s|$)' -or
+              $receipt.executable_sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+              $receipt.bundle_sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+              $receipt.manifest_sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+              $receipt.zip_sha256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'Missing or mismatched real Studio package receipt'
+          }
+          Write-Host "Verified actual Windows Studio package: exe=$($receipt.executable_sha256) bundle=$($receipt.bundle_sha256) zip=$($receipt.zip_sha256) tree=$tree"
+      - name: Save independent package runner cache from successful main checks
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nsh-package-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            apps/reachin-studio/.nsh/rust/Cargo.lock
+            apps/reachin-studio/target/runner/.fingerprint
+            apps/reachin-studio/target/runner/build
+            apps/reachin-studio/target/runner/deps
+            apps/reachin-studio/target/x86_64-pc-windows-msvc/runner/.fingerprint
+            apps/reachin-studio/target/x86_64-pc-windows-msvc/runner/build
+            apps/reachin-studio/target/x86_64-pc-windows-msvc/runner/deps
+          key: ${{ steps.nsh-package-cache.outputs.cache-primary-key }}
+
   studio-ui-checks:
     needs: [classify, windows-static-wear-replay]
     if: needs.classify.outputs.studio_ui == 'true'
@@ -408,13 +464,12 @@ jobs:
           )
           $appTest = 'apps/reachin-studio/App.test.tsx'
           $sceneTest = 'apps/reachin-studio/ui/src/ScenePanel.test.tsx'
-          $requiredTabTests = @(
-            'apps/reachin-studio/ui/src/StyleTab.test.tsx',
-            'apps/reachin-studio/ui/src/MaterialTab.test.tsx',
-            'apps/reachin-studio/ui/src/AccessoriesTab.test.tsx',
-            'apps/reachin-studio/ui/src/BodyTab.test.tsx',
-            'apps/reachin-studio/ui/src/ExportTab.test.tsx'
-          )
+          $styleTest = 'apps/reachin-studio/ui/src/StyleTab.test.tsx'
+          $materialTest = 'apps/reachin-studio/ui/src/MaterialTab.test.tsx'
+          $accessoryTest = 'apps/reachin-studio/ui/src/AccessoriesTab.test.tsx'
+          $bodyTest = 'apps/reachin-studio/ui/src/BodyTab.test.tsx'
+          $exportTest = 'apps/reachin-studio/ui/src/ExportTab.test.tsx'
+          $requiredTabTests = @($styleTest, $materialTest, $accessoryTest, $bodyTest, $exportTest)
           if ($tests.Count -eq 0 -or $appTest -cnotin $tests -or $sceneTest -cnotin $tests) {
             throw "No tracked Studio TSX tests, or required test missing: $appTest / $sceneTest"
           }
@@ -426,8 +481,37 @@ jobs:
 
           # NSH verbose Cargo progress is on stderr; stdout is versioned JSON.
           Write-Host "NSH headless inputs: $($tests -join ', ')"
-          $output = & nsh -v test @tests --reporter json
-          $exitCode = $LASTEXITCODE
+          # Use only the tracked CC0 OBJ already in the checkout. The test
+          # exercises native allowlisted selection/axes/units draft receipts,
+          # not an external loaded body mesh. Never overwrite a user directory.
+          $bodySource = 'crates/reachin-body/assets/mannequins/cc0_female_lower.obj'
+          $bodySha = '382e0bb7be331b40f95e9e203bf219b665accd4a36f9710c3edd354b4d663463'
+          $bodyDir = 'local_mannequins'
+          $bodyFixture = "$bodyDir/reachin-qa-cc0-female-lower.obj"
+          git ls-files --error-unmatch -- $bodySource | Out-Null
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $bodySource -Algorithm SHA256).Hash.ToLowerInvariant() -cne $bodySha) {
+            throw "Missing or changed tracked CC0 body fixture"
+          }
+          git check-ignore --quiet -- $bodyFixture
+          if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $bodyDir)) {
+            throw "Fixture must be ignored and local_mannequins must not already exist"
+          }
+          New-Item -ItemType Directory -Path $bodyDir -ErrorAction Stop | Out-Null
+          try {
+            Copy-Item -LiteralPath $bodySource -Destination $bodyFixture -ErrorAction Stop
+            if ((Get-FileHash -LiteralPath $bodyFixture -Algorithm SHA256).Hash.ToLowerInvariant() -cne $bodySha) {
+              throw "Staged CC0 body fixture hash mismatch"
+            }
+            $output = & nsh -v test @tests --reporter json
+            $exitCode = $LASTEXITCODE
+          } finally {
+            if (Test-Path -LiteralPath $bodyFixture) { Remove-Item -LiteralPath $bodyFixture -ErrorAction Stop }
+            if (@(Get-ChildItem -LiteralPath $bodyDir -Force).Count -eq 0) {
+              Remove-Item -LiteralPath $bodyDir -ErrorAction Stop
+            } else {
+              throw "Unexpected local_mannequins content; retained instead of removing"
+            }
+          }
           if ($exitCode -ne 0) {
             Write-Host ($output -join [Environment]::NewLine)
             exit $exitCode
@@ -464,14 +548,42 @@ jobs:
             throw "Required NSH test did not pass exactly once: $sceneTest / $sceneName"
           }
           Write-Host "NSH passed: $sceneTest / $sceneName"
-          foreach ($tabTest in $requiredTabTests) {
-            $tabFiles = @($report.files | Where-Object { $_.file.Replace([char]92,[char]47) -ceq $tabTest })
-            $passedTests = @($tabFiles[0].tests | Where-Object { $_.status -ceq 'passed' })
-            $failedTests = @($tabFiles[0].tests | Where-Object { $_.status -cne 'passed' })
-            if ($tabFiles.Count -ne 1 -or $passedTests.Count -lt 1 -or $failedTests.Count -ne 0) {
-              throw "Required Studio tab test file did not pass cleanly: $tabTest"
+          $styleResults = @($report.files | Where-Object { $_.file.Replace([char]92,[char]47) -ceq $styleTest })
+          if ($styleResults.Count -ne 1) { throw "Missing or duplicate StyleTab receipt: $styleTest" }
+          foreach ($styleName in @(
+            'mounted TSX 5-tab Studio shell, StyleTab, and BottomDock control native state',
+            'Studio keyboard shortcuts match legacy bindings and ignore repeats or modifiers'
+          )) {
+            $styleReceipt = @($styleResults[0].tests | Where-Object { $_.name -ceq $styleName })
+            if ($styleReceipt.Count -ne 1 -or $styleReceipt[0].status -cne 'passed') {
+              throw "Required NSH test did not pass exactly once: $styleTest / $styleName"
             }
-            Write-Host "NSH passed: $tabTest ($($passedTests.Count) tests)"
+            Write-Host "NSH passed: $styleTest / $styleName"
+          }
+          $materialResults = @($report.files | Where-Object { $_.file.Replace([char]92,[char]47) -ceq $materialTest })
+          if ($materialResults.Count -ne 1) { throw "Missing or duplicate MaterialTab receipt: $materialTest" }
+          foreach ($materialName in @(
+            'mounted TSX MaterialTab enforces all 4 industrial_panel invariants',
+            'mounted TSX MaterialTab covers all 4 sub-tabs, deferred sliders, and Canvas charts'
+          )) {
+            $materialReceipt = @($materialResults[0].tests | Where-Object { $_.name -ceq $materialName })
+            if ($materialReceipt.Count -ne 1 -or $materialReceipt[0].status -cne 'passed') {
+              throw "Required NSH test did not pass exactly once: $materialTest / $materialName"
+            }
+            Write-Host "NSH passed: $materialTest / $materialName"
+          }
+          foreach ($pair in @(
+            @{ File = $accessoryTest; Name = 'mounted TSX AccessoriesTab controls kits, layers, anchors, shapes, and compound OpenPBR materials' },
+            @{ File = $bodyTest; Name = 'mounted TSX BodyTab controls mannequins, finish, animation, joints, and coexists with WearPanel' },
+            @{ File = $exportTest; Name = 'mounted TSX ExportTab controls export profile, Optics V1 hint, strict render budget, and frozen-product UI' }
+          )) {
+            $tabResults = @($report.files | Where-Object { $_.file.Replace([char]92,[char]47) -ceq $pair.File })
+            if ($tabResults.Count -ne 1) { throw "Missing or duplicate receipt: $($pair.File)" }
+            $receipt = @($tabResults[0].tests | Where-Object { $_.name -ceq $pair.Name })
+            if ($receipt.Count -ne 1 -or $receipt[0].status -cne 'passed') {
+              throw "Required NSH test did not pass exactly once: $($pair.File) / $($pair.Name)"
+            }
+            Write-Host "NSH passed: $($pair.File) / $($pair.Name)"
           }
           Write-Host "NSH summary: $($report.summary.passed) passed, $($report.summary.failed) failed, $($report.summary.skipped) skipped"
       - name: Verify mounted TSX exports against the original CLI reports
@@ -568,6 +680,7 @@ jobs:
           camera::tests::
           viewport_state_tests::
           renderer::kinematic_area::tests::
+          renderer::resource_qa::tests::resource_qa_distinguishes_work_from_accepted_meshes_and_complete_ibl_batches
           renderer::tests::uniforms_struct_is_16_byte_aligned
           renderer::tests::selecting_same_external_path_reloads_the_preview_profile
       - name: Verify stocking WGSL source binding and uniform layout contract
@@ -578,6 +691,12 @@ jobs:
         env:
           REACHIN_REQUIRE_GPU_TESTS: "1"
         run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-gpu --lib renderer::static_chart_tests -- --nocapture
+      - name: Verify renderer-local resource receipts on a required device
+        timeout-minutes: 5
+        env:
+          REACHIN_REQUIRE_GPU_TESTS: "1"
+        shell: pwsh
+        run: . .\ci\windows\required-device-gates.ps1 -Gate Resources
       - name: Verify optical diagnostics on a required device
         env:
           REACHIN_REQUIRE_LINEAR_BACKPLATE_ADAPTER: "1"

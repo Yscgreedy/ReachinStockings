@@ -13,6 +13,7 @@ import { StepperSlider } from "../components/StepperSlider";
 import { THEME } from "../theme";
 import type {
   MaterialCommand,
+  DeferredDraftControls,
   MaterialOverrideCommand,
   MaterialSubTabId,
   PatternType,
@@ -77,7 +78,8 @@ export function MaterialTab(props: {
   tensionCurve: TensionCurveData;
   materialError: string | null;
   materialTabError: string | null;
-  dispatchMaterial: (command: MaterialCommand) => void;
+  dispatchMaterial: (command: MaterialCommand) => boolean;
+  deferred: DeferredDraftControls;
   dispatchOverride: (command: MaterialOverrideCommand) => void;
   onOpenHdri: () => void;
 }) {
@@ -112,14 +114,14 @@ export function MaterialTab(props: {
               testID: `material-subtab-${t.value}`,
             }))}
             value={subtab()}
-            onChange={(next) => subtab.set(next)}
+            onChange={(next) => { if (next !== subtab()) props.deferred.cancelActive(); subtab.set(next); }}
           />
         </View>
         <ActionButton
           testID="material-expert-toggle"
           label="工程"
           active={expertMode()}
-          onPress={() => expertMode.set(!expertMode())}
+          onPress={() => { props.deferred.cancelActive(); expertMode.set(!expertMode()); }}
         />
       </View>
 
@@ -370,6 +372,7 @@ export function MaterialTab(props: {
           activeComp={activeComp()}
           onSelectComp={selectComp}
           expertMode={expertMode()}
+          deferred={props.deferred}
           dispatchMaterial={props.dispatchMaterial}
         />
       )}
@@ -380,6 +383,7 @@ export function MaterialTab(props: {
           snapshot={props.snapshot}
           tensionCurve={props.tensionCurve}
           expertMode={expertMode()}
+          deferred={props.deferred}
           dispatchMaterial={props.dispatchMaterial}
         />
       )}

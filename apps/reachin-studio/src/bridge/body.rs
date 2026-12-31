@@ -12,7 +12,7 @@ use reachin_core::{BodyInputOrientation, BodyInputUnits, BuiltinMannequin, Manne
 use serde::Deserialize;
 
 use crate::body_input::has_external_path;
-use crate::controller::StudioController;
+use crate::controller::{PoseAdjustmentField, StudioController};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -52,13 +52,6 @@ enum BodyBridgeCommand {
         value: f64,
     },
     ZeroPoseJoints {},
-}
-
-fn validate_range(name: &str, value: f64, min: f64, max: f64) -> Result<f32, String> {
-    if !value.is_finite() || !(min..=max).contains(&value) {
-        return Err(format!("{name} must be finite in [{min}, {max}]"));
-    }
-    Ok(value as f32)
 }
 
 fn resolve_allowed_local_mannequin<'a>(
@@ -133,23 +126,19 @@ pub fn dispatch(ctrl: &mut StudioController, command: JsonValue) -> Result<JsonV
             ctrl.cancel_body_input_draft();
         }
         BodyBridgeCommand::SetAnimateWalk { enabled } => {
-            ctrl.set_animate_walk(enabled);
+            ctrl.set_walk(enabled);
         }
         BodyBridgeCommand::SetTransitionDuration { seconds } => {
-            let validated = validate_range("transition_duration", seconds, 0.0, 1.2)?;
-            ctrl.set_transition_duration(validated);
+            ctrl.set_pose_adjustment(PoseAdjustmentField::TransitionDuration, seconds)?;
         }
         BodyBridgeCommand::SetKneeBend { value } => {
-            let validated = validate_range("knee_bend", value, 0.0, 1.0)?;
-            ctrl.set_knee_bend(validated);
+            ctrl.set_pose_adjustment(PoseAdjustmentField::KneeBend, value)?;
         }
         BodyBridgeCommand::SetHipShift { value } => {
-            let validated = validate_range("hip_shift", value, -1.0, 1.0)?;
-            ctrl.set_hip_shift(validated);
+            ctrl.set_pose_adjustment(PoseAdjustmentField::HipShift, value)?;
         }
         BodyBridgeCommand::SetHeelArch { value } => {
-            let validated = validate_range("heel_arch", value, 0.0, 1.0)?;
-            ctrl.set_heel_arch(validated);
+            ctrl.set_pose_adjustment(PoseAdjustmentField::HeelArch, value)?;
         }
         BodyBridgeCommand::ZeroPoseJoints {} => {
             ctrl.zero_pose_joints();

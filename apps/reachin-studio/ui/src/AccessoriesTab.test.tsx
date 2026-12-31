@@ -16,6 +16,31 @@ test("mounted TSX AccessoriesTab controls kits, layers, anchors, shapes, and com
 
   const bridge = StudioBridge.attachOrCreate("studio-main");
   const snap = () => bridge.snapshot() as StudioSnapshot;
+  const item = (id: string) => snap().recipe.accessories!.find((a) => a.id === id)!;
+  const text = (id: string) => app.texts(`id:${id}`).join("");
+  const typeEditor = async (slider: string, value: string) => {
+    await app.press(`id:${slider}-value-btn`);
+    await app.clear(`id:${slider}-input`);
+    await app.paste(`id:${slider}-input`, { text: value });
+  };
+  const enter = async (slider: string, value: string) => {
+    await typeEditor(slider, value);
+    await app.submit(`id:${slider}-input`);
+  };
+  // A mounted editor either survives the target change and rejects on
+  // submit, or was disposed with that target. Neither may write a stale edit.
+  const refuseStaleEditor = async (slider: string, recipe: unknown, rev: number) => {
+    if (app.layout(`id:${slider}-input`) !== null) {
+      await app.submit(`id:${slider}-input`);
+      expect(text(`${slider}-input-error`).includes("参数已变化")).toBe(true);
+      // Close the now-rebased editor with its exact unchanged displayed value.
+      await app.submit(`id:${slider}-input`);
+    } else {
+      expect(app.layout(`id:${slider}-value-btn`) !== null).toBe(true);
+    }
+    expect(snap().recipe).toEqual(recipe);
+    expect(bridge.recipeRevision).toBe(rev);
+  };
 
   try {
     await app.press("id:tab-accessories");
@@ -82,6 +107,36 @@ test("mounted TSX AccessoriesTab controls kits, layers, anchors, shapes, and com
     expect(dupId !== bowId).toBe(true);
     expect(snap().recipe.accessories!.find((a) => a.id === dupId)!.name.endsWith(" 副本")).toBe(true);
 
+    // Equal-valued independent items: stale authored anchor and an actual
+    // held shape drag cannot target the duplicate after selection changes.
+    expect(item(bowId).anchor).toEqual(item(dupId).anchor);
+    expect(item(bowId).kind).toEqual(item(dupId).kind);
+    await app.press(`id:acc-row-select-${bowId}`);
+    const itemRev = bridge.recipeRevision;
+    const itemRecipe = snap().recipe;
+    await typeEditor("acc-anchor-theta", "35");
+    await app.press(`id:acc-row-select-${dupId}`);
+    expect(snap().selected_accessory).toBe(dupId);
+    await refuseStaleEditor("acc-anchor-theta", itemRecipe, itemRev);
+
+    await app.press(`id:acc-row-select-${bowId}`);
+    await app.dragAndHold("id:acc-shape-bow-width-thumb", { x: 24, y: 0 });
+    expect(bridge.recipeRevision).toBe(itemRev);
+    await app.press(`id:acc-row-select-${dupId}`);
+    expect(snap().selected_accessory).toBe(dupId);
+    await app.drop();
+    expect(bridge.recipeRevision).toBe(itemRev);
+    expect(snap().recipe).toEqual(itemRecipe);
+
+    const originalBow = item(bowId);
+    const oldCopy = item(dupId);
+    await app.drag("id:acc-shape-bow-width-thumb", { x: 24, y: 0 });
+    expect(bridge.recipeRevision).toBe(itemRev + 1);
+    expect(item(bowId)).toEqual(originalBow);
+    const changedCopy = item(dupId).kind;
+    expect(changedCopy.type === "bow_ribbon" && oldCopy.kind.type === "bow_ribbon"
+      && changedCopy.loop_width > oldCopy.kind.loop_width).toBe(true);
+
     await app.press(`id:acc-row-del-${dupId}`);
     expect(snap().recipe.accessories!.some((a) => a.id === dupId)).toBe(false);
 
@@ -93,7 +148,12 @@ test("mounted TSX AccessoriesTab controls kits, layers, anchors, shapes, and com
     const afterSock = snap().recipe.accessories!.find((a) => a.id === bowId)!;
     expect(afterSock.anchor.mode === "attach_to" && afterSock.anchor.socket === "outer").toBe(true);
 
+    await typeEditor("acc-anchor-theta", "35");
+    const anchorRev = bridge.recipeRevision;
     await app.press("id:acc-anchor-mode-surface");
+    expect(bridge.recipeRevision).toBe(anchorRev + 1);
+    const surfaceRecipe = snap().recipe;
+    await refuseStaleEditor("acc-anchor-theta", surfaceRecipe, anchorRev + 1);
     const afterSurf = snap().recipe.accessories!.find((a) => a.id === bowId)!;
     expect(afterSurf.anchor.mode).toBe("surface");
     if (afterSurf.anchor.mode === "surface") {
@@ -158,6 +218,34 @@ test("mounted TSX AccessoriesTab controls kits, layers, anchors, shapes, and com
     await app.press("id:acc-mat-roughness-plus");
     const hwRoughAfter = snap().accessories_ui.find((m) => m.id === beltId)!.effective_hardware_material.roughness;
     expect(hwRoughAfter > hwRoughBefore).toBe(true);
+
+    // Same numerical roughness in both compound slots: a stale textbox and
+    // actual held drag from primary must not edit hardware after switching.
+    await enter("acc-mat-roughness", "0.5");
+    await app.press("id:acc-mat-slot-primary");
+    await enter("acc-mat-roughness", "0.5");
+    const hwRoughness = () => snap().accessories_ui.find((m) => m.id === beltId)!
+      .effective_hardware_material.roughness;
+    expect(item(beltId).material.roughness).toBe(0.5);
+    expect(hwRoughness()).toBe(0.5);
+    const slotRev = bridge.recipeRevision;
+    const slotRecipe = snap().recipe;
+    await typeEditor("acc-mat-roughness", "0.65");
+    await app.press("id:acc-mat-slot-hardware");
+    expect(app.accessibility("id:acc-mat-slot-hardware")?.selected).toBe(true);
+    await refuseStaleEditor("acc-mat-roughness", slotRecipe, slotRev);
+    await app.press("id:acc-mat-slot-primary");
+    await app.dragAndHold("id:acc-mat-roughness-thumb", { x: 24, y: 0 });
+    expect(bridge.recipeRevision).toBe(slotRev);
+    await app.press("id:acc-mat-slot-hardware");
+    expect(app.accessibility("id:acc-mat-slot-hardware")?.selected).toBe(true);
+    await app.drop();
+    expect(bridge.recipeRevision).toBe(slotRev);
+    expect(snap().recipe).toEqual(slotRecipe);
+    await app.drag("id:acc-mat-roughness-thumb", { x: 24, y: 0 });
+    expect(bridge.recipeRevision).toBe(slotRev + 1);
+    expect(item(beltId).material.roughness).toBe(0.5);
+    expect(hwRoughness() > 0.5).toBe(true);
 
     // 7. Re-attach persistence check.
     const expectedRev = bridge.recipeRevision;

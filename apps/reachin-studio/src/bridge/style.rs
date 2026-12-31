@@ -92,7 +92,7 @@ pub fn dispatch(ctrl: &mut StudioController, command: JsonValue) -> Result<JsonV
             ctrl.set_pose_preset(preset);
         }
         StyleBridgeCommand::SetAnimateWalk { enabled } => {
-            ctrl.set_animate_walk(enabled);
+            ctrl.set_walk(enabled);
         }
         StyleBridgeCommand::SetLighting { lighting } => {
             ctrl.set_lighting(lighting);

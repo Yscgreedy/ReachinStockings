@@ -87,18 +87,58 @@ test("mounted TSX wear replay matches both generated CLI packages", async () => 
   });
   await app.press("id:tab-body");
   const text = (id: string) => app.texts(`id:${id}`).join("");
-  const field = async (id: string, value: string) => {
-    await app.clear(`id:${id}`);
-    await app.paste(`id:${id}`, { text: value });
-    expect(app.value(`id:${id}`)).toBe(value);
+  // WearPanel is now after the BodyTab controls. Preserve the original
+  // exact replay/output checks while making each actual control reachable.
+  const revealWear = async (id: string) => {
+    const selector = `id:${id}`;
+    const view = app.layout("id:inspector");
+    const target = app.layout(selector);
+    if (!view || !target || target.hidden) throw new Error(`Missing wear control: ${selector}`);
+    if (target.clipped) {
+      const delta = Math.round(target.y + target.height / 2 - view.y - view.height / 2);
+      await app.scroll("id:inspector", delta);
+      const visible = app.layout(selector);
+      expect(visible !== null && !visible.hidden && !visible.clipped).toBe(true);
+    }
+    return selector;
   };
-  const press = (id: string) => app.press(`id:${id}`);
+  const field = async (id: string, value: string) => {
+    const selector = await revealWear(id);
+    await app.clear(selector);
+    await app.paste(selector, { text: value });
+    expect(app.value(selector)).toBe(value);
+  };
+  const press = async (id: string) => app.press(await revealWear(id));
   const contains = (id: string, value: string) =>
     expect(text(id).includes(value)).toBe(true);
 
-  await press("wear-reset");
-  contains("wear-status", "请先载入该侧快照");
-  contains("wear-summary", "尚未载入");
+  // Legacy mounted empty-slot regression in the actual BodyTab: both
+  // empty sides must reject edit, report and snapshot. The fixture manifest
+  // Compare step rejects *any* unexpected file, including these fresh paths.
+  const emptyBridge = StudioBridge.attachOrCreate("studio-main");
+  try {
+    const emptyRev = emptyBridge.recipeRevision;
+    const emptyCam = emptyBridge.cameraRevision;
+    for (const side of ["left", "right"] as const) {
+      await press(`wear-${side}`);
+      contains("wear-side", side === "left" ? "当前：左腿" : "当前：右腿");
+      await press("wear-reset");
+      contains("wear-status", "请先载入该侧快照");
+      contains("wear-summary", "尚未载入");
+      await field("wear-output", `wear-ci-fixture/${side}/empty-report-refused.json`);
+      await press("wear-save-report");
+      contains("wear-status", "请先载入该侧快照");
+      await field("wear-output", `wear-ci-fixture/${side}/empty-snapshot-refused.json`);
+      await press("wear-save-snapshot");
+      contains("wear-status", "请先载入该侧快照");
+      expect((emptyBridge.snapshot() as StudioSnapshot).wear.loaded).toEqual([false, false]);
+      expect(emptyBridge.recipeRevision).toBe(emptyRev);
+      expect(emptyBridge.cameraRevision).toBe(emptyCam);
+    }
+    await press("wear-left");
+  } finally {
+    emptyBridge.dispose();
+  }
 
   for (const side of ["left", "right"]) {
     const root = `wear-ci-fixture/${side}`;
@@ -379,13 +419,36 @@ test("mounted TSX material overrides use native seeds and preserve other state",
     await compact.press("id:tab-material");
     await compact.press("id:material-subtab-render");
     const top = ["CoatWeight", "CoatRoughness", "SpecularRoughness"];
-    for (const field of top) await compact.press(`id:material-${field}-toggle`);
-    await compact.scroll("id:inspector", 1600);
-    await compact.press("id:material-RoughnessVariation-toggle");
+    // NSH 0.11.1 layout reports true root-relative frames with scroll
+    // offset and clipping. Render now has cards above the precision panel:
+    // bring each actual button into the compact inspector before pressing.
+    // Never scroll an already-visible target at a hard scroll boundary.
+    let scrollCount = 0;
+    const reveal = async (field: string, center = false) => {
+      const selector = `id:material-${field}-toggle`;
+      const view = compact.layout("id:inspector");
+      const target = compact.layout(selector);
+      if (!view || !target || target.hidden) throw new Error(`Missing compact control: ${selector}`);
+      const delta = Math.round(target.y + target.height / 2 - view.y - view.height / 2);
+      if (target.clipped || (center && Math.abs(delta) > 12)) {
+        await compact.scroll("id:inspector", delta);
+        scrollCount++;
+      }
+      const visible = compact.layout(selector);
+      expect(visible !== null && !visible.hidden && !visible.clipped).toBe(true);
+      return selector;
+    };
+    for (const field of top) await compact.press(await reveal(field));
+    // Return to the top precision control rather than the entire Render
+    // sub-tab. Expanded rows must force the last control out of view.
+    await reveal(top[0], true);
+    expect(compact.layout("id:material-RoughnessVariation-toggle")?.clipped).toBe(true);
+    const beforeLateScroll = scrollCount;
+    await compact.press(await reveal("RoughnessVariation"));
+    expect(scrollCount).toBe(beforeLateScroll + 1);
     expect(snap().recipe.textile.roughness_variation_override).toBe(1);
-    await compact.press("id:material-RoughnessVariation-toggle");
-    await compact.scroll("id:inspector", -1600);
-    for (const field of top) await compact.press(`id:material-${field}-toggle`);
+    await compact.press(await reveal("RoughnessVariation"));
+    for (const field of top) await compact.press(await reveal(field));
     expect(snap().recipe).toEqual(baseline.recipe);
     expect(snap().wear).toEqual(baseline.wear);
     expect(bridge.cameraRevision).toBe(cameraRevision);

@@ -291,6 +291,8 @@ mod tests {
         close(outer.denier(), 20.0);
         close(outer.dpf(), 20.0 / 7.0);
         assert_eq!(ctrl.snapshot().kpi.outer_dpf_label, "2.86");
+        assert_eq!(ctrl.recipe.industrial.scy, example.scy);
+        assert_eq!(ctrl.recipe.industrial.fabric_source, Source::Nominal);
 
         // Switch D -> dtex -> D preserving exact linear density
         let mut draft = ctrl.industrial_draft.clone();
@@ -298,10 +300,12 @@ mod tests {
         ctrl.commit_industrial_draft(draft).unwrap();
         assert_eq!(ctrl.recipe.industrial.components[1].unit, Unit::Dtex);
         close(ctrl.recipe.industrial.components[1].linear_density, 20.0 / 0.9);
+        close(ctrl.recipe.industrial.components[1].denier(), 20.0);
         let mut draft = ctrl.industrial_draft.clone();
         draft.yarns[1].switch_unit(Unit::D);
         ctrl.commit_industrial_draft(draft).unwrap();
         close(ctrl.recipe.industrial.components[1].linear_density, 20.0);
+        assert_eq!(ctrl.recipe.industrial.components[1].unit, Unit::D);
 
         // Invalid draft must not advance viewport recipe revision
         let rev_before = ctrl.shared.lock().unwrap().recipe_revision;
@@ -342,6 +346,10 @@ mod tests {
         ctrl.commit_industrial_draft(draft).unwrap();
         assert_eq!(ctrl.recipe.industrial.fabric_source, Source::Measured);
         assert_eq!(ctrl.recipe.industrial.tension, tension);
+        let mut draft = ctrl.industrial_draft.clone();
+        draft.source = Source::Nominal;
+        ctrl.commit_industrial_draft(draft).unwrap();
+        assert_eq!(ctrl.recipe.industrial.fabric_source, Source::Nominal);
     }
 
     #[test]
@@ -362,6 +370,7 @@ mod tests {
             ctrl.recipe.industrial,
             IndustrialSpec::for_weave_default(ctrl.recipe.textile.weave_type)
         );
+        assert_eq!(ctrl.recipe.textile.denier, ctrl.recipe.industrial.estimated_denier().unwrap());
 
         assert!(ctrl.apply_yarn_craft_preset("crystal_10d"));
         assert_eq!(ctrl.recipe.industrial.covering, Covering::Plain);

@@ -55,7 +55,7 @@ cargo test --locked --manifest-path apps/reachin-studio/Cargo.toml
 cargo clippy --locked --manifest-path apps/reachin-studio/Cargo.toml --no-deps --all-targets -- -D warnings
 ```
 
-- **Windows Studio build check**: `.\Launch-Studio.cmd --build-only` (invokes `nsh package apps\reachin-studio --target windows -o apps\reachin-studio\.nsh\out`, requires `nsh 0.11.1`; use `.\Launch-Studio.cmd --dev` for TSX hot-reload or `--release-dev` for fast local release testing)
+- **Windows Studio build check**: `.\Launch-Studio.cmd --build-only` (packages into a fresh ignored output directory and validates exact EXE/app.json/bundle/ZIP, requires PowerShell 7 and `nsh 0.11.1`; use `.\Launch-Studio.cmd --dev` for TSX hot-reload or `--release-dev` for fast local release testing)
 - **C ABI header syntax check (Linux/macOS)**: `cc -std=c11 -Wall -Wextra -Werror -x c -fsyntax-only -I crates/reachin-ffi/include crates/reachin-ffi/include/reachin_ffi.h`
 - **CPU-only environments**: run the 7-crate CPU test slice above plus `tools/check_openpbr_mapping_catalog.py` and relevant `python3 -m unittest` suites under `tools/`; record GPU, Windows, and Blender 5.3 checks as not run locally. Claim CI verification only after the relevant checks actually pass on the reviewed revision; distinguish synthetic or source-only diagnostics from host and measured-textile acceptance.
 

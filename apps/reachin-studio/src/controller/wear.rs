@@ -219,16 +219,26 @@ mod tests {
     #[test]
     fn empty_slots_do_not_edit_or_save() {
         let mut wear = WearController::new();
+        let root = std::env::temp_dir().join(format!("reachin-empty-wear-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).expect("fresh empty-slot output directory");
         for i in [0, 1] {
+            let output = root.join(format!("side-{i}.json"));
+            wear.set_output(output.to_string_lossy().into_owned());
+            assert!(!output.exists());
             wear.run(WearAction::Select(i)).unwrap();
             wear.refresh();
             assert!(wear.run(WearAction::Edit(Adjustment::Reset)).is_err());
             assert!(wear.run(WearAction::Report).is_err());
+            assert!(!output.exists());
             assert!(wear.run(WearAction::Snapshot).is_err());
+            assert!(!output.exists());
             assert!(wear.run(WearAction::Command).is_err());
             assert_eq!(wear.summary(), UNLOADED_WEAR_SUMMARY);
         }
         assert!(wear.run(WearAction::Select(2)).is_err());
+        std::fs::remove_dir(root).expect("no empty-slot output files");
     }
 
     #[test]

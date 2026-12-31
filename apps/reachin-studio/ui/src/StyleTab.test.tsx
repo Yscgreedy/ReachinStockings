@@ -1,6 +1,8 @@
 import { expect, open, test } from "nsh/test";
 import { StudioBridge } from "reachin/studio";
 import { dispatchStudioShortcut } from "./shell/shortcuts";
+import { createStepperSliderGesture, stepperGestureToken } from "./components/StepperSlider";
+import { coverageGestureKey } from "./tabs/StyleTab";
 import type { StudioSnapshot } from "./types";
 
 test("mounted TSX 5-tab Studio shell, StyleTab, and BottomDock control native state", async () => {
@@ -25,6 +27,44 @@ test("mounted TSX 5-tab Studio shell, StyleTab, and BottomDock control native st
     expect(app.shows("大腿勒肉感")).toBe(true);
     expect(app.shows("袜口宽度")).toBe(true);
     expect(app.shows("旧版装饰")).toBe(false);
+
+    // Real editable, nonpreset denier. The focused input may contain digit
+    // shortcut keys; root keyboard dispatch is deliberately disabled.
+    const denierRev = bridge.recipeRevision;
+    const denierBefore = snap().recipe;
+    await app.press("id:style-denier-value-btn");
+    expect(app.value("id:style-denier-input")).toBe(String(denierBefore.textile.denier));
+    await app.press("id:style-denier-apply");
+    expect(bridge.recipeRevision).toBe(denierRev);
+    await app.press("id:style-denier-value-btn");
+    await app.clear("id:style-denier-input");
+    await app.paste("id:style-denier-input", { text: "37" });
+    expect(app.value("id:style-denier-input")).toBe("37");
+    expect(snap().recipe).toEqual(denierBefore);
+    expect(bridge.recipeRevision).toBe(denierRev);
+    await app.submit("id:style-denier-input");
+    expect(snap().recipe.textile.denier).toBe(37);
+    expect(snap().recipe.style).toEqual(denierBefore.style);
+    expect(bridge.recipeRevision).toBe(denierRev + 1);
+    expect(snap().denier_linked).toBe(false);
+
+    // Opening an already authored fractional value must not quantize to
+    // the slider step, and pressing Apply without editing is not a mutation.
+    await app.press("id:style-denier-value-btn");
+    await app.clear("id:style-denier-input");
+    await app.paste("id:style-denier-input", { text: "37.123456789" });
+    await app.press("id:style-denier-apply");
+    const authored = snap().recipe.textile.denier;
+    const exactRev = bridge.recipeRevision;
+    expect(Math.fround(authored)).toBe(Math.fround(37.123456789));
+    await app.press("id:style-denier-value-btn");
+    expect(app.value("id:style-denier-input")).toBe(String(authored));
+    await app.press("id:style-denier-apply");
+    expect(bridge.recipeRevision).toBe(exactRev);
+    expect(snap().recipe.textile.denier).toBe(authored);
+    await app.drag("id:style-denier-thumb", { x: 27, y: 0 });
+    expect(snap().recipe.textile.denier > authored).toBe(true);
+    expect(bridge.recipeRevision).toBe(exactRev + 1);
 
     // 2. 5-tab switching + TopHeader export quick-jump.
     await app.press("id:tab-material");
@@ -72,8 +112,21 @@ test("mounted TSX 5-tab Studio shell, StyleTab, and BottomDock control native st
     expect(snap().style_ui.has_welt).toBe(true);
     expect(app.shows("大腿勒肉感")).toBe(true);
 
-    // 4. Cut selector + welt progressive disclosure + coverage/welt steppers.
+    // 4. A real mounted cut mutation changes semantic coverage bounds.
+    // Simulate delayed native pointer callbacks with the exact same fraction;
+    // the real shared gesture helper must reject that stale gesture even
+    // when its numeric value is unchanged, and accept a fresh gesture.
+    const stale = createStepperSliderGesture();
+    const fixedFraction = 0.25;
+    const tokenBefore = stepperGestureToken(fixedFraction, 0, 1, coverageGestureKey(snap()));
+    expect(stale.change(tokenBefore)).toBe(true);
     await app.press("id:style-cut-pantyhose");
+    const tokenAfterCut = stepperGestureToken(fixedFraction, 0, 1, coverageGestureKey(snap()));
+    expect(tokenAfterCut === tokenBefore).toBe(false);
+    expect(stale.change(tokenAfterCut)).toBe(false);
+    expect(stale.release(tokenAfterCut)).toBe(false);
+    expect(stale.change(tokenAfterCut)).toBe(true);
+    expect(stale.release(tokenAfterCut)).toBe(true);
     expect(snap().recipe.silhouette.cut_type).toBe("pantyhose");
     expect(snap().style_ui.has_welt).toBe(false);
     expect(app.shows("大腿勒肉感")).toBe(false);
@@ -90,6 +143,12 @@ test("mounted TSX 5-tab Studio shell, StyleTab, and BottomDock control native st
     const endBefore = snap().style_ui.coverage_end_fraction;
     await app.press("id:style-coverage-end-minus");
     expect(snap().style_ui.coverage_end_fraction < endBefore).toBe(true);
+
+    const coverageDragRev = bridge.recipeRevision;
+    const coverageDragBefore = snap().style_ui.coverage_end_fraction;
+    await app.drag("id:style-coverage-end-thumb", { x: -24, y: 0 });
+    expect(snap().style_ui.coverage_end_fraction < coverageDragBefore).toBe(true);
+    expect(bridge.recipeRevision).toBe(coverageDragRev + 1);
 
     const squishBefore = snap().recipe.silhouette.thigh_squish;
     await app.press("id:style-thigh-squish-plus");
@@ -108,8 +167,14 @@ test("mounted TSX 5-tab Studio shell, StyleTab, and BottomDock control native st
 
     // 5. Open toe + collapsible reinforcements.
     expect(snap().recipe.silhouette.open_toe).toBe(false);
+    const toeKey = stepperGestureToken(fixedFraction, 0, 1, coverageGestureKey(snap()));
+    expect(stale.change(toeKey)).toBe(true);
     await app.press("id:style-open-toe");
     expect(snap().recipe.silhouette.open_toe).toBe(true);
+    const toeChanged = stepperGestureToken(fixedFraction, 0, 1, coverageGestureKey(snap()));
+    expect(stale.release(toeChanged)).toBe(false);
+    expect(stale.change(toeChanged)).toBe(true);
+    expect(stale.release(toeChanged)).toBe(true);
 
     await app.press("id:style-reinforcement-toggle");
     const toeBefore = snap().recipe.textile.reinforced_toe;
@@ -165,6 +230,24 @@ test("mounted TSX 5-tab Studio shell, StyleTab, and BottomDock control native st
     } finally {
       reattached.dispose();
     }
+
+    // The default 860pt compact inspector must allow scrolling into the
+    // newest ScenePanel choices without changing the camera.
+    const compact = await open("../../App.tsx", { platform: "windows", width: 1360, height: 860 });
+    // The collapsed cards already fit at 860pt. Expand the visible toggle
+    // before exercising the overflow created by the actual late controls.
+    expect(compact.shows("内置场景")).toBe(true);
+    expect(compact.accessibility("id:style-scene-toggle")?.selected).toBe(false);
+    await compact.press("id:style-scene-toggle");
+    expect(compact.accessibility("id:style-scene-toggle")?.selected).toBe(true);
+    await compact.scroll("id:inspector", 1400);
+    const compactRev = bridge.recipeRevision;
+    const compactCam = bridge.cameraRevision;
+    await compact.press("id:scene-style-anime_npr");
+    expect(snap().recipe.style.profile).toBe("anime_npr");
+    expect(compact.accessibility("id:scene-style-anime_npr")?.selected).toBe(true);
+    expect(bridge.recipeRevision).toBe(compactRev + 1);
+    expect(bridge.cameraRevision).toBe(compactCam);
   } finally {
     bridge.dispose();
   }
@@ -188,6 +271,20 @@ test("Studio keyboard shortcuts match legacy bindings and ignore repeats or modi
   };
 
   try {
+    const g = createStepperSliderGesture();
+    const f64a = stepperGestureToken(0.65, 0.1, 10, "fishnet");
+    const f64b = stepperGestureToken(0.65000000001, 0.1, 10, "fishnet");
+    expect(Math.fround(0.65)).toBe(Math.fround(0.65000000001));
+    expect(f64a === f64b).toBe(false);
+    expect(g.change(f64a)).toBe(true);
+    g.invalidate();
+    expect(g.change(f64a)).toBe(false);
+    expect(g.release(f64a)).toBe(false);
+    expect(g.change(f64a)).toBe(true);
+    expect(g.release(f64b)).toBe(false);
+    expect(g.change(f64b)).toBe(true);
+    expect(g.release(f64b)).toBe(true);
+
     // Repeat & modifier shortcuts must be ignored.
     const rev0 = bridge.recipeRevision;
     const cam0 = bridge.cameraRevision;

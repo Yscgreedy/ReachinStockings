@@ -17,7 +17,7 @@ ReachinStockings 用 Rust 生成针织袜类网格、织物与材质。Studio �
 ## 预览
 
 - **macOS**：安装 Rust 和 `nsh 0.11.1` CLI 后，在项目根目录运行 `nsh run --release apps/reachin-studio`（热重载开发可用 `nsh run apps/reachin-studio`，打包 `.app` 可用 `nsh package apps/reachin-studio --target macos -o apps/reachin-studio/.nsh/out`）。
-- **Windows x64**：安装 Rust 的 MSVC 工具链、Visual Studio C++ Build Tools（含 Windows SDK）和 `nsh 0.11.1` CLI，并使用支持 Direct3D 12 的显卡和驱动。在仓库目录双击 `Launch-Studio.cmd`，或在 PowerShell 运行 `.\Launch-Studio.cmd`。默认调用 `nsh package` 打包并启动原生 TSX Studio；仅打包运行 `.\Launch-Studio.cmd --build-only`，TSX 热重载开发运行 `.\Launch-Studio.cmd --dev`，本地快速 Release 运行 `.\Launch-Studio.cmd --release-dev`。首次构建可能需要下载 Cargo 依赖。若预览不可用，仍可通过下方 CLI 导出，无需 GPU。
+- **Windows x64**：安装 Rust 的 MSVC 工具链、Visual Studio C++ Build Tools（含 Windows SDK）、PowerShell 7 和 `nsh 0.11.1` CLI，并使用支持 Direct3D 12 的显卡和驱动。在仓库目录双击 `Launch-Studio.cmd`，或在 PowerShell 运行 `.\Launch-Studio.cmd`。默认调用 `nsh package` 打到全新 `apps/reachin-studio/.nsh/out/package-…` 目录，验证精确应用 EXE、清单、字节码及 ZIP 内文件一致后启动；仅打包并验证运行 `.\Launch-Studio.cmd --build-only`，TSX 热重载开发运行 `.\Launch-Studio.cmd --dev`，本地快速 Release 运行 `.\Launch-Studio.cmd --release-dev`。首次构建可能需要下载 Cargo 依赖。若预览不可用，仍可通过下方 CLI 导出，无需 GPU。
 
 选择 20D 薄袜，在「材质 → 外观」调整透肤和丝光。查看[材质面板与高光参数](docs/STUDIO.md)或[工业规格与预设](docs/INDUSTRIAL.md)。
 

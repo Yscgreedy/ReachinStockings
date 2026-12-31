@@ -12,6 +12,8 @@ mod passes;
 mod pipelines;
 mod prepare;
 mod resources;
+mod resource_qa;
+pub use resource_qa::{IblQaKey, ResourceQa};
 mod types;
 
 use kinematic_area::KinematicArea;
@@ -92,6 +94,7 @@ pub struct StockingRenderer {
     bundle_attempted: bool,
     bundle_status: BundleStatus,
     drawn_recipe_revision: Option<u64>,
+    resource_qa: Option<ResourceQa>,
     filter_enabled: bool,
     deviations: [f32; 2],
     groups: Option<crate::bundle::Preview>,
@@ -133,6 +136,23 @@ impl StockingRenderer {
     pub fn drawn_bundle_status(&self) -> Option<(u64, BundleStatus)> {
         self.drawn_recipe_revision
             .map(|revision| (revision, self.bundle_status))
+    }
+
+    /// Enable optional CPU-side receipts before the renderer's first prepare.
+    /// Repeated calls preserve existing totals. Ordinary renderers keep None.
+    pub fn enable_resource_qa(&mut self) {
+        self.resource_qa.get_or_insert_with(ResourceQa::default);
+    }
+
+    /// Observe only renderer-local work and current draw resources. No GPU query.
+    pub fn resource_qa_snapshot(&self) -> Option<ResourceQa> {
+        let mut qa = self.resource_qa?;
+        qa.body_tris = self.body_mesh.as_ref().map_or(0, |m| u64::from(m.index_count / 3));
+        qa.stocking_tris = self.stocking_mesh.as_ref().map_or(0, |m| u64::from(m.index_count / 3));
+        qa.accessory_batches = self.accessory_batches.len() as u64;
+        qa.accessory_tris = self.accessory_batches.iter()
+            .map(|b| u64::from(b.mesh.index_count / 3)).sum();
+        Some(qa)
     }
 
     /// Opt into the synthetic #145 footprint model within #146.
@@ -248,6 +268,7 @@ impl StockingRenderer {
             bundle_attempted: false,
             bundle_status: BundleStatus::Off,
             drawn_recipe_revision: None,
+            resource_qa: None,
             filter_enabled: false,
             deviations: [0.; 2],
             groups: Default::default(),
@@ -341,6 +362,9 @@ impl StockingRenderer {
             )
         };
 
+        if let Some(qa) = &mut self.resource_qa {
+            qa.input_recipe_revision = Some(rev);
+        }
         let mesh_key = MeshKey {
             body_source: BodySource::from_recipe(&recipe),
             body_revision,
@@ -354,6 +378,9 @@ impl StockingRenderer {
         // A rapid cut A→B→A can leave the old key cached while the UI is
         // awaiting a result; pending must get a matching completion too.
         if mesh_changed || retry_failed || mesh_pending {
+            if let Some(qa) = &mut self.resource_qa {
+                qa.mesh_attempts = qa.mesh_attempts.saturating_add(1);
+            }
             let assets = mesh_key
                 .body_source
                 .as_ref()
@@ -400,6 +427,7 @@ impl StockingRenderer {
                     (MeshStats::default(), Some(err))
                 }
             };
+            let built = body_mesh_error.is_none();
             let accepted = {
                 let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 guard.publish_mesh_result(
@@ -412,6 +440,9 @@ impl StockingRenderer {
                     body_mesh_error,
                 )
             };
+            if let Some(qa) = &mut self.resource_qa {
+                qa.mesh_result(built, accepted);
+            }
             if !accepted {
                 // A newer recipe arrived during the mesh build. Discard the
                 // draw meshes; the profile remains guarded by source + revision.
@@ -515,6 +546,9 @@ impl StockingRenderer {
                     true,
                     assets.contact.as_ref(),
                 ));
+                if let Some(qa) = &mut self.resource_qa {
+                    qa.dynamic_restore_uploads = qa.dynamic_restore_uploads.saturating_add(1);
+                }
             }
         }
 
