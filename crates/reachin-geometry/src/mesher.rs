@@ -17,6 +17,8 @@ use crate::toe_closure::{BuildTrace, LodDestination, ToeClosureDiagnostic};
 mod body_preview;
 mod conformal;
 #[cfg(test)]
+mod quad_probe;
+#[cfg(test)]
 mod tests;
 
 use self::body_preview::{build_override_body_mesh, build_sculpted_body_preview_with_bands};
