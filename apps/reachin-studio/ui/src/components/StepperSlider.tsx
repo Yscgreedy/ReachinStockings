@@ -53,9 +53,14 @@ export function StepperSlider(props: {
   /** Stable semantic key for normalized values whose physical meaning can change. */
   gestureKey?: string;
   integer?: boolean;
+  /** Legacy filament-count UI clamps finite integer input; other editors refuse. */
+  clampTyped?: boolean;
   editable?: boolean;
   formatValue?: (value: number) => string;
-  onCommit: (next: number) => void;
+  onCommit?: (next: number) => void;
+  onStage?: (next: number, begin: boolean) => boolean;
+  onStageCommit?: () => boolean;
+  onStageCancel?: () => void;
   showStepper?: boolean;
   accessibilityLabel?: string;
 }) {
@@ -68,17 +73,27 @@ export function StepperSlider(props: {
   let lastNative = token();
   const gesture = createStepperSliderGesture();
   let disposed = false;
+  let deferredDragging = false;
+  let deferredCancelled = false;
+  const cancelDeferred = () => {
+    if (deferredDragging) {
+      deferredDragging = false;
+      deferredCancelled = true;
+      props.onStageCancel?.();
+    }
+  };
 
   cleanup(() => {
     disposed = true;
     gesture.invalidate();
+    cancelDeferred();
   });
 
   effect(() => {
     const next = token();
     if (next !== lastNative) {
       lastNative = next;
-      gesture.invalidate();
+      if (!props.onStage) gesture.invalidate();
     }
   });
 
@@ -91,13 +106,21 @@ export function StepperSlider(props: {
     const next = props.integer ? Math.round(clamped) : clamped;
     // A shared slider can edit native f64 industrial values; do not compare
     // through f32 or quantize an unchanged exact decimal on opening.
-    if (next !== props.value) props.onCommit(next);
+    if (props.onStage) {
+      cancelDeferred();
+      if (next !== props.value && props.onStage(next, true)) {
+        if (!props.onStageCommit?.()) props.onStageCancel?.();
+      } else {
+        props.onStageCancel?.();
+      }
+    } else if (next !== props.value) props.onCommit?.(next);
     preview.set(props.value);
   };
 
   const openEditor = () => {
     if (!props.editable || disposed) return;
     gesture.invalidate();
+    cancelDeferred();
     editToken = token();
     editText.set(String(props.value));
     inputError.set(null);
@@ -113,9 +136,9 @@ export function StepperSlider(props: {
       return;
     }
     const parsed = parseStrictFiniteDecimal(text);
-    if (parsed === null || parsed < props.min || parsed > props.max ||
+    if (parsed === null || (!props.clampTyped && (parsed < props.min || parsed > props.max)) ||
         (props.integer && parsed !== props.value && !Number.isInteger(parsed))) {
-      inputError.set("请输入范围内的有限十进制数");
+      inputError.set("请输入有效数值（范围内的有限十进制数）");
       return;
     }
     inputError.set(null);
@@ -241,13 +264,46 @@ export function StepperSlider(props: {
           />
         )}
         onChange={({ value }) => {
-          if (disposed || typeof value !== "number" || !gesture.change(token())) {
+          if (disposed || typeof value !== "number") return;
+          if (props.onStage) {
+            if (deferredCancelled) return;
+            const next = props.integer ? Math.round(clamp(value, props.min, props.max)) : clamp(value, props.min, props.max);
+            const begin = !deferredDragging;
+            deferredDragging = true;
+            // Even the first unchanged move obtains the guarded draft receipt.
+            // A failed stage cancels this entire pointer sequence until release.
+            if (!props.onStage(next, begin)) {
+              cancelDeferred();
+              preview.set(props.value);
+              return;
+            }
+            preview.set(next);
             return;
           }
+          if (!gesture.change(token())) return;
           preview.set(value);
         }}
         onChangeEnd={({ value }) => {
           if (disposed) return;
+          if (props.onStage) {
+            const accepted = deferredDragging && !deferredCancelled && typeof value === "number";
+            deferredDragging = false;
+            deferredCancelled = false;
+            if (accepted && typeof value === "number") {
+              const next = props.integer ? Math.round(clamp(value, props.min, props.max)) : clamp(value, props.min, props.max);
+              // Final native stage must succeed (also checks stale guard),
+              // then only its latest valid changed lease may commit.
+              if (props.onStage(next, false)) {
+                if (!props.onStageCommit?.()) props.onStageCancel?.();
+              } else {
+                props.onStageCancel?.();
+              }
+            } else {
+              props.onStageCancel?.();
+            }
+            preview.set(props.value);
+            return;
+          }
           const accepted = gesture.release(token());
           if (typeof value !== "number" || !accepted) {
             preview.set(props.value);

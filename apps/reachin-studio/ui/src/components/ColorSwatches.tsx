@@ -1,6 +1,24 @@
 import { Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { THEME } from "../theme";
+import { SwitchRow } from "./Card";
+import { StepperSlider } from "./StepperSlider";
+
+export function linearToSrgbByte(linear: number): number {
+  const c = Math.min(1, Math.max(0, linear));
+  const v = c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  return Math.round(255 * v);
+}
+
+export function srgbByteToLinear(byte: number): number {
+  const v = Math.min(255, Math.max(0, Math.round(byte))) / 255;
+  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+
+export function linearToHex(rgb: readonly [number, number, number]): string {
+  const hex = (n: number) => linearToSrgbByte(n).toString(16).padStart(2, "0");
+  return `#${hex(rgb[0])}${hex(rgb[1])}${hex(rgb[2])}`;
+}
 
 export interface ColorSwatchOption {
   id: string;
@@ -75,6 +93,87 @@ export function ColorSwatches(props: {
           <Text style={{ fontSize: 9.5, color: THEME.textMuted }}>{opt.label}</Text>
         </Button>
       ))}
+    </View>
+  );
+}
+
+export function RgbEditor(props: {
+  testID?: string;
+  color: readonly [number, number, number];
+  onChange: (linear: [number, number, number]) => void;
+}) {
+  const channels = [
+    { index: 0 as const, label: "R" },
+    { index: 1 as const, label: "G" },
+    { index: 2 as const, label: "B" },
+  ];
+
+  return (
+    <View
+      testID={props.testID}
+      style={{ flexDirection: "row", alignItems: "center", gap: 8 }}
+    >
+      <View
+        style={{
+          width: 22,
+          height: 30,
+          borderRadius: 5,
+          borderWidth: 1,
+          borderColor: "rgba(255,255,255,0.22)",
+          backgroundColor: linearToHex(props.color),
+        }}
+      />
+      {channels.map((ch) => (
+        <View style={{ flex: 1 }}>
+          <StepperSlider
+            testID={props.testID ? `${props.testID}-${ch.label.toLowerCase()}` : undefined}
+            label={ch.label}
+            min={0}
+            max={255}
+            step={1}
+            integer
+            showStepper={false}
+            value={linearToSrgbByte(props.color[ch.index])}
+            formatValue={(v) => `${Math.round(v)}`}
+            onCommit={(byteVal) => {
+              const next: [number, number, number] = [
+                props.color[0],
+                props.color[1],
+                props.color[2],
+              ];
+              next[ch.index] = srgbByteToLinear(byteVal);
+              props.onChange(next);
+            }}
+          />
+        </View>
+      ))}
+    </View>
+  );
+}
+
+export function OptionalColorEditor(props: {
+  testID?: string;
+  label: string;
+  color: readonly [number, number, number] | null;
+  fallback: readonly [number, number, number];
+  onToggle: () => void;
+  onChange: (linear: [number, number, number]) => void;
+}) {
+  return (
+    <View style={{ flexDirection: "column", gap: 5 }}>
+      <SwitchRow
+        testID={props.testID ? `${props.testID}-toggle` : undefined}
+        label={props.label}
+        checked={props.color !== null}
+        onToggle={props.onToggle}
+      />
+      {props.color !== null && (
+        <RgbEditor
+          testID={props.testID ? `${props.testID}-rgb` : undefined}
+          color={props.color ?? props.fallback}
+          onChange={props.onChange}
+        />
+      )}
     </View>
   );
 }

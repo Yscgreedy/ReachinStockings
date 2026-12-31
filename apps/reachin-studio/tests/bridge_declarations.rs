@@ -39,6 +39,7 @@ fn native_module_generates_complete_typescript_declarations() {
         "cyclePosePreset(): void;",
         "toggleWalk(): void;",
         "wearDispatch(",
+        "materialDispatch(",
         "materialOverrideDispatch(",
         "sceneDispatch(",
         "styleDispatch(",

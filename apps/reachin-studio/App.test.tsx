@@ -204,6 +204,7 @@ test("mounted TSX material overrides use native seeds and preserve other state",
   await app.press("80D");
   await app.press("role:button[侧面]");
   await app.press("id:tab-material");
+  await app.press("id:material-subtab-render");
   const bridge = StudioBridge.attachOrCreate("studio-main");
   try {
     bridge.wearDispatch({ op: "select", index: 1 });
@@ -376,14 +377,38 @@ test("mounted TSX material overrides use native seeds and preserve other state",
     // late material control remains reachable through native headless scroll.
     const compact = await open("./App.tsx", { platform: "windows", width: 1360, height: 860 });
     await compact.press("id:tab-material");
+    await compact.press("id:material-subtab-render");
     const top = ["CoatWeight", "CoatRoughness", "SpecularRoughness"];
-    for (const field of top) await compact.press(`id:material-${field}-toggle`);
-    await compact.scroll("id:inspector", 1200);
-    await compact.press("id:material-RoughnessVariation-toggle");
+    // NSH 0.11.1 layout reports true root-relative frames with scroll
+    // offset and clipping. Render now has cards above the precision panel:
+    // bring each actual button into the compact inspector before pressing.
+    // Never scroll an already-visible target at a hard scroll boundary.
+    let scrollCount = 0;
+    const reveal = async (field: string, center = false) => {
+      const selector = `id:material-${field}-toggle`;
+      const view = compact.layout("id:inspector");
+      const target = compact.layout(selector);
+      if (!view || !target || target.hidden) throw new Error(`Missing compact control: ${selector}`);
+      const delta = Math.round(target.y + target.height / 2 - view.y - view.height / 2);
+      if (target.clipped || (center && Math.abs(delta) > 12)) {
+        await compact.scroll("id:inspector", delta);
+        scrollCount++;
+      }
+      const visible = compact.layout(selector);
+      expect(visible !== null && !visible.hidden && !visible.clipped).toBe(true);
+      return selector;
+    };
+    for (const field of top) await compact.press(await reveal(field));
+    // Return to the top precision control rather than the entire Render
+    // sub-tab. Expanded rows must force the last control out of view.
+    await reveal(top[0], true);
+    expect(compact.layout("id:material-RoughnessVariation-toggle")?.clipped).toBe(true);
+    const beforeLateScroll = scrollCount;
+    await compact.press(await reveal("RoughnessVariation"));
+    expect(scrollCount).toBe(beforeLateScroll + 1);
     expect(snap().recipe.textile.roughness_variation_override).toBe(1);
-    await compact.press("id:material-RoughnessVariation-toggle");
-    await compact.scroll("id:inspector", -1200);
-    for (const field of top) await compact.press(`id:material-${field}-toggle`);
+    await compact.press(await reveal("RoughnessVariation"));
+    for (const field of top) await compact.press(await reveal(field));
     expect(snap().recipe).toEqual(baseline.recipe);
     expect(snap().wear).toEqual(baseline.wear);
     expect(bridge.cameraRevision).toBe(cameraRevision);

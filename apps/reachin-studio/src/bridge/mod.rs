@@ -2,6 +2,7 @@
 //! and mutations to `StudioController` via the host-owned `SessionStore`.
 
 mod dialogs;
+mod material;
 pub mod session_store;
 mod style;
 
@@ -209,6 +210,16 @@ impl StudioBridge {
         serde_json::to_value(ctrl.snapshot()).map_err(|e| e.to_string())
     }
 
+    /// Dispatch a validated Material-tab mutation and return the updated `StudioSnapshot`.
+    pub fn material_dispatch(&self, command: JsonValue) -> Result<JsonValue, String> {
+        let mut ctrl = self
+            .handle
+            .controller
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        material::dispatch(&mut ctrl, command)
+    }
+
     /// Dispatch a validated Style-tab or stage-dock mutation and return the updated `StudioSnapshot`.
     pub fn style_dispatch(&self, command: JsonValue) -> Result<JsonValue, String> {
         let mut ctrl = self
@@ -230,7 +241,7 @@ impl StudioBridge {
             SceneCommand::SetCut { cut } => ctrl.set_cut_type(cut),
             SceneCommand::SetLighting { lighting } => ctrl.set_lighting(lighting),
             SceneCommand::SetWeave { weave } => ctrl.set_weave_type(weave),
-            SceneCommand::SetPattern { pattern } => { ctrl.mutate(|rc| rc.textile.pattern = pattern); }
+            SceneCommand::SetPattern { pattern } => ctrl.set_pattern(pattern),
             SceneCommand::SetStyleProfile { profile } => ctrl.set_style_profile(profile),
             SceneCommand::SetPosePreset { preset } => {
                 // This panel offers the six static diagnostic poses. The native legacy

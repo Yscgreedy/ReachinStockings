@@ -119,7 +119,10 @@ jobs:
             'session_store_preserves_state_across_bridge_reattach_and_counts_adapter_binds',
             'scene_bridge_bundled_commands_and_refusals_preserve_unrelated_state',
             'style_bridge_commands_refusals_and_ui_meta_preserve_unrelated_state',
-            'style_ui_meta_tracks_legacy_decoration_and_clear_removes_it'
+            'style_ui_meta_tracks_legacy_decoration_and_clear_removes_it',
+            'material_bridge_look_and_render_ops_and_atomic_refusals',
+            'material_bridge_yarn_mechanics_deferred_staging_and_private_draft_invariants',
+            'material_deferred_guard_rejects_stale_and_preserves_exact_draft'
           )) {
             if (@($receipt | Where-Object { [string]$_ -ceq "test $test ... ok" }).Count -ne 1) {
               throw "Required Studio bridge test did not pass exactly once: $test"
@@ -391,8 +394,9 @@ jobs:
           $appTest = 'apps/reachin-studio/App.test.tsx'
           $sceneTest = 'apps/reachin-studio/ui/src/ScenePanel.test.tsx'
           $styleTest = 'apps/reachin-studio/ui/src/StyleTab.test.tsx'
-          if ($tests.Count -eq 0 -or $appTest -cnotin $tests -or $sceneTest -cnotin $tests -or $styleTest -cnotin $tests) {
-            throw "No tracked Studio TSX tests, or required test missing: $appTest / $sceneTest / $styleTest"
+          $materialTest = 'apps/reachin-studio/ui/src/MaterialTab.test.tsx'
+          if ($tests.Count -eq 0 -or $appTest -cnotin $tests -or $sceneTest -cnotin $tests -or $styleTest -cnotin $tests -or $materialTest -cnotin $tests) {
+            throw "No tracked Studio TSX tests, or required test missing: $appTest / $sceneTest / $styleTest / $materialTest"
           }
 
           # NSH verbose Cargo progress is on stderr; stdout is versioned JSON.
@@ -446,6 +450,18 @@ jobs:
               throw "Required NSH test did not pass exactly once: $styleTest / $styleName"
             }
             Write-Host "NSH passed: $styleTest / $styleName"
+          }
+          $materialResults = @($report.files | Where-Object { $_.file.Replace([char]92,[char]47) -ceq $materialTest })
+          if ($materialResults.Count -ne 1) { throw "Missing or duplicate MaterialTab receipt: $materialTest" }
+          foreach ($materialName in @(
+            'mounted TSX MaterialTab enforces all 4 industrial_panel invariants',
+            'mounted TSX MaterialTab covers all 4 sub-tabs, deferred sliders, and Canvas charts'
+          )) {
+            $materialReceipt = @($materialResults[0].tests | Where-Object { $_.name -ceq $materialName })
+            if ($materialReceipt.Count -ne 1 -or $materialReceipt[0].status -cne 'passed') {
+              throw "Required NSH test did not pass exactly once: $materialTest / $materialName"
+            }
+            Write-Host "NSH passed: $materialTest / $materialName"
           }
           Write-Host "NSH summary: $($report.summary.passed) passed, $($report.summary.failed) failed, $($report.summary.skipped) skipped"
       - name: Verify mounted TSX exports against the original CLI reports

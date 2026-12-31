@@ -108,6 +108,137 @@ export type PosePreset =
 export type ReinforcedZone = "toe" | "heel" | "gusset";
 export type InspectorTabId = "style" | "material" | "accessories" | "body" | "export";
 
+export type WeaveType = SceneWeave;
+export type PatternType = ScenePattern;
+export type Covering = "Plain" | "SCY" | "DCY" | "ACY";
+export type FabricSource = "nominal" | "measured";
+export type YarnUnit = "D" | "dtex";
+export type TwistHand = "S" | "Z";
+export type DynamicRegion = "knee" | "ankle";
+export type StyleProfile = SceneStyleProfile;
+export type DebugViewMode =
+  | "shaded" | "uv_grid" | "quad_wireframe" | "hoop_stretch"
+  | "axial_stretch" | "shear" | "area_ratio" | "gap" | "contact";
+export type MaterialSubTabId = "look" | "yarn" | "mechanics" | "render";
+
+export interface IndustrialUiMeta {
+  component_summaries: string[];
+  component_densities: number[];
+  covering_count: number;
+  has_needle_count: boolean;
+  machine_gauge_label: string;
+}
+
+export interface YarnDraftSnapshot {
+  material: string;
+  density: string;
+  filaments: string;
+  unit: YarnUnit;
+  original: [number, YarnUnit] | null;
+}
+
+export interface IndustrialDraftSnapshot {
+  yarns: [YarnDraftSnapshot, YarnDraftSnapshot, YarnDraftSnapshot];
+  covering: Covering;
+  source: FabricSource;
+  fabric: [string, string, string, string, string, string, string];
+  scy_enabled: boolean;
+  winding: [string, string, string, string, string];
+  hand: TwistHand;
+  dcy_enabled: boolean;
+  dcy_fields: [string, string, string, string, string, string, string];
+  dcy_hands: [TwistHand, TwistHand];
+  acy_enabled: boolean;
+  acy_fields: [string, string, string, string, string, string];
+  profile: { contact: boolean; [key: string]: unknown } | null;
+  response: [string, string, string, string, string, string, string, string];
+  dynamics: {
+    enabled: boolean;
+    region: DynamicRegion;
+    hysteresis: boolean;
+    friction: number;
+    bending_stiffness: number;
+    damping: number;
+    [key: string]: unknown;
+  };
+  dynamics_fields: [string, string, string];
+  had_dynamics: boolean;
+}
+
+export interface DeferredDraftGuard {
+  recipe_revision: number;
+  draft: IndustrialDraftSnapshot;
+}
+export type DeferredStageCommand =
+  | { op: "stage_fabric_deferred"; index: number; value: number; expected?: DeferredDraftGuard }
+  | { op: "stage_tension_param"; index: number; value: number; expected?: DeferredDraftGuard };
+export interface DeferredDraftControls {
+  stage: (owner: string, command: DeferredStageCommand, begin: boolean) => boolean;
+  commit: (owner: string) => boolean;
+  cancel: (owner: string) => void;
+  cancelActive: () => void;
+}
+
+export type MaterialCommand =
+  | { op: "set_weave"; weave: WeaveType }
+  | { op: "apply_yarn_craft_preset"; id: string }
+  | { op: "apply_reference_look"; id: string }
+  | { op: "set_pattern"; pattern: PatternType }
+  | { op: "set_pattern_scale"; value: number }
+  | { op: "set_pattern_opacity"; value: number }
+  | { op: "set_base_color"; rgb: [number, number, number] }
+  | { op: "set_skin_color"; rgb: [number, number, number] }
+  | { op: "toggle_top_color" }
+  | { op: "set_top_color"; rgb: [number, number, number] }
+  | { op: "toggle_pattern_color" }
+  | { op: "set_pattern_color"; rgb: [number, number, number] }
+  | { op: "set_denier_linked"; linked: boolean }
+  | { op: "set_manual_denier"; value: number }
+  | { op: "set_oiliness"; value: number }
+  | { op: "set_sheen"; value: number }
+  | { op: "set_stretch_power"; value: number }
+  | { op: "set_fiber_relief"; value: number }
+  | { op: "set_yarn_variation"; value: number }
+  | { op: "set_covering"; covering: Covering }
+  | { op: "set_fabric_source"; source: FabricSource }
+  | { op: "set_yarn_material"; index: number; material: string }
+  | { op: "switch_yarn_unit"; index: number; unit: YarnUnit }
+  | { op: "set_yarn_density"; index: number; value: number }
+  | { op: "set_yarn_filaments"; index: number; value: number }
+  | { op: "set_cover_enabled"; kind: Covering; enabled: boolean }
+  | { op: "set_cover_hand"; kind: Covering; layer: number; hand: TwistHand }
+  | { op: "set_cover_param"; kind: Covering; index: number; value: number }
+  | DeferredStageCommand
+  | { op: "set_fabric_param"; index: number; value: number }
+  | { op: "set_machine_needles"; count: number | null }
+  | { op: "set_machine_cylinder"; diameter_in: number | null }
+  | { op: "apply_industrial_sample" }
+  | { op: "reset_industrial_weave_default" }
+  | { op: "sync_wales_from_machine" }
+  | { op: "toggle_static_contact" }
+  | { op: "set_dynamics_enabled"; enabled: boolean }
+  | { op: "set_dynamics_region"; region: DynamicRegion }
+  | { op: "set_dynamics_hysteresis"; enabled: boolean }
+  | { op: "set_dynamics_param"; index: number; value: number }
+  | { op: "play_dynamic_sequence" }
+  | { op: "toggle_dynamic_pause" }
+  | { op: "reset_dynamic_simulation" }
+  | { op: "commit_staged_industrial_draft"; expected?: DeferredDraftGuard }
+  | { op: "cancel_staged_industrial_draft"; expected: DeferredDraftGuard;
+      restore: IndustrialDraftSnapshot; committed: Record<string, unknown> }
+  | { op: "toggle_bundle"; filter: boolean }
+  | { op: "set_style_profile"; profile: StyleProfile }
+  | { op: "set_npr_steps"; value: number }
+  | { op: "set_rim_strength"; value: number }
+  | { op: "set_debug_view"; mode: DebugViewMode }
+  | { op: "set_movie_post_fx"; enabled: boolean }
+  | { op: "set_macro_dof"; value: number }
+  | { op: "set_bloom_strength"; value: number }
+  | { op: "set_flyaway_fuzz"; value: number }
+  | { op: "clear_local_hdri" }
+  | { op: "set_hdri_rotation"; deg: number }
+  | { op: "set_hdri_exposure"; value: number };
+
 export interface StyleUiMeta {
   has_legacy_decoration: boolean;
   has_welt: boolean;
@@ -165,10 +296,15 @@ export interface RecipeSnapshot {
   };
   textile: {
     denier: number;
-    weave_type: string;
-    pattern: string;
+    weave_type: WeaveType;
     sheen: number;
     oiliness: number;
+    stretch_power: number;
+    fiber_relief: number;
+    yarn_variation: number;
+    pattern: PatternType;
+    pattern_scale: number;
+    pattern_opacity: number;
     reinforced_toe: boolean;
     reinforced_heel: boolean;
     reinforced_gusset: boolean;
@@ -187,9 +323,16 @@ export interface RecipeSnapshot {
     [key: string]: unknown;
   };
   style: {
-    profile: string;
-    debug_view: string;
+    profile: StyleProfile;
+    npr_steps: number;
+    rim_strength: number;
+    debug_view: DebugViewMode;
     lighting: SceneLighting;
+    macro_dof?: number;
+    bloom_strength?: number;
+    flyaway_fuzz?: number;
+    env_hdri_rotation_deg?: number;
+    env_hdri_exposure?: number;
     [key: string]: unknown;
   };
   pose: {
@@ -229,7 +372,8 @@ export interface StudioSnapshot {
   body_input_draft: BodyInputDraft;
   body_input_can_apply: boolean;
   body_input_dirty: boolean;
-  industrial_draft: Record<string, unknown>;
+  industrial_draft: IndustrialDraftSnapshot;
+  industrial_ui: IndustrialUiMeta;
   export_status: string;
   exporting: boolean;
   render_budget_target: string;
