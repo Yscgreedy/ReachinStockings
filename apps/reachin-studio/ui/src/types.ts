@@ -96,6 +96,9 @@ export interface TensionCurveData {
 export type BuiltinMannequin = "cc0_female_standard" | "cc0_female_generic" | "cc0_female_athletic";
 export type SceneCut = "ankle" | "knee_high" | "over_knee" | "thigh_high" | "pantyhose";
 export type SceneLighting = "fashion_softbox" | "warm_rim" | "high_key" | "dramatic_dark" | "anime_key" | "studio_cobalt";
+export type SceneWeave = "plain_sheer_nylon" | "micro_rib" | "fishnet" | "opaque_velvet";
+export type ScenePattern = "none" | "top_stripes" | "polka_dot" | "argyle" | "heart_motif" | "diamond_jacquard" | "eyelet_lace";
+export type SceneStyleProfile = "photoreal_pbr" | "stylized_pbr" | "anime_npr";
 export type ScenePose = "a_pose" | "relaxed" | "contrapposto" | "seated" | "seated_crossed" | "squat";
 export type ScenePoseAdjustment = "knee_bend" | "hip_shift" | "heel_arch" | "transition_duration";
 export type BuiltinAccessoryKit = "french_garter" | "tech_harness_chain" | "lolita_frill_bow" | "ballet_lacing";
@@ -104,6 +107,9 @@ export type SceneCommand =
   | { op: "choose_builtin"; mannequin: BuiltinMannequin }
   | { op: "set_cut"; cut: SceneCut }
   | { op: "set_lighting"; lighting: SceneLighting }
+  | { op: "set_weave"; weave: SceneWeave }
+  | { op: "set_pattern"; pattern: ScenePattern }
+  | { op: "set_style_profile"; profile: SceneStyleProfile }
   | { op: "set_pose_preset"; preset: ScenePose }
   | { op: "set_pose_adjustment"; field: ScenePoseAdjustment; value: number }
   | { op: "set_walk"; enabled: boolean }
@@ -124,6 +130,7 @@ export interface RecipeSnapshot {
   textile: {
     denier: number;
     weave_type: string;
+    pattern: string;
     sheen: number;
     oiliness: number;
     coat_weight_override?: number | null;

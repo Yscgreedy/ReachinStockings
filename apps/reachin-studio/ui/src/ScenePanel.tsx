@@ -1,7 +1,7 @@
 import { Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type {
-  BuiltinAccessoryKit, BuiltinMannequin, SceneCommand, SceneCut, SceneLighting, ScenePose, ScenePoseAdjustment, StudioSnapshot,
+  BuiltinAccessoryKit, BuiltinMannequin, SceneCommand, SceneCut, SceneLighting, ScenePose, ScenePoseAdjustment, SceneWeave, ScenePattern, SceneStyleProfile, StudioSnapshot,
 } from "./types";
 
 const BODIES: ReadonlyArray<[BuiltinMannequin, string]> = [
@@ -19,6 +19,19 @@ const LIGHTS: ReadonlyArray<[SceneLighting, string]> = [
 const KITS: ReadonlyArray<[BuiltinAccessoryKit, string]> = [
   ["french_garter", "法式吊袜带"], ["tech_harness_chain", "机能腿环链"],
   ["lolita_frill_bow", "洛丽塔花边结"], ["ballet_lacing", "芭蕾交叉系带"],
+];
+
+const WEAVES: ReadonlyArray<[SceneWeave, string]> = [
+  ["plain_sheer_nylon", "平纹"], ["micro_rib", "罗纹"],
+  ["fishnet", "渔网"], ["opaque_velvet", "天鹅绒"],
+];
+const PATTERNS: ReadonlyArray<[ScenePattern, string]> = [
+  ["none", "无"], ["top_stripes", "条纹"], ["polka_dot", "波点"],
+  ["argyle", "菱格"], ["heart_motif", "爱心"],
+  ["diamond_jacquard", "菱格提花"], ["eyelet_lace", "镂空蕾丝"],
+];
+const STYLES: ReadonlyArray<[SceneStyleProfile, string]> = [
+  ["photoreal_pbr", "写实 PBR"], ["stylized_pbr", "风格化"], ["anime_npr", "二次元"],
 ];
 
 const POSES: ReadonlyArray<[ScenePose, string]> = [
@@ -118,6 +131,25 @@ export function ScenePanel(props: {
         <SceneButton id={`scene-${field}-plus`} label={seconds ? "+0.1s" : "+10%"} onPress={() => setStep(0.1)} />
       </View>;
     })}
+    <Heading label="织物与渲染风格" />
+    <Text testID="scene-weave-policy" style={{ color: "#b6bdcc", fontSize: 11 }}>
+      {`切换织法会重置工业规格及未应用草稿；${props.snapshot.denier_linked ? "关联旦数随工业规格重算" : "手动旦数不变"}。`}
+    </Text>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+      {WEAVES.map(([id, label]) => <SceneButton id={`scene-weave-${id}`} label={label}
+        selected={recipe().textile.weave_type === id}
+        onPress={() => props.dispatch({ op: "set_weave", weave: id })} />)}
+    </View>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+      {PATTERNS.map(([id, label]) => <SceneButton id={`scene-pattern-${id}`} label={label}
+        selected={recipe().textile.pattern === id}
+        onPress={() => props.dispatch({ op: "set_pattern", pattern: id })} />)}
+    </View>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+      {STYLES.map(([id, label]) => <SceneButton id={`scene-style-${id}`} label={label}
+        selected={recipe().style.profile === id}
+        onPress={() => props.dispatch({ op: "set_style_profile", profile: id })} />)}
+    </View>
     <Text testID="scene-stats" style={{ color: "#b6bdcc", fontSize: 11 }}>{props.snapshot.stats_detail}</Text>
     {props.snapshot.body_mesh_error && <Text testID="scene-mesh-error" style={{ color: "#f1ac83", fontSize: 11 }}>{props.snapshot.body_mesh_error}</Text>}
     <Text testID="scene-status" style={{ color: "#b6bdcc", fontSize: 11 }}>{`最近操作状态：${props.snapshot.export_status}`}</Text>
