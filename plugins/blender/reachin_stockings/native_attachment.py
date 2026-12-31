@@ -403,11 +403,11 @@ def attach(context, lib, recipe_json, filepath, side, *, knit_axis=False, dyed=F
             "triangles": lod0["triangle_count"],
             "shape_order": "relative_shape_keys_then_linear_armature",
         }, allow_nan=False)
-        # Capture only the additive opt-in provenance. A legacy/dyed attachment
-        # never depends on successful capture and keeps its original output.
-        if not dyed and recipe["export"].get("optics_v1"):
+        # Capture opt-in provenance without making attachment depend on it.
+        if recipe["export"].get("optics_v1") and (not dyed or placement is not None):
             from .pose_optics import capture_attachment
-            capture_attachment(obj, body, arm, recipe_json)
+            source_recipe = json.dumps(receipt["dyed"]["recipe"], allow_nan=False) if dyed else recipe_json
+            capture_attachment(obj, body, arm, source_recipe, dyed=dyed)
         context.collection.objects.link(obj)
         context.view_layer.update()
     except Exception:

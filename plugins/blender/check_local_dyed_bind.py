@@ -43,4 +43,15 @@ def verify(lines, cold):
 if __name__ == "__main__":
     for path, cold in zip(sys.argv[1:], (False, True), strict=True):
         verify(Path(path).read_text().splitlines(), cold)
-    print("Verified placed dye: 8 rejections, 8 readbacks, visible dye and cold reopen")
+    hot, cold = [Path(path).read_text().splitlines() for path in sys.argv[1:]]
+    passed, = [line.partition(" ")[2] for line in hot if line.startswith("PLACED_DYED_POSE_HOT_PASS ")]
+    pose = json.loads(passed)
+    marker, = [line.partition(" ")[2] for line in cold if line.startswith("PLACED_DYED_POSE_COLD_PASS ")]
+    rejected = [line.partition(" ")[2] for line in hot if line.startswith("PLACED_DYED_POSE_REJECT ")]
+    if (any(type(pose[k]) is not int or pose[k] <= 0 for k in (
+            "alpha_texels", "optical_texels", "direct_t_texels", "changed_pixels"))
+            or not 0 <= float(marker) <= 1e-6 or rejected != [
+            "unedited captured dye provenance", "retained dye or placement binding has changed", "edited or replaced",
+            "outside supported relative metric bounds", "failure after assigning dyed pose copy"]):
+        raise ValueError("missing verified placed dyed pose evidence")
+    print("Verified placed dye: 8 legacy rejections, 8 readbacks, visible dye and cold reopen; pose A/B/A and 5 atomic refusals")

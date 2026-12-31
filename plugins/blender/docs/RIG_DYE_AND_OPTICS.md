@@ -215,18 +215,26 @@ BLENDER_USER_CONFIG="$out/home/config" blender --background --factory-startup \
   "$bin/examples/blender_native_stockings" "$out/check" "$bin/libreachin_ffi.so"
 ```
 
-### 单腿已绑定姿态光学快照（明确选择；#20/#180）
+### 单腿已绑定姿态光学快照（明确选择；#20/#180/#218/#232）
 
-仅支持本插件新生成且保留绑定/配方/材质来源凭证的 **未分层染色 Standard
-开趾 LOD0 单侧 native attachment**，工业松弛坐标与 Optics V1 已启用，Cycles
-渲染，单位为米。先在原来源人台/骨骼上改变姿态，再选择唯一的袜对象，在
+仅支持保留绑定、配方及材质凭证的 Standard 开趾 LOD0 单侧 native attachment：
+原有未染色路径，或由当前版本新建的 placed 单侧 RGB-only 染色路径。工业松弛坐标
+与 Optics V1 已启用，Cycles 渲染，单位为米。先在原来源人台/骨骼上改变姿态，
+再选择唯一的袜对象，在
 Reachin 面板的 Native pose optics snapshot 中点击 Generate pose material copy
 (keep prior)。这是明确选择：创建新的生成材质并绑定到当前袜对象的 DATA 槽，
 以前的材质自动保留为已保存的独立 datablock（fake user），其节点、贴图、设置
 仍存在，可手动重新选择。相同姿态快照反复执行不增加材质。生成的是当前姿态的
 一张材质快照；姿态再变化时须显式重烘焙，
 不随动画实时更新。不得用于闭合全双腿/共享 UV 材质、Generic 已弯曲静态人台、
-空间叠穿或保留 PNG 染色；这些路径不能平均不同衣片的局部应变。
+空间叠穿、未捕获凭证的旧染色对象或未放置的染色对象；这些路径不能推断不同衣片的局部应变。
+
+染色路径保留原来打包且链接到 Base Color 的整张 RGBA 染色图、染色凭证及未变形时的
+法线、粗糙度、位移和针织方向图。新材质只替换 Optics V1 线性足迹和独立的 Baked Alpha
+回退图，不将未染色的 pose baker RGB 写入场景，也不重新打开已归档的染色文档或蒙版。
+对染色输入、已管理材质或原放置关系的编辑会拒绝本次生成。host realization 记录实际
+保留的染色纹理与实际采用的两个光学贴图，core texture receipts 仍是 baker 的原始响应，
+不表示其它输出已绑定。
 
 算子重新生成精确的同侧 neutral LOD0 并逐角点校验顶点、三角和 UV。将同一
 对象实际依赖图中的对应姿态坐标回到原材质坐标，拒绝不匹配的拓扑、缝合复制点
