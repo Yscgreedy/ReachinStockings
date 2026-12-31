@@ -180,3 +180,119 @@ impl PosedFace<'_> {
         Ok(result)
     }
 }
+
+impl PosedFace<'_> {
+    /// Verify a native bounded-patch observation against an authoritative
+    /// forward address on an already bound face. Never choose a face by XYZ.
+    /// Coincident layers with identical authored addresses are indistinguishable
+    /// here. Keep the original binding and address on any error.
+    pub fn verify_patch_point(
+        &self,
+        point: [f64; 3],
+        expected: &super::Address,
+    ) -> Result<(), InverseError> {
+        use InverseError::*;
+        let Reference::Patch(chart, corners) = &self.binding.reference else {
+            return Err(Invalid(ChartError::UnsupportedPatch));
+        };
+        if *chart != &expected.chart {
+            return Err(Invalid(ChartError::IdentityMismatch));
+        }
+        surface_barycentric(self.positions, point).map_err(Invalid)?;
+        let w = solve(self.positions, point).ok_or(Ambiguous)?;
+        let actual = chart
+            .lookup(corners, w.dyadic().ok_or(Ambiguous)?, UParity::Native)
+            .map_err(|e| match e {
+                ChartError::Unrepresentable => Ambiguous,
+                _ => Invalid(e),
+            })?;
+        let [a, b, c] = corners.each_ref();
+        let refs = [a, b, c, &actual];
+        for axis in [refs.map(|r| r.needle), refs.map(|r| r.course)] {
+            if proves_axis(w, axis.map(|v| (i128::from(v.index), v.fraction))) != Some(true) {
+                return Err(Ambiguous);
+            }
+        }
+        if &actual != expected {
+            return Err(Invalid(ChartError::InvalidCoordinate));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stitch_tracking::{Binding, Level, MaterialPoint, Outcome};
+    use reachin_core::{
+        product::AssetRef,
+        stitch_chart::patch::{Identity, Owner, PatchChart},
+    };
+
+    #[test]
+    fn shared_fold_requires_incidence_and_the_original_stitch() {
+        let chart = PatchChart::new(
+            Identity {
+                piece_id: "pantyhose".into(),
+                owner: Owner::SharedCrotch,
+                chart_id: "saddle".into(),
+                mapping_version: 1,
+                rest_pattern: AssetRef {
+                    id: "rest".into(),
+                    revision: 1,
+                },
+            },
+            [8, 16],
+            [32., 48.],
+        )
+        .unwrap();
+        // The original sheet has needle = 1 + 4x, course = 2 + 8y
+        // in unit triangle coordinates. A folded neighbour shares its
+        // hypotenuse but has a different opposite material corner.
+        let expected = chart.from_indices([3.5, 4.]).unwrap();
+        let scale = 1. / 32.;
+        let point = [scale * 0.625, scale * 0.25, 0.];
+        for (opposite, z) in [
+            ([1., 2.], 0.),
+            ([5., 10.], 0.),
+            ([1., 2.], scale / 4294967296.),
+            // One ULP at the first corner disappears in the rounded sample.
+            ([1. + f64::EPSILON, 2.], 0.),
+            ([1., 2. + 2. * f64::EPSILON], 0.),
+        ] {
+            let corners = [opposite, [5., 2.], [1., 10.]].map(|p| chart.from_indices(p).unwrap());
+            let binding = Binding {
+                source_triangle: 0,
+                vertices: [0, 1, 2],
+                reference: Reference::Patch(&chart, &corners),
+            };
+            let face = PosedFace {
+                binding: &binding,
+                level: Level::Lod1,
+                output_triangle: 0,
+                positions: [[0., 0., z], [scale, 0., z], [0., scale, z]],
+            };
+            let Outcome::Mapped {
+                material: MaterialPoint::Patch(sample),
+                ..
+            } = face.lookup(point, UParity::Native).unwrap()
+            else {
+                panic!("expected a local projection")
+            };
+            let result = face.verify_patch_point(point, &expected);
+            if opposite == [5., 10.] {
+                assert_eq!(sample, chart.from_indices([4., 5.]).unwrap());
+                assert_eq!(
+                    result,
+                    Err(InverseError::Invalid(ChartError::InvalidCoordinate))
+                );
+            } else if z != 0. || opposite != [1., 2.] {
+                assert_eq!(sample, expected);
+                assert_eq!(result, Err(InverseError::Ambiguous));
+            } else {
+                assert_eq!(sample, expected);
+                assert_eq!(result, Ok(()));
+            }
+        }
+    }
+}

@@ -178,6 +178,17 @@ fn real_posed_pantyhose_preserve_owned_points_on_exact_lods() {
                 let outside = std::array::from_fn(|k| points[0][k] * 2. - points[1][k]);
                 assert!(face.lookup(outside, UParity::Native).is_err());
                 let point = std::array::from_fn(|k| (0..3).map(|j| points[j][k] * b[j]).sum());
+                if i == 2 {
+                    // Original ordered saddle corners and b give (3.5, 4)
+                    // independently of the posed XYZ and the inverse.
+                    let expected = patches[2].from_indices([3.5, 4.]).unwrap();
+                    assert_eq!(face.verify_patch_point(point, &expected), Ok(()));
+                    let other = patches[1].from_indices([3.5, 4.]).unwrap();
+                    assert_eq!(
+                        face.verify_patch_point(point, &other),
+                        Err(InverseError::Invalid(ChartError::IdentityMismatch))
+                    );
+                }
                 let outcome = face.lookup(point, UParity::Native).unwrap();
                 let receipt = serde_json::to_value(&outcome).unwrap();
                 assert_eq!(receipt["status"], "mapped");

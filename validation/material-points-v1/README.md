@@ -88,9 +88,20 @@ coordinates including their fractions and signed U cycle.
 Overflow, an unsupported ratio, failure of exact incidence inside the plane
 tolerance, and unprovable or unrepresentable results return
 `InverseError::Ambiguous`. Keep the previous stable ID on failure. Malformed
-surfaces and charts retain validation errors. Patch charts are unsupported.
+surfaces and charts retain validation errors. The leg query excludes patches.
 Ordinary rounded world-space observations can be ambiguous even away from
 a seam. Exact incidence is a claim about the supplied binary64 bits only.
+
+For an already bound toe or shared saddle face, `PosedFace::verify_patch_point`
+requires the original native patch address as well as XYZ. It checks exact
+incidence and both affine stitch indices under the same arithmetic budget,
+then requires the full address to match. Keep the forward ID on any error.
+The synthetic fold test uses the same XYZ on two sheets sharing an edge.
+Local projection returns (4, 5) on the other sheet instead of the original
+(3.5, 4). At 4 and 3 mm per stitch this is a rest-space error of √13 mm.
+Coincident sheets with identical authored addresses still require trusted
+face provenance. This check neither searches rebuilt faces nor measures
+cross-LOD surface drift.
 
 For all six body/leg pairs, additional controls move the posed point across
 the seam and a course edge with barycentric steps of ±2^-20. At fixed XYZ
