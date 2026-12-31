@@ -102,13 +102,22 @@ fn solve(
     // Dirichlet data at the last toe ring and ankle. A circular average
     // transports phase without a discontinuity at the 0/1 cut.
     let mut edges = vec![Vec::new(); seeds.len()];
+    let mut angular = vec![BTreeMap::<usize, f64>::new(); seeds.len()];
     for t in mesh.indices.as_chunks::<3>().0 {
         let tri = t.map(|j| root[j as usize]);
         if tri.iter().any(|&i| seeds[i].side != Some(side)) {
             continue;
         }
-        for i in tri {
+        for (k, &i) in tri.iter().enumerate() {
             if seeds[i].s < 0.14 && !result.contains_key(&i) {
+                let j = tri[(k + 1) % 3];
+                let l = tri[(k + 2) % 3];
+                let u = (seeds[j].p - seeds[i].p).normalize_or_zero();
+                let v = (seeds[l].p - seeds[i].p).normalize_or_zero();
+                let half = u.cross(v).length() / (1. + u.dot(v)).max(1e-12);
+                for id in [j, l] {
+                    *angular[i].entry(id).or_default() += half.clamp(0.02, 10.);
+                }
                 edges[i].extend(tri.into_iter().filter(|&j| j != i));
             }
         }
@@ -131,12 +140,37 @@ fn solve(
         nodes.push(i);
         state[i] = DVec3::ZERO;
     }
+    // Inverse edge length avoids assigning a short physical edge as much
+    // chart span as a long edge. Blend inverse-length and mean-value
+    // weights geometrically to limit high-valence and sliver contributions.
+    let weights: Vec<Vec<_>> = edges
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let mut w: Vec<_> = row
+                .iter()
+                .map(|&j| angular[i][&j].sqrt() / seeds[i].p.distance(seeds[j].p).max(0.001))
+                .collect();
+            let sum: f64 = w.iter().sum();
+            for x in &mut w {
+                *x /= sum;
+            }
+            w
+        })
+        .collect();
+    let average = |i: usize, state: &[DVec3]| {
+        edges[i]
+            .iter()
+            .zip(&weights[i])
+            .map(|(&j, &w)| state[j] * w)
+            .sum::<DVec3>()
+    };
     // Solve three linear harmonic fields. Outer and inner loops must agree
     // on orientation. Singular results are rejected below.
-    for _ in 0..500 {
+    for _ in 0..1500 {
         let mut change = 0f64;
         for &i in &nodes {
-            let next = edges[i].iter().map(|&j| state[j]).sum::<DVec3>() / edges[i].len() as f64;
+            let next = average(i, &state);
             let delta = next - state[i];
             state[i] += delta * 1.45;
             change = change.max(delta.length_squared());
@@ -147,7 +181,7 @@ fn solve(
     }
     // Disconnected or unconverged components retain the original chart.
     for i in nodes {
-        let avg = edges[i].iter().map(|&j| state[j]).sum::<DVec3>() / edges[i].len() as f64;
+        let avg = average(i, &state);
         if state[i].distance(avg) > 1e-7 {
             return None;
         }

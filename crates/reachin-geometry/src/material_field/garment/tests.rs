@@ -211,6 +211,13 @@ fn lod_point_transfer() {
             }
         }
         distances.sort_by(f64::total_cmp);
+        // Same unfiltered sample set as C3. Guard displacement as well as coverage.
+        let (p95, max) = if level == Level::Medium {
+            (4.0, 9.0)
+        } else {
+            (6.0, 15.0)
+        };
+        assert!(distances[distances.len() * 95 / 100] < p95 && *distances.last().unwrap() < max);
         println!(
             "approximate displacement in mm p95 {} max {}",
             distances[distances.len() * 95 / 100],
@@ -233,6 +240,7 @@ fn seam_and_region_cut_preserve_phase() {
         turn,
         p: DVec3::ZERO,
         cap: false,
+        hub: false,
         tip: None,
         saddle: None,
         toe: false,
@@ -292,6 +300,8 @@ fn shared_panel_edges() {
         for level in [Level::Base, Level::Medium, Level::Coarse] {
             let mut vertices = HashMap::new();
             let mut shared = [0; 2];
+            let mut signs = [0; 2];
+            let mut saddle = Vec::new();
             let mut local = 0;
             for (f, ids) in g
                 .faces(level)
@@ -306,6 +316,11 @@ fn shared_panel_edges() {
                     continue;
                 }
                 let idx = usize::from(c[0].chart.identity().owner == Owner::SharedCrotch);
+                if c[0].chart.identity().chart_id == "saddle" {
+                    let [a, b, d] = c.each_ref().map(|a| DVec2::from_array(a.canonical_uv));
+                    signs[usize::from((b - a).perp_dot(d - a) > 0.)] += 1;
+                    saddle.push([a, b, d]);
+                }
                 for (&id, addr) in ids.iter().zip(c.iter()) {
                     if let Some(other) =
                         vertices.insert((id, idx, addr.chart.identity().chart_id.clone()), addr)
@@ -315,7 +330,13 @@ fn shared_panel_edges() {
                     }
                 }
             }
-            println!("{mannequin:?} {level:?} shared {shared:?} local {local}");
+            let pairs = overlaps(&saddle);
+            println!(
+                "overlaps {pairs} {mannequin:?} {level:?} shared {shared:?} local {local} signs {signs:?}"
+            );
+            assert_eq!(pairs, 0);
+            assert_eq!(signs[0], 0);
+            assert!(signs[1] > 0);
             assert_eq!(local, 0);
             assert!(shared.into_iter().all(|n| n > 0));
             if level == Level::Base {
@@ -323,6 +344,7 @@ fn shared_panel_edges() {
             }
             let transfer = g.transfer(level).unwrap();
             let mut results = [[0; 4]; 2];
+
             for (i, f) in g.faces(Level::Base).iter().enumerate() {
                 let Coverage::Panel(c) = &f.coverage else {
                     continue;
@@ -338,9 +360,34 @@ fn shared_panel_edges() {
             println!("toe/saddle {results:?}");
             assert_eq!(&results[0][2..], &[0, 0]);
             for [exact, approximate, outside, ambiguous] in results {
+                assert_eq!(ambiguous, 0);
+                assert!(outside <= 5);
                 assert!(approximate > 0 && exact > 0);
                 assert!(exact + approximate > 6 * (outside + ambiguous));
             }
         }
     }
+}
+
+// Positive-area intersections only. Shared vertices and edges may touch.
+fn overlaps(tris: &[[DVec2; 3]]) -> usize {
+    let separated = |p: [DVec2; 3], q: [DVec2; 3]| {
+        (0..3).any(|i| {
+            let axis = (p[(i + 1) % 3] - p[i]).perp().normalize();
+            let a = p.map(|v| v.dot(axis));
+            let b = q.map(|v| v.dot(axis));
+            let max = |x: [f64; 3]| x.into_iter().fold(f64::NEG_INFINITY, f64::max);
+            let min = |x: [f64; 3]| x.into_iter().fold(f64::INFINITY, f64::min);
+            max(a) <= min(b) + 1e-12 || max(b) <= min(a) + 1e-12
+        })
+    };
+    let mut n = 0;
+    for (i, &p) in tris.iter().enumerate() {
+        for &q in &tris[..i] {
+            if !separated(p, q) && !separated(q, p) {
+                n += 1;
+            }
+        }
+    }
+    n
 }

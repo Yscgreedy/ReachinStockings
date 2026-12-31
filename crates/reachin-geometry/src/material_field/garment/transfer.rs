@@ -14,8 +14,9 @@ pub struct Destination {
 /// Reuse the target fields across queries. Searches are linear within one
 /// band and intended for sparse samples. Unrelated panel islands never match.
 pub struct Transfer<'a> {
-    garment: &'a Garment,
-    target: Level,
+    pub(super) garment: &'a Garment,
+    pub(super) target: Level,
+    pub(super) incident: Vec<Vec<usize>>,
     fields: Vec<MaterialField<'a>>,
 }
 
@@ -24,7 +25,15 @@ impl Garment {
         let fields = (0..self.charts.len())
             .map(|i| self.field(target, i, None))
             .collect::<Result<_, _>>()?;
+        let mesh = self.mesh(target);
+        let mut incident = vec![Vec::new(); mesh.vertices.len()];
+        for (i, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+            for &id in tri {
+                incident[id as usize].push(i);
+            }
+        }
         Ok(Transfer {
+            incident,
             garment: self,
             target,
             fields,

@@ -20,6 +20,8 @@ use reachin_core::{
     },
 };
 mod foot;
+mod motion;
+pub use motion::{MotionBinding, TrackedPoint};
 mod panels;
 mod partition;
 mod transfer;
@@ -264,7 +266,7 @@ fn bands(recipe: &Recipe, key: &AssetRef) -> Result<Vec<Band>, String> {
                     side: product_side(side),
                     chart_id: format!("nominal-{region:?}"),
                     region,
-                    mapping_version: 2,
+                    mapping_version: 3,
                 },
                 key.clone(),
                 rest,
@@ -312,7 +314,7 @@ fn panel(
         Identity {
             piece_id: "garment".into(),
             chart_id: format!("local-{level:?}-{i}"),
-            mapping_version: 2,
+            mapping_version: 3,
             rest_pattern: key.clone(),
             owner,
         },
@@ -506,7 +508,7 @@ pub fn generate(recipe: &Recipe, body: &dyn BodyProfile, key: AssetRef) -> Resul
     if recipe.silhouette.cut_type == reachin_core::CutType::Pantyhose
         && let Some(s) = &builder.saddle
     {
-        s.smooth(&assets.lod0, &mut seeds, &roots);
+        s.smooth(&assets, &prov, &mut seeds, &roots);
     }
     if prov.lod1.is_none() {
         for v in &mut seeds {
