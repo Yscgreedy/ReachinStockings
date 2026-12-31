@@ -1,5 +1,6 @@
 //! #422: compare face gradients at fixed material addresses. This does not
-//! estimate vertex-averaged strain or predict pixel differences.
+//! predict pixel differences. The separate A2 report samples the actual
+//! production vertex aggregation at the same interior chart points.
 use super::*;
 use crate::strain::triangle;
 use glam::{Vec2, Vec3, Vec4};
@@ -142,4 +143,173 @@ fn parametric_leg_diagonal_report() {
         assert!(sum.is_finite() && sum.w > 0.);
         println!("{label}: {:?}", (sum / count as f32).to_array());
     }
+}
+
+
+// Use the actual production vertex aggregation on both *whole* meshes, not
+// a per-quad average. For this uncapped ring fixture, require exact source
+// AC connectivity and refuse any irregular/extra triangle before switching
+// the diagonal. Vertex positions, UVs (including seam copies) and indices
+// into the source vertex array remain identical.
+fn split_vertex_fields(mesh: &GeneratedMesh, reference: Reference) -> Option<[Vec<[f32; 4]>; 2]> {
+    let [u, v] = reference.metres;
+    if ![u, v, u * v].iter().all(|n| n.is_finite() && *n > 0.) || mesh.quads.is_empty() {
+        return None;
+    }
+    let mut ac = Vec::new();
+    let mut bd = Vec::new();
+    for &[a, b, c, d] in &mesh.quads {
+        ac.extend([a, b, c, a, c, d]);
+        bd.extend([a, b, d, b, c, d]);
+    }
+    if ac != mesh.indices {
+        return None;
+    }
+    for indices in [&ac, &bd] {
+        for &ids in indices.as_chunks::<3>().0 {
+            if ids.iter().any(|&i| i as usize >= mesh.vertices.len()) {
+                return None;
+            }
+            let vs = ids.map(|i| mesh.vertices[i as usize]);
+            // The production aggregator skips invalid UNIT triangles. Do
+            // not let that silently alter contributor sets in this probe.
+            for r in [UNIT, reference] {
+                triangle(vs.map(|v| v.position.into()), vs.map(|v| v.uv.into()), r)?;
+            }
+        }
+    }
+    Some([ac, bd].map(|indices| crate::strain::vertex_metrics(&mesh.vertices, &indices)))
+}
+
+// Barycentric interpolation of the production vertex values on the exact
+// enclosing triangle, with the same recipe scale as RestField. No raster,
+// overlap averaging, texel quantization or fallback is simulated here.
+fn interpolated_vertex_metric(
+    values: &[[f32; 4]],
+    ids: [u32; 4],
+    reference: Reference,
+    bd: bool,
+    [x, y]: [f32; 2],
+) -> Option<Vec4> {
+    if x == y || x + y == 1. || !(0. < x && x < 1. && 0. < y && y < 1.) {
+        return None;
+    }
+    let (corners, weights) = if bd {
+        if x + y < 1. {
+            ([0, 1, 3], [1. - x - y, x, y])
+        } else {
+            ([1, 2, 3], [1. - y, x + y - 1., 1. - x])
+        }
+    } else if y < x {
+        ([0, 1, 2], [1. - x, x - y, y])
+    } else {
+        ([0, 2, 3], [1. - y, x, y - x])
+    };
+    let mut result = Vec4::ZERO;
+    let [u, v] = reference.metres;
+    let units = Vec4::new(u, v, 1., u * v);
+    for (corner, weight) in corners.into_iter().zip(weights) {
+        let metric = Vec4::from_array(*values.get(ids[corner] as usize)?);
+        if !metric.is_finite() || metric.x <= 0. || metric.y <= 0. || metric.w <= 0. {
+            return None;
+        }
+        result += (metric / units) * weight;
+    }
+    result.is_finite().then_some(result)
+}
+
+#[test]
+fn vertex_aggregate_affine_and_non_affine_controls() {
+    use bytemuck::Zeroable;
+    let mut mesh = GeneratedMesh {
+        name: "vertex-aggregate-control".into(),
+        vertices: UV.map(|v| crate::GarmentVertex {
+            position: [2. * v.x, v.y, 0.],
+            uv: [0.875 + 0.25 * v.x, v.y],
+            ..crate::GarmentVertex::zeroed()
+        }).to_vec(),
+        indices: vec![0, 1, 2, 0, 2, 3],
+        quads: vec![[0, 1, 2, 3]],
+        squish_morph_deltas: vec![],
+    };
+    let reference = Reference { metres: [4., 1.], ..UNIT };
+    let fields = split_vertex_fields(&mesh, reference).unwrap();
+    for pt in POINTS {
+        for (split, field) in fields.iter().enumerate() {
+            assert_eq!(
+                interpolated_vertex_metric(field, mesh.quads[0], reference, split == 1, pt),
+                Some(Vec4::new(2., 1., 0., 2.))
+            );
+        }
+    }
+    for (i, v) in mesh.vertices.iter_mut().enumerate() {
+        let uv = UV[i];
+        v.position = [uv.x * (1. + uv.y), uv.y, 0.];
+    }
+    let fields = split_vertex_fields(&mesh, reference).unwrap();
+    let area = |split: usize, point| interpolated_vertex_metric(
+        &fields[split], mesh.quads[0], reference, split == 1, point
+    ).unwrap().w;
+    assert_eq!([area(0, POINTS[0]), area(1, POINTS[0])], [1.375, 1.375]);
+    assert_eq!([area(0, POINTS[1]), area(1, POINTS[1])], [1.375, 1.625]);
+    assert!(interpolated_vertex_metric(&fields[0], mesh.quads[0], reference, false, [0.5, 0.5]).is_none());
+    mesh.indices.extend([0, 1, 3]);
+    assert!(split_vertex_fields(&mesh, reference).is_none());
+    mesh.indices.truncate(6);
+    mesh.vertices[2].uv = mesh.vertices[1].uv;
+    assert!(split_vertex_fields(&mesh, reference).is_none());
+}
+
+#[test]
+fn parametric_ring_vertex_aggregate_vs_face_gradient_report() {
+    let recipe = Recipe::default();
+    let body = BodySource::Bundled(recipe.pose.mannequin).load().unwrap();
+    let reference = Reference::from_recipe(&recipe).unwrap();
+    // Same bounded fixture as A1, both diagonal streams over ALL cells.
+    let mesh = build_pair_mesh(MeshBuildParams {
+        name: "quad-vertex-aggregate-probe",
+        body: body.as_ref(),
+        s_start: 0.25,
+        s_end: 0.65,
+        rings: 24,
+        segments: 32,
+        normal_offset: 0.0016,
+        squish_s_end: None,
+        squish_strength: 0.,
+        is_stocking: true,
+        cap_closed_toe: false,
+    });
+    let fields = split_vertex_fields(&mesh, reference).expect("exact regular AC source and BD alternative");
+    let mut sums = [Vec4::ZERO; 6];
+    let mut count = 0;
+    for &ids in &mesh.quads {
+        let vs = ids.map(|i| mesh.vertices[i as usize]);
+        for pt in POINTS {
+            let [ac, bd, q] = probe(vs.map(|a| a.position.into()), vs.map(|a| a.uv.into()), reference, pt)
+                .expect("same interior material point as A1");
+            let va = interpolated_vertex_metric(&fields[0], ids, reference, false, pt).expect("valid AC vertex aggregate");
+            let vb = interpolated_vertex_metric(&fields[1], ids, reference, true, pt).expect("valid BD vertex aggregate");
+            for (sum, delta) in sums.iter_mut().zip([ac-bd, va-vb, va-ac, vb-bd, va-q, vb-q]) {
+                *sum += delta.abs();
+            }
+            count += 1;
+        }
+    }
+    assert_eq!(count, 6_144);
+    println!("valid {count}/6144 same material points, no rejected ring points");
+    for (label, sum) in ["face AC-BD", "vertex AC-BD", "vertex-face AC", "vertex-face BD", "vertex AC-Q1", "vertex BD-Q1"].into_iter().zip(sums) {
+        assert!(sum.is_finite());
+        println!("{label}: {:?}", (sum / count as f32).to_array());
+    }
+}
+
+#[test]
+fn default_crop_has_no_authored_diagonal_correspondence() {
+    let assets = crate::generate_stocking_assets(&Recipe::default());
+    let mesh = &assets.lod0;
+    assert!(mesh.quads.is_empty(), "if crop topology changes, this refusal must be revisited");
+    assert!(mesh.tri_count() > 0);
+    let reference = Reference::from_recipe(&Recipe::default()).unwrap();
+    assert!(split_vertex_fields(mesh, reference).is_none());
+    println!("default crop: {} source triangles, 0 authored diagonal correspondences; all source triangles outside quad-probe scope", mesh.tri_count());
 }
