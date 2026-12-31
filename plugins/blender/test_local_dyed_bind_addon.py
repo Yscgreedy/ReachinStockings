@@ -14,6 +14,7 @@ saved_path = list(sys.path)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     import test_dyed_native_attachment_addon as dye
+    import test_local_dyed_pose as dyed_pose
     from test_local_bind_addon import check, pose
     from test_native_attachment_addon import BRIDGE, HERE, LIB, OUT, oracle, reference, source_snapshot
 finally:
@@ -155,6 +156,10 @@ def create():
     assert bpy.ops.wm.save_as_mainfile(filepath=str(OUT / "placed-dyed.blend")) == {"FINISHED"}
     source.parent.rename(OUT / "archived-input")
     print("PLACED_DYED_CREATED", json.dumps(delta), flush=True)
+    from reachin_stockings import pose_optics
+    objs = garments()
+    assert pose_optics.PROVENANCE in objs["left"], objs["left"].get(pose_optics.PROVENANCE + "_error")
+    dyed_pose.check_hot(OUT, objs["left"], objs["right"], body, arm, names, pose_optics)
 
 
 def cold():
@@ -170,6 +175,10 @@ def cold():
     pose(body, arm, state["names"], 0, 0, 0)
     assert json.loads(json.dumps(verify(state, "return", "neutral"))) == state["rest"]
     print("PLACED_DYED_COLD_PASS", delta, flush=True)
+    assert bpy.ops.preferences.addon_install(filepath=str(OUT / "addon.zip"), overwrite=True) == {"FINISHED"}
+    assert bpy.ops.preferences.addon_enable(module="reachin_stockings") == {"FINISHED"}
+    from reachin_stockings import pose_optics
+    dyed_pose.check_cold(OUT, pose_optics, garments)
 
 
 if __name__ == "__main__":

@@ -15,12 +15,13 @@ import sys
 
 import bpy
 
-from . import abi, materials
+from . import abi, dyed_pose_optics, materials
 from .recipe import compute_micro_normal_scale, parse_recipe_json
 
 PROVENANCE = "reachin_native_pose_optics_source"
 RECEIPT = "reachin_native_pose_optics"
 SCHEMA = "reachin-blender-pose-optics-source.v1"
+DYED_SCHEMA = "reachin-blender-dyed-pose-optics-source.v1"
 RECEIPT_SCHEMA = "reachin-native-pose-optics.v1"
 MAX_VERTICES = 100_000
 MAX_CORNERS = 600_000
@@ -280,7 +281,7 @@ def _binding_digest(obj, source, arm):
     return _sha(_json([mesh_data(obj), mesh_data(source), arm.name, bones,
                        source_ids, arm_ids, drivers]).encode())
 
-def capture_attachment(obj, source, arm, recipe_json):
+def capture_attachment(obj, source, arm, recipe_json, *, dyed=False):
     """Additive provenance, never a dependency of the legacy attachment."""
     try:
         recipe = parse_recipe_json(recipe_json)
@@ -289,13 +290,19 @@ def capture_attachment(obj, source, arm, recipe_json):
         positions, indices, uvs = _coordinates(obj.data)
         mat = _effective_material(obj)
         meta = obj["reachin_native_attachment"]
-        obj[PROVENANCE] = _json({
-            "schema": SCHEMA, "recipe": recipe_json, "recipe_sha256": _sha(recipe_json.encode()),
+        provenance = {
+            "schema": DYED_SCHEMA if dyed else SCHEMA,
+            "recipe": recipe_json, "recipe_sha256": _sha(recipe_json.encode()),
             "attachment_sha256": _sha(meta.encode()),
             "chart_sha256": _chart_digest(positions, indices, uvs),
             "material_sha256": _material_digest(mat),
             "binding_sha256": _binding_digest(obj, source, arm),
-        })
+        }
+        if dyed:
+            require(dyed_pose_optics.supports(recipe), "unsupported placed dyed pose optics recipe")
+            provenance["dyed_binding"] = dyed_pose_optics.bound_identity(
+                obj, recipe_json, json.loads(meta)["side"])
+        obj[PROVENANCE] = _json(provenance)
     except Exception as exc:
         # Preserve old output. This explicit option refuses missing provenance
         # and retains its own diagnostic rather than guessing the source.
@@ -313,14 +320,14 @@ def _validated(context, obj):
     require(context.mode == "OBJECT" and context.scene.unit_settings.scale_length == 1
             and obj.type == "MESH" and obj.library is None and obj.data.library is None
             and obj.data.users == 1 and len(obj.users_scene) == 1
-            and PROVENANCE in obj and "reachin_native_dyed_attachment" not in obj,
-            "pose optics requires a local plain native single-side attachment with captured provenance: "
+            and PROVENANCE in obj,
+            "pose optics requires a local native single-side attachment with captured provenance: "
             + str(obj.get(PROVENANCE + "_error", "")))
     meta = json.loads(obj["reachin_native_attachment"])
     provenance = json.loads(obj[PROVENANCE])
     require(meta["schema"] == "reachin-native-attachment.v1" and meta["lod"] == 0
             and meta["side"] in ("left", "right") and obj["reachin_attachment_side"] == meta["side"]
-            and provenance["schema"] == SCHEMA
+            and provenance["schema"] in (SCHEMA, DYED_SCHEMA)
             and meta["shape_order"] == "relative_shape_keys_then_linear_armature"
             and provenance["attachment_sha256"] == _sha(obj["reachin_native_attachment"].encode())
             and provenance["recipe_sha256"] == _sha(provenance["recipe"].encode()),
@@ -329,6 +336,16 @@ def _validated(context, obj):
     require(body is not None and body.type == "MESH" and body.library is None
             and context.view_layer.objects.get(body.name) == body and len(obj.modifiers) == 1
             and len(body.modifiers) == 1, "missing native source or unsupported modifier stack")
+    dyed = provenance["schema"] == DYED_SCHEMA
+    require(dyed == (dyed_pose_optics.DYE in obj) == ("dyed_binding" in provenance),
+            "dyed pose optics requires an unedited captured dye provenance")
+    if dyed:
+        require(provenance.get("dyed_binding") == dyed_pose_optics.bound_identity(
+                    obj, provenance["recipe"], meta["side"])
+                and obj.parent == body and obj.parent_type == "OBJECT"
+                and obj.matrix_parent_inverse.is_identity and obj.matrix_basis.is_identity
+                and not obj.constraints,
+                "dyed pose optics retained dye or placement binding has changed")
     mod = obj.modifiers[0]
     arm = mod.object
     require(arm is not None and arm.type == "ARMATURE" and arm.library is None
@@ -434,6 +451,8 @@ def refresh(context, lib, obj):
     # Prepare the new generated graph on a disposable, unlinked object
     # (no mesh swap, no custom material edits, no geometry/rig writes).
     mesh = stage = created = None
+    dyed = provenance["schema"] == DYED_SCHEMA
+    staged_resources = []
     old_source, old_receipt = obj[PROVENANCE], obj.get(RECEIPT)
     old_name = obj.reachin_stockings.material_name
     old_fake_user = old.use_fake_user
@@ -441,12 +460,19 @@ def refresh(context, lib, obj):
     try:
         mesh = bpy.data.meshes.new("Reachin pose optics staging")
         stage = bpy.data.objects.new("Reachin pose optics staging", mesh)
-        materials.on_stocking_generated(
-            stage, mat_data, info, tex, True,
-            bool(info["result_flags"] & abi.REACHIN_RESULT_NORMAL_DX),
-            compute_micro_normal_scale(recipe, info["texture_resolution"],
-                                      has_reference=bool(info["result_flags"] & abi.REACHIN_RESULT_HAS_REFERENCE)))
-        created, = stage.data.materials
+        if dyed:
+            created = old.copy()
+            created.use_fake_user = False
+            mesh.materials.append(created)
+            receipt["blender_dyed_realization"] = dyed_pose_optics.install(
+                created, old, tex, json.loads(obj[dyed_pose_optics.DYE])["dye_layers"], staged_resources)
+        else:
+            materials.on_stocking_generated(
+                stage, mat_data, info, tex, True,
+                bool(info["result_flags"] & abi.REACHIN_RESULT_NORMAL_DX),
+                compute_micro_normal_scale(recipe, info["texture_resolution"],
+                                          has_reference=bool(info["result_flags"] & abi.REACHIN_RESULT_HAS_REFERENCE)))
+            created, = stage.data.materials
         cap = json.loads(created["reachin_optics_capabilities"])
         require(cap["optics_mode"] == "optics_v1" and cap["tangent_mode"] ==
                 ("micro_knit_axis" if axis else "uv_tangent_anisotropic"),
@@ -482,9 +508,12 @@ def refresh(context, lib, obj):
         if mesh is not None:
             bpy.data.meshes.remove(mesh)
         if not committed:
-            for candidate in attached:
-                if candidate is not None:
-                    materials.discard_unused_material(candidate)
+            if dyed and created is not None:
+                materials.discard_unused_material(created, staged_resources)
+            else:
+                for candidate in attached:
+                    if candidate is not None:
+                        materials.discard_unused_material(candidate)
     return receipt
 
 
@@ -526,7 +555,7 @@ class VIEW3D_PT_reachin_pose_optics(bpy.types.Panel):
 
     def draw(self, context):
         obj = context.active_object
-        self.layout.label(text="Single-side native Standard · plain · Cycles")
+        self.layout.label(text="Single-side native Standard · Cycles")
         self.layout.label(text="New generated material; prior kept saved")
         self.layout.label(text="Static snapshot; refresh after changing pose")
         row = self.layout.row()
