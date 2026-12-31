@@ -2,7 +2,7 @@
 
 #[path = "host_diagnostics.rs"]
 mod host_diagnostics;
-use host_diagnostics::{HostQa, emit, enabled, token};
+use host_diagnostics::{HostQa, adapter_identity, emit, enabled, token};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -259,6 +259,9 @@ impl GpuRenderer for StudioViewportAdapter {
             qa.prepares += 1;
             let device_same = self.prepared_ctx.as_ref().map(|(device, _, _)| device == cx.device());
             let queue_same = self.prepared_ctx.as_ref().map(|(_, queue, _)| queue == cx.queue());
+            // NSH creates this context from its actual selected adapter and
+            // device. Query only that borrowed origin, never a new adapter.
+            let adapter_info = cx.adapter().map(|adapter| adapter.get_info());
             qa.event("prepare", self.bound_id, json!({
                 "prepare_index": qa.prepares,
                 "device_same_as_previous_prepare": device_same,
@@ -266,7 +269,7 @@ impl GpuRenderer for StudioViewportAdapter {
                 "device_token": token(cx.device()),
                 "queue_token": token(cx.queue()),
                 "max_non_sampler_bindings": cx.device().limits().max_non_sampler_bindings,
-                "adapter_identity": "not_exposed_by_gpu_context",
+                "adapter_identity": adapter_identity(adapter_info.as_ref()),
             }));
         }
         self.prepared_ctx = Some((cx.device().clone(), cx.queue().clone(), cx.waker()));

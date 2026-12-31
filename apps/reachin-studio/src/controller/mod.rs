@@ -630,6 +630,21 @@ impl StudioController {
         });
     }
 
+    /// Read the authored override without defaulting or mutating the recipe.
+    pub fn openpbr_override_value(&self, field: OpenPbrOverrideField) -> Option<f32> {
+        let tex = &self.recipe.textile;
+        match field {
+            OpenPbrOverrideField::CoatWeight => tex.coat_weight_override,
+            OpenPbrOverrideField::CoatRoughness => tex.coat_roughness_override,
+            OpenPbrOverrideField::SpecularRoughness => tex.specular_roughness_override,
+            OpenPbrOverrideField::SpecularWeight => tex.specular_weight_override,
+            OpenPbrOverrideField::Anisotropy => tex.anisotropy_override,
+            OpenPbrOverrideField::AxisRotation => tex.axis_rotation_override,
+            OpenPbrOverrideField::MicroNormal => tex.micro_normal_override,
+            OpenPbrOverrideField::RoughnessVariation => tex.roughness_variation_override,
+        }
+    }
+
     pub fn set_openpbr_override(&mut self, field: OpenPbrOverrideField, value: f32) {
         self.mutate(|rc| {
             if let Some(slot) = openpbr_override_slot(rc, field) {

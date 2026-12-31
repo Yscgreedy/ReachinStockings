@@ -35,8 +35,13 @@ export interface MetricKpiSnapshot {
 export interface OpenPbrSnapshot {
   base_diffuse_roughness: number;
   specular_roughness: number;
+  specular_weight: number;
   specular_roughness_anisotropy: number;
   coat_weight: number;
+  coat_roughness: number;
+  axis_rotation_half_turns: number;
+  micro_normal_gain: number;
+  roughness_variation: number;
   coat_darkening: number;
   fuzz_weight: number;
   fuzz_roughness: number;
@@ -100,6 +105,14 @@ export interface RecipeSnapshot {
     weave_type: string;
     sheen: number;
     oiliness: number;
+    coat_weight_override?: number | null;
+    coat_roughness_override?: number | null;
+    specular_roughness_override?: number | null;
+    specular_weight_override?: number | null;
+    anisotropy_override?: number | null;
+    axis_rotation_override?: number | null;
+    micro_normal_override?: number | null;
+    roughness_variation_override?: number | null;
     base_color: [number, number, number];
     skin_color: [number, number, number];
     top_color: [number, number, number] | null;
@@ -194,3 +207,11 @@ export interface WearDispatchResult {
   error: string | null;
   wear: WearSnapshot;
 }
+
+export type MaterialOverrideField =
+  | "CoatWeight" | "CoatRoughness" | "SpecularRoughness" | "SpecularWeight"
+  | "Anisotropy" | "AxisRotation" | "MicroNormal" | "RoughnessVariation";
+
+export type MaterialOverrideCommand =
+  | { op: "toggle"; field: MaterialOverrideField }
+  | { op: "set"; field: MaterialOverrideField; value: number };

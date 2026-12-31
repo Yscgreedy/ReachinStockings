@@ -173,3 +173,101 @@ test("mounted TSX wear replay matches both generated CLI packages", async () => 
     reattached.dispose();
   }
 }, 120000);
+
+test("mounted TSX material overrides use native seeds and preserve other state", async () => {
+  StudioBridge.resetSession("studio-main");
+  const app = await open("./App.tsx", { platform: "windows", width: 1360, height: 1800 });
+  await app.press("80D");
+  await app.press("role:button[侧面]");
+  await app.press("OpenPBR 材质");
+  const bridge = StudioBridge.attachOrCreate("studio-main");
+  try {
+    bridge.wearDispatch({ op: "select", index: 1 });
+    const baseline = bridge.snapshot() as StudioSnapshot;
+    expect(baseline.recipe.textile.denier).toBe(80);
+    expect(baseline.active_camera).toBe(2);
+    expect(baseline.wear.selected).toBe(1);
+    const cameraRevision = bridge.cameraRevision;
+    const fields = [
+      ["CoatWeight", "coat_weight_override", "coat_weight"],
+      ["CoatRoughness", "coat_roughness_override", "coat_roughness"],
+      ["SpecularRoughness", "specular_roughness_override", "specular_roughness"],
+      ["SpecularWeight", "specular_weight_override", "specular_weight"],
+      ["Anisotropy", "anisotropy_override", "specular_roughness_anisotropy"],
+      ["AxisRotation", "axis_rotation_override", "axis_rotation_half_turns"],
+      ["MicroNormal", "micro_normal_override", "micro_normal_gain"],
+      ["RoughnessVariation", "roughness_variation_override", "roughness_variation"],
+    ] as const;
+    const snap = () => bridge.snapshot() as StudioSnapshot;
+    const near = (actual: number, expected: number) => expect(Math.abs(actual - expected) < 1e-6).toBe(true);
+    const shown = (mode: string, authored: number, effective: number) =>
+      `${mode} ${authored.toFixed(3)} · 生效 ${effective.toFixed(3)}`;
+    const refuse = (command: Record<string, unknown>) => {
+      const before = snap();
+      const revision = bridge.recipeRevision;
+      let rejected = false;
+      try {
+        bridge.materialOverrideDispatch(command);
+      } catch (_) {
+        rejected = true;
+      }
+      expect(rejected).toBe(true);
+      expect(bridge.recipeRevision).toBe(revision);
+      expect(bridge.cameraRevision).toBe(cameraRevision);
+      expect(snap().recipe).toEqual(before.recipe);
+      expect(snap().openpbr).toEqual(before.openpbr);
+      expect(snap().wear).toEqual(before.wear);
+      expect(snap().active_camera).toBe(before.active_camera);
+    };
+    refuse({ op: "toggle", field: "unknown" });
+    for (const [field, slot, effective] of fields) {
+      const id = (kind: string) => `id:material-${field}-${kind}`;
+      expect(app.texts(id("value")).join("")).toBe(shown("自动", baseline.openpbr[effective], baseline.openpbr[effective]));
+      refuse({ op: "set", field, value: 0.5 });
+      const rev = bridge.recipeRevision;
+      await app.press(id("toggle"));
+      const seeded = snap().recipe.textile[slot];
+      expect(typeof seeded).toBe("number");
+      near(seeded as number, baseline.openpbr[effective]);
+      expect(bridge.recipeRevision).toBe(rev + 1);
+      expect(app.texts(id("value")).join("")).toBe(shown("覆写", seeded as number, snap().openpbr[effective]));
+
+      // Both directions are exercised without pinning a rounded JS seed.
+      const delta = (seeded as number) > 0.95 ? -0.05 : 0.05;
+      await app.press(id(delta > 0 ? "plus" : "minus"));
+      const edited = snap();
+      near(edited.recipe.textile[slot] as number, (seeded as number) + delta);
+      near(edited.openpbr[effective], edited.recipe.textile[slot] as number);
+      expect(app.texts(id("value")).join("")).toBe(shown("覆写", edited.recipe.textile[slot] as number, edited.openpbr[effective]));
+      expect(bridge.recipeRevision).toBe(rev + 2);
+      const unchanged = { ...edited.recipe.textile };
+      delete unchanged[slot];
+      expect({ ...edited.recipe, textile: unchanged }).toEqual(baseline.recipe);
+      expect(edited.wear).toEqual(baseline.wear);
+      expect(edited.active_camera).toBe(baseline.active_camera);
+      expect(bridge.cameraRevision).toBe(cameraRevision);
+      refuse({ op: "set", field, value: -0.01 });
+      refuse({ op: "set", field, value: 1.01 });
+      refuse({ op: "set", field, value: null });
+
+      const reattached = StudioBridge.attachOrCreate("studio-main");
+      try {
+        expect(reattached.sessionId).toBe(bridge.sessionId);
+        expect(reattached.recipeRevision).toBe(rev + 2);
+        expect((reattached.snapshot() as StudioSnapshot).recipe).toEqual(edited.recipe);
+      } finally {
+        reattached.dispose();
+      }
+      await app.press(id("toggle"));
+      expect(snap().recipe).toEqual(baseline.recipe);
+      expect(snap().openpbr).toEqual(baseline.openpbr);
+      expect(snap().wear).toEqual(baseline.wear);
+      expect(snap().active_camera).toBe(baseline.active_camera);
+      expect(bridge.recipeRevision).toBe(rev + 3);
+      expect(bridge.cameraRevision).toBe(cameraRevision);
+      expect(app.texts(id("value")).join("")).toBe(shown("自动", baseline.openpbr[effective], baseline.openpbr[effective]));
+    }
+  } finally {
+    bridge.dispose();
+  }
+}, 120000);

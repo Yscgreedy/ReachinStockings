@@ -12,12 +12,14 @@ import { Button as BaseButton, Slider } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { StudioBridge } from "reachin/studio";
 import type {
+  MaterialOverrideCommand,
   StudioSnapshot,
   SyncStatsResult,
   ViewportStats,
   WearCommand,
   WearDispatchResult,
 } from "./ui/src/types";
+import { MaterialPanel } from "./ui/src/MaterialPanel";
 import { WearPanel } from "./ui/src/WearPanel";
 import { applyCameraDrag, ReachinViewport } from "./ui/src/viewport";
 
@@ -68,6 +70,8 @@ function App() {
   const recipeRev = signal(bridge.recipeRevision);
   const cameraRev = signal(bridge.cameraRevision);
   const lastStats = signal<ViewportStats | null>(null);
+  const materialOpen = signal(false);
+  const materialError = signal<string | null>(null);
   const wearOpen = signal(false);
   const wearError = signal<string | null>(null);
 
@@ -121,6 +125,18 @@ function App() {
 
   const refreshSnapshot = () => {
     setSnapshot(bridge.snapshot() as StudioSnapshot);
+    syncRevisions();
+    scheduleStatsSync();
+  };
+
+  const dispatchMaterial = (command: MaterialOverrideCommand) => {
+    try {
+      setSnapshot(bridge.materialOverrideDispatch(command) as StudioSnapshot);
+      materialError.set(null);
+    } catch (error) {
+      setSnapshot(bridge.snapshot() as StudioSnapshot);
+      materialError.set(String(error));
+    }
     syncRevisions();
     scheduleStatsSync();
   };
@@ -333,6 +349,10 @@ function App() {
             />
           </View>
         </View>
+        <ActionButton label={materialOpen() ? "关闭 OpenPBR 材质" : "OpenPBR 材质"}
+          active={materialOpen()} onPress={() => materialOpen.set(!materialOpen())} />
+        {materialOpen() && <MaterialPanel textile={snapshot().recipe.textile} effective={snapshot().openpbr}
+          error={materialError()} dispatch={dispatchMaterial} />}
         <ActionButton label={wearOpen() ? "关闭静态穿着回放" : "静态穿着回放"}
           active={wearOpen()} onPress={() => wearOpen.set(!wearOpen())} />
         {wearOpen() && <WearPanel wear={snapshot().wear} bridgeError={wearError()} dispatch={dispatchWear} />}
