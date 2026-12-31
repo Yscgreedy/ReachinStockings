@@ -74,7 +74,10 @@ jobs:
               --example shoe_contact_inputs \
               --example blender_seam \
             -p reachin-export \
-              --example cuff_handoff
+              --example cuff_handoff \
+              --example blender_mixed_obj
+          target/release/examples/blender_mixed_obj > target/release/mixed.obj
+          test -s target/release/mixed.obj
           for path in \
             target/release/libreachin_ffi.so \
             target/release/reachin-cli \
@@ -102,6 +105,7 @@ jobs:
             target/release/examples/shoe_contact_inputs
             target/release/examples/blender_seam
             target/release/examples/cuff_handoff
+            target/release/mixed.obj
 
   rust-release-controls:
     needs: classify
@@ -592,6 +596,15 @@ jobs:
             --cli "$cli" --lib "$lib" --out "$root/review" 2>&1 | tee "$root/host.log"
           test "$(grep -c '^MATERIAL_LOOK_READBACK ' "$root/host.log")" -eq 5
           test "$(grep -c '^BLENDER53_MATERIAL_LOOK_PASS ' "$root/host.log")" -eq 1
+      - name: Verify native mixed OBJ corners and oriented tessellation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s ci/blender -p test_mixed_obj.py -v
+          receipt="$RUNNER_TEMP/blender-mixed-obj.log"
+          blender --background --factory-startup --threads 2 --python-exit-code 1 \
+            --python ci/blender/check_mixed_obj.py -- target/release/mixed.obj 2>&1 | tee "$receipt"
+          test "$(grep -Ec '^BLENDER53_MIXED_OBJ_PASS polygons=5 triangles=6 quad=(AC|BD)$' "$receipt")" -eq 1
       - name: Verify legacy GLB import, fit and managed UV-axis contract
         shell: bash
         run: |
