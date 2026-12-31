@@ -117,8 +117,10 @@ These include readback and comparison and are not GPU timestamps.
 | 1.04 | 1.26 | 1.29 | 1.20 |
 
 The historical deviations took 1.32 µs per build over 1000 builds. The repaired
-#146 visibility table is 240 bytes and its uniform is 1744 bytes; #145 adds no
-bytes beyond that updated layout. Two previously reserved f32 components
+#146 visibility table (`crate::bundle::Preview`) is 240 bytes and its `Uniforms`
+layout was 1744 bytes; #145 adds no bytes beyond that updated layout. (Current
+`Uniforms` is 1760 bytes after the subsequent `highlight` field at offset 1744,
+asserted in `crates/reachin-gpu/src/renderer/tests.rs`.) Two previously reserved f32 components
 carry 8 bytes of values per uniform with no additional texture traffic. No hardware bandwidth counters were
 sampled. Filtering evaluates two sets of lobes and budgets. Toggling it
 does not rebuild visibility. The synthetic error metrics above apply to
