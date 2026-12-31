@@ -161,8 +161,12 @@ pub fn build_accessories_obj(parts: &[reachin_geometry::AccessoryPartMesh]) -> O
 }
 
 #[cfg(test)]
+mod mixed_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use super::mixed_fixture::vertex;
     use bytemuck::Zeroable;
     use reachin_geometry::GarmentVertex;
 
@@ -280,10 +284,6 @@ mod tests {
         }
     }
 
-    fn vertex(position: [f32; 3], uv: [f32; 2], normal: [f32; 3]) -> GarmentVertex {
-        GarmentVertex { position, uv, normal, ..GarmentVertex::zeroed() }
-    }
-
     // Compare oriented triangle multisets through cyclic rotation only.
     // Expanding polygons by AC here is an explicit convention of the test;
     // OBJ does not require downstream triangulators to choose that diagonal.
@@ -295,25 +295,7 @@ mod tests {
 
     #[test]
     fn legacy_mixed_obj_preserves_oriented_source_faces_and_seam_indices() {
-        let mesh = GeneratedMesh {
-            name: "NonPlanarMixed".into(),
-            vertices: vec![
-                vertex([0.12345678, 0., 0.], [0., 0.12345678], [0., 0., 1.]),
-                vertex([0.9, 0., 0.], [0.4, 0.12345678], [0., 0., 1.]),
-                vertex([0.9, 0.9, 0.2], [0.4, 0.8], [0.1961161, 0., 0.9805807]),
-                vertex([0.12345678, 0.9, 0.], [0., 0.8], [0., 0., 1.]),
-                // Duplicate source position but a separate UV and index.
-                vertex([0.12345678, 0., 0.], [1., 0.12345678], [0., 0., 1.]),
-                vertex([1.8, 0., 0.], [1.25, 0.12345678], [0., 0., 1.]),
-                vertex([1.8, 0.9, 0.25], [1.25, 0.8], [0.2425356, 0., 0.9701425]),
-                vertex([0.12345678, 0.9, 0.], [1., 0.8], [0., 0., 1.]),
-                vertex([0., 0.4, 0.3], [0.02, 0.5], [1., 0., 0.]),
-            ],
-            quads: vec![[0, 1, 2, 3], [4, 5, 6, 7]],
-            // AC cyclic rotations, BD cyclic rotations, cap, duplicate AC.
-            indices: vec![1, 2, 0, 2, 3, 0, 5, 7, 4, 6, 7, 5, 0, 3, 8, 0, 1, 2],
-            squish_morph_deltas: vec![],
-        };
+        let mesh = mixed_fixture::mixed_mesh();
         let exported = build_obj(&mesh);
         assert_eq!(exported.text, build_obj(&mesh).text);
         let parsed = parse_obj(&exported.text);
