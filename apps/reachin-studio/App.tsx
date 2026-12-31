@@ -13,6 +13,7 @@ import { Window } from "nsh/desktop";
 import { StudioBridge } from "reachin/studio";
 import type {
   MaterialOverrideCommand,
+  SceneCommand,
   StudioSnapshot,
   SyncStatsResult,
   ViewportStats,
@@ -20,6 +21,7 @@ import type {
   WearDispatchResult,
 } from "./ui/src/types";
 import { MaterialPanel } from "./ui/src/MaterialPanel";
+import { ScenePanel } from "./ui/src/ScenePanel";
 import { WearPanel } from "./ui/src/WearPanel";
 import { applyCameraDrag, ReachinViewport } from "./ui/src/viewport";
 
@@ -72,6 +74,8 @@ function App() {
   const lastStats = signal<ViewportStats | null>(null);
   const materialOpen = signal(false);
   const materialError = signal<string | null>(null);
+  const sceneOpen = signal(false);
+  const sceneError = signal<string | null>(null);
   const wearOpen = signal(false);
   const wearError = signal<string | null>(null);
 
@@ -136,6 +140,18 @@ function App() {
     } catch (error) {
       setSnapshot(bridge.snapshot() as StudioSnapshot);
       materialError.set(String(error));
+    }
+    syncRevisions();
+    scheduleStatsSync();
+  };
+
+  const dispatchScene = (command: SceneCommand) => {
+    try {
+      setSnapshot(bridge.sceneDispatch(command) as StudioSnapshot);
+      sceneError.set(null);
+    } catch (error) {
+      setSnapshot(bridge.snapshot() as StudioSnapshot);
+      sceneError.set(String(error));
     }
     syncRevisions();
     scheduleStatsSync();
@@ -353,6 +369,9 @@ function App() {
           active={materialOpen()} onPress={() => materialOpen.set(!materialOpen())} />
         {materialOpen() && <MaterialPanel textile={snapshot().recipe.textile} effective={snapshot().openpbr}
           error={materialError()} dispatch={dispatchMaterial} />}
+        <ActionButton label={sceneOpen() ? "关闭内置场景" : "内置场景"}
+          active={sceneOpen()} onPress={() => sceneOpen.set(!sceneOpen())} />
+        {sceneOpen() && <ScenePanel snapshot={snapshot()} error={sceneError()} dispatch={dispatchScene} />}
         <ActionButton label={wearOpen() ? "关闭静态穿着回放" : "静态穿着回放"}
           active={wearOpen()} onPress={() => wearOpen.set(!wearOpen())} />
         {wearOpen() && <WearPanel wear={snapshot().wear} bridgeError={wearError()} dispatch={dispatchWear} />}

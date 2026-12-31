@@ -93,7 +93,22 @@ export interface TensionCurveData {
   summary_text: string;
 }
 
+export type BuiltinMannequin = "cc0_female_standard" | "cc0_female_generic" | "cc0_female_athletic";
+export type SceneCut = "ankle" | "knee_high" | "over_knee" | "thigh_high" | "pantyhose";
+export type SceneLighting = "fashion_softbox" | "warm_rim" | "high_key" | "dramatic_dark" | "anime_key" | "studio_cobalt";
+export type BuiltinAccessoryKit = "french_garter" | "tech_harness_chain" | "lolita_frill_bow" | "ballet_lacing";
+
+export type SceneCommand =
+  | { op: "choose_builtin"; mannequin: BuiltinMannequin }
+  | { op: "set_cut"; cut: SceneCut }
+  | { op: "set_lighting"; lighting: SceneLighting }
+  | { op: "apply_kit"; id: BuiltinAccessoryKit }
+  | { op: "clear_accessories" };
+
 export interface RecipeSnapshot {
+  body_mesh_path?: string | null;
+  body_mesh_required?: boolean;
+  body_input?: unknown | null;
   silhouette: {
     cut_type: string;
     s_start: number;

@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use reachin_core::{
-    CutType, DebugViewMode, OpenPbrSurface, PosePreset, PresetCutDefaults, Recipe, StyleProfile,
+    CutType, DebugViewMode, LightingPreset, OpenPbrSurface, PosePreset, PresetCutDefaults, Recipe, StyleProfile,
     create_design, create_design_for_body,
 };
 use reachin_export::validate_optics_v1_resolution;
@@ -533,6 +533,11 @@ impl StudioController {
             r.silhouette.cut_type = cut;
             r.silhouette.s_end = r.default_s_end_for_cut(cut);
         });
+    }
+
+    /// Built-in studio lighting selects the native IBL cache key.
+    pub fn set_lighting(&mut self, lighting: LightingPreset) {
+        self.mutate(|r| r.style.lighting = lighting);
     }
 
     pub fn set_coverage_start_fraction(&mut self, fraction: f32) {
