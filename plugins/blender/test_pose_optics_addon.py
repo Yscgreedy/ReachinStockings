@@ -212,17 +212,20 @@ def main():
                                                "raw_optical_v_bands":regional,
                                                "neutral_fit_proxy":neutral_fit,"posed_fit_proxy":posed_fit},indent=2))
 
-    def reject_op(contains):
+    def reject_op(contains, *, roughness=False):
         start = inventory(); m = obj.data.materials[0]; source = obj[pose.PROVENANCE]; rec = obj[pose.RECEIPT]
         slot = (obj.material_slots[0].link,obj.material_slots[0].material)
         old_fake_user = m.use_fake_user
-        try: out = bpy.ops.reachin.refresh_pose_optics()
+        try:
+            out = (bpy.ops.reachin.refresh_pose_optics(refresh_roughness=True) if roughness
+                   else bpy.ops.reachin.refresh_pose_optics())
         except RuntimeError as e: assert contains in str(e), str(e)
         else: assert out == {"CANCELLED"}
         assert inventory() == start and obj.data.materials[0] == m and obj[pose.PROVENANCE] == source and obj[pose.RECEIPT] == rec
         assert (obj.material_slots[0].link,obj.material_slots[0].material)==slot
         assert m.use_fake_user == old_fake_user
-        print("POSE_REJECT", contains, flush=True)
+        print("POSE_ROUGHNESS_NON_DYED_REFUSE" if roughness else "POSE_REJECT", contains, flush=True)
+    reject_op("pose roughness opt-in requires a certified placed dyed attachment", roughness=True)
     # Modified graph, additional modifier, corrupted provenance/corner order,
     # bad posed metrics, wrong side, and late material staging rejection.
     material = obj.data.materials[0]

@@ -1,6 +1,7 @@
 """Source-preserving A/B/A and cold reopen checks for actual placed dyed pose optics."""
 from __future__ import annotations
 
+import copy
 import json
 from unittest.mock import patch
 
@@ -13,6 +14,8 @@ from test_native_attachment_addon import inventory, source_snapshot
 BASE = "BaseColor (sRGB, linear A)"
 ALPHA = "Pose Baked Alpha (linear A)"
 OPTICS = "Reachin Optics V1 (replaces alpha)"
+ORM = "ORM (Non-Color)"
+ROUGHNESS = "Pose Roughness G (Non-Color)"
 
 
 def select(obj):
@@ -34,7 +37,7 @@ def samples(obj, alpha_label=ALPHA):
 
 
 def nonoptical_images(mat):
-    return {n.label: n.image for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and n.label != ALPHA}
+    return {n.label: n.image for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and n.label not in (ALPHA, ROUGHNESS)}
 
 
 def frozen_images(mat):
@@ -115,6 +118,7 @@ def check_hot(out, left, right, body, arm, names, pose_optics):
     dye.write(out / "dyed-pose-state.json", state)
     assert bpy.ops.wm.save_as_mainfile(filepath=str(out / "placed-dyed-pose.blend")) == {"FINISHED"}
     assert not (out / "retained").exists()
+    check_roughness_hot(out, left, right, body, arm, names, pose_optics, bent, bent_frame)
 
     def reject(reason):
         before = (inventory(), left.active_material, left[pose_optics.PROVENANCE],
@@ -184,3 +188,152 @@ def check_cold(out, pose_optics, garments):
     assert frozen_images(left.active_material) == state["frozen_images"]
     assert_receipt(left, restored)
     print("PLACED_DYED_POSE_COLD_PASS", drift, flush=True)
+    check_roughness_cold(out, pose_optics, garments)
+
+
+def optical_ids(obj):
+    nodes = obj.active_material.node_tree.nodes
+    alpha, = [n.image for n in nodes if n.label == ALPHA]
+    group, = [n.node_tree for n in nodes if n.label == OPTICS]
+    footprint, = [n.image for n in group.nodes if n.label == "OpticsV1 (linear RGB)"]
+    return alpha, group, footprint
+
+
+def assert_roughness(obj, receipt, expected_g=None):
+    mat = obj.active_material
+    bsdf, = [n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"]
+    original_separator = bsdf.inputs["Metallic"].links[0].from_node
+    original_image = original_separator.inputs["Color"].links[0].from_node
+    assert original_image.label == ORM
+    orm = original_image.image
+    assert orm.packed_file and orm.colorspace_settings.name == "Non-Color"
+    roughness_input = bsdf.inputs["Roughness"].links[0]
+    applied = receipt["blender_dyed_realization"].get("posed_roughness")
+    if applied is None:
+        assert roughness_input.from_socket == original_separator.outputs["Green"]
+        assert not [n for n in mat.node_tree.nodes if n.label == ROUGHNESS]
+        return
+    channel = roughness_input.from_node
+    image = channel.inputs["Color"].links[0].from_node
+    assert roughness_input.from_socket == channel.outputs["Red"]
+    assert image.label == ROUGHNESS and image.image.colorspace_settings.name == "Non-Color"
+    assert image.inputs["Vector"].links[0].from_socket == original_image.inputs["Vector"].links[0].from_socket
+    rgba = dye.image_data(obj, ROUGHNESS)
+    g = rgba[1::4]
+    assert rgba[0::4] == rgba[2::4] == g and all(a == 255 for a in rgba[3::4])
+    if expected_g is not None:
+        assert g == expected_g
+    assert applied["schema"] == "reachin-blender-dyed-pose-roughness.v1"
+    assert applied["applied_g_u8_sha256"] == dye.sha(g)
+    assert applied["source_orm_rgba8_sha256"] == receipt["textures"]["orm"]["sha256"]
+    assert applied["retained_orm_packed_sha256"] == dye.sha(orm.packed_file.data)
+
+
+def check_roughness_hot(out, left, right, body, arm, names, pose_optics, bent, bent_frame):
+    from reachin_stockings import abi
+    old = left.active_material
+    frozen = frozen_images(old)
+    images = nonoptical_images(old)
+    stable = pose_optics._material_digest(old)
+    bent_samples = samples(left)
+    lib, _, _ = abi.load_library()
+    meta, provenance, _, _, snapshot = pose_optics._validated(bpy.context, left)
+    with abi.generate_native_pose_optics(lib, provenance["recipe"], snapshot, meta["side"]) as handle:
+        raw_orm = handle.texture_u8(abi.REACHIN_TEXTURE_ORM)
+        assert handle.native_attachment_receipt()["textures"]["orm"] == bent["textures"]["orm"]
+    assert raw_orm["channels"] == 4 and raw_orm["color_space"] == 0
+    expected_g = raw_orm["bytes"][1::4]
+    original_g = dye.image_data(left, ORM)[1::4]
+    changed = sum(a != b for a, b in zip(original_g, expected_g, strict=True))
+    assert changed > 0, "pose fixture has no actual roughness G response"
+    assert_roughness(left, bent)
+
+    def refresh(enabled):
+        def call():
+            assert bpy.ops.reachin.refresh_pose_optics(refresh_roughness=enabled) == {"FINISHED"}
+        unchanged(left, body, arm, right, call)
+        receipt = json.loads(left[pose_optics.RECEIPT])
+        stripped = copy.deepcopy(receipt)
+        stripped["blender_dyed_realization"].pop("posed_roughness", None)
+        assert stripped == bent and samples(left) == bent_samples
+        assert nonoptical_images(left.active_material) == images and frozen_images(left.active_material) == frozen
+        assert_roughness(left, receipt, expected_g if enabled else None)
+        return receipt
+
+    original_optics = optical_ids(left)
+    enabled = refresh(True)
+    assert optical_ids(left) == original_optics
+    current = left.active_material
+    assert current != old and old.use_fake_user and pose_optics._material_digest(old) == stable
+    before = inventory()
+    assert refresh(True) == enabled and left.active_material == current and inventory() == before
+    # Refresh an actual changed pose without leaving the roughness mode. The
+    # exact return to neutral must use the original G codes, not a stale B bake.
+    pose(body, arm, names, 0, 0, 0)
+    def refresh_neutral():
+        assert bpy.ops.reachin.refresh_pose_optics(refresh_roughness=True) == {"FINISHED"}
+    unchanged(left, body, arm, right, refresh_neutral)
+    neutral = json.loads(left[pose_optics.RECEIPT])
+    assert neutral["identity_pose"]
+    assert_roughness(left, neutral, original_g)
+    assert frozen_images(left.active_material) == frozen
+    pose(body, arm, names, 2, 0, 0)
+    assert refresh(True) == enabled
+    current = left.active_material
+    enabled_frame = dye.render("dyed_pose_roughness_enabled")
+    delta = dye.difference(bent_frame, enabled_frame)
+    assert delta["changed_pixels"] > 0 and delta["max_linear_rgb"] > 0.001, delta
+
+    prior = (inventory(), left.active_material, left[pose_optics.PROVENANCE],
+             left[pose_optics.RECEIPT], left.active_material.use_fake_user)
+    with patch.object(pose_optics, "_effective_material", side_effect=[
+        current, ValueError("roughness mode swap fault")
+    ]):
+        def refuse():
+            try:
+                result = bpy.ops.reachin.refresh_pose_optics(refresh_roughness=False)
+            except RuntimeError as exc:
+                assert "roughness mode swap fault" in str(exc), str(exc)
+            else:
+                assert result == {"CANCELLED"}
+        unchanged(left, body, arm, right, refuse)
+    assert prior == (inventory(), left.active_material, left[pose_optics.PROVENANCE],
+                     left[pose_optics.RECEIPT], left.active_material.use_fake_user)
+    assert_roughness(left, enabled, expected_g)
+    print("PLACED_DYED_ROUGHNESS_ROLLBACK_PASS", flush=True)
+    dye.write(out / "dyed-pose-roughness-state.json", {
+        "enabled": enabled, "disabled": bent, "frozen_images": frozen,
+        "enabled_frame": enabled_frame, "disabled_frame": bent_frame,
+        "changed_g_texels": changed,
+    })
+    assert bpy.ops.wm.save_as_mainfile(filepath=str(out / "placed-dyed-roughness.blend")) == {"FINISHED"}
+    current_optics = optical_ids(left)
+    assert refresh(False) == bent and optical_ids(left) == current_optics
+    assert dye.maxdelta(dye.render("dyed_pose_roughness_disabled"), bent_frame) <= 1e-6
+    print("PLACED_DYED_ROUGHNESS_HOT_PASS", json.dumps({
+        "changed_g_texels": changed, **delta,
+    }), flush=True)
+
+
+def check_roughness_cold(out, pose_optics, garments):
+    state = json.loads((out / "dyed-pose-roughness-state.json").read_bytes())
+    bpy.ops.wm.open_mainfile(filepath=str(out / "placed-dyed-roughness.blend"))
+    left = garments()["left"]
+    select(left)
+    assert frozen_images(left.active_material) == state["frozen_images"]
+    before = inventory()
+    mat = left.active_material
+    assert json.loads(left[pose_optics.RECEIPT]) == state["enabled"]
+    assert_roughness(left, state["enabled"])
+    assert bpy.ops.reachin.refresh_pose_optics(refresh_roughness=True) == {"FINISHED"}
+    assert left.active_material == mat and before == inventory()
+    drift = dye.maxdelta(dye.render("dyed_pose_roughness_cold_enabled"), state["enabled_frame"])
+    assert drift <= 1e-6
+    current_optics = optical_ids(left)
+    assert bpy.ops.reachin.refresh_pose_optics(refresh_roughness=False) == {"FINISHED"}
+    assert optical_ids(left) == current_optics and json.loads(left[pose_optics.RECEIPT]) == state["disabled"]
+    assert frozen_images(left.active_material) == state["frozen_images"]
+    assert_roughness(left, state["disabled"])
+    restored = dye.maxdelta(dye.render("dyed_pose_roughness_cold_disabled"), state["disabled_frame"])
+    assert restored <= 1e-6
+    print("PLACED_DYED_ROUGHNESS_COLD_PASS", json.dumps([drift, restored]), flush=True)

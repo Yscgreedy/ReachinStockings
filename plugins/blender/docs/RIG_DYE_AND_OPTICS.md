@@ -236,6 +236,16 @@ Reachin 面板的 Native pose optics snapshot 中点击 Generate pose material c
 保留的染色纹理与实际采用的两个光学贴图，core texture receipts 仍是 baker 的原始响应，
 不表示其它输出已绑定。
 
+对已认证的 placed 染色单侧对象，可明确选择 **Refresh optics + roughness**（或
+`bpy.ops.reachin.refresh_pose_optics(refresh_roughness=True)`）。另将同一已校验 pose
+baker 的 ORM.G 作为独立 Non-Color 图接到 Principled Roughness，不改变原来的 ORM
+打包图或 Metallic.B 链路，也不额外应用 AO、不重烘焙法线。普通刷新（参数 False）
+恢复原中立 ORM.G；同姿态不同模式会新建材质且保留原 Alpha/Optics 图像和节点组，须通过相同 core 凭证校验；
+重复同一模式不增加材质。
+染色凭证的可选 posed_roughness 子项记录原始 ORM 散列、实际应用的 G 通道散列和
+保留原图的散列。与已有 Alpha/Optics 快照是独立控制；这是名义主镜面粗糙度响应，
+不是实物标定、任意姿态或接触阴影模型。原有普通染色与非染色快照默认行为不变。
+
 算子重新生成精确的同侧 neutral LOD0 并逐角点校验顶点、三角和 UV。将同一
 对象实际依赖图中的对应姿态坐标回到原材质坐标，拒绝不匹配的拓扑、缝合复制点
 分离、无效梯度、超出相对环向/轴向/面积 [0.5, 2] 或绝对剪切变化 0.5、以及
