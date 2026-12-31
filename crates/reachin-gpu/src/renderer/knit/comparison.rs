@@ -23,9 +23,23 @@ fn phase(stream: &KnitStream, face: usize, w: [f64; 3]) -> Option<[f32; 2]> {
 
 #[test]
 fn transferred_draw_corners_preserve_phase() {
-    let recipe = Recipe::default();
+    for stable in [false, true] {
+        check_phase(stable);
+    }
+}
+
+fn check_phase(stable: bool) {
+    let mut recipe = Recipe::default();
+    if let Some(t) = &mut recipe.industrial.tension {
+        t.contact = false;
+    }
     let body = BodySource::from_recipe(&recipe).unwrap().load().unwrap();
-    let g = generate(
+    let build = if stable {
+        reachin_geometry::material_field::garment::generate_preview
+    } else {
+        generate
+    };
+    let g = build(
         &recipe,
         body.as_ref(),
         reachin_core::product::AssetRef {
@@ -34,7 +48,7 @@ fn transferred_draw_corners_preserve_phase() {
         },
     )
     .unwrap();
-    let streams = LEVELS.map(|l| KnitStream::new(&g, l));
+    let streams = LEVELS.map(|l| KnitStream::new(&g, l).stabilized(stable));
     for (level, stream) in LEVELS.into_iter().zip(&streams) {
         let mesh = g.mesh(level);
         let mut spans = [0; 7];
@@ -45,6 +59,10 @@ fn transferred_draw_corners_preserve_phase() {
         }
         assert!(spans[2] > 0);
         assert_eq!(stream.coverage.fallback_faces, 0);
+        if stable {
+            assert!(streams[0].coverage.panel_faces > 0);
+            assert_eq!(stream.coverage.panel_faces, streams[0].coverage.panel_faces);
+        }
         assert_eq!(mesh.indices.len(), stream.indices.len());
         for (&raw, &draw) in mesh.indices.iter().zip(&stream.indices) {
             assert_eq!(raw, stream.corners[draw as usize].0);
@@ -216,6 +234,27 @@ fn regional_lod_and_bend_sweep() {
         assert!(peak(&base) > 0. && extra > 0.);
         assert!(base[8] == switched[8]);
     }
+    renderer.set_auto_shell_level();
+    for (distance, expected) in [
+        (0.99, 0),
+        (1.04, 0),
+        (1.11, 1),
+        (0.99, 1),
+        (1.04, 1),
+        (2.04, 1),
+        (1.97, 1),
+        (2.21, 2),
+        (1.96, 2),
+        (2.05, 2),
+        (1.79, 1),
+        (0.89, 0),
+        (3.0, 2),
+        (0.5, 0),
+    ] {
+        shared.lock().unwrap().camera.distance = distance;
+        draw(&mut renderer);
+        assert_eq!(renderer.drawn_shell_level(), Some(LEVELS[expected]));
+    }
     // Never reinterpret LOD0-only contact gaps or solver writes as coarse data.
     recipe.industrial = reachin_core::industrial::IndustrialSpec::parse(include_str!(
         "../../../../../docs/tension-v1.json"
@@ -268,7 +307,7 @@ fn stable_highlight_replay() {
     assert_eq!(source.matches(marker).count(), 1);
     let shader = source.replace(marker, &format!("{marker}
         let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
-        return vec4<f32>(dot(spec_total * fold_ao * surface_cover, luma), dot(lit_composite, luma), -1.0, 1.0);"));
+        return vec4<f32>(dot(spec_total * fold_ao * surface_cover, luma), dot(lit_composite, luma), -0.001 - transmittance, 1.0);"));
     renderer.shader = Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("knit_stability"),
         source: wgpu::ShaderSource::Wgsl(shader.into()),
@@ -280,8 +319,20 @@ fn stable_highlight_replay() {
             .collect::<Vec<_>>()
     };
     let mut results = Vec::new();
-    for stable in [false, true] {
+    // Third pass reuses the E3 geometry and normals, changing only the filter flag.
+    let mut topology = Vec::new();
+    for (stable, filtered) in [(false, false), (true, true), (true, false)] {
         renderer.set_knit_stabilization(stable);
+        if stable && !filtered {
+            renderer.streams = renderer
+                .streams
+                .take()
+                .map(|s| s.map(|stream| stream.stabilized(false)));
+            renderer.select_shell(&device, 0.1, false, true);
+        }
+        let mut counts = Vec::new();
+        let mut transmission = [0f64; 2];
+        let mut silhouette = [0f64; 2];
         let mut jumps = [0f64; 2];
         let mut flicker = [0f64; 2];
         let mut energy = 0.;
@@ -333,11 +384,23 @@ fn stable_highlight_replay() {
                 assert_eq!(renderer.drawn_shell_level(), Some(level));
                 let assets = renderer.dynamic_assets.as_ref().unwrap();
                 assert!(assets.lod2.tri_count() < assets.lod1.tri_count());
+                counts.push(shell(assets, level).tri_count());
+                let stream = &renderer.streams.as_ref().unwrap()[level as usize];
+                assert!(
+                    stream
+                        .corners
+                        .iter()
+                        .all(|(_, a)| *a == DISABLED || (a[2] > 0.5) == filtered)
+                );
+                let mut t = 0.;
+                let mut xor = 0;
                 let mut n = 0;
                 for (a, b) in base.iter().zip(&other) {
+                    xor += usize::from((a[2] < 0.) != (b[2] < 0.));
                     if a[2] >= 0. || b[2] >= 0. {
                         continue;
                     }
+                    t += f64::from((a[2] - b[2]).abs());
                     delta[i] += f64::from((a[0] - b[0]).abs());
                     if i == 0 {
                         sum += f64::from(a[0]);
@@ -350,16 +413,37 @@ fn stable_highlight_replay() {
                     energy += sum;
                 }
                 delta[i] /= n as f64;
+                silhouette[i] += xor as f64 / (n + xor) as f64;
+                transmission[i] += t / n as f64;
                 jumps[i] += delta[i];
             }
             eprintln!(
                 "{zone} stable={stable} second diff spec/beauty={local:.7?} highlight jump={delta:.7?} mean={sum:.6}"
             );
         }
-        results.push((jumps, flicker, energy));
+        eprintln!(
+            "stable={stable} filtered={filtered} transmission MAE={:?}",
+            transmission.map(|v| v / 3.)
+        );
+        assert!(
+            transmission
+                .iter()
+                .all(|v| v.is_finite() && *v >= 0. && *v <= 3.)
+        );
+        eprintln!("mask XOR/union={:?}", silhouette.map(|v| v / 3.));
+        topology.push((counts, silhouette));
+        results.push((jumps, flicker, energy, transmission));
     }
-    eprintln!("E2/E3 {results:?}");
+    eprintln!("E2/E3/E3-unfiltered {results:?}");
+    assert_eq!(topology[1], topology[2]);
+    assert!(results[1].1[0] < results[2].1[0]);
+    assert!((0.85..1.15).contains(&(results[1].2 / results[2].2)));
     for i in 0..2 {
+        assert!(
+            results[1].3[i] < results[2].3[i],
+            "transmission at level {}",
+            i + 1
+        );
         assert!(
             results[1].0[i] < results[0].0[i],
             "highlight jump at level {}",

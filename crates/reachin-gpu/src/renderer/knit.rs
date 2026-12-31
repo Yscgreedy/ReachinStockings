@@ -41,25 +41,37 @@ impl StockingRenderer {
     /// Pin the shell for matched-camera comparisons. The body and accessories
     /// stay fixed. Contact and local dynamics require the original LOD0 order.
     pub fn set_shell_level(&mut self, level: Level) {
-        self.requested_level = level;
+        self.requested_level = Some(level);
+    }
+
+    /// Use orbit distance in metres with hysteresis. Pinning a level exits auto mode.
+    pub fn set_auto_shell_level(&mut self) {
+        self.requested_level = None;
     }
 
     pub fn drawn_shell_level(&self) -> Option<Level> {
         self.stocking_mesh.as_ref().map(|_| self.draw_level)
     }
 
-    pub(super) fn select_shell(&mut self, device: &wgpu::Device, dynamic: bool, force: bool) {
+    pub(super) fn select_shell(
+        &mut self,
+        device: &wgpu::Device,
+        distance: f32,
+        dynamic: bool,
+        force: bool,
+    ) {
         let Some(assets) = &self.dynamic_assets else {
             return;
         };
-        let level = if dynamic
-            || assets.contact.is_some()
-            || shell(assets, self.requested_level).indices.is_empty()
-        {
-            Level::Base
-        } else {
-            self.requested_level
-        };
+        let requested = self
+            .requested_level
+            .unwrap_or_else(|| auto_level(self.draw_level, distance));
+        let level =
+            if dynamic || assets.contact.is_some() || shell(assets, requested).indices.is_empty() {
+                Level::Base
+            } else {
+                requested
+            };
         if !force && level == self.draw_level {
             return;
         }
@@ -82,6 +94,20 @@ impl StockingRenderer {
                 recipe.textile.weave_type,
                 WeaveType::PlainSheerNylon | WeaveType::MicroRib
             )
+    }
+}
+
+// Wider exit thresholds avoid repeated uploads on small orbit oscillations.
+// Use the last actual draw so contact / dynamics cannot leave stale LOD history.
+fn auto_level(last: Level, distance: f32) -> Level {
+    let near = if last == Level::Base { 1.1 } else { 0.9 };
+    let far = if last == Level::Coarse { 1.8 } else { 2.2 };
+    if !distance.is_finite() || distance < near {
+        Level::Base
+    } else if distance >= far {
+        Level::Coarse
+    } else {
+        Level::Medium
     }
 }
 

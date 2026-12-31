@@ -92,7 +92,7 @@ pub struct StockingRenderer {
     knit_enabled: bool,
     stabilize_knit: bool,
     streams: Option<[knit::KnitStream; 3]>,
-    requested_level: ShellLevel,
+    requested_level: Option<ShellLevel>,
     draw_level: ShellLevel,
     uploaded_mesh_key: Option<MeshKey>,
     bundle_enabled: bool,
@@ -253,7 +253,7 @@ impl StockingRenderer {
             knit_enabled: false,
             stabilize_knit: true,
             streams: None,
-            requested_level: ShellLevel::Base,
+            requested_level: Some(ShellLevel::Base),
             draw_level: ShellLevel::Base,
             uploaded_mesh_key: None,
             bundle_enabled: false,
@@ -431,7 +431,7 @@ impl StockingRenderer {
         // Opt-in local knee/ankle VBD dynamic solver (#24).
         let active_dyn_cfg = crate::dynamic_config(&recipe);
         let leaving_solver = active_dyn_cfg.is_none() && self.dynamic_solver.is_some();
-        self.select_shell(device, active_dyn_cfg.is_some(), rebuilding || leaving_solver);
+        self.select_shell(device, camera.distance, active_dyn_cfg.is_some(), rebuilding || leaving_solver);
         let stream = self.streams.as_ref().map(|s| &s[self.draw_level as usize]);
         let mut dynamic_palette = None;
         let mut dynamic_override_pose: Option<reachin_core::PoseParams> = None;
