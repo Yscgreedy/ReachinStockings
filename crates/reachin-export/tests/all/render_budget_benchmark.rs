@@ -8,13 +8,20 @@ use glam::Vec3;
 use reachin_core::{
     BodyInputOrientation, BodyInputUnits, BuiltinMannequin, ExportFitBasis, ExternalBodyInput,
     Recipe,
-    render_budget::{MAX_RENDER_TRIANGLES, RenderBudgetShortfall, RenderTriangleBudget},
+    adaptive_refinement::{
+        AdaptiveMetricWeights, AdaptivePriorityMultipliers, AdaptiveRefinementConfig,
+    },
+    render_budget::{MAX_RENDER_TRIANGLES, RenderBudgetShortfall, RenderTriangleBudget, RenderTriangleCount},
 };
 use reachin_export::{
     StaticAssets, StaticBody, generate_static_assets,
     attribute_audit::{audit_orthogonal_tangents, audit_paired_endpoint_tangents},
 };
-use reachin_geometry::{GarmentVertex, GeneratedMesh};
+use reachin_geometry::{
+    GarmentVertex, GeneratedMesh,
+    adaptive_subdivision::{AdaptiveSignalInputs, AdaptiveSubdivisionPlan},
+    render_subdivision::SubdivisionLimits,
+};
 
 const OBJ: &str = include_str!("../../../reachin-body/assets/mannequins/cc0_female_lower.obj");
 
@@ -277,5 +284,67 @@ fn paired_squish_endpoints_share_handedness_and_topology() {
             assert_eq!(audit.endpoint_handedness_mismatches, 0);
             assert!(audit.corner_order_verified);
         }
+    }
+}
+
+#[test]
+fn adaptive_subdivision_passes_tangent_and_paired_endpoint_audits() {
+    for open_toe in [false, true] {
+        let mut basis_recipe = fast_recipe(open_toe);
+        basis_recipe.silhouette.thigh_squish = 0.5;
+        basis_recipe.export.export_body_squish_morph = true;
+        let mut released_recipe = basis_recipe.clone();
+        released_recipe.silhouette.thigh_squish = 0.0;
+        let basis = generate_static_assets(&basis_recipe, StaticBody::Bundled).unwrap();
+        let released = generate_static_assets(&released_recipe, StaticBody::Bundled).unwrap();
+
+        let original_tris = basis.assets.lod0.tri_count();
+        let target = RenderTriangleCount::try_from((original_tris * 3) as u32).unwrap();
+        let config = AdaptiveRefinementConfig {
+            target_triangles: target,
+            max_level: 2,
+            weights: AdaptiveMetricWeights::default(),
+            zone_multipliers: AdaptivePriorityMultipliers::default(),
+            contact_reconstruct: false,
+        };
+        let inputs = AdaptiveSignalInputs {
+            body_collider: Some(&basis.assets.body_preview),
+            contact_gap_m: None,
+            representative_posed_meshes: &[],
+            external_face_strain: None,
+            strain_reference: None,
+            silhouette: &basis_recipe.silhouette,
+            toe_cap_faces: None,
+        };
+        let (plan, _error_map, report) = AdaptiveSubdivisionPlan::build(
+            &basis.assets.lod0,
+            &config,
+            &inputs,
+            SubdivisionLimits::default(),
+        )
+        .unwrap();
+        assert!(report.actual_triangles <= report.target_triangles);
+        assert!(report.green_transition_faces > 0);
+
+        let (refined_basis, refined_released) = plan
+            .apply_pair(&basis.assets.lod0, Some(&released.assets.lod0))
+            .unwrap();
+        let refined_released = refined_released.unwrap();
+
+        let single_audit = audit_orthogonal_tangents(&refined_basis).unwrap();
+        assert!(
+            single_audit.is_valid_complete(),
+            "open_toe={open_toe}: {single_audit:?}"
+        );
+        assert_eq!(single_audit.degenerate_uv_triangles, 0);
+        assert!(single_audit.corner_order_verified);
+
+        let paired_audit = audit_paired_endpoint_tangents(&refined_basis, &refined_released).unwrap();
+        assert!(
+            paired_audit.is_valid_complete(),
+            "open_toe={open_toe}: {paired_audit:?}"
+        );
+        assert_eq!(paired_audit.endpoint_handedness_mismatches, 0);
+        assert!(paired_audit.corner_order_verified);
     }
 }
