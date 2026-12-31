@@ -3,6 +3,7 @@ import {
   mount,
   type PressEvent,
   signal,
+  Scroll,
   Text,
   View,
   type WheelEvent,
@@ -14,7 +15,10 @@ import type {
   StudioSnapshot,
   SyncStatsResult,
   ViewportStats,
+  WearCommand,
+  WearDispatchResult,
 } from "./ui/src/types";
+import { WearPanel } from "./ui/src/WearPanel";
 import { applyCameraDrag, ReachinViewport } from "./ui/src/viewport";
 
 const SESSION_KEY = "studio-main";
@@ -64,6 +68,20 @@ function App() {
   const recipeRev = signal(bridge.recipeRevision);
   const cameraRev = signal(bridge.cameraRevision);
   const lastStats = signal<ViewportStats | null>(null);
+  const wearOpen = signal(false);
+  const wearError = signal<string | null>(null);
+
+  const dispatchWear = (command: WearCommand) => {
+    try {
+      const result = bridge.wearDispatch(command) as WearDispatchResult;
+      snapshot.set({ ...snapshot(), wear: result.wear });
+      wearError.set(result.ok ? null : result.error);
+    } catch (error) {
+      // Protocol failures still refresh from the native controller; no JS wear model.
+      snapshot.set(bridge.snapshot() as StudioSnapshot);
+      wearError.set(String(error));
+    }
+  };
 
   let dragging = false;
   let lastX = 0;
@@ -204,12 +222,12 @@ function App() {
         </ReachinViewport>
       </View>
 
-      {/* Right: Bootstrap Inspector Rail */}
-      <View
+      {/* Right: Scrollable Inspector Rail */}
+      <Scroll
+        testID="inspector"
+        contentStyle={{ padding: 14, gap: 12 }}
         style={{
           width: 340,
-          padding: 14,
-          gap: 12,
           backgroundColor: "#191c24",
           borderLeftWidth: 1,
           borderColor: "#2a2f3d",
@@ -315,7 +333,10 @@ function App() {
             />
           </View>
         </View>
-      </View>
+        <ActionButton label={wearOpen() ? "关闭静态穿着回放" : "静态穿着回放"}
+          active={wearOpen()} onPress={() => wearOpen.set(!wearOpen())} />
+        {wearOpen() && <WearPanel wear={snapshot().wear} bridgeError={wearError()} dispatch={dispatchWear} />}
+      </Scroll>
     </View>
   );
 }

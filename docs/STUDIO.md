@@ -7,6 +7,8 @@
 > Windows 常规预览与 `--build-only` 继续运行锁定依赖的 Release Rust Studio（`.\Launch-Studio.cmd`）；已安装 `nsh 0.11.1` CLI 的开发者可运行 `.\Launch-Studio.cmd --dev`（调用 `nsh run apps\reachin-studio`）体验 Option A Hybrid TSX 热重载壳层，详参 [ADR-001](adr/ADR-001-studio-ui-architecture.md)。
 > 开发壳层在同一个 Rust 宿主中复用控制器、视口状态和修订号；同一个视口适配器重复收到相同会话 ID 时不重建渲染器。卸载后重挂视口会创建新渲染器，重启 Rust 宿主则会丢失内存会话。无头测试只验证桥接与绑定行为；真实 D3D12 视口及文件热更新保活仍待 [#400](https://github.com/Yscgreedy/ReachinStockings/issues/400) 验证。
 
+Option A TSX 的右侧滚动检查器可打开「静态穿着回放」。输入单腿包目录、分区请求及穿着快照后，按实际资产侧别载入独立回放；支持步进、目标高度/扭转调整、恢复、追加 JSON 命令及保存新的快照/诊断报告。此面板只使用同一 Rust WearController，不改变视口或材质。Windows Hosted 门禁使用同次运行的实际 400 mm CLI 左右腿包，在挂载的 TSX 中产生十份报告并逐字节与 CLI 比较；属于 headless 输入/会话/导出验证，不是实际 D3D12 窗口、热重载或渲染验收。
+
 ## 从薄袜预设开始
 
 选择光学等效 20D 薄纱，在「材质 → 外观 → 光学外观」调节透肤对拉伸的敏感度和微纤维丝光；全部四种织法均按松弛态工业参考与双轴应变计算微观织纹。普通视距下，薄纱按整个线圈的平均覆盖率着色。点击「纱线」进入微距，查看针织孔隙、交叠和沿纱线走向变化的高光。网眼、天鹅绒和罗纹保留各自的工业包覆与结构特征。

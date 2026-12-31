@@ -268,10 +268,25 @@ class CiChangeClassifierTests(unittest.TestCase):
         self.assertFalse(result["win_core"])
         self.assertTrue(result["win_studio_rust"])
         self.assertTrue(result["studio_ui"])
-        self.assertFalse(result["win_wear"])
+        self.assertTrue(result["win_wear"])
         self.assertFalse(result["win_device"])
         self.assertTrue(result["win_any"])
         self.assertFalse(result["blender_native"])
+
+    def test_studio_ui_always_has_wear_fixture_predecessor(self) -> None:
+        for path in (
+            "Launch-Studio.cmd", "apps/reachin-studio/App.tsx",
+            "apps/reachin-studio/ui/src/WearPanel.tsx",
+            "apps/reachin-studio/src/bridge/mod.rs",
+            "crates/reachin-gpu/src/lib.rs", "crates/reachin-export/src/lib.rs",
+            "crates/reachin-core/src/lib.rs", "crates/reachin-body/src/lib.rs",
+            "crates/reachin-geometry/src/lib.rs", "crates/reachin-textile/src/lib.rs",
+            ".github/workflows/windows-checks.yml",
+        ):
+            with self.subTest(path=path):
+                result = clf.classify_paths([path])
+                self.assertTrue(result["studio_ui"])
+                self.assertTrue(result["win_wear"])
 
     def test_workflow_edits_report_all_lanes(self) -> None:
         for name in ("cpu-asset-checks", "windows-checks", "blender-native", "joint-lod"):
@@ -449,7 +464,7 @@ class CiChangeClassifierTests(unittest.TestCase):
                     "win_core": "false",
                     "win_studio_rust": "true",
                     "studio_ui": "true",
-                    "win_wear": "false",
+                    "win_wear": "true",
                     "win_device": "false",
                     "win_any": "true",
                     "blender_native": "false",

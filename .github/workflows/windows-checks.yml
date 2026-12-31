@@ -261,7 +261,7 @@ jobs:
           key: ${{ steps.nsh-tsc-cache.outputs.cache-primary-key }}
 
   studio-ui-checks:
-    needs: classify
+    needs: [classify, windows-static-wear-replay]
     if: needs.classify.outputs.studio_ui == 'true'
     runs-on: windows-latest
     timeout-minutes: 40
@@ -278,6 +278,19 @@ jobs:
         ~/.cargo/registry
     steps:
       - *nsh-checkout
+      - name: Ensure a fresh mounted fixture destination
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'wear-ci-fixture')) {
+            throw 'Mounted fixture destination already exists'
+          }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: studio-tsx-wear-${{ github.run_id }}-${{ github.run_attempt }}
+          path: wear-ci-fixture
+      - name: Verify exact same-attempt mounted fixture inputs
+        shell: pwsh
+        run: .\ci\windows\studio-tsx-wear-fixtures.ps1 -Mode Verify -Root wear-ci-fixture
       - *nsh-toolchain
       - name: Use a checked cold-build profile for native NSH dependencies
         timeout-minutes: 2
@@ -353,6 +366,7 @@ jobs:
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          Set-Location -LiteralPath $env:GITHUB_WORKSPACE
           # Explicit files run the real app-linked NSH runner without rerunning
           # the standalone Rust suite already verified by windows-studio-rust.
           $tracked = @(& git -c core.quotepath=false ls-files -- apps/reachin-studio/)
@@ -399,7 +413,8 @@ jobs:
           $appResults = @($report.files | Where-Object { $_.file.Replace('\','/') -ceq $appTest })
           foreach ($test in @(
             'renders Studio controls and preserves state when another bridge wrapper attaches',
-            'camera drag binding clears the selected preset only for accepted orbit or pan'
+            'camera drag binding clears the selected preset only for accepted orbit or pan',
+            'mounted TSX wear replay matches both generated CLI packages'
           )) {
             $results = @($appResults[0].tests | Where-Object { $_.name -ceq $test })
             if ($results.Count -ne 1 -or $results[0].status -cne 'passed') {
@@ -408,6 +423,9 @@ jobs:
             Write-Host "NSH passed: $appTest / $test"
           }
           Write-Host "NSH summary: $($report.summary.passed) passed, $($report.summary.failed) failed, $($report.summary.skipped) skipped"
+      - name: Verify mounted TSX exports against the original CLI reports
+        shell: pwsh
+        run: .\ci\windows\studio-tsx-wear-fixtures.ps1 -Mode Compare -Root wear-ci-fixture
       - *nsh-rust-cache-save
 
   # The two standalone replay targets resolve different dependency features
@@ -454,6 +472,18 @@ jobs:
           cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path apps/reachin-studio/Cargo.toml --bin reachin-studio ui::wear::tests::studio_replays_both_cli_fixtures -- --exact --include-ignored 2>&1 | Tee-Object -FilePath $receipt
           if ($LASTEXITCODE -ne 0) { throw 'Studio controller replay failed' }
           if (@(Select-String -LiteralPath $receipt -Pattern '^test ui::wear::tests::studio_replays_both_cli_fixtures \.\.\. ok$').Count -ne 1) { throw 'Required actual Studio controller test did not run' }
+          if ('${{ needs.classify.outputs.studio_ui }}' -eq 'true') {
+            .\ci\windows\studio-tsx-wear-fixtures.ps1 -Mode Stage -Root (Join-Path $env:RUNNER_TEMP 'reachin-tsx-wear-fixture')
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: needs.classify.outputs.studio_ui == 'true'
+        with:
+          name: studio-tsx-wear-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reachin-tsx-wear-fixture
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
 
   # Reuse the device runner's GPU build and separate cache for the render
   # and contact checks, in parallel with the core/Studio/export runner.
