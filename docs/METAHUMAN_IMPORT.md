@@ -1,6 +1,6 @@
 # 外部人台导入与 UE5 资产适配指南
 
-> 本文适用于现有文件交换流程。规划中的 [Blender 与 UE 原生插件](ROADMAP.md)将直接调用共享核心。首轮静态网格验证不涵盖角色重绑定或运行时布料。
+> 本文适用于现有文件交换流程。现有的 [Blender](../plugins/blender/README.md) 与 [UE](../plugins/unreal/README.md) 原生插件已直接调用共享核心（参见[路线图](ROADMAP.md)）。首轮静态网格验证不涵盖角色重绑定或运行时布料。
 
 本指南说明如何在 **ReachinStockings Studio** 中使用合法取得的本地人台网格进行丝袜设计、姿态预览，并将独立 GLB 与 PBR 贴图导入 Unreal Engine，随后适配目标角色。
 
