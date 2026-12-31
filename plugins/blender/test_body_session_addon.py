@@ -23,6 +23,7 @@ before = sys.path[:]
 sys.path.insert(0, str(HERE))
 try:
     from test_native_attachment_addon import ROOT, inventory, reference, source_snapshot
+    import test_session_dyed_attachment as session_dyed
 finally:
     sys.path[:] = before
 
@@ -156,7 +157,7 @@ def verify():
 
 
 def create():
-    (body, arm, semantic, rig), _ = reference()
+    (body, arm, semantic, rig), names = reference()
     OUT.mkdir(parents=True, exist_ok=False)
     archive = runpy.run_path(str(HERE / "build_zip.py"))["build_zip"](OUT / "addon.zip", LIB)
     assert bpy.ops.preferences.addon_install(filepath=str(archive), overwrite=True) == {"FINISHED"}
@@ -303,6 +304,7 @@ def create():
     assert {key: axis_receipts["right"][key] for key in axis_sources[0]} == axis_sources[0]
     write("expected-axis.json", axis_receipts)
     assert bpy.ops.wm.save_as_mainfile(filepath=str(OUT / "session.blend")) == {"FINISHED"}
+    session_dyed.create(OUT, body, arm, names, semantic, rig, binding, lib)
     (OUT / "session.json").rename(OUT / "offline.json")
 
 
@@ -312,6 +314,7 @@ def cold():
     with patch.object(subprocess, "run", side_effect=AssertionError("unexpected process on reopen")):
         assert bpy.ops.wm.open_mainfile(filepath=str(OUT / "session.blend")) == {"FINISHED"}
         assert verify() == json.loads((OUT / "expected-axis.json").read_bytes())
+        session_dyed.cold(OUT)
 
 
 if __name__ == "__main__":

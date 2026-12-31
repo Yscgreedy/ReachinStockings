@@ -1,4 +1,4 @@
-"""Explicit saved-session input for unplaced, plain Standard attachment."""
+"""Explicit saved-session input for unplaced Standard attachment."""
 import copy
 import hashlib
 import json
@@ -11,6 +11,7 @@ import tempfile
 import bpy
 
 SCHEMA = "reachin-blender-session-bind.v1"
+DYED_SCHEMA = "reachin-blender-session-dyed-bind.v1"
 PROPERTY = "reachin_body_session"
 # The native generator independently checks the entire host mesh against this
 # exact reference. A matching vertex count or sixteen labels would not suffice.
@@ -59,11 +60,14 @@ def _reopen(cli, mesh, host, saved):
     return json.loads(result.stdout)
 
 
-def resolve(context, path, binding, session_path):
+def resolve(context, path, binding, session_path, *, dyed=False):
     from .native_source import FRAME
-    _require(isinstance(binding, dict) and binding.get("schema") == SCHEMA
-             and set(binding) == {"schema", "rig", "body", "host", "session_sha256"},
-             "invalid session binding manifest")
+    schema = DYED_SCHEMA if dyed else SCHEMA
+    fields = {"schema", "rig", "body", "host", "session_sha256"}
+    if dyed:
+        fields |= {"wardrobe", "leg_overrides", "dye"}
+    _require(isinstance(binding, dict) and binding.get("schema") == schema
+             and set(binding) == fields, "invalid session binding manifest")
     rig = binding["rig"]
     _require(isinstance(rig, dict) and set(rig) == {
         "rig_id", "rig_revision", "topology_sha256", "joint_sides", "vertex_sides"
@@ -102,7 +106,7 @@ def resolve(context, path, binding, session_path):
         _require(math.dist((x, y, z), witness["source_position"]) <= 1e-8,
                  "inconsistent source and imported marker")
         witness["source_position"] = [x, -z, y]
-    snapshot = dict(schema=SCHEMA, session_sha256=digest, mesh_sha256=STANDARD,
+    snapshot = dict(schema=schema, session_sha256=digest, mesh_sha256=STANDARD,
                     host_sha256=hashlib.sha256(host).hexdigest(),
                     document=doc, corrections=session["corrections"],
                     imported_markers=result["imported_markers"])
@@ -125,7 +129,18 @@ def draw_session(layout, obj):
     try:
         data = json.loads(obj[PROPERTY])
         doc = data["document"]
+        dye = obj.get("reachin_native_dyed_attachment")
+        if dye is not None or data.get("schema") == DYED_SCHEMA:
+            native = obj.get("reachin_native_attachment")
+            _require(data.get("schema") == DYED_SCHEMA and isinstance(dye, str)
+                     and isinstance(native, str)
+                     and data["selected_side"] == obj["reachin_attachment_side"]
+                     and data["dyed_attachment_sha256"] == hashlib.sha256(dye.encode()).hexdigest()
+                     and data["native_attachment_sha256"] == hashlib.sha256(native.encode()).hexdigest(),
+                     "inconsistent saved dyed attachment")
         box = layout.box()
+        if dye is not None:
+            box.label(text=f"Retained dye · {data['selected_side']}")
         box.label(text=f"Saved markers · revision {doc['semantic_revision']} · source XYZ (m)")
         edits = {}
         for correction in data["corrections"]:
