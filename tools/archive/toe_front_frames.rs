@@ -2,7 +2,7 @@
 //! Replays their positive-index fan parsing and f32 canonical translation;
 //! never substitutes for the general body importer on external assets.
 #[allow(dead_code)]
-#[path = "../crates/reachin-geometry/src/foot_frame.rs"]
+#[path = "../../crates/reachin-geometry/src/foot_frame.rs"]
 mod foot_frame;
 use foot_frame::{FootObservation, NeutralBodyFrame, diagnose_neutral_feet};
 use std::{
@@ -14,15 +14,15 @@ use std::{
 const FIXTURES: [(&str, &str); 3] = [
     (
         "standard",
-        include_str!("../crates/reachin-body/assets/mannequins/cc0_female_lower.obj"),
+        include_str!("../../crates/reachin-body/assets/mannequins/cc0_female_lower.obj"),
     ),
     (
         "generic",
-        include_str!("../crates/reachin-body/assets/mannequins/cc0_female_generic_lower.obj"),
+        include_str!("../../crates/reachin-body/assets/mannequins/cc0_female_generic_lower.obj"),
     ),
     (
         "athletic",
-        include_str!("../crates/reachin-body/assets/mannequins/cc0_female_athletic_lower.obj"),
+        include_str!("../../crates/reachin-body/assets/mannequins/cc0_female_athletic_lower.obj"),
     ),
 ];
 

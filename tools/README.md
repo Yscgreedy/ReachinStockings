@@ -1,6 +1,6 @@
 # `tools/` Script Index
 
-Verified against `main` (`d427521fcc95bfa60109228b3d8a183959881f35`). Covers all 122 top-level scripts (`.py`/`.cjs`/`.rs`, including 36 `test_*.py` modules) plus `ci_main_shadow_policy.json`, 4 helper modules in `compare_blender_studio_lib/`, and 8 scripts in `reference_studio/` (2 test modules); fixtures are listed separately. A role in this index does not imply the script runs on every PR or that a synthetic fixture constitutes measured textile calibration.
+Covers all 121 top-level scripts (`.py`/`.cjs`/`.rs`, including 36 `test_*.py` modules) plus `ci_main_shadow_policy.json`, 4 helper modules in `compare_blender_studio_lib/`, and 8 scripts in `reference_studio/` (2 test modules); fixtures are listed separately. A role in this index does not imply the script runs on every PR or that a synthetic fixture constitutes measured textile calibration.
 
 ## CI Gates & Packaging
 
@@ -41,7 +41,7 @@ Verified against `main` (`d427521fcc95bfa60109228b3d8a183959881f35`). Covers all
 
 - Curvature, grazing & skin: `analytic_curvature.py`, `grazing_fixture.py`, `local_curvature_feasibility.py`, `measure_dual_reference.py`, `measure_grazing.py`, `render_binding_experiment.py`, `shoe_contact_diagnostic.py`, `skin_metrics.py`
 - Toe diagnostics: `toe_contact_experiment.py`, `toe_front_fixture.py`, `toe_front_overlap.py`, `toe_gap_diagnostic.py`
-- Unmounted Rust standalone (not in Cargo workspace; compile via `rustc --edition=2024 tools/toe_front_frames.rs`): `toe_front_frames.rs`
+- Archived #135 reproduction: [toe-front frame fixture helper](archive/toe_front_frames.rs), a standalone Rust input generator for the three bundled CC0 bodies only. See the [recorded experiment and commands](../docs/TOE_FRONT_OVERLAP_QA.md); it is not in Cargo or a CI/production entry point.
 - Offline backing, optical and strain readers: `backing_path_metrics.py`, `curved_optics_exr.py`, `curved_optics_fixture.py`, `highlight_profiles.py`, `material_repeat_proof.py`, `measure_bonn_nylon_lobe.py`, `measure_certified_stack.py`, `measure_reference_studio_highlights.py`, `skin_lit_response_metrics.py`, `strain_gradient_metrics.py`. Some depend on separately supplied, authorized research data or captures; no download or public rights are implied.
 - Fixture identity and packed craft contract: `native_craft_fixture.py`, `stack253_fixture.py`.
 

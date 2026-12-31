@@ -30,7 +30,7 @@ def main():
     parser.add_argument("--library",required=True,type=Path)
     parser.add_argument("--sha256",required=True)
     parser.add_argument("--build-id",required=True,help="Caller-recorded build provenance, not inferred")
-    parser.add_argument("--fixtures",required=True,type=Path,help="Existing output of toe_front_frames.rs")
+    parser.add_argument("--fixtures",required=True,type=Path,help="Existing output of tools/archive/toe_front_frames.rs")
     args=parser.parse_args()
     libpath=args.library.resolve(strict=True)
     if sha(libpath)!=args.sha256:

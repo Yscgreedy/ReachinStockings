@@ -11,14 +11,14 @@ reference surface. It does not fit a new cap or infer anatomical labels.
 
 Use the repository's official Rust toolchain (edition 2024), Python 3.11+ and
 a locally built CPU-only C ABI library from an identified checkout. The tiny
-standalone Rust tool compiles the exact existing #117 module, reads only its
-three embedded aligned Y-up/metre CC0 fixtures, and reproduces their importer
+archived standalone Rust helper from #135 compiles the existing #117 module,
+reads only its three embedded aligned Y-up/metre CC0 fixtures, and reproduces their importer
 positive-index f32 fan/centering convention. It rejects changed scale/orientation
 rather than generalizing normalization or accepting external meshes. It creates
 fresh canonical reference triangle OBJs and per-side observations.
 
 ```sh
-rustc --edition=2024 -C opt-level=1 tools/toe_front_frames.rs -o /tmp/toe-front-frames
+rustc --edition=2024 -C opt-level=1 tools/archive/toe_front_frames.rs -o /tmp/toe-front-frames
 /tmp/toe-front-frames /tmp/toe-front-fixtures
 python tools/toe_front_fixture.py --library /path/to/libreachin_ffi.so \
   --sha256 YOUR_VERIFIED_LIBRARY_SHA256 --build-id YOUR_BUILD_COMMIT \
