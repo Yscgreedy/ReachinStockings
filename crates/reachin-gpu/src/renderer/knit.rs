@@ -25,6 +25,12 @@ impl StockingRenderer {
         self.knit_enabled = enabled;
     }
 
+    /// Toggle the preview-only toe, normal and pixel footprint controls.
+    /// The E2 comparison keeps material addressing enabled with this off.
+    pub fn set_knit_stabilization(&mut self, enabled: bool) {
+        self.stabilize_knit = enabled;
+    }
+
     /// Last built shell. Rejected faces retain the original UV shading.
     pub fn knit_coverage(&self) -> Option<KnitCoverage> {
         self.streams
@@ -195,6 +201,15 @@ impl KnitStream {
             coverage,
             indices,
         }
+    }
+
+    pub(super) fn stabilized(mut self, enabled: bool) -> Self {
+        for (_, a) in &mut self.corners {
+            if *a != DISABLED {
+                a[2] = if enabled { 1. } else { 0. };
+            }
+        }
+        self
     }
 
     #[cfg(test)]

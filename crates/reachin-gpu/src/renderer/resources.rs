@@ -476,14 +476,16 @@ impl StockingRenderer {
         self.skeleton = body.skeleton().clone();
         self.streams = None;
         let assets = if self.use_knit(recipe) {
-            let chart = reachin_geometry::material_field::garment::generate(
+            use reachin_geometry::material_field::garment;
+            let build = if self.stabilize_knit { garment::generate_preview } else { garment::generate };
+            let chart = build(
                 recipe, body.as_ref(), reachin_core::product::AssetRef {
                     id: "viewport".into(), revision: 3,
                 },
             )?;
             use super::ShellLevel::{Base, Medium, Coarse};
             self.streams = Some([Base, Medium, Coarse].map(|level| {
-                super::knit::KnitStream::new(&chart, level)
+                super::knit::KnitStream::new(&chart, level).stabilized(self.stabilize_knit)
             }));
             chart.into_assets()
         } else {

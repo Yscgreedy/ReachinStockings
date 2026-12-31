@@ -480,6 +480,32 @@ impl Builder<'_> {
 /// Produce mesh and charts atomically so provenance cannot be mixed between
 /// bodies. The nominal partition covers the stocking shell, not accessories.
 pub fn generate(recipe: &Recipe, body: &dyn BodyProfile, key: AssetRef) -> Result<Garment, String> {
+    build(recipe, body, key, false)
+}
+
+/// Experimental preview only. Keep the constructor toe closure and its
+/// neighborhood, and shade surviving roots with the original smooth normals.
+/// This can increase lower LOD triangle counts. Contact uses the regular mesh.
+pub fn generate_preview(
+    recipe: &Recipe,
+    body: &dyn BodyProfile,
+    key: AssetRef,
+) -> Result<Garment, String> {
+    build(recipe, body, key, true)
+}
+
+fn build(
+    recipe: &Recipe,
+    body: &dyn BodyProfile,
+    key: AssetRef,
+    stable: bool,
+) -> Result<Garment, String> {
+    let stable = stable
+        && !recipe
+            .industrial
+            .tension
+            .as_ref()
+            .is_some_and(|t| t.contact);
     let charts = bands(recipe, &key)?;
     let mut trace = crate::toe_closure::BuildTrace::default();
     let mut diagnostic = crate::toe_closure::ToeClosureDiagnostic::default();
@@ -491,6 +517,7 @@ pub fn generate(recipe: &Recipe, body: &dyn BodyProfile, key: AssetRef) -> Resul
         None,
         Some(&mut prov),
         Some(&mut trace),
+        stable && !recipe.silhouette.open_toe,
     );
     let prov = prov.ok_or("missing material provenance")?;
     let builder = Builder {
@@ -549,6 +576,21 @@ pub fn generate(recipe: &Recipe, body: &dyn BodyProfile, key: AssetRef) -> Resul
         prov.lod2.as_ref(),
     )?;
     crate::mesher::solve_assets_contact(recipe, &mut assets);
+    if stable && assets.contact.is_none() {
+        for (mesh, map) in [
+            (&mut assets.lod1, prov.lod1.as_ref()),
+            (&mut assets.lod2, prov.lod2.as_ref()),
+        ] {
+            let Some(map) = map else { continue };
+            for (root, dest) in assets.lod0.vertices.iter().zip(&map.vertex_destinations) {
+                if let Some(dest) = dest
+                    && dest.exact
+                {
+                    mesh.vertices[dest.vertex as usize].normal = root.normal;
+                }
+            }
+        }
+    }
     Ok(Garment {
         assets,
         charts,

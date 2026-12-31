@@ -78,6 +78,7 @@ impl NshStockingAdapter {
             _ => ShellLevel::Base,
         });
         inner.set_material_knit(std::env::var("REACHIN_MATERIAL_KNIT").as_deref() == Ok("1"));
+        inner.set_knit_stabilization(std::env::var("REACHIN_KNIT_STABILIZE").as_deref() != Ok("0"));
         Self {
             inner,
             bundle,

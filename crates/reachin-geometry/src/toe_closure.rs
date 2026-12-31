@@ -134,6 +134,30 @@ pub(crate) struct BuildTrace {
     pub clip_origins: Vec<ClipOrigin>,
 }
 
+impl BuildTrace {
+    // Preserve constructor-owned closure triangles and the one-ring used
+    // by their normals. Include every seam copy, never weld by distance.
+    pub(crate) fn toe_pins(&self, mesh: &crate::GeneratedMesh) -> Vec<bool> {
+        let mut core = vec![false; mesh.vertices.len()];
+        for (pin, origin) in core.iter_mut().zip(&self.clip_origins) {
+            if let ClipOrigin::Original { source_vertex, .. } = origin {
+                *pin = self.ridges.iter().any(|r| {
+                    r.vertices.contains(source_vertex) || r.last_ring.contains(source_vertex)
+                });
+            }
+        }
+        let mut pins = core.clone();
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            if tri.iter().any(|&i| core[i as usize]) {
+                for &i in tri {
+                    pins[i as usize] = true;
+                }
+            }
+        }
+        pins
+    }
+}
+
 fn undirected(a: u32, b: u32) -> (u32, u32) {
     (a.min(b), a.max(b))
 }

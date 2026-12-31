@@ -184,7 +184,7 @@ pub(super) struct AccessoryDrawBatch {
 pub(super) struct MeshKey {
     pub(super) body_source: Result<BodySource, String>,
     pub(super) body_revision: u64,
-    pub(super) knit: Option<reachin_core::industrial::IndustrialSpec>,
+    pub(super) knit: Option<(reachin_core::industrial::IndustrialSpec, bool)>,
     pub(super) silhouette: StockingSilhouette,
     pub(super) contact: crate::ContactMeshKey,
     pub(super) accessories_geo: Vec<AccessoryGeometryKey>,

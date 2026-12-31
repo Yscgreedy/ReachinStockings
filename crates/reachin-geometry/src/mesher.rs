@@ -354,6 +354,7 @@ pub fn generate_stocking_assets_with_provenance(
         None,
         Some(&mut prov_out),
         None,
+        false,
     );
     solve_assets_contact(recipe, &mut assets);
     let mut provenance = prov_out.unwrap_or(AssetProvenance {
@@ -568,7 +569,7 @@ fn generate_selected_observed(
     let target1 = conformal_lod_target(lod0.tri_count(), 0.60);
     let target2 = conformal_lod_target(lod0.tri_count(), 0.35);
     let plan = plan_conformal_decimation_in_domain(&lod0, &surface, &envelope,
-        [s_start, s_end], target2, true);
+        [s_start, s_end], target2, true, None);
     let steps = lod0.tri_count().saturating_sub(target1).div_ceil(2).min(plan.len());
     let (lod1,lod2)=if let Some(retained)=retained {
         let lod1=apply_conformal_decimation_observed(&lod0,"Stocking_LOD1",&plan[..steps],
@@ -632,7 +633,7 @@ pub(crate) fn build_unsolved_observed(
     recipe: &Recipe, body: &dyn BodyProfile, diagnostic: Option<&mut ToeClosureDiagnostic>,
     cap: Option<&mut crate::toe_closure::CapMap>,
 ) -> StockingAssetSet {
-    build_unsolved_with_provenance(recipe, body, diagnostic, cap, None, None)
+    build_unsolved_with_provenance(recipe, body, diagnostic, cap, None, None, false)
 }
 
 fn build_simplification_map(
@@ -671,6 +672,7 @@ pub(crate) fn build_unsolved_with_provenance(
     cap: Option<&mut crate::toe_closure::CapMap>,
     provenance_out: Option<&mut Option<AssetProvenance>>,
     material_trace: Option<&mut BuildTrace>,
+    protect_toe: bool,
 ) -> StockingAssetSet {
     let sil = &recipe.silhouette;
     let [s_start, s_end] = sil.coverage_bounds();
@@ -747,14 +749,31 @@ pub(crate) fn build_unsolved_with_provenance(
         let pose_envelope = PosedClearance::envelope(body, rest_body, rest_garment);
         let target1 = conformal_lod_target(rest_garment.tri_count(), 0.60);
         let target2 = conformal_lod_target(rest_garment.tri_count(), 0.35);
-        let plan = plan_conformal_decimation(
-            rest_garment,
-            &rest_surface,
-            &pose_envelope,
-            [s_start, s_end],
-            target2,
-        );
-        let lod1_steps = rest_garment.tri_count().saturating_sub(target1).div_ceil(2);
+        let mut lod1_steps = rest_garment.tri_count().saturating_sub(target1).div_ceil(2);
+        let bounds = [s_start, s_end];
+        let plan = if protect_toe && let Some(trace) = trace.as_ref()
+            && let pins = trace.toe_pins(rest_garment) && pins.iter().any(|p| *p)
+        {
+            // Keep the original medium-LOD edge cost cutoff. Spending the
+            // saved toe collapses elsewhere would simplify knees earlier.
+            let budget = plan_conformal_decimation(
+                rest_garment, &rest_surface, &pose_envelope, bounds, target1,
+            );
+            let plan = plan_conformal_decimation_in_domain(
+                rest_garment, &rest_surface, &pose_envelope, bounds, target2, false, Some(pins),
+            );
+            let cost = |&(a, b): &(u32, u32)| {
+                (conformal::collapse_cost(rest_garment, a, b), a.min(b), a.max(b))
+            };
+            if let Some(last) = budget.last() {
+                lod1_steps = plan.partition_point(|pair| cost(pair) <= cost(last)).min(lod1_steps);
+            }
+            plan
+        } else {
+            plan_conformal_decimation(
+                rest_garment, &rest_surface, &pose_envelope, bounds, target2,
+            )
+        };
         let mut lod1_map = diagnostic.as_ref().map(|_| Vec::new());
         let mut lod2_map = diagnostic.as_ref().map(|_| Vec::new());
         let mut lod1_fates = provenance_out.as_ref().map(|_| Vec::new());

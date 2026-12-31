@@ -186,3 +186,87 @@ fn rigid_motion_and_invalid_pose() {
         FieldError::DegenerateSurface
     );
 }
+
+#[test]
+fn preview_toe_replay() {
+    for mannequin in reachin_core::BuiltinMannequin::ALL {
+        let mut r = Recipe::default();
+        r.pose.mannequin = mannequin;
+        if let Some(t) = &mut r.industrial.tension {
+            t.contact = false;
+        }
+        r.pose.preset = PosePreset::APose;
+        let body = BodySource::Bundled(mannequin).load().unwrap();
+        let mut to = r.pose.clone();
+        to.preset = PosePreset::Seated;
+        to.heel_arch = 0.6;
+        let key = AssetRef {
+            id: "toe-replay".into(),
+            revision: 1,
+        };
+        let baseline = generate(&r, body.as_ref(), key.clone()).unwrap();
+        let stable = generate_preview(&r, body.as_ref(), key).unwrap();
+        for (protected, g) in [(false, &baseline), (true, &stable)] {
+            let base = g.mesh(Level::Base);
+            for level in [Level::Medium, Level::Coarse] {
+                let target = g.mesh(level);
+                let transfer = g.transfer(level).unwrap();
+                let mut samples = Vec::new();
+                let mut total = 0;
+                let w = [0.25, 0.5, 0.25];
+                for (i, face) in g.faces(Level::Base).iter().enumerate() {
+                    if !matches!(&face.coverage,Coverage::Panel(c) if matches!(c[0].chart.identity().owner,Owner::Toe(_)))
+                    {
+                        continue;
+                    }
+                    total += 1;
+                    if let Ok(hit) = transfer.map(i, w, true) {
+                        samples.push((i, hit));
+                    }
+                }
+                let mut distances = Vec::new();
+                for frame in 0..=16 {
+                    let palette = evaluate_pose_blended(
+                        body.skeleton(),
+                        &r.pose,
+                        &to,
+                        frame as f32 / 16.,
+                        0.,
+                    );
+                    let mats = palette_mat4s(&palette);
+                    let posed = |mesh: &GeneratedMesh, face: usize, w: [f64; 3]| {
+                        let corners = mesh.indices.as_chunks::<3>().0[face].map(|i| {
+                            let v = &mesh.vertices[i as usize];
+                            skin_point(Vec3::from_array(v.position), &v.joints, &v.weights, &mats)
+                                .as_dvec3()
+                        });
+                        position(corners, w)
+                    };
+                    for (face, hit) in &samples {
+                        distances.push(
+                            1000.
+                                * posed(base, *face, w).distance(posed(
+                                    target,
+                                    hit.face,
+                                    hit.weights,
+                                )),
+                        );
+                    }
+                }
+                let p95 = percentile(&mut distances);
+                let max = *distances.last().unwrap();
+                eprintln!(
+                    "{mannequin:?} stable={protected} {level:?} tris={} toe={}/{total} p95={p95:.5} max={max:.5} mm",
+                    target.tri_count(),
+                    samples.len()
+                );
+                if protected {
+                    assert_eq!(total, samples.len());
+                    assert!(samples.iter().all(|(_, h)| h.exact));
+                    assert!(max < 1e-6);
+                    assert!(target.tri_count() < base.tri_count());
+                }
+            }
+        }
+    }
+}

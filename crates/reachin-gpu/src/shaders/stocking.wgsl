@@ -60,6 +60,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // Panels carry a direct course. Leg triangles can cross multiple cuts.
     // Keep render UVs for fitted strain, trim, damage and authored patterns.
     let charted = in.knit.w > -2.0 && any(in.knit != vec4<f32>(0.0));
+    let stabilized = charted && in.knit.z > 0.5;
     var course = in.knit.y;
     if (in.knit.w > 0.5) {
         course = 0.0;
@@ -265,7 +266,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let freq = u.fabric.zw;
         let wale = max(floor(freq.x / 5.0 + 0.5), 1.0);
         let pitch = select(uv_fw * freq, abs(cell_dx) + abs(cell_dy), charted);
-        let footprint = max(pitch.x, pitch.y);
+        // Cover the diagonal as the yarn rotates under a pixel. A smooth
+        // norm avoids the derivative kink at equal warp/weft footprint.
+        let footprint = select(max(pitch.x, pitch.y), length(pitch), stabilized);
         glint_footprint = footprint;
         if (use_filaments) { tilt = filament_tilt(knit_cell, footprint); }
         let resolved = 1.0 - smoothstep(0.12, 0.46, footprint);
@@ -838,10 +841,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let light_glow = yarn * skin_lit * sss_term * 0.24 * smoothstep(0.45, 0.85, yarn_luma) * yarn_cover;
         let glint_k = eval_filament_glint(
             glint_cell, n, fiber_t, fiber_b, v_dir, rig.l_key, glint_footprint,
-            macro_weight, sheen, oiliness, u.skin_color.w,
+            macro_weight, sheen, oiliness, u.skin_color.w, stabilized,
         ) + 0.55 * eval_filament_glint(
             glint_cell, n, fiber_t, fiber_b, v_dir, rig.l_fill, glint_footprint,
-            macro_weight, sheen, oiliness, u.skin_color.w,
+            macro_weight, sheen, oiliness, u.skin_color.w, stabilized,
         );
         let extra_spec = safe_pow(ndoth, 56.0) * (silicone_band * 0.18 + knot_highlight * 0.24)
             + glint_k * 1.25 * specular_weight;

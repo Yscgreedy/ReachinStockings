@@ -240,3 +240,136 @@ fn regional_lod_and_bend_sweep() {
         assert!(renderer.knit_coverage().is_some());
     }
 }
+
+// Read linear highlight and beauty luminance before tone mapping. Compare
+// only common shell pixels. A second temporal difference is a flicker proxy,
+// not motion-compensated error or a perceptual threshold.
+#[test]
+fn stable_highlight_replay() {
+    use crate::renderer::tests::{read_linear_rgb16, render_offscreen_with_format};
+    let Some((device, queue)) = request_test_device() else {
+        assert!(std::env::var_os("REACHIN_REQUIRE_TEST_GPU").is_none());
+        return;
+    };
+    let mut r = reachin_core::find_preset("sheer_20d_black").unwrap();
+    r.pose.preset = reachin_core::PosePreset::APose;
+    r.pose.animate_walk = false;
+    r.pose.transition_duration = 0.;
+    r.pose.knee_bend = 0.;
+    if let Some(t) = &mut r.industrial.tension {
+        t.contact = false;
+    }
+    let shared = Arc::new(Mutex::new(ViewportState::new(r.clone())));
+    let mut renderer = StockingRenderer::new(shared.clone());
+    renderer.set_material_knit(true);
+    renderer.prepare(&device, &queue);
+    let marker = "+ (sss_bleed + spec_total * fold_ao) * surface_cover;";
+    let source = crate::shaders::STOCKING_WGSL;
+    assert_eq!(source.matches(marker).count(), 1);
+    let shader = source.replace(marker, &format!("{marker}
+        let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+        return vec4<f32>(dot(spec_total * fold_ao * surface_cover, luma), dot(lit_composite, luma), -1.0, 1.0);"));
+    renderer.shader = Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("knit_stability"),
+        source: wgpu::ShaderSource::Wgsl(shader.into()),
+    }));
+    let draw = |r: &mut StockingRenderer| {
+        render_offscreen_with_format(&device, &queue, r, 384, wgpu::TextureFormat::Rgba16Float)
+            .chunks_exact(8)
+            .map(read_linear_rgb16)
+            .collect::<Vec<_>>()
+    };
+    let mut results = Vec::new();
+    for stable in [false, true] {
+        renderer.set_knit_stabilization(stable);
+        let mut jumps = [0f64; 2];
+        let mut flicker = [0f64; 2];
+        let mut energy = 0.;
+        for (zone, target, distance) in [
+            ("calf", Vec3::new(0.12, 0.42, 0.025), 0.105),
+            ("knee", Vec3::new(0.105, 0.49, 0.05), 0.15),
+            ("toe", Vec3::new(0.10, 0.04, 0.18), 0.14),
+        ] {
+            {
+                let mut s = shared.lock().unwrap();
+                s.camera.set_yarn_closeup(0., 0.78);
+                s.camera.target = target;
+                s.camera.distance = distance;
+                if zone == "toe" {
+                    s.camera.pitch = 0.42;
+                }
+            }
+            let mut frames = Vec::new();
+            for i in 0..9 {
+                r.pose.knee_bend = 0.001 * i as f32;
+                shared.lock().unwrap().set_recipe(r.clone());
+                renderer.set_shell_level(Level::Base);
+                frames.push(draw(&mut renderer));
+            }
+            let mut local = [0f64; 2];
+            let mut count = 0;
+            for w in frames.windows(3) {
+                for ((a, b), c) in w[0].iter().zip(&w[1]).zip(&w[2]) {
+                    if a[2] >= 0. || b[2] >= 0. || c[2] >= 0. {
+                        continue;
+                    }
+                    count += 1;
+                    for j in 0..2 {
+                        local[j] += f64::from((a[j] - 2. * b[j] + c[j]).abs());
+                    }
+                }
+            }
+            assert!(count > 10000, "{zone} missing shell");
+            for j in 0..2 {
+                local[j] /= count as f64;
+                flicker[j] += local[j];
+            }
+            let base = frames.last().unwrap();
+            let mut delta = [0.; 2];
+            let mut sum = 0.;
+            for (i, level) in [Level::Medium, Level::Coarse].into_iter().enumerate() {
+                renderer.set_shell_level(level);
+                let other = draw(&mut renderer);
+                assert_eq!(renderer.drawn_shell_level(), Some(level));
+                let assets = renderer.dynamic_assets.as_ref().unwrap();
+                assert!(assets.lod2.tri_count() < assets.lod1.tri_count());
+                let mut n = 0;
+                for (a, b) in base.iter().zip(&other) {
+                    if a[2] >= 0. || b[2] >= 0. {
+                        continue;
+                    }
+                    delta[i] += f64::from((a[0] - b[0]).abs());
+                    if i == 0 {
+                        sum += f64::from(a[0]);
+                    }
+                    n += 1;
+                }
+                assert!(n > 1000);
+                if i == 0 {
+                    sum /= n as f64;
+                    energy += sum;
+                }
+                delta[i] /= n as f64;
+                jumps[i] += delta[i];
+            }
+            eprintln!(
+                "{zone} stable={stable} second diff spec/beauty={local:.7?} highlight jump={delta:.7?} mean={sum:.6}"
+            );
+        }
+        results.push((jumps, flicker, energy));
+    }
+    eprintln!("E2/E3 {results:?}");
+    for i in 0..2 {
+        assert!(
+            results[1].0[i] < results[0].0[i],
+            "highlight jump at level {}",
+            i + 1
+        );
+        assert!(
+            results[1].1[i] < results[0].1[i],
+            "temporal second difference channel {i}"
+        );
+    }
+    assert!(results[0].2 > 0.);
+    assert!((0.85..1.15).contains(&(results[1].2 / results[0].2)));
+}
