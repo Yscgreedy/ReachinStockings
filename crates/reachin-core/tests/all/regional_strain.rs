@@ -406,3 +406,86 @@ fn legacy_global_strain_reference_is_unmodified() {
     assert_eq!(before.metres,after.metres);
     assert_eq!(before.frequency,after.frequency);
 }
+
+#[test]
+fn same_projection_across_bodies_separates_internal_gap_from_surface_area() {
+    // Synthetic two-strip correspondence. Keep the same ledger and projected
+    // path, varying surface dimensions independently of reference coverage.
+    let chart = calf300();
+    let ledger = source(&plan(&chart, 0, 0), false);
+    let circumference = chart.input().sizes[0].data.regions[2].dimensions.circumference_mm;
+    let total_mm2 = ledger.area_m2.unwrap() * 1e6;
+    let bodies = &chart.input().body_table.data.bodies;
+    assert_eq!(bodies.len(), 3);
+    let mut maximum = 0_f64;
+    let mut rejected = 0;
+    for (bi, body) in bodies.iter().enumerate() {
+        let target = body.data[2];
+        let hoop = target.circumference_mm;
+        let arc = target.length_mm;
+        assert!(arc >= 220.);
+        let mut input = plan(&chart, 0, bi);
+        for width in [150., 110.] {
+            let gap = 300. - 2. * width;
+            input.regions[2].segments = vec![
+                mapped(0., width, 110., hoop, 110., 0.),
+                mapped(300. - width, 300., arc - 110., hoop, 110., 0.),
+            ];
+            let report = regional_strain::evaluate(&chart, &input, Some(&ledger)).unwrap();
+            let calf = &report.regions[2];
+            assert_eq!(calf.body, target);
+            assert_eq!(calf.segments.len(), 2);
+            let gaps = if gap == 0. {
+                vec![]
+            } else {
+                vec![ReferenceInterval { start_mm: 110., end_mm: 190. }]
+            };
+            assert_eq!(calf.uncovered_reference, gaps);
+            close(calf.reference_length_mm.reference, 300.);
+            close(calf.reference_length_mm.mapped, 2. * width);
+            close(calf.reference_length_mm.unresolved, gap);
+            close(calf.segments[0].axial_stretch, 110. / width);
+            close(calf.segments[1].axial_stretch, (arc - 110.) / width);
+            close(calf.segments[0].projection_gap_mm, 0.);
+            close(calf.segments[1].projection_gap_mm, arc - 220.);
+
+            // Integrate the two local area ratios over mapped rest strips only.
+            // Both allocations must recover the same synthetic surface area.
+            let surface_mm2: f64 = calf.segments.iter()
+                .map(|s| s.area_ratio.unwrap() * width * circumference)
+                .sum();
+            close(Some(surface_mm2), arc * hoop);
+            let missing_mm2 = gap * circumference;
+            close(calf.reference_area_m2.unresolved, missing_mm2 / 1e6);
+            close(report.reference_area_m2.unresolved, missing_mm2 / 1e6);
+            for (regional, whole, quantity) in [
+                (calf.effective_length_m, report.effective_length_m, 150.),
+                (calf.retained_g, report.retained_g, 4.),
+            ] {
+                let missing = quantity * missing_mm2 / total_mm2;
+                close(regional.mapped, quantity * 2. * width * circumference / total_mm2);
+                close(regional.unresolved, missing);
+                close(whole.reference, quantity);
+                close(whole.mapped, quantity - missing);
+                close(whole.unresolved, missing);
+                closed(regional);
+                closed(whole);
+            }
+            assert!(report.max_relative_closure_error <= 1e-9);
+            maximum = maximum.max(report.max_relative_closure_error);
+        }
+
+        // Preserve the 220 mm sum but count one mm twice. A totals-only
+        // check would miss this. Then try to hide the gap with full area.
+        let second = &mut input.regions[2].segments[1].reference;
+        *second = ReferenceInterval { start_mm: 109., end_mm: 219. };
+        let err = regional_strain::evaluate(&chart, &input, Some(&ledger)).unwrap_err();
+        assert!(err.contains("overlapping"), "{err}");
+        input.regions[2].segments[1].reference = ReferenceInterval { start_mm: 190., end_mm: 300. };
+        input.regions[2].area_split = AreaSplit::ExplicitMapped { area: area(300. * circumference) };
+        let err = regional_strain::evaluate(&chart, &input, Some(&ledger)).unwrap_err();
+        assert!(err.contains("exhausts a partial reference"), "{err}");
+        rejected += 2;
+    }
+    println!("REGIONAL_STRAIN_218 synthetic bodies=3 cases=6 max_closure={maximum:e} rejected={rejected}");
+}
