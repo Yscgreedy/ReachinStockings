@@ -3,6 +3,8 @@
 //! only positions. Render indices, UVs, normals and tessellation never enter
 //! the evaluation. This diagnostic API requires caller-supplied cells and
 //! charts; it does not assign automatic production material addresses.
+//! See [`garment`] for the opt-in nominal whole-garment chart producer.
+pub mod garment;
 use crate::{
     GarmentVertex,
     quad_control::{ControlError, ControlSourceIndex},

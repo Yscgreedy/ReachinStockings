@@ -229,6 +229,18 @@ pub(super) fn conformal_lod_target(triangles: usize, ratio: f32) -> usize {
     ((triangles as f32 * ratio).round() as usize).max(200)
 }
 
+pub(super) fn collapse_cost(mesh: &GeneratedMesh, a: u32, b: u32) -> u32 {
+    let va = &mesh.vertices[a as usize];
+    let vb = &mesh.vertices[b as usize];
+    let pa = Vec3::from_array(va.position);
+    let pb = Vec3::from_array(vb.position);
+    let na = Vec3::from_array(va.normal).normalize_or(Vec3::Y);
+    let nb = Vec3::from_array(vb.normal).normalize_or(Vec3::Y);
+    let len = pa.distance(pb);
+    let curv = 1.0 + 2.0 * (1.0 - na.dot(nb).clamp(-1.0, 1.0));
+    (len * curv).to_bits()
+}
+
 /// Plan a deterministic, seam- and boundary-preserving edge-collapse sequence
 /// on a conformal triangle mesh.
 pub(super) fn plan_conformal_decimation(
@@ -238,7 +250,7 @@ pub(super) fn plan_conformal_decimation(
     bounds: [f32; 2],
     target_tris: usize,
 ) -> Vec<(u32, u32)> {
-    plan_conformal_decimation_in_domain(mesh, body, pose_envelope, bounds, target_tris, false)
+    plan_conformal_decimation_in_domain(mesh, body, pose_envelope, bounds, target_tris, false, None)
 }
 
 pub(super) fn plan_conformal_decimation_in_domain(
@@ -248,6 +260,7 @@ pub(super) fn plan_conformal_decimation_in_domain(
     bounds: [f32; 2],
     target_tris: usize,
     single_side: bool,
+    protected: Option<Vec<bool>>,
 ) -> Vec<(u32, u32)> {
     let vcount = mesh.vertices.len();
     let tcount = mesh.tri_count();
@@ -260,7 +273,7 @@ pub(super) fn plan_conformal_decimation_in_domain(
     let mut tri_alive = vec![true; tris.len()];
     let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); vcount];
     let mut edge_counts: HashMap<(u32, u32), usize> = HashMap::new();
-    let mut pinned = vec![false; vcount];
+    let mut pinned = protected.unwrap_or_else(|| vec![false; vcount]);
 
     for (ti, tri) in tris.iter().enumerate() {
         for &vi in tri {
@@ -288,22 +301,10 @@ pub(super) fn plan_conformal_decimation_in_domain(
         }
     }
 
-    let edge_cost = |a: u32, b: u32| -> u32 {
-        let va = &mesh.vertices[a as usize];
-        let vb = &mesh.vertices[b as usize];
-        let pa = Vec3::from_array(va.position);
-        let pb = Vec3::from_array(vb.position);
-        let na = Vec3::from_array(va.normal).normalize_or(Vec3::Y);
-        let nb = Vec3::from_array(vb.normal).normalize_or(Vec3::Y);
-        let len = pa.distance(pb);
-        let curv = 1.0 + 2.0 * (1.0 - na.dot(nb).clamp(-1.0, 1.0));
-        (len * curv).to_bits()
-    };
-
     let mut heap: BinaryHeap<Reverse<(u32, u32, u32)>> = BinaryHeap::with_capacity(edge_counts.len());
     for (&(a, b), &count) in &edge_counts {
         if count == 2 && !(pinned[a as usize] && pinned[b as usize]) {
-            heap.push(Reverse((edge_cost(a, b), a, b)));
+            heap.push(Reverse((collapse_cost(mesh, a, b), a, b)));
         }
     }
 

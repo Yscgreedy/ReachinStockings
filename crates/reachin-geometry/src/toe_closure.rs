@@ -112,6 +112,7 @@ pub struct RidgeLod {
 
 #[derive(Debug)]
 pub(crate) struct SourceRidge {
+    pub last_ring: Vec<u32>,
     pub cap_vertices: std::ops::Range<u32>,
     pub side: ConstructorSide,
     pub vertices: Vec<u32>,
@@ -135,6 +136,35 @@ pub(crate) struct BuildTrace {
     pub attempted_wrap: bool,
     pub ridges: Vec<SourceRidge>,
     pub clip_origins: Vec<ClipOrigin>,
+}
+
+impl BuildTrace {
+    // Preserve the closure and four adjacent forefoot rings for close-up
+    // highlight continuity. Include every seam copy, never weld by distance.
+    pub(crate) fn toe_pins(&self, mesh: &crate::GeneratedMesh) -> Vec<bool> {
+        let mut core = vec![false; mesh.vertices.len()];
+        for (pin, origin) in core.iter_mut().zip(&self.clip_origins) {
+            if let ClipOrigin::Original { source_vertex, .. } = origin {
+                *pin = self.ridges.iter().any(|r| {
+                    r.vertices.contains(source_vertex) || r.last_ring.contains(source_vertex)
+                });
+            }
+        }
+        if !core.iter().any(|&pin| pin) {
+            return core;
+        }
+        for _ in 0..4 {
+            let previous = core.clone();
+            for tri in mesh.indices.as_chunks::<3>().0 {
+                if tri.iter().any(|&i| previous[i as usize]) {
+                    for &i in tri {
+                        core[i as usize] = true;
+                    }
+                }
+            }
+        }
+        core
+    }
 }
 
 fn undirected(a: u32, b: u32) -> (u32, u32) {
@@ -364,6 +394,7 @@ mod tests {
         let trace = BuildTrace {
             attempted_wrap: true,
             ridges: vec![SourceRidge {
+                last_ring: vec![],
                 side: ConstructorSide::PositiveX,
                 vertices: vec![10, 11, 12, 13],
                 cap_vertices: 10..14,

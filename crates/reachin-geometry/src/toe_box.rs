@@ -351,7 +351,7 @@ fn process_single_foot(
     min_y: f32,
     height: f32,
     normal_offset: f32,
-) -> Option<(Vec<u32>, Vec<u32>, std::ops::Range<u32>)> {
+) -> Option<(Vec<u32>, SourceRidge)> {
     let foot_band_y = min_y + 0.11 * height;
     let new_verts_start = vertices.len();
     let mut kept_indices = Vec::with_capacity(indices.len());
@@ -743,7 +743,13 @@ fn process_single_foot(
     stitch_strip(&mut kept_indices, vertices, &arc_a, &ridge);
     stitch_strip(&mut kept_indices, vertices, &arc_b, &ridge);
 
-    Some((kept_indices, ridge, cap_start..vertices.len() as u32))
+    Some((kept_indices, SourceRidge {
+        side: if plan.is_left { ConstructorSide::PositiveX } else { ConstructorSide::NegativeX },
+        source_chain_edges_present: false,
+        vertices: ridge,
+        last_ring: ring_ids.pop()?,
+        cap_vertices: cap_start..vertices.len() as u32,
+    }))
 }
 
 /// Replace individual five-toe forefoot geometry with a smooth watertight toe-box envelope.
@@ -774,7 +780,7 @@ pub(crate) fn wrap_forefoot_toe_box_in_domain(
     let mut out_indices = indices.to_vec();
 
     for plan in [left_plan, right_plan].into_iter().flatten() {
-        if let Some((updated, ridge, cap_vertices)) = process_single_foot(
+        if let Some((updated, ridge)) = process_single_foot(
             &mut out_verts,
             &mut out_refs,
             &out_indices,
@@ -786,12 +792,7 @@ pub(crate) fn wrap_forefoot_toe_box_in_domain(
             normal_offset,
         ) {
             if let Some(captures) = captures.as_deref_mut() {
-                captures.push(SourceRidge {
-                    side: if plan.is_left { ConstructorSide::PositiveX } else { ConstructorSide::NegativeX },
-                    source_chain_edges_present: false,
-                    vertices: ridge,
-                    cap_vertices,
-                });
+                captures.push(ridge);
             }
             out_indices = updated;
         }
