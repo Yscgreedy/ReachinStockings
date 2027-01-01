@@ -97,3 +97,65 @@ diagnostics on the explicit parametric ring fixture. They do **not** simulate
 rasterization, texel overlap/coverage, mip/shader filtering, pixel differences,
 or authored-diagonal correspondence on the default bundled triangle-only crop.
 A2 remains partial.
+
+## B2–B7: Opt-in regular shaft/cuff control mesh, transitions, Q1 evaluation, fallback, OBJ roundtrip, and audit
+
+The sibling modules under `crates/reachin-geometry/src/quad_control/` extend
+B1 without changing any default production mesh generation, LODs, GLB/OBJ
+export defaults, C ABI, Studio runtime, `Cargo.lock`, or frozen `validation/`
+baselines:
+
+- **B2 (`builder.rs`)**: `build_control_mesh` / `build_control_mesh_for_body`
+  generates an opt-in regular quadrilateral control mesh prioritizing `Shaft`
+  (`CHART_CALF`, `CHART_KNEE`, `CHART_SHAFT`) and `Cuff` (`CHART_CUFF`) zones.
+  `ToeCap`, `Foot`, `Heel`, `Ankle`, pantyhose `Waist`, `CutBoundary`, and
+  `Transition` strips remain triangular. Corner order, backing source triangles,
+  `FaceDomain`, and distinct UV `SeamPair` records are preserved explicitly
+  without spatial welding. Every build is certified through B1
+  `quad_control::extract`.
+- **B3 (`builder.rs`)**: When `lower_segments`, `shaft_segments`, and
+  `cuff_segments` differ, an exact 2-pointer integer monotone strip
+  triangulation connects adjacent rings on both Left and Right legs without
+  T-junctions or cross-seam pairing (`lower + shaft` and `shaft + cuff`
+  triangles per leg).
+- **B4 (`eval.rs`)**: `eval_quad_q1`, `invert_quad_uv` (exact affine fast path
+  plus damped Newton-Raphson for curved/trapezoidal UVs), `eval_quad_q1_at_uv`,
+  and `eval_triangle_strain` evaluate position, normal, material derivatives,
+  and 4-channel strain directly in double precision. `control_vertex_metrics`
+  aggregates area-weighted corner Q1 unit-UV strain on control quads and
+  triangle strain on remaining faces, invariant to backing AC/BD triangulation
+  flips. `compare_quad_vs_triangle_splits` reports per-zone interior sample
+  differences across rest and posed buffers.
+- **B5 (`builder.rs`)**: `validate_quad_quality` checks finiteness, UV-seam
+  non-crossing, B1 3D/UV regularity, edge aspect ratio, corner interior sine,
+  and backing-triangle planarity dihedral cosine. `demote_anomalous_quads`
+  demotes any failing cell back to its original triangles while recording an
+  explicit `FallbackReason` and `FallbackEvent`.
+- **B6 (`crates/reachin-export/src/obj/control_roundtrip_tests.rs`)**:
+  Roundtrip tests export generated mixed-resolution shaft+cuff control meshes
+  through both legacy 6-decimal `build_obj` and exact-f32 `build_refined_obj`,
+  verify polygon counts, stream accuracy, seam separation, winding/normal
+  agreement, and B1 re-extraction, and validate demoted fallback cells stay
+  triangular.
+- **B7 (`audit.rs` + `tangent_domains::corner_tangents`)**:
+  `audit_control_mesh` checks finiteness, unit/orthogonal frames, handedness,
+  normalized skin weights, outward quad/triangle winding, quad corner
+  regularity, UV derivative alignment, polygon manifoldness, unpaired interior
+  edges, and seam-closed opposite half-edge pairing. Export tests also validate
+  MikkTSpace `corner_tangents` across all bundled CC0 mannequins and cuts.
+
+Run locally on CPU:
+
+```sh
+cargo test --locked -p reachin-geometry --lib quad_control::tests
+cargo test --locked -p reachin-export --lib obj::
+cargo test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli
+cargo clippy --locked -p reachin-geometry -p reachin-export --all-targets -- -D warnings
+```
+
+**Honest scope limits**: B2–B7 evidence here is CPU-only on the opt-in
+`build_control_mesh` API. Default production generation, GLB/OBJ export
+defaults, ABI, and Studio preview remain unchanged. Blender 5.3 re-export of
+the generated mixed control mesh, Unreal Engine import, GPU visual/performance
+comparisons, and #422 adoption decisions remain open.
+
