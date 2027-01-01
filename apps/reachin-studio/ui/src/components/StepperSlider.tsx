@@ -136,16 +136,20 @@ export function StepperSlider(props: {
       return;
     }
     const parsed = parseStrictFiniteDecimal(text);
+    // An unchanged finite value is not a new edit. A stored f32 endpoint
+    // (for example 1.2 seconds) can round just outside the UI's f64 bounds.
+    if (parsed === props.value) {
+      inputError.set(null);
+      editing.set(false);
+      return;
+    }
     if (parsed === null || (!props.clampTyped && (parsed < props.min || parsed > props.max)) ||
-        (props.integer && parsed !== props.value && !Number.isInteger(parsed))) {
+        (props.integer && !Number.isInteger(parsed))) {
       inputError.set("请输入有效数值（范围内的有限十进制数）");
       return;
     }
     inputError.set(null);
     editing.set(false);
-    // An explicit unchanged submit is a no-op even for a fractional native
-    // value in a control that normally offers integer steps.
-    if (parsed === props.value) return;
     commit(parsed);
   };
 
