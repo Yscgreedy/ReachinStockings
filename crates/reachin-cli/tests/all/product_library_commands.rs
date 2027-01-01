@@ -544,3 +544,177 @@ fn import_frozen_then_share_material_across_cuts() {
     assert_eq!(s.read("catalog"), catalog);
     assert_eq!(s.read("donor"), frozen);
 }
+
+fn copy_batch(s: &Scratch, plan: &str, out: &str) -> Output {
+    copy_batch_from(s, plan, out, "base/instance@1")
+}
+
+fn copy_batch_from(s: &Scratch, plan: &str, out: &str, from: &str) -> Output {
+    fs::write(s.0.join("plan"), plan).unwrap();
+    s.run(&[
+        "product-library", "copy-batch", "--library", "catalog",
+        "--from", from, "--plan", "plan", "--out", out,
+    ])
+}
+
+fn batch_row(label: &str) -> Value {
+    serde_json::json!({
+        "product": format!("{label}/product@1"),
+        "instance": format!("{label}/instance@1"),
+        "source": format!("{label} control"),
+        "license": "unknown",
+    })
+}
+
+fn batch_plan(variants: Vec<Value>) -> String {
+    serde_json::json!({"version": 1, "variants": variants}).to_string()
+}
+
+#[test]
+fn batch_copy_matches_individual_variants_and_keeps_old_freeze() {
+    let s = Scratch::new();
+    let mut revised = s.create();
+    let freeze = |library: &str, instance: &str, out: &str| {
+        s.ok(&[
+            "product-library", "freeze", "--library", library,
+            "--instance", instance, "--out", out,
+        ]);
+    };
+    freeze("one", "base/instance@1", "before");
+    let original = s.read("before");
+    revised.instance.key.revision = 2;
+    revised.instance.data.product.revision = 2;
+    revised.product.key.revision = 2;
+    revised.product.data.material.revision = 2;
+    revised.material.key.revision = 2;
+    let Material::Legacy { industrial, .. } = &mut revised.material.data else {
+        panic!("expected legacy fixture material");
+    };
+    industrial.components[1].linear_density = 16.0;
+    fs::write(s.0.join("revision"), revised.to_json_pretty().unwrap()).unwrap();
+    s.ok(&[
+        "product-library", "add", "--library", "one", "--document", "revision",
+        "--source", "synthetic edit", "--license", "unknown", "--out", "catalog",
+    ]);
+    let catalog = s.read("catalog");
+    let plain = batch_row("--plain@west");
+    let mut variant = batch_row("variant");
+    variant["material"] = "base/material@2".into();
+    let plan = batch_plan(vec![plain.clone(), variant.clone()]);
+    let run = copy_batch(&s, &plan, "batch");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(run.stdout.is_empty());
+    let run = copy_batch(&s, &batch_plan(vec![variant, plain]), "reordered");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert_eq!(s.read("batch"), s.read("reordered"));
+
+    for (label, input, out, material, source) in [
+        ("--plain@west", "catalog", "series1", None, "--plain@west control"),
+        ("variant", "series1", "series2", Some("base/material@2"), "variant control"),
+    ] {
+        let product = format!("{label}/product@1");
+        let instance = format!("{label}/instance@1");
+        let mut args = vec![
+            "product-library", "copy", "--library", input, "--from", "base/instance@1",
+            "--product", &product, "--instance", &instance,
+            "--source", source, "--license", "unknown", "--out", out,
+        ];
+        if let Some(material) = material {
+            args.extend(["--material", material]);
+        }
+        s.ok(&args);
+    }
+    assert_eq!(s.read("batch"), s.read("series2"));
+    freeze("batch", "base/instance@1", "after");
+    assert_eq!(s.read("after"), original);
+    freeze("batch", "variant/instance@1", "variant-freeze");
+    s.ok(&[
+        "product-library", "resolve", "--library", "variant-freeze", "--instance",
+        "variant/instance@1", "--out", "variant-doc",
+    ]);
+    let doc = ProductDocument::from_json(&s.read("variant-doc")).unwrap();
+    assert_eq!(doc.material, revised.material);
+    assert_eq!(doc.knit, revised.knit);
+    assert_eq!(doc.rest_pattern, revised.rest_pattern);
+    assert_eq!(doc.body, revised.body);
+    assert_eq!(s.read("catalog"), catalog);
+}
+
+#[test]
+fn batch_copy_refuses_invalid_later_row_and_preserves_all_paths() {
+    let s = Scratch::new();
+    s.create();
+    fs::rename(s.0.join("one"), s.0.join("catalog")).unwrap();
+    fs::hard_link(s.0.join("catalog"), s.0.join("alias")).unwrap();
+    fs::create_dir(s.0.join("directory")).unwrap();
+    fs::write(s.0.join("occupied"), "original output").unwrap();
+    let catalog = s.read("catalog");
+    let first = batch_row("first");
+    for (field, invalid, diagnostic) in [
+        ("material", "base/material@2", "missing exact revision"),
+        ("material", "base/instance@1", "expected material"),
+        ("material", "base/material@01", "expected id@positive-revision"),
+        ("instance", "base/instance@1", "fresh product and instance"),
+        ("product", "base/instance@2", "resource kind changed"),
+        ("product", "first/product@2", "duplicate destination asset ID"),
+        ("product", "first/instance@2", "duplicate destination asset ID"),
+        ("license", " ", "source and license declarations required"),
+        ("source", " ", "source and license declarations required"),
+    ] {
+        let mut invalid_row = batch_row("second");
+        invalid_row[field] = invalid.into();
+        let plan = batch_plan(vec![first.clone(), invalid_row]);
+        let run = copy_batch(&s, &plan, "bad");
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{field}={invalid}");
+        assert!(run.stdout.is_empty());
+        assert!(err.contains("variant 2") && err.contains(diagnostic), "{err}");
+        assert!(!s.0.join("bad").exists());
+        assert_eq!(s.read("plan"), plan);
+    }
+    let row = first.to_string();
+    for inadmissible in [
+        batch_plan(Vec::new()),
+        batch_plan(vec![first.clone(); 65]),
+        " ".repeat(256 * 1024 + 1),
+        format!(r#"{{"version":2,"variants":[{row}]}}"#),
+        format!(r#"{{"version":1,"variants":[{row}],"extra":true}}"#),
+        format!(r#"{{"version":1,"version":1,"variants":[{row}]}}"#),
+        format!(
+            r#"{{"version":1,"variants":[{{"product":"first/product@1","instance":"first/instance@1","source":"a","s\u006furce":"b","license":"unknown"}}]}}"#
+        ),
+        batch_plan(vec![serde_json::json!({
+            "instance": "first/instance@1", "product": "first/product@1",
+            "source": "fixture", "license": "unknown", "extra": true,
+        })]),
+    ] {
+        let run = copy_batch(&s, &inadmissible, "bad");
+        assert!(!run.status.success());
+        assert!(run.stdout.is_empty());
+        assert!(!s.0.join("bad").exists());
+    }
+
+    let plan = batch_plan(vec![first]);
+    let invalid_source = copy_batch_from(&s, &plan, "bad", "base/instance@99");
+    assert!(!invalid_source.status.success());
+    assert!(String::from_utf8_lossy(&invalid_source.stderr).contains("missing exact revision"));
+    assert!(!s.0.join("bad").exists());
+
+    for refused_path in ["catalog", "alias", "plan", "directory", "occupied"] {
+        let run = copy_batch(&s, &plan, refused_path);
+        assert!(!run.status.success(), "{refused_path}");
+        assert!(run.stdout.is_empty());
+    }
+    assert_eq!(s.read("catalog"), catalog);
+    assert_eq!(s.read("alias"), catalog);
+    assert_eq!(s.read("plan"), plan);
+    assert_eq!(s.read("occupied"), "original output");
+    assert!(s.0.join("directory").is_dir());
+
+    // A valid manifest is one publication, not one output per row; failed
+    // and occupied-destination attempts leave no partial catalog or temp file.
+    assert!(copy_batch(&s, &plan, "retry").status.success());
+    assert!(!copy_batch(&s, &plan, "retry").status.success());
+    let names = files(&s.0);
+    assert!(!names.iter().any(|name| name.extension().is_some_and(|x| x == "tmp")));
+}

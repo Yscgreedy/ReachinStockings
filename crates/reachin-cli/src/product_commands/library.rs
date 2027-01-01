@@ -1,4 +1,6 @@
 //! Offline Product V1 catalog commands. No mutable "latest" references.
+mod copy_batch;
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -20,6 +22,7 @@ const HELP: &str = "reachin-cli product-library
   index --library FILE
   copy --library FILE --from INSTANCE --product NEW_PRODUCT --instance NEW_INSTANCE
        [--material MATERIAL] --source TEXT --license TEXT --out NEW
+  copy-batch --library FILE --from INSTANCE --plan PLAN.json --out NEW
   freeze --library FILE --instance INSTANCE --out NEW
   resolve --library FILE --instance INSTANCE --out NEW
   snapshot-recipe < FROZEN.json  (checked single-project recipe and receipt on stdout)
@@ -127,7 +130,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     }
     if !matches!(
         action.as_str(),
-        "add" | "import-frozen" | "index" | "copy" | "freeze" | "resolve"
+        "add" | "import-frozen" | "index" | "copy" | "copy-batch" | "freeze" | "resolve"
     ) {
         return Err(HELP.into());
     }
@@ -181,6 +184,11 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             if library.freeze(&checked.instance)? != text {
                 return Err("import would change frozen project bytes".into());
             }
+            library.to_json()?
+        }
+        "copy-batch" => {
+            let from = key(take("--from")?)?;
+            copy_batch::apply(&mut library, &from, Path::new(take("--plan")?))?;
             library.to_json()?
         }
         "index" => index(&library)?,
