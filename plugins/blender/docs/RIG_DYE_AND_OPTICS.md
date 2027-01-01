@@ -204,10 +204,19 @@ LOD0 稀疏 chart 观察及实际 GLB 染色。chart 是观察数据，并不重
    `coverage_u8_sha256`（从顶行起逐行每像素一个字节）。
    `area` 对这个离散网格做面积合成，不能恢复网格外的细节。
 
+要在已平移和旋转的 Standard 中立体上使用同一份染色，先保存编辑结果，
+在该目录另建一份绑定，保留原有字段，将 `schema` 改为
+`reachin-blender-local-dyed-bind.v1`，添加 `placement`，其中 `body_world` 和
+`arm_world` 分别为 Mesh 和 Armature 当前的刚体世界矩阵（按行展开为 16 个数）。
+选中这两个物体，在 **Dyed Left** 选择这份左侧绑定。此路径不使用 BodySession。
+保存的 .blend 打包了材质贴图，后续重新编辑仍需保留原始资源和图层文档。
+
 [SVG 安装验收](../test_svg_dye_addon.py) 使用下方编辑器测试的参数和新的输出目录，
 把脚本名改为 `test_svg_dye_addon.py`。首次成功后用另一套全新 Blender 用户目录
 和同一输出目录，加环境变量 `REACHIN_SVG_COLD=1` 再运行一次。第二次不安装插件，
-校验源路径移走后的原生材质、打包图像及 Cycles 输出。
+校验源路径移走后的原生材质、打包图像及原位置 Cycles 输出。
+另存的 `placed-svg.blend` 通过左腿 PNG 与 SVG 混合图层对照全 PNG 绑定，
+检查贴图、骨权重、UV 和实际姿态坐标。输入归档位置见日志 `SVG_INPUT_ARCHIVE`。
 
 ### Blender 编辑局部染色（#190 / #159）
 
