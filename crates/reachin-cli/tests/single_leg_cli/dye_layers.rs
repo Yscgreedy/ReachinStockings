@@ -347,9 +347,12 @@ fn authored_mixed_mask_layout_survives_cold_reopen_and_production_dye() {
     assert_eq!(report["steps"][3]["left"]["sampler_calls"], 0);
     assert_eq!(report["steps"][3]["left"]["recomposed"], false);
     let saved: Value = serde_json::from_slice(&fs::read(edited.join("layers.json")).unwrap()).unwrap();
-    doc["layers"][1]["transform"] = serde_json::from_str(patch).unwrap();
-    doc["layers"][1]["transform"]["mirror_u"] = json!(false);
-    assert_eq!(saved, doc);
+    let mut expected: Value = serde_json::from_slice(&fs::read(base.join("layers.json")).unwrap()).unwrap();
+    expected["layers"][1]["transform"] = json!({
+        "offset":[0.125,-0.125],"scale":[0.75,1.25],"rotation_deg":90.0,
+        "mirror_u":false,"mirror_v":true,"address":["repeat","outside_zero"]
+    });
+    assert_eq!(saved, expected);
     for name in ["right-mask.png", "right-dye.png", "right-craft.png"] {
         assert_eq!(fs::read(base.join(name)).unwrap(), fs::read(edited.join(name)).unwrap());
     }
@@ -367,6 +370,8 @@ fn authored_mixed_mask_layout_survives_cold_reopen_and_production_dye() {
     for lod in 0..3 {
         let name = format!("stocking_lod{lod}.glb");
         let (before, after) = base_view_compare(&before_glbs.join(&name), &after_glbs.join(&name));
+        assert_eq!(before.len(), 256 * 256 * 4);
+        assert_eq!(after.len(), before.len());
         assert!(before.chunks_exact(4).zip(after.chunks_exact(4)).any(|(a, b)| a[..3] != b[..3]));
         assert!(before.chunks_exact(4).zip(after.chunks_exact(4)).all(|(a, b)| a[3] == b[3]));
     }
