@@ -31,8 +31,31 @@ struct Band {
     roughness_factor: f64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrintSpec {
+    version: u32,
+    chart_map_sha256: String,
+    prints: Vec<FacePrint>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FacePrint {
+    source_triangle: u32,
+    enabled: bool,
+    dye_coverage: f64,
+    linear_rgb: [f64; 3],
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Effect {
+    Roughness(f32),
+    Print([f32; 3]),
+}
+
 pub(crate) struct Plan {
-    factors: [BTreeMap<usize, f32>; 3],
+    factors: [BTreeMap<usize, Effect>; 3],
     pub receipt: Value,
 }
 
@@ -63,8 +86,16 @@ impl Plan {
     pub fn compile(
         input: &[u8], product: &AssetRef, map: &ChartMap, faces: &[SourceFaceReference],
         retained: &RetainedLodReference,
-    ) -> Result<Self, String> {
-        let spec: Finish = serde_json::from_value(unique_json(input)?).map_err(|e| e.to_string())?;
+    ) -> Result<Option<Self>, String> {
+        let value = unique_json(input)?;
+        if value["version"] == 2 {
+            if value["prints"].as_array().is_none_or(|items| items.iter().any(|p| !p.is_object())) {
+                return Err("prints must be an array of objects".into());
+            }
+            let spec: PrintSpec = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            return Self::print(input, spec, map, faces, retained);
+        }
+        let spec: Finish = serde_json::from_value(value).map_err(|e| e.to_string())?;
         let chart = map.checked_chart();
         let zone = match chart.identity().region {
             Region::Knee => Zone::Knee,
@@ -117,7 +148,7 @@ impl Plan {
         if compiled.rows().iter().any(|row| row.unsupported.is_some()) {
             return Err("unsupported finish program".into());
         }
-        let mut factors: [BTreeMap<usize, f32>; 3] = Default::default();
+        let mut factors: [BTreeMap<usize, Effect>; 3] = Default::default();
         let mut records = vec![];
         let mut boxes = vec![];
         for face in faces {
@@ -142,7 +173,7 @@ impl Plan {
             }
             if factor < 1.0 {
                 for (lod, &id) in indices.iter().enumerate() {
-                    if factors[lod].insert(id, factor).is_some() {
+                    if factors[lod].insert(id, Effect::Roughness(factor)).is_some() {
                         return Err("duplicate zone output triangle".into());
                     }
                 }
@@ -153,8 +184,69 @@ impl Plan {
         if records.len() != map.authored_face_count() || factors[0].is_empty() {
             return Err("zone finish has no effective retained coverage".into());
         }
-        Ok(Self { factors, receipt: json!({"version":1,"sampling":"authored_face_centroid",
-            "input_sha256":sha(input),"nominal_panel":report,"faces":records}) })
+        Ok(Some(Self { factors, receipt: json!({"version":1,"sampling":"authored_face_centroid",
+            "input_sha256":sha(input),"nominal_panel":report,"faces":records}) }))
+    }
+
+    // One explicit full triangle. The centroid is provenance, not a UV mask.
+    fn print(
+        input: &[u8], spec: PrintSpec, map: &ChartMap, faces: &[SourceFaceReference],
+        retained: &RetainedLodReference,
+    ) -> Result<Option<Self>, String> {
+        let chart = map.checked_chart();
+        if spec.version != 2 || spec.chart_map_sha256 != sha(&map.input_bytes()) {
+            return Err("invalid face print chart digest".into());
+        }
+        let ink = match spec.prints.as_slice() {
+            [] => return Ok(None),
+            [ink] => ink,
+            _ => return Err("at most one face print".into()),
+        };
+        if !(0.0..=1.0).contains(&ink.dye_coverage)
+            || ink.linear_rgb.iter().any(|v| !(0.0..=1.0).contains(v))
+        {
+            return Err("print dye coverage and linear RGB must be in [0,1]".into());
+        }
+        if !ink.enabled || ink.dye_coverage == 0.0 || ink.linear_rgb == [1.; 3] {
+            return Ok(None);
+        }
+        if map.authored_face_count() != 1 || chart.identity().mapping_version != 1
+            || !matches!(chart.identity().region, Region::Knee | Region::Ankle)
+            || chart.course_end() != CourseEnd::HalfOpen
+            || u64::from(chart.rest().needles.get()) * u64::from(chart.rest().courses.get()) > 1_000_000
+        {
+            return Err("print requires one bounded half-open knee or ankle face".into());
+        }
+        let source = ink.source_triangle;
+        let reference = map.authored_reference(source).ok_or("print source not authored")?;
+        reserve(reference, &mut Vec::new())?;
+        let mut matches = faces.iter().enumerate().filter(|(_, f)| f.source_triangle == source);
+        let (i, face) = matches.next().ok_or("missing print source")?;
+        if matches.next().is_some() || face.barycentric != [[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]] {
+            return Err("print rejects split or clipped faces".into());
+        }
+        let sample = map.replay_sample(source, face.source_vertices, [1./3.; 3])?;
+        let mut ids = [i; 3];
+        for (dst, fates) in ids[1..].iter_mut().zip([&retained.lod1, &retained.lod2]) {
+            let Some(FaceRetention::Retained { output_triangle }) = fates.get(i) else {
+                return Err("print source not retained at every LOD".into());
+            };
+            *dst = *output_triangle as usize;
+        }
+        // Linear subtractive tint only. Neither support nor opacity is rescaled.
+        let rgb = ink.linear_rgb.map(|c| (1. - ink.dye_coverage * (1. - c)) as f32);
+        if rgb == [1.; 3] {
+            return Err("print below factor precision".into());
+        }
+        Ok(Some(Self {
+            factors: ids.map(|id| BTreeMap::from([(id, Effect::Print(rgb))])),
+            receipt: json!({"version":2,"sampling":"whole_retained_face",
+                "input_sha256":sha(input),"chart_map_sha256":spec.chart_map_sha256,
+                "faces":[{"source_triangle":source,"source_vertices":face.source_vertices,
+                    "triangles":ids,"centroid_address":sample.reference.address,
+                    "dye_coverage":ink.dye_coverage,"linear_rgb":ink.linear_rgb,
+                    "base_color_factor":[rgb[0],rgb[1],rgb[2],1.0]}]}),
+        }))
     }
 
     pub fn pack(&self, lod: usize, doc: &GlbDocument) -> Result<Vec<u8>, String> {
@@ -179,21 +271,34 @@ impl Plan {
         let mut primitives = vec![];
         let mut slices = vec![];
         let mut start = 0;
-        let factor = |i| self.factors[lod].get(&i).copied().unwrap_or(1.);
+        let factor = |i| self.factors[lod].get(&i).copied();
         let first_new = g["accessors"].as_array().unwrap().len();
         while start < count/3 {
             let value = factor(start);
             let mut end = start + 1;
             while end < count/3 && factor(end) == value { end += 1; }
-            let slot = if value == 1. { 0 } else {
-                *slots.entry(value.to_bits()).or_insert_with(|| {
+            let slot = if let Some(effect) = value {
+                let key = match effect {
+                    Effect::Roughness(v) => (v.to_bits(), None),
+                    Effect::Print(rgb) => {
+                        if base["pbrMetallicRoughness"].get("baseColorFactor").is_some() {
+                            return Err("print requires implicit white base factor".into());
+                        }
+                        (0, Some(rgb.map(f32::to_bits)))
+                    }
+                };
+                *slots.entry(key).or_insert_with(|| {
                     let mut mat = base.clone();
                     mat["name"] = json!(format!("Zone_finish_{}", materials.len()));
-                    mat["pbrMetallicRoughness"]["roughnessFactor"] = json!(value);
+                    let pbr = &mut mat["pbrMetallicRoughness"];
+                    match effect {
+                        Effect::Roughness(v) => pbr["roughnessFactor"] = json!(v),
+                        Effect::Print([r,g,b]) => pbr["baseColorFactor"] = json!([r,g,b,1.0]),
+                    }
                     materials.push(mat);
                     materials.len()-1
                 })
-            };
+            } else { 0 };
             let mut slice = accessor.clone();
             slice["byteOffset"] = json!(start * 12);
             slice["count"] = json!((end-start) * 3);
