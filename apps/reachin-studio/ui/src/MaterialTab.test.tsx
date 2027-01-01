@@ -408,6 +408,33 @@ test("mounted TSX MaterialTab covers all 4 sub-tabs, deferred sliders, and Canva
     // VBD dynamics controls
     await app.press("id:mech-dynamics-enabled");
     expect(snap().industrial_draft.dynamics.enabled).toBe(true);
+    expect(snap().industrial_ui.dynamics_maxima).toEqual([1.5, 0.1, 0.5]);
+    close(snap().industrial_ui.dynamics_defaults[2], 0.02);
+    expect(snap().industrial_ui.tension_defaults.map((v) => Math.round(v * 100) / 100))
+      .toEqual([1, 1, 1, 1, 5, 30, 4, 0.3]);
+    // The mounted editor now exposes the full core-authorized range.
+    const enterBending = async (value: string) => {
+      await app.press("id:mech-bending-value-btn");
+      await app.clear("id:mech-bending-input");
+      await app.paste("id:mech-bending-input", { text: value });
+      await app.submit("id:mech-bending-input");
+    };
+    await enterBending("0.02");
+    close(Number(snap().industrial_draft.dynamics_fields[1]), 0.02);
+    await enterBending("0.1");
+    close(Number(snap().industrial_draft.dynamics_fields[1]), 0.1);
+    const bendingBefore = snap();
+    const bendingRev = bridge.recipeRevision;
+    await enterBending("0.100001");
+    expect(bridge.recipeRevision).toBe(bendingRev);
+    expect(snap().recipe).toEqual(bendingBefore.recipe);
+    expect(snap().industrial_draft).toEqual(bendingBefore.industrial_draft);
+    expect(text("mech-bending-input-error").includes("有效数值")).toBe(true);
+    // A rejected edit stays open; re-submit the existing value unchanged.
+    await app.clear("id:mech-bending-input");
+    await app.paste("id:mech-bending-input", { text: "0.1" });
+    await app.submit("id:mech-bending-input");
+    expect(bridge.recipeRevision).toBe(bendingRev);
     await app.press("id:mech-region-ankle");
     expect(snap().industrial_draft.dynamics.region).toBe("ankle");
     await app.press("id:mech-hysteresis");

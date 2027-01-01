@@ -6,7 +6,7 @@ use reachin_core::{
     StyleProfile, create_design, find_accessory_kit, find_preset,
 };
 use reachin_core::industrial::IndustrialSpec;
-use reachin_export::{DisplayCamera, export_package_with_blender_knit_axis, export_package_with_camera};
+use reachin_export::{DisplayCamera, export_package_with_blender_knit_axis, export_package_with_camera, export_package_with_toe_contact};
 
 mod adaptive_refinement;
 mod material_look;
@@ -39,6 +39,7 @@ fn print_usage() {
     eprintln!("  reachin-cli migrate-product --recipe <path.rsk.json> --namespace <id>");
     eprintln!("  reachin-cli export-product --document <product.json> --out <new-dir> [--external-body <path.obj|path.glb>] [export options, except --body/--body-axes/--body-units; no --preset/--recipe/--industrial]");
     eprintln!("  reachin-cli yarn-sample --spec <spec.json> --out <dir> [--stretch <0.75..2.75>]");
+    eprintln!("  reachin-cli yarn-sample --staple <coupon.json> --out <new-dir>");
     eprintln!("  reachin-cli validate-industrial (--spec <spec.json> | --recipe <path.rsk.json>) [--coupon-json]");
     eprintln!(
         "  reachin-cli dynamic-experiment (--spec <spec.json> [--preset <id>] | --recipe <path.rsk.json>) --out <dir> [--region <knee|ankle>] [--dt <sec>] [--ablation]"
@@ -50,11 +51,12 @@ fn print_usage() {
         "  reachin-cli adaptive-refinement --out <new-dir> [--preset <id> | --recipe <path.rsk.json>] [--budget <4x|16x|u32>] [--max-level <1|2|3>] [--curvature-weight <f32>] [--contact-weight <f32>] [--strain-weight <f32>] [--geometry-only] [--contact-reconstruct] [--body <path.obj|path.glb> [--body-axes <axes|auto> [--body-units <m|dm|cm|mm>]]]"
     );
     eprintln!(
-        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--blender-knit-axis] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--anisotropy <auto|0..1>] [--axis-rotation <auto|0..1>] [--micro-normal <auto|0..1>] [--roughness-variation <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
+        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--blender-knit-axis | --toe-contact] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--anisotropy <auto|0..1>] [--axis-rotation <auto|0..1>] [--micro-normal <auto|0..1>] [--roughness-variation <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
     );
     eprintln!(
         "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--anisotropy <auto|0..1>] [--axis-rotation <auto|0..1>] [--micro-normal <auto|0..1>] [--roughness-variation <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
     );
+    eprintln!("  --toe-contact: guarded closed-pantyhose fit, neutral bundled Standard/Athletic only; use --fit-basis target-neutral and a new output directory");
     eprintln!("  --blender-knit-axis: use the baked UV line field in Blender 5.3+; requires a new output directory");
     eprintln!("  --body-axes: y_up_positive_z | y_up_negative_z | z_up_positive_y | z_up_negative_y (pair with --body-units), or auto alone");
 }
@@ -822,15 +824,27 @@ fn validate_industrial(args: &[String]) -> Result<(), String> {
 }
 
 fn yarn_sample(args:&[String])->Result<(),String>{
-    let (mut path,mut out,mut stretch)=(None,None,None);
+    let (mut path,mut out,mut stretch,mut staple)=(None,None,None,None);
     for pair in args.chunks(2){
         let [key,value]=pair else{return Err("Missing argument value".into());};
         match key.as_str(){
             "--spec" if path.is_none()=>path=Some(value),
+            "--staple" if staple.is_none()=>staple=Some(value),
             "--out" if out.is_none()=>out=Some(PathBuf::from(value)),
             "--stretch" if stretch.is_none()=>stretch=Some(value.parse::<f64>().map_err(|_|"Invalid stretch")?),
             _=>return Err(format!("Unknown or duplicate option {key}")),
         }
+    }
+    if let Some(coupon) = staple {
+        use std::io::Read;
+        if path.is_some() || stretch.is_some() {
+            return Err("--staple cannot be combined with --spec or --stretch".into());
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(coupon)
+            .and_then(|file| file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes))
+            .map_err(|e| format!("{coupon}: {e}"))?;
+        return reachin_export::staple_sample::export(&bytes, &out.ok_or("Missing --out")?);
     }
     let spec=load_industrial(path.ok_or("Missing --spec")?)?;
     reachin_export::yarn::export_sample(&spec,stretch.unwrap_or(1.),&out.ok_or("Missing --out")?)
@@ -942,6 +956,7 @@ fn main() -> ExitCode {
             let mut out_dir: Option<PathBuf> = None;
             let mut overrides = ExportOverrides::default();
             let mut blender_knit_axis = false;
+            let mut toe_contact = false;
 
             let mut i = 1;
             while i < args.len() {
@@ -955,6 +970,10 @@ fn main() -> ExitCode {
                     }
                 }
                 match args[i].as_str() {
+                    "--toe-contact" if !toe_contact => {
+                        toe_contact = true;
+                        i += 1;
+                    }
                     "--blender-knit-axis" if !blender_knit_axis => {
                         blender_knit_axis = true;
                         i += 1;
@@ -1026,7 +1045,13 @@ fn main() -> ExitCode {
             }
 
             let camera = overrides.display_camera.unwrap_or_default();
-            let result = if blender_knit_axis {
+            if toe_contact && blender_knit_axis {
+                eprintln!("--toe-contact and --blender-knit-axis cannot be combined");
+                return ExitCode::FAILURE;
+            }
+            let result = if toe_contact {
+                export_package_with_toe_contact(&recipe, &out_dir, camera)
+            } else if blender_knit_axis {
                 export_package_with_blender_knit_axis(&recipe, &out_dir, camera)
             } else {
                 export_package_with_camera(&recipe, &out_dir, camera)
