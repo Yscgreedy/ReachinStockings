@@ -1,6 +1,6 @@
 # `reachin-cli` Command Reference
 
-Verified against `main` (`d427521fcc95bfa60109228b3d8a183959881f35`) in [`crates/reachin-cli/src/main.rs`](../crates/reachin-cli/src/main.rs) (`main` dispatch). The table covers all 20 top-level commands. Run with `cargo run --locked -p reachin-cli -- <command> ...`. With no command or an unknown command, the usage is printed and the process exits unsuccessfully; `product-library --help` has its own successful help entry.
+Verified against `main` (`d427521fcc95bfa60109228b3d8a183959881f35`) in [`crates/reachin-cli/src/main.rs`](../crates/reachin-cli/src/main.rs) (`main` dispatch). The table covers 21 top-level commands, including the new V1 external-contact-query handler without a historical dispatch line number. Run with `cargo run --locked -p reachin-cli -- <command> ...`. With no command or an unknown command, the usage is printed and the process exits unsuccessfully; `product-library --help` has its own successful help entry.
 
 | Command | Dispatch line | Handler | Role |
 | --- | --- | --- | --- |
@@ -17,6 +17,7 @@ Verified against `main` (`d427521fcc95bfa60109228b3d8a183959881f35`) in [`crates
 | `export-charted-pair` | 871 | `charted_pair::run` | Export neutral charted-pair GLB, recipe, and receipt |
 | `single-leg` | 878 | `single_leg::run` | Export a single-leg package with optional chart/dye layers |
 | `single-leg-damage` | 882 | `damage_leg::run` | Export a single-leg package with zero or one active local hole/thinning mark |
+| `external-contact-query` | — | `external_contact_query::run` | Validate an authored external-collider set and query geometric point distances/SDF diagnostic estimates |
 | `regional-fit` | 886 | `regional_fit::run` | Compute regional fit report for a single-leg package |
 | `wear-targets` | 890 | `wear_targets::run` | Evaluate wear targets against a single-leg fit request |
 | `yarn-sample` | 894 | `yarn_sample` | Export yarn sample data from an industrial spec |

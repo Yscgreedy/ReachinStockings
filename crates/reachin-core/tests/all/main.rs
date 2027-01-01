@@ -1,3 +1,4 @@
+mod external_contact_contract;
 mod fabric;
 mod fabric_legacy;
 mod knit_structure;

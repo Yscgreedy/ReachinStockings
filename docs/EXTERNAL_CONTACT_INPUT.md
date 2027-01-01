@@ -8,6 +8,12 @@
 - `query_sdf_estimate`：显式查询作者给出的局部米制 SDF 网格（nearest/trilinear），域外无结果；不替换 authored surface 距离，不当作物理压力。
 - 输入 capability 不构成连续接触或完整面安全证书。闭合三角网仅检查边界拓扑与体积，未获自交/全域符号证书，降级 DiagnosticOnly；SDF 误差界尚未独立认证，无论是否提供均仅诊断。两类仍提供明确标注的几何估计。
 
-现有 12 块名义鞋板、解析正控、负控和新增诊断分级验收命令为 `cargo test --locked -p reachin-core --test external_contact_contract`（本次新基线 CI 结果另见 PR）。没有生产调用默认路径，不声称真实鞋内压力、实时 CCD、人体/袜体安全或真实材料标定。
+现有 12 块名义鞋板、解析正控、负控和新增诊断分级验收命令为 `cargo test --locked -p reachin-core --test all external_contact_contract`（本次新基线 CI 结果另见 PR）。没有生产调用默认路径，不声称真实鞋内压力、实时 CCD、人体/袜体安全或真实材料标定。
 
-下一步：显式 CLI 的 collider-set JSON 验证/查询入口，之后由宿主传递同一版本化契约。#244/#245 的几何求解和动态重放独立审计，不以该输入契约作为安全证明。
+## 实际 CLI 入口
+
+`cargo run --locked -p reachin-cli -- external-contact-query --input request.json`
+
+JSON 请求为 `{"schema_version":1,"collider_set":{...},"queries":[{"collider_id":"shoe_liner","point_m":[0,0.02,0]}]}`，`collider_set` 使用上述 Rust V1 的 serde 表示。省略 queries 可仅验证。stdout 只输出一个完整版本化 JSON，含原输入字节 SHA256、collider 元数据及逐点 authored_surface / 单独 SDF estimate；未知或无效输入拒绝且无 stdout。8 MiB 输入、64 碰撞物、4096 查询、15 万顶点/10 万三角面、500 万点面预算限制。未写任何文件或修改原输入。
+
+下一步由宿主向同一版本化契约传递作者指定边界。#244/#245 的几何求解和动态重放独立审计，不以输入契约作为安全证明。

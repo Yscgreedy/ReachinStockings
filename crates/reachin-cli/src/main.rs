@@ -17,6 +17,7 @@ mod pattern_layers;
 mod product_commands;
 mod single_leg;
 mod damage_leg;
+mod external_contact_query;
 mod regional_fit;
 mod wear_targets;
 
@@ -29,6 +30,7 @@ fn print_usage() {
     eprintln!("  reachin-cli single-leg --wardrobe <wardrobe.json> --overrides <leg_overrides.json> --out <new-dir> [--chart-map <chart_map.json> [--chart-retained-lods [--zone-bands <bands.json>]]] [--dye-layers <retained-layers.json> [--dye-filter area]]");
     eprintln!("  reachin-cli single-leg-damage --wardrobe <wardrobe.json> --overrides <leg_overrides.json> --chart-map <chart_map.json> --damage-binding <damage_binding.json> --out <new-dir>");
     eprintln!("    single-leg-damage accepts zero or one active hole/thinning mark (severity > 0)");
+    eprintln!("  reachin-cli external-contact-query --input <request.json>");
     eprintln!("  reachin-cli regional-fit --package <single-leg-dir> --input <request.json> --out <new-regional_fit.json>");
     eprintln!("  reachin-cli wear-targets --package <single-leg-dir> --fit-input <regional-request.json> --input <wear-targets.json> --out <new-report.json>");
     eprintln!("  reachin-cli list-presets");
@@ -882,6 +884,13 @@ fn main() -> ExitCode {
         "single-leg-damage" => match damage_leg::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => { eprintln!("Local damage: {e}"); ExitCode::FAILURE }
+        },
+        "external-contact-query" => match external_contact_query::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("External collider query: {error}");
+                ExitCode::FAILURE
+            }
         },
         "regional-fit" => match regional_fit::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
