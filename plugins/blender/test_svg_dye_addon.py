@@ -6,16 +6,19 @@ from pathlib import Path
 import runpy
 import struct
 import sys
+import tempfile
 from unittest.mock import patch
 import zlib
 
 import bpy
+from mathutils import Matrix, Vector
 
 HERE = Path(__file__).resolve().parent
 before = list(sys.path)
 sys.path.insert(0, str(HERE))
 try:
     import test_dye_editor_addon as editor
+    from test_session_dyed_attachment import _readback, _same_readback
 finally:
     sys.path[:] = before
 f = editor.fixture
@@ -122,9 +125,103 @@ def negative(binding, pair, lib, abi):
     assert snapshot == editor.package(binding.parent)
 
 
+def placed_binding(path, placement):
+    doc = json.loads(path.read_bytes())
+    doc.update(schema="reachin-blender-local-dyed-bind.v1", placement=placement)
+    return f.write(path.with_name("placed.json"), doc)
+
+
+def placed_readback(names, placement):
+    body, arm = bpy.data.objects["Surface"], bpy.data.objects["Control"]
+    obj, = [o for o in bpy.context.scene.objects if "reachin_native_attachment" in o]
+    assert obj.parent == body and obj["reachin_attachment_side"] == "left"
+    assert json.loads(obj["reachin_local_bind"]) == dict(
+        schema="reachin-blender-local-dyed-bind.v1", placement=placement)
+    result = _readback(obj, body, arm, names)
+    assert len(result["signature"][0]) == 594 and len(result["signature"][2]) == 3117
+    assert len(result["packed"]) >= 4
+    world = Matrix([placement["body_world"][i:i+4] for i in range(0, 16, 4)])
+    for co, point in zip(result["signature"][0], result["pose"][0], strict=True):
+        assert (world @ Vector(co) - Vector(point)).length <= 1e-5
+    return obj, result
+
+
+def placed(pair, names, legacy, reference, revision, old, expected, receipt, materials, lib):
+    body, arm = pair[:2]
+    move = Matrix.Translation((1.25, -2.5, 0.375)) @ Matrix.Rotation(0.69, 4, "Z")
+    for obj in (body, arm):
+        obj.matrix_world = move @ obj.matrix_world
+    bpy.context.view_layer.update()
+    placement = {key: [x for row in obj.matrix_world for x in row]
+                 for key, obj in (("body_world", body), ("arm_world", arm))}
+    original = f.source_snapshot(body, arm)
+    control = placed_binding(legacy, placement)
+    png = placed_binding(reference, placement)
+    vector = placed_binding(revision, placement)
+    src = vector.parent / SVG_NAME
+    snapshot = editor.package(vector.parent)
+    try:
+        src.write_bytes(SVG + b" ")
+        f.reject(vector, "LEFT", False, "SVG SHA-256 mismatch", pair, lib)
+        src.unlink()
+        f.reject(vector, "LEFT", False, "SVG unavailable", pair, lib)
+    finally:
+        src.write_bytes(SVG)
+    assert snapshot == editor.package(vector.parent)
+    stale = copy.deepcopy(placement)
+    stale["arm_world"][3] += 0.01
+    broken = f.write(vector.with_name("stale.json"), dict(json.loads(vector.read_bytes()), placement=stale))
+    f.reject(broken, "LEFT", False, "stale arm_world", pair, lib)
+
+    for path in (control, png, vector):
+        assert f.bind(path) == {"FINISHED"}
+        assert f.source_snapshot(body, arm) == original and lib.reachin_live_handle_count() == 0
+        obj, result = placed_readback(names, placement)
+        assert f.image_data(obj, BASE) == (old if path == control else expected)
+        if path == control:
+            baseline = result
+        else:
+            for key in ("native", "signature", "pose"):
+                assert result[key] == baseline[key], key
+            assert result["dyed"]["recipe"] == baseline["dyed"]["recipe"]
+            assert result["packed"].keys() == baseline["packed"].keys()
+            for label, texture in baseline["packed"].items():
+                if not label.endswith("/" + BASE):
+                    assert result["packed"][label] == texture
+            if path == png:
+                oracle = result
+        if path != vector:
+            f.tidy(obj, materials)
+    # Only the retained document and mask provenance may differ from the PNG oracle.
+    png_layers = oracle["dyed"]["dye_layers"]
+    assert png_layers["document_sha256"] != receipt["document_sha256"]
+    digest = f.sha(gray_png())
+    diagonal = dict(file=f"png-mask-v1-{digest}.png", sha256=digest)
+    assert sorted(png_layers["resources"], key=lambda r: r["file"]) == sorted(
+        [receipt["resources"][0], diagonal], key=lambda r: r["file"])
+    assert result["dyed"]["dye_layers"] == receipt
+    _same_readback(result, dict(oracle, dyed=dict(oracle["dyed"], dye_layers=receipt)))
+    verify_packed(receipt)
+    assert bpy.ops.wm.save_as_mainfile(filepath=str(OUT / "placed-svg.blend")) == {"FINISHED"}
+    f.write(OUT / "placed.json", dict(names=names, placement=placement, oracle=oracle, receipt=receipt))
+    print("PLACED_SVG_PASS", result["base"], flush=True)
+
+
+def placed_cold():
+    assert "reachin_stockings" not in sys.modules
+    assert not any(p.is_dir() for p in OUT.iterdir())
+    assert bpy.ops.wm.open_mainfile(filepath=str(OUT / "placed-svg.blend")) == {"FINISHED"}
+    state = json.loads((OUT / "placed.json").read_bytes())
+    _, result = placed_readback(state["names"], state["placement"])
+    oracle = state["oracle"]
+    _same_readback(result, dict(oracle, dyed=dict(oracle["dyed"], dye_layers=state["receipt"])))
+    verify_packed(state["receipt"])
+    print("PLACED_SVG_COLD_PASS", result["base"], flush=True)
+
+
 def main():
     OUT.mkdir()
-    pair, _ = f.reference()
+    pair, names = f.reference()
     body, arm, semantic, rig = pair
     os.environ.pop("REACHIN_FFI_LIB", None)
     archive = runpy.run_path(str(HERE / "build_zip.py"))["build_zip"](OUT / "addon.zip", f.LIB)
@@ -184,10 +281,12 @@ def main():
     assert bpy.ops.wm.save_as_mainfile(filepath=str(OUT / "svg.blend")) == {"FINISHED"}
     f.write(OUT / "report.json", dict(receipt=receipt, delta=delta, png_max_delta=parity,
                                      lib_sha256=f.sha(loaded.read_bytes())))
-    evidence = OUT / "evidence"
-    evidence.mkdir()
+    f.tidy(obj, materials)
+    placed(pair, names, legacy, reference, revision, old, expected, receipt, materials, lib)
+    evidence = Path(tempfile.mkdtemp(prefix="svg-input-evidence-", dir=OUT.parent))
+    print("SVG_INPUT_ARCHIVE", evidence, flush=True)
     for folder in list(OUT.iterdir()):
-        if folder.is_dir() and folder != evidence:
+        if folder.is_dir():
             folder.rename(evidence / folder.name)
     print("SVG_DYE_PASS", delta, parity, flush=True)
 
@@ -204,8 +303,11 @@ def cold():
     delta = f.maxdelta(expected, f.render("cold"))
     assert delta <= 1e-6, delta
     print("SVG_DYE_COLD_PASS", delta, flush=True)
+    placed_cold()
 
 
 if __name__ == "__main__":
-    assert bpy.app.background and bpy.app.version == (5, 3, 0) and bpy.app.build_hash == b"02f0899d78e3"
+    if not __debug__ or not bpy.app.background or bpy.data.filepath:
+        raise RuntimeError("requires a fresh background process with assertions")
+    assert bpy.app.version == (5, 3, 0) and bpy.app.build_hash == b"02f0899d78e3"
     cold() if os.getenv("REACHIN_SVG_COLD") == "1" else main()
