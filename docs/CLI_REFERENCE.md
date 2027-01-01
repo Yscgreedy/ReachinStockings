@@ -19,7 +19,7 @@ Verified against `main` (`d427521fcc95bfa60109228b3d8a183959881f35`) in [`crates
 | `single-leg-damage` | 882 | `damage_leg::run` | Export a single-leg package with zero or one active local hole/thinning mark |
 | `regional-fit` | 886 | `regional_fit::run` | Compute regional fit report for a single-leg package |
 | `wear-targets` | 890 | `wear_targets::run` | Evaluate wear targets against a single-leg fit request |
-| `yarn-sample` | 894 | `yarn_sample` | Export yarn sample data from an industrial spec |
+| `yarn-sample` | 894 | `yarn_sample` | Export yarn sample data from an industrial spec, or an explicit V1 staple coupon asset |
 | `validate-industrial` | 898 | `validate_industrial` | Validate an industrial spec or recipe (optional `--coupon-json`) |
 | `dynamic-experiment` | 905 | `run_dynamic_experiment` | Run knee/ankle dynamic experiment (optional `--ablation`) |
 | `decoupled-dynamics` | 912 | `run_decoupled_dynamics` | Run decoupled dynamics report (`--max-level 0\|1\|2`) |
@@ -33,6 +33,11 @@ Common export flags (the `parse_common_flag` helper): `--resolution <256..4096>`
 - `export-product`: use the ProductDocument body binding; `--external-body` only supplies its required external resource and must match the authored mesh path when present. It cannot replace a bundled body or override the axes/units; `--body`, `--body-axes`, and `--body-units` are rejected here.
 - `single-leg` / `single-leg-damage`: use the exact wardrobe and leg-overrides package described in [the single-leg V1 contract](../validation/single-leg-v1/README.md). The body library (`reachin-body`) is not a separate CLI executable.
 - `single-leg --chart-map MAP --chart-retained-lods --zone-bands FILE` emits [face-constant roughness (V1) or one-face RGB tint (V2) companions](PRODUCT_ZONES.md) for exact Standard knee or ankle faces. Import `zone_lod*.glb` directly with a standard glTF importer; the managed single-leg Blender package importer rejects this opt-in directory. For managed import, export to a new directory without `--zone-bands`.
+
+## Yarn sample assets
+
+- Existing `yarn-sample --spec SPEC --out DIR [--stretch 0.75..2.75]` remains unchanged.
+- `yarn-sample --staple COUPON --out NEW_DIR` exports actual finite body/hair tube surfaces of the explicit [V1 staple coupon](../validation/staple-v1/README.md) to `staple.obj` (meters, right-handed Y-up, X yarn axis). It also writes per-object radius/mass metadata and exact input bytes. No default garment change, stretch override, or plating geometry is implied. Import the OBJ as a mesh in a DCC; this is a representative coupon, not full-yarn geometry or calibrated cloth appearance.
 
 ## Pattern layers and local library
 
