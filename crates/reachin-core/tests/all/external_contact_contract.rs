@@ -114,11 +114,12 @@ fn loads_and_validates_all_12_nominal_shoe_panels() {
     };
     let validated = validate_collider_set(&set).expect("all 12 nominal panels must validate");
     assert_eq!(validated.len(), 12);
-    assert!(validated.warnings.is_empty());
+    assert_eq!(validated.warnings.len(), 12);
 
     for (id, case) in &fixture.cases {
         let col = validated.get(id).expect("collider must be present");
-        assert_eq!(col.capability, ColliderCapability::ConstraintGrade);
+        assert_eq!(col.capability, ColliderCapability::DiagnosticOnly);
+        assert_eq!(col.warnings[0].code, "open_mesh_side_not_certified");
         assert_eq!(col.category, ObstacleCategory::ShoeLiner);
 
         let [x0, x1, z0, z1] = case.panel_bounds_m;
@@ -563,4 +564,99 @@ fn mesh_orientation_validation_does_not_certify_global_signed_distance() {
     assert_eq!(col.capability, ColliderCapability::DiagnosticOnly);
     assert!(col.warnings.iter().any(|w| w.code == "closed_mesh_geometry_not_certified"));
     assert_eq!(query_point(col, [0.0; 3]).capability, ColliderCapability::DiagnosticOnly);
+}
+
+fn open_patch(vertices: Vec<[f64; 3]>, triangles: Vec<[u32; 3]>) -> ExternalColliderSet {
+    let mut set = ExternalColliderSet::empty(0.0);
+    set.colliders.push(make_collider(
+        "patch",
+        ColliderSurface::OpenSingleSided {
+            vertices,
+            triangles,
+            contact_normal_sign: 1.0,
+            valid_domain_bounds: [[-3.0; 3], [3.0; 3]],
+        },
+    ));
+    set
+}
+
+#[test]
+fn conflicting_open_face_winding_is_rejected_in_both_row_orders() {
+    let vertices = vec![
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        // Exact coincident geometry under distinct indices.
+        [0.0, -0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ];
+    for mut triangles in [vec![[0, 2, 1], [4, 5, 6]], vec![[0, 2, 1], [3, 2, 1]]] {
+        assert!(matches!(
+            validate_collider_set(&open_patch(vertices.clone(), triangles.clone())),
+            Err(ExternalContactError::InvalidMesh { .. })
+        ));
+        triangles.reverse();
+        assert!(matches!(
+            validate_collider_set(&open_patch(vertices.clone(), triangles)),
+            Err(ExternalContactError::InvalidMesh { .. })
+        ));
+    }
+    let valid = validate_collider_set(&open_patch(vertices, vec![[0, 2, 1], [1, 2, 3]])).unwrap();
+    let col = valid.get("patch").unwrap();
+    assert_eq!(col.capability, ColliderCapability::DiagnosticOnly);
+    let q = query_point(col, [0.25, 0.1, 0.25]);
+    assert_eq!(q.sign, SignedStatus::Outside);
+    assert!((q.min_distance_m - 0.1).abs() < 1e-12);
+}
+
+#[test]
+fn conflicting_nearest_faces_or_zero_edge_normal_are_unknown_in_both_orders() {
+    let separated = vec![
+        [0.0, -0.01, 0.0], [1.0, -0.01, 0.0], [0.0, -0.01, 1.0],
+        [0.0, 0.01, 0.0], [1.0, 0.01, 0.0], [0.0, 0.01, 1.0],
+    ];
+    let folded = vec![
+        [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 2.0],
+    ];
+    for (vertices, mut triangles, point) in [
+        (separated, vec![[0, 2, 1], [3, 4, 5]], [0.25, 0.0, 0.25]),
+        (folded, vec![[0, 2, 1], [0, 1, 3]], [0.25, 0.01, -0.01]),
+    ] {
+        for _ in 0..2 {
+            let validated = validate_collider_set(&open_patch(vertices.clone(), triangles.clone())).unwrap();
+            let q = query_point(validated.get("patch").unwrap(), point);
+            assert_eq!(q.sign, SignedStatus::Unknown);
+            assert_eq!(q.unknown_coverage, 1.0);
+            assert!(q.source_triangle.is_none());
+            assert!(q.min_distance_m.is_finite() && q.min_distance_m > 0.0);
+            triangles.reverse();
+        }
+    }
+}
+
+#[test]
+fn finite_extreme_values_do_not_turn_overflow_into_surface_contact() {
+    let mut c = make_collider(
+        "overflow",
+        ColliderSurface::AnalyticBox {
+            min: [-1.0; 3],
+            max: [1.0; 3],
+            interior_allowed: false,
+        },
+    );
+    c.transform.translation[0] = -1e308;
+    let mut set = ExternalColliderSet::empty(0.0);
+    set.colliders.push(c);
+    let validated = validate_collider_set(&set).unwrap();
+    let q = query_point(validated.get("overflow").unwrap(), [1e308, 0.0, 0.0]);
+    assert_eq!(q.sign, SignedStatus::Unknown);
+    assert!(!q.min_distance_m.is_finite());
+
+    let vertices = vec![[0.0; 3], [1e308, 0.0, 0.0], [0.0, 1e308, 0.0]];
+    assert!(matches!(
+        validate_collider_set(&open_patch(vertices, vec![[0, 1, 2]])),
+        Err(ExternalContactError::InvalidMesh { .. })
+    ));
 }

@@ -741,6 +741,7 @@ pub fn validate_collider_set(
                 }
                 let verts_m = scale_vertices(vertices, scale);
                 geometry::validate_mesh_basics(&verts_m, triangles, id)?;
+                geometry::validate_open_orientation(&verts_m, triangles, id)?;
                 let bounds_m = scale_bounds(*valid_domain_bounds, scale);
                 geometry::validate_bounds(bounds_m, id, false)?;
                 ValidatedSurface::OpenSingleSided {
@@ -843,6 +844,16 @@ pub fn validate_collider_set(
                 collider_id: id.to_string(),
                 code: "closed_mesh_geometry_not_certified".into(),
                 message: "Closed mesh orientation checked; self-intersection and global sign unproved".into(),
+            });
+        }
+        // Local mesh-side estimates are useful, but finite authored bounds and
+        // winding do not certify the entire patch or its one-sided coverage.
+        if matches!(&surface, ValidatedSurface::OpenSingleSided { .. }) {
+            capability = ColliderCapability::DiagnosticOnly;
+            warnings.push(DiagnosticWarning {
+                collider_id: id.to_string(),
+                code: "open_mesh_side_not_certified".into(),
+                message: "Open mesh orientation checked; local signed estimates are diagnostic".into(),
             });
         }
         all_warnings.extend(warnings.iter().cloned());

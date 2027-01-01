@@ -141,3 +141,39 @@ fn binary_refuses_invalid_requests_without_any_stdout() {
         assert!(!output.stderr.is_empty());
     }
 }
+
+#[test]
+fn binary_open_mesh_side_is_bounded_and_invalid_extremes_refuse_output() {
+    let mut valid = request();
+    let collider = &mut valid["collider_set"]["colliders"][0];
+    collider["sdf"] = Value::Null;
+    collider["surface"] = json!({
+        "kind":"open_single_sided",
+        "vertices":[[0.0,0.0,0.0],[1.0,0.0,0.0],[0.0,0.0,1.0]],
+        "triangles":[[0,2,1]], "contact_normal_sign":1.0,
+        "valid_domain_bounds":[[-1.0,-1.0,-1.0],[1.0,1.0,1.0]],
+    });
+    let receipt = Input::new(&serde_json::to_vec(&valid).unwrap()).invoke();
+    assert!(receipt.status.success(), "{}", String::from_utf8_lossy(&receipt.stderr));
+    let result: Value = serde_json::from_slice(&receipt.stdout).unwrap();
+    assert_eq!(result["colliders"][0]["capability"], "diagnostic_only");
+    assert_eq!(result["colliders"][0]["warnings"][0]["code"], "open_mesh_side_not_certified");
+    assert_eq!(result["queries"][0]["authored_surface"]["sign"], "outside");
+
+    let mut conflict = valid;
+    for triangles in [json!([[0,2,1],[0,1,2]]), json!([[0,1,2],[0,2,1]])] {
+        conflict["collider_set"]["colliders"][0]["surface"]["triangles"] = triangles;
+        let output = Input::new(&serde_json::to_vec(&conflict).unwrap()).invoke();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+
+    let mut extreme = request();
+    let collider = &mut extreme["collider_set"]["colliders"][0];
+    collider["surface"] = json!({"kind":"analytic_box","min":[-1,-1,-1],"max":[1,1,1],"interior_allowed":false});
+    collider["transform"]["translation"] = json!([-1e308,0.0,0.0]);
+    extreme["queries"][0]["point_m"] = json!([1e308,0.0,0.0]);
+    let output = Input::new(&serde_json::to_vec(&extreme).unwrap()).invoke();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+}

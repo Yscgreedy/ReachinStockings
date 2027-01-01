@@ -4,7 +4,7 @@
 //! All internal calculations operate in right-handed Y-up meters.
 //! Distance values are purely geometric and are NEVER interpreted as pressure.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{
     ColliderCapability, DistanceQuery, ExternalContactError, PointBatchReport, RigidTransform,
@@ -305,11 +305,55 @@ pub(crate) fn validate_mesh_basics(
             sub3(vertices[b as usize], vertices[a as usize]),
             sub3(vertices[c as usize], vertices[a as usize]),
         );
-        if dot3(n, n) <= EPS_AREA {
+        let area_sq = dot3(n, n);
+        if !area_sq.is_finite() || area_sq <= EPS_AREA {
             return Err(ExternalContactError::InvalidMesh {
                 collider_id: collider_id.to_string(),
-                reason: format!("triangle {ti} is degenerate (zero area)"),
+                reason: format!("triangle {ti} has degenerate or non-finite area"),
             });
+        }
+    }
+    Ok(())
+}
+
+/// Reject exact coincident faces and inconsistent shared-edge orientation,
+/// including vertices authored with distinct indices but identical positions.
+/// This is an input orientation check, not a full self-intersection test.
+pub(crate) fn validate_open_orientation(
+    vertices: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    collider_id: &str,
+) -> Result<(), ExternalContactError> {
+    let mut identities = HashMap::new();
+    let mut vertex_ids = Vec::with_capacity(vertices.len());
+    for vertex in vertices {
+        let key = vertex.map(|v| if v == 0.0 { 0 } else { v.to_bits() });
+        let next = identities.len();
+        vertex_ids.push(*identities.entry(key).or_insert(next));
+    }
+    let mut faces = HashSet::new();
+    let mut edges: HashMap<(usize, usize), (bool, u8)> = HashMap::new();
+    for tri in triangles {
+        let [a, b, c] = tri.map(|i| vertex_ids[i as usize]);
+        let mut key = [a, b, c];
+        key.sort_unstable();
+        if !faces.insert(key) {
+            return Err(ExternalContactError::InvalidMesh {
+                collider_id: collider_id.to_string(),
+                reason: "open surface has coincident duplicate faces".into(),
+            });
+        }
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let edge = (u.min(v), u.max(v));
+            let forward = u < v;
+            let state = edges.entry(edge).or_insert((forward, 0));
+            if state.1 >= 2 || (state.1 == 1 && state.0 == forward) {
+                return Err(ExternalContactError::InvalidMesh {
+                    collider_id: collider_id.to_string(),
+                    reason: "open surface has inconsistent shared-edge orientation".into(),
+                });
+            }
+            state.1 += 1;
         }
     }
     Ok(())
@@ -334,6 +378,12 @@ pub(crate) fn validate_closed_solid(
         let vb = vertices[b as usize];
         let vc = vertices[c as usize];
         signed_vol_6 += dot3(va, cross3(vb, vc));
+        if !signed_vol_6.is_finite() {
+            return Err(ExternalContactError::InvalidMesh {
+                collider_id: collider_id.to_string(),
+                reason: "non-finite closed mesh volume".into(),
+            });
+        }
 
         for (u, v) in [(a, b), (b, c), (c, a)] {
             let key = if u < v { (u, v) } else { (v, u) };
@@ -442,66 +492,56 @@ fn closest_point_on_triangle(
     (q, norm3(sub3(p, q)), FeatureKind::Face)
 }
 
+fn face_normal(vertices: &[[f64; 3]], tri: [u32; 3]) -> Option<[f64; 3]> {
+    let [a, b, c] = tri.map(|i| vertices[i as usize]);
+    normalize3(cross3(sub3(b, a), sub3(c, a)))
+}
+
 fn feature_pseudo_normal(
     vertices: &[[f64; 3]],
     triangles: &[[u32; 3]],
     best_tri: usize,
     feature: FeatureKind,
-) -> [f64; 3] {
-    match feature {
-        FeatureKind::Face => {
-            let [a, b, c] = triangles[best_tri];
-            let n = cross3(
-                sub3(vertices[b as usize], vertices[a as usize]),
-                sub3(vertices[c as usize], vertices[a as usize]),
-            );
-            normalize3(n).unwrap_or([0.0, 1.0, 0.0])
-        }
-        FeatureKind::Edge(u, v) => {
-            let mut sum = [0.0; 3];
-            for tri in triangles {
-                let has_u = tri.contains(&u);
-                let has_v = tri.contains(&v);
-                if has_u && has_v {
-                    let n = cross3(
-                        sub3(vertices[tri[1] as usize], vertices[tri[0] as usize]),
-                        sub3(vertices[tri[2] as usize], vertices[tri[0] as usize]),
-                    );
-                    if let Some(unit) = normalize3(n) {
-                        sum = add3(sum, unit);
-                    }
-                }
-            }
-            normalize3(sum).unwrap_or([0.0, 1.0, 0.0])
-        }
-        FeatureKind::Vertex(vid) => {
-            let mut sum = [0.0; 3];
-            for tri in triangles {
-                if let Some(pos) = tri.iter().position(|&idx| idx == vid) {
-                    let i0 = tri[pos] as usize;
-                    let i1 = tri[(pos + 1) % 3] as usize;
-                    let i2 = tri[(pos + 2) % 3] as usize;
-                    let e1 = sub3(vertices[i1], vertices[i0]);
-                    let e2 = sub3(vertices[i2], vertices[i0]);
-                    let n = cross3(e1, e2);
-                    if let (Some(u1), Some(u2), Some(un)) =
-                        (normalize3(e1), normalize3(e2), normalize3(n))
-                    {
-                        let angle = dot3(u1, u2).clamp(-1.0, 1.0).acos();
-                        sum = add3(sum, scale3(un, angle));
-                    }
-                }
-            }
-            normalize3(sum).unwrap_or([0.0, 1.0, 0.0])
-        }
+) -> Option<[f64; 3]> {
+    if matches!(feature, FeatureKind::Face) {
+        return face_normal(vertices, triangles[best_tri]);
     }
+    let mut sum = [0.0; 3];
+    let mut normals = Vec::new();
+    for &tri in triangles {
+        let weight = match feature {
+            FeatureKind::Face => unreachable!(),
+            FeatureKind::Edge(u, v) if tri.contains(&u) && tri.contains(&v) => 1.0,
+            FeatureKind::Edge(..) => continue,
+            FeatureKind::Vertex(vid) => {
+                let Some(pos) = tri.iter().position(|&idx| idx == vid) else {
+                    continue;
+                };
+                let i0 = tri[pos] as usize;
+                let i1 = tri[(pos + 1) % 3] as usize;
+                let i2 = tri[(pos + 2) % 3] as usize;
+                let u1 = normalize3(sub3(vertices[i1], vertices[i0]))?;
+                let u2 = normalize3(sub3(vertices[i2], vertices[i0]))?;
+                dot3(u1, u2).clamp(-1.0, 1.0).acos()
+            }
+        };
+        let unit = face_normal(vertices, tri)?;
+        normals.push(unit);
+        sum = add3(sum, scale3(unit, weight));
+    }
+    let normal = normalize3(sum)?;
+    // A zero or directionally conflicting pseudonormal cannot choose a side.
+    if normals.iter().any(|&n| dot3(n, normal) <= 1e-12) {
+        return None;
+    }
+    Some(normal)
 }
 
 fn closest_mesh_query(
     p_local: [f64; 3],
     vertices: &[[f64; 3]],
     triangles: &[[u32; 3]],
-) -> (usize, [f64; 3], f64, FeatureKind) {
+) -> Option<(usize, [f64; 3], f64, FeatureKind)> {
     let mut best_tri = 0usize;
     let mut best_pt = vertices[0];
     let mut best_dist = f64::INFINITY;
@@ -515,6 +555,9 @@ fn closest_mesh_query(
             vertices[tri[2] as usize],
             *tri,
         );
+        if !is_finite3(pt) || !dist.is_finite() {
+            return None;
+        }
         if dist < best_dist {
             best_dist = dist;
             best_pt = pt;
@@ -522,7 +565,50 @@ fn closest_mesh_query(
             best_feat = feat;
         }
     }
-    (best_tri, best_pt, best_dist, best_feat)
+    Some((best_tri, best_pt, best_dist, best_feat))
+}
+
+// A first-hit tie must not depend on face row order. Verify every nearest
+// candidate's authored face normal and local side; disagreeing candidates
+// provide no signed result. This second scan remains linear in face count.
+fn open_ties_agree(
+    p_local: [f64; 3],
+    vertices: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    best_dist: f64,
+    normal: [f64; 3],
+    d: f64,
+) -> bool {
+    if !d.is_finite() || d.abs() <= EPS_SURFACE {
+        return false;
+    }
+    for &tri in triangles {
+        let [a, b, c] = tri.map(|i| vertices[i as usize]);
+        let (p, dist, _) = closest_point_on_triangle(p_local, a, b, c, tri);
+        if dist > best_dist + EPS_SURFACE {
+            continue;
+        }
+        let Some(n) = face_normal(vertices, tri) else {
+            return false;
+        };
+        let side = dot3(sub3(p_local, p), n);
+        if dot3(normal, n) <= 1e-12 || !side.is_finite()
+            || side.abs() <= EPS_SURFACE || side.is_sign_positive() != d.is_sign_positive()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn unknown_distance(capability: ColliderCapability, distance: f64) -> DistanceQuery {
+    DistanceQuery {
+        min_distance_m: distance,
+        source_triangle: None,
+        sign: SignedStatus::Unknown,
+        unknown_coverage: 1.0,
+        capability,
+    }
 }
 
 fn sample_sdf_grid(sdf: &SdfGrid, p_local: [f64; 3]) -> Option<f64> {
@@ -589,7 +675,7 @@ pub fn query_sdf_estimate(collider: &ValidatedCollider, point_m: [f64; 3]) -> Op
 /// Evaluates a single world-space point (right-handed Y-up meters) against a
 /// validated collider. Signed distance is geometric only — NEVER pressure.
 /// Box signs describe geometry, not whether the interior is allowed by a
-/// future constraint solver. Closed meshes and SDF-bearing inputs remain
+/// future constraint solver. Closed/open-single-sided meshes and SDF-bearing inputs remain
 /// diagnostic-only, not global sign or clearance certificates.
 pub fn query_point(collider: &ValidatedCollider, point_m: [f64; 3]) -> DistanceQuery {
     let capability: ColliderCapability = collider.capability;
@@ -604,6 +690,9 @@ pub fn query_point(collider: &ValidatedCollider, point_m: [f64; 3]) -> DistanceQ
     }
 
     let p_local = collider.transform.inverse_transform_point(point_m);
+    if !is_finite3(p_local) {
+        return unknown_distance(capability, f64::NAN);
+    }
 
     match &collider.surface {
         ValidatedSurface::ClosedSolid {
@@ -611,8 +700,11 @@ pub fn query_point(collider: &ValidatedCollider, point_m: [f64; 3]) -> DistanceQ
             triangles,
             expected_inward,
         } => {
-            let (tri_idx, closest, dist, feat) =
-                closest_mesh_query(p_local, vertices, triangles);
+            let Some((tri_idx, closest, dist, feat)) =
+                closest_mesh_query(p_local, vertices, triangles)
+            else {
+                return unknown_distance(capability, f64::NAN);
+            };
             if dist <= EPS_SURFACE {
                 return DistanceQuery {
                     min_distance_m: 0.0,
@@ -622,8 +714,16 @@ pub fn query_point(collider: &ValidatedCollider, point_m: [f64; 3]) -> DistanceQ
                     capability,
                 };
             }
-            let n = feature_pseudo_normal(vertices, triangles, tri_idx, feat);
+            let Some(n) = feature_pseudo_normal(vertices, triangles, tri_idx, feat) else {
+                return unknown_distance(capability, dist);
+            };
             let d = dot3(sub3(p_local, closest), n);
+            if !d.is_finite() {
+                return unknown_distance(capability, f64::NAN);
+            }
+            if d.abs() <= EPS_SURFACE {
+                return unknown_distance(capability, dist);
+            }
             let is_inside = if *expected_inward { d > 0.0 } else { d < 0.0 };
             let (sign, signed_dist) = if is_inside {
                 (SignedStatus::Inside, -dist)
@@ -644,8 +744,11 @@ pub fn query_point(collider: &ValidatedCollider, point_m: [f64; 3]) -> DistanceQ
             contact_normal_sign,
             valid_domain_bounds,
         } => {
-            let (tri_idx, closest, dist, feat) =
-                closest_mesh_query(p_local, vertices, triangles);
+            let Some((tri_idx, closest, dist, feat)) =
+                closest_mesh_query(p_local, vertices, triangles)
+            else {
+                return unknown_distance(capability, f64::NAN);
+            };
             if !in_bounds(p_local, *valid_domain_bounds) {
                 return DistanceQuery {
                     min_distance_m: dist,
@@ -664,11 +767,14 @@ pub fn query_point(collider: &ValidatedCollider, point_m: [f64; 3]) -> DistanceQ
                     capability,
                 };
             }
-            let n = scale3(
-                feature_pseudo_normal(vertices, triangles, tri_idx, feat),
-                *contact_normal_sign,
-            );
+            let Some(n) = feature_pseudo_normal(vertices, triangles, tri_idx, feat) else {
+                return unknown_distance(capability, dist);
+            };
             let d = dot3(sub3(p_local, closest), n);
+            if !open_ties_agree(p_local, vertices, triangles, dist, n, d) {
+                return unknown_distance(capability, dist);
+            }
+            let d = d * *contact_normal_sign;
             let (sign, signed_dist) = if d < 0.0 {
                 (SignedStatus::Inside, -dist)
             } else {
@@ -688,9 +794,15 @@ pub fn query_point(collider: &ValidatedCollider, point_m: [f64; 3]) -> DistanceQ
             half_thickness_m,
             valid_domain_bounds,
         } => {
-            let (tri_idx, _closest, dist, _feat) =
-                closest_mesh_query(p_local, vertices, triangles);
+            let Some((tri_idx, _closest, dist, _feat)) =
+                closest_mesh_query(p_local, vertices, triangles)
+            else {
+                return unknown_distance(capability, f64::NAN);
+            };
             let signed = dist - *half_thickness_m;
+            if !signed.is_finite() {
+                return unknown_distance(capability, f64::NAN);
+            }
             if !in_bounds(p_local, *valid_domain_bounds) {
                 return DistanceQuery {
                     min_distance_m: signed.max(0.0),
@@ -721,6 +833,9 @@ pub fn query_point(collider: &ValidatedCollider, point_m: [f64; 3]) -> DistanceQ
             valid_domain_bounds,
         } => {
             let signed = dot3(sub3(p_local, *origin), *normal);
+            if !signed.is_finite() {
+                return unknown_distance(capability, f64::NAN);
+            }
             if let Some(bounds) = valid_domain_bounds
                 && !in_bounds(p_local, *bounds)
             {
@@ -749,24 +864,30 @@ pub fn query_point(collider: &ValidatedCollider, point_m: [f64; 3]) -> DistanceQ
         }
         ValidatedSurface::AnalyticBox { min, max, .. } => {
             let center = [
-                0.5 * (min[0] + max[0]),
-                0.5 * (min[1] + max[1]),
-                0.5 * (min[2] + max[2]),
+                0.5 * min[0] + 0.5 * max[0],
+                0.5 * min[1] + 0.5 * max[1],
+                0.5 * min[2] + 0.5 * max[2],
             ];
             let half = [
-                0.5 * (max[0] - min[0]),
-                0.5 * (max[1] - min[1]),
-                0.5 * (max[2] - min[2]),
+                0.5 * max[0] - 0.5 * min[0],
+                0.5 * max[1] - 0.5 * min[1],
+                0.5 * max[2] - 0.5 * min[2],
             ];
             let q = [
                 (p_local[0] - center[0]).abs() - half[0],
                 (p_local[1] - center[1]).abs() - half[1],
                 (p_local[2] - center[2]).abs() - half[2],
             ];
+            if !is_finite3(q) {
+                return unknown_distance(capability, f64::NAN);
+            }
             let outside_vec = [q[0].max(0.0), q[1].max(0.0), q[2].max(0.0)];
             let outside_dist = norm3(outside_vec);
             let inside_dist = q[0].max(q[1]).max(q[2]).min(0.0);
             let signed = outside_dist + inside_dist;
+            if !signed.is_finite() {
+                return unknown_distance(capability, f64::NAN);
+            }
             let (sign, out_dist) = if signed.abs() <= EPS_SURFACE {
                 (SignedStatus::OnSurface, 0.0)
             } else if signed > 0.0 {
