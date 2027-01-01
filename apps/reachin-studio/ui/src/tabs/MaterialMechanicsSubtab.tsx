@@ -13,8 +13,9 @@ import type {
 } from "../types";
 
 function parseField(text: string | undefined, fallback: number): number {
-  if (!text) return fallback;
-  const n = Number(text.trim());
+  const trimmed = text?.trim();
+  if (!trimmed) return fallback;
+  const n = Number(trimmed);
   return Number.isFinite(n) ? n : fallback;
 }
 
@@ -29,17 +30,16 @@ const TENSION_PARAMS: ReadonlyArray<{
   min: number;
   max: number;
   step: number;
-  fallback: number;
   format: (v: number) => string;
 }> = [
-  { index: 0, label: "环向刚度", min: 0.1, max: 5.0, step: 0.05, fallback: 1.0, format: (v) => `${v.toFixed(2)}×` },
-  { index: 1, label: "轴向刚度", min: 0.1, max: 5.0, step: 0.05, fallback: 1.0, format: (v) => `${v.toFixed(2)}×` },
-  { index: 2, label: "环向峰值", min: 1.0, max: 3.0, step: 0.05, fallback: 1.0, format: (v) => `${v.toFixed(2)}×` },
-  { index: 3, label: "轴向峰值", min: 1.0, max: 3.0, step: 0.05, fallback: 1.0, format: (v) => `${v.toFixed(2)}×` },
-  { index: 4, label: "耦合 N/m", min: 0.0, max: 50.0, step: 0.5, fallback: 0.0, format: (v) => v.toFixed(1) },
-  { index: 5, label: "半响应张力", min: 1.0, max: 120.0, step: 1.0, fallback: 25.0, format: (v) => `${Math.round(v)}` },
-  { index: 6, label: "剪切 N/m", min: 0.0, max: 50.0, step: 0.5, fallback: 0.0, format: (v) => v.toFixed(1) },
-  { index: 7, label: "泊松比", min: 0.0, max: 0.95, step: 0.01, fallback: 0.35, format: (v) => v.toFixed(2) },
+  { index: 0, label: "环向刚度", min: 0.1, max: 5.0, step: 0.05, format: (v) => `${v.toFixed(2)}×` },
+  { index: 1, label: "轴向刚度", min: 0.1, max: 5.0, step: 0.05, format: (v) => `${v.toFixed(2)}×` },
+  { index: 2, label: "环向峰值", min: 1.0, max: 3.0, step: 0.05, format: (v) => `${v.toFixed(2)}×` },
+  { index: 3, label: "轴向峰值", min: 1.0, max: 3.0, step: 0.05, format: (v) => `${v.toFixed(2)}×` },
+  { index: 4, label: "耦合 N/m", min: 0.0, max: 50.0, step: 0.5, format: (v) => v.toFixed(1) },
+  { index: 5, label: "半响应张力", min: 1.0, max: 120.0, step: 1.0, format: (v) => `${Math.round(v)}` },
+  { index: 6, label: "剪切 N/m", min: 0.0, max: 50.0, step: 0.5, format: (v) => v.toFixed(1) },
+  { index: 7, label: "泊松比", min: 0.0, max: 0.95, step: 0.01, format: (v) => v.toFixed(2) },
 ];
 
 export function MaterialMechanicsSubtab(props: {
@@ -50,6 +50,7 @@ export function MaterialMechanicsSubtab(props: {
   deferred: DeferredDraftControls;
 }) {
   const draft = () => props.snapshot.industrial_draft;
+  const meta = () => props.snapshot.industrial_ui;
   const staticContactOn = () => draft().profile?.contact === true;
 
   return (
@@ -95,10 +96,10 @@ export function MaterialMechanicsSubtab(props: {
               testID="mech-friction"
               label="摩擦 μ"
               min={0}
-              max={1.5}
+              max={meta().dynamics_maxima[0]}
               step={0.05}
               editable
-              value={parseField(draft().dynamics_fields[0], 0.35)}
+              value={parseField(draft().dynamics_fields[0], meta().dynamics_defaults[0])}
               formatValue={(v) => v.toFixed(2)}
               onCommit={(value) =>
                 props.dispatchMaterial({ op: "set_dynamics_param", index: 0, value })
@@ -108,10 +109,10 @@ export function MaterialMechanicsSubtab(props: {
               testID="mech-bending"
               label="弯曲刚度"
               min={0}
-              max={0.01}
+              max={meta().dynamics_maxima[1]}
               step={0.0001}
               editable
-              value={parseField(draft().dynamics_fields[1], 0.0005)}
+              value={parseField(draft().dynamics_fields[1], meta().dynamics_defaults[1])}
               formatValue={(v) => v.toFixed(4)}
               onCommit={(value) =>
                 props.dispatchMaterial({ op: "set_dynamics_param", index: 1, value })
@@ -121,10 +122,10 @@ export function MaterialMechanicsSubtab(props: {
               testID="mech-damping"
               label="数值阻尼"
               min={0}
-              max={0.5}
+              max={meta().dynamics_maxima[2]}
               step={0.01}
               editable
-              value={parseField(draft().dynamics_fields[2], 0.05)}
+              value={parseField(draft().dynamics_fields[2], meta().dynamics_defaults[2])}
               formatValue={(v) => v.toFixed(2)}
               onCommit={(value) =>
                 props.dispatchMaterial({ op: "set_dynamics_param", index: 2, value })
@@ -186,7 +187,7 @@ export function MaterialMechanicsSubtab(props: {
               max={param.max}
               step={param.step}
               editable
-              value={parseField(draft().response[param.index], param.fallback)}
+              value={parseField(draft().response[param.index], meta().tension_defaults[param.index])}
               formatValue={param.format}
               onStage={(value, begin) =>
                 props.deferred.stage(`tension-${param.index}`, {
