@@ -294,6 +294,86 @@ fn base_view_compare(old: &Path, new: &Path) -> (Vec<u8>, Vec<u8>) {
 }
 
 #[test]
+fn authored_mixed_mask_layout_survives_cold_reopen_and_production_dye() {
+    let dir = root();
+    inputs(&dir, recipe(BuiltinMannequin::Cc0FemaleStandard), Some(LegSide::Right));
+    let (mut doc, layers, png_path) = fixture(&dir);
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path d="M0 8 H47 V48 H0 Z" fill="#ffffff"/></svg>"##;
+    let sha = file_digest(svg.as_bytes());
+    let svg_name = format!("svg-mask-v1-{sha}.svg");
+    let svg_path = dir.join(&svg_name);
+    fs::write(&svg_path, svg).unwrap();
+    doc["assets"][1]["kind"] = json!("svg_mask");
+    doc["assets"][1]["encoding"] = json!("linear_coverage");
+    doc["assets"][1]["content_sha256"] = json!(sha);
+    fs::write(&layers, doc.to_string()).unwrap();
+    let author = |source: &Path, args: &[&str], output: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_reachin-cli"))
+            .arg("pattern-layers")
+            .arg("--input")
+            .arg(source)
+            .args(args)
+            .arg("--out")
+            .arg(output)
+            .output()
+            .unwrap()
+    };
+    let base = dir.join("base-pattern");
+    ok(author(&layers, &[], &base));
+    let png_name = png_path.file_name().unwrap();
+    let png_bytes = fs::read(&png_path).unwrap();
+    fs::remove_file(&layers).unwrap();
+    fs::remove_file(&svg_path).unwrap();
+    fs::remove_file(&png_path).unwrap();
+
+    let edited = dir.join("edited");
+    let patch = r#"{"offset":[0.125,-0.125],"scale":[0.75,1.25],"rotation_deg":90,"mirror_v":true,"address":["repeat","outside_zero"]}"#;
+    let flip = r#"{"mirror_u":false}"#;
+    let result = author(
+        &base.join("layers.json"),
+        &["--layout", "over", patch, "--layout", "over", flip, "--layout", "over", flip],
+        &edited,
+    );
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    for step in &report["steps"].as_array().unwrap()[1..=2] {
+        assert_eq!(step["left"]["rebuilt"], json!(["over"]));
+        assert_eq!(step["left"]["reused"], json!(["under"]));
+        // 32 columns × 12 rows in the unchanged authored rectangle.
+        assert_eq!(step["left"]["sampler_calls"], 384);
+        assert_eq!(step["right"]["sampler_calls"], 0);
+        assert_eq!(step["right"]["recomposed"], false);
+    }
+    assert_eq!(report["steps"][3]["left"]["sampler_calls"], 0);
+    assert_eq!(report["steps"][3]["left"]["recomposed"], false);
+    let saved: Value = serde_json::from_slice(&fs::read(edited.join("layers.json")).unwrap()).unwrap();
+    doc["layers"][1]["transform"] = serde_json::from_str(patch).unwrap();
+    doc["layers"][1]["transform"]["mirror_u"] = json!(false);
+    assert_eq!(saved, doc);
+    for name in ["right-mask.png", "right-dye.png", "right-craft.png"] {
+        assert_eq!(fs::read(base.join(name)).unwrap(), fs::read(edited.join(name)).unwrap());
+    }
+    assert_ne!(fs::read(base.join("left-dye.png")).unwrap(), fs::read(edited.join("left-dye.png")).unwrap());
+    assert_eq!(fs::read(edited.join(png_name)).unwrap(), png_bytes);
+    assert_eq!(fs::read_to_string(edited.join(svg_name)).unwrap(), svg);
+
+    let reopened = dir.join("reopened");
+    ok(author(&edited.join("layers.json"), &[], &reopened));
+    same_files(&edited, &reopened);
+    let before_glbs = dir.join("before-glbs");
+    let after_glbs = dir.join("after-glbs");
+    ok(run_dye(&dir, &base.join("layers.json"), &before_glbs, &[]));
+    ok(run_dye(&dir, &reopened.join("layers.json"), &after_glbs, &[]));
+    for lod in 0..3 {
+        let name = format!("stocking_lod{lod}.glb");
+        let (before, after) = base_view_compare(&before_glbs.join(&name), &after_glbs.join(&name));
+        assert!(before.chunks_exact(4).zip(after.chunks_exact(4)).any(|(a, b)| a[..3] != b[..3]));
+        assert!(before.chunks_exact(4).zip(after.chunks_exact(4)).all(|(a, b)| a[3] == b[3]));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn area_dye_composes_before_filtering_exact_phase_and_order() {
     let dir = root();
     let r = recipe(BuiltinMannequin::Cc0FemaleStandard);
