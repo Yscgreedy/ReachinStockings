@@ -57,8 +57,29 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let pre_posed = (pf & 256u) != 0u;
     let uv_fw = fwidth(in.uv);
     let s_fw = abs(fwidth(in.s_param));
-    let cell_dx = dpdx(in.uv) * u.fabric.zw;
-    let cell_dy = dpdy(in.uv) * u.fabric.zw;
+    // Panels carry a direct course. Leg triangles can cross multiple cuts.
+    // Keep render UVs for fitted strain, trim, damage and authored patterns.
+    let charted = in.knit.w > -2.0 && any(in.knit != vec4<f32>(0.0));
+    let stabilized = charted && in.knit.z > 0.5;
+    var course = in.knit.y;
+    if (in.knit.w > 0.5) {
+        course = 0.0;
+        for (var i = 0u; i < 6u; i++) {
+            let band = skin.knit_bands[i];
+            if (band.y > band.x && in.knit.y >= band.x) {
+                course = band.z + band.w * saturate((in.knit.y - band.x) / (band.y - band.x));
+            }
+        }
+    }
+    let address = vec2<f32>(in.knit.x, course);
+    let knit_cell = select(in.uv * u.fabric.zw, address, charted);
+    let cell_dx = select(dpdx(in.uv) * u.fabric.zw, dpdx(address), charted);
+    let cell_dy = select(dpdy(in.uv) * u.fabric.zw, dpdy(address), charted);
+    let knit_scale = max(u.fabric.zw, vec2<f32>(1.0));
+    let knit_uv = select(in.uv, address / knit_scale, charted);
+    let knit_fw = select(uv_fw, (abs(cell_dx) + abs(cell_dy)) / knit_scale, charted);
+    let world_dx = dpdx(in.world_pos);
+    let world_dy = dpdy(in.world_pos);
     let a = dpdx(in.uv) * u.fabric.xy;
     let b = dpdy(in.uv) * u.fabric.xy;
     let raw = fabric_strain(dpdx(in.world_pos), dpdy(in.world_pos), a, b);
@@ -195,7 +216,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let eye_distance = distance(u.camera_pos.xyz, in.world_pos);
     let macro_weight = 1.0 - smoothstep(0.15, 0.38, eye_distance);
     let plain = weave_type == 0u;
-    let grain = yarn_grain(in.uv, uv_fw) * u.motif_dye.w * select(1.0, mix(0.18, 1.0, macro_weight), plain);
+    let grain = yarn_grain(knit_uv, knit_fw) * u.motif_dye.w * select(1.0, mix(0.18, 1.0, macro_weight), plain);
     let dye = mix(u.base_color.rgb, u.top_dye.rgb, smoothstep(u.params_c.w, s_end, in.s_param));
     var denier = u.base_color.w * (1.0 + 0.09 * grain);
     var yarn = saturate(dye * (1.0 - 0.12 * grain));
@@ -207,7 +228,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var in_solid_region = false;
     var in_lace_region = false;
     var in_eyelet_lace = false;
-    var glint_cell = in.uv * u.fabric.zw;
+    var glint_cell = knit_cell;
     var glint_footprint = 1.0;
 
     var tension = smoothstep(0.8, 2.4, stretch);
@@ -244,10 +265,12 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let ribbed = weave_type == 1u;
         let freq = u.fabric.zw;
         let wale = max(floor(freq.x / 5.0 + 0.5), 1.0);
-        let pitch = uv_fw * freq;
-        let footprint = max(pitch.x, pitch.y);
+        let pitch = select(uv_fw * freq, abs(cell_dx) + abs(cell_dy), charted);
+        // Cover the diagonal as the yarn rotates under a pixel. A smooth
+        // norm avoids the derivative kink at equal warp/weft footprint.
+        let footprint = select(max(pitch.x, pitch.y), length(pitch), stabilized);
         glint_footprint = footprint;
-        if (use_filaments) { tilt = filament_tilt(in.uv * freq, footprint); }
+        if (use_filaments) { tilt = filament_tilt(knit_cell, footprint); }
         let resolved = 1.0 - smoothstep(0.12, 0.46, footprint);
         let detail = select(macro_weight, 1.0, ribbed) * resolved;
         // Keep the broad sheen and grazing silhouette tied to physical
@@ -280,8 +303,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         strand_mass = 1.0 / max(0.01, base_cover);
         if (detail > 0.0) {
             let lod = log2(max(1.0, 128.0 * footprint));
-            let slip = eval_tension_slippage(in.uv, stretch, bias, u.motif_dye.w, macro_weight);
-            let cell = in.uv * freq + vec2<f32>(0.32, -0.21) * grain + slip.xy;
+            let slip = eval_tension_slippage(knit_uv, stretch, bias, u.motif_dye.w, macro_weight);
+            let cell = knit_cell + vec2<f32>(0.32, -0.21) * grain + slip.xy;
             glint_cell = cell;
             let slip_layer = clamp(layer + slip.z * 4.0, 0.0, 8.0);
             let surface = loaded_cell(cell, slip_layer, 0, lod, loop_load);
@@ -300,8 +323,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             }
         }
         if (ribbed) {
-            let fade = 1.0 - smoothstep(0.16, 0.58, uv_fw.x * wale);
-            n_pert.x += 0.25 * sin(in.uv.x * wale * TAU) * fade;
+            let fade = 1.0 - smoothstep(0.16, 0.58, knit_fw.x * wale);
+            n_pert.x += 0.25 * sin(knit_uv.x * wale * TAU) * fade;
         }
         if (measured) {
             coherence *= 1.0 - twist.y;
@@ -577,8 +600,22 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
 
     // Perturbed world-space normal via tangent frame (t_dir = circumferential, b_dir = vertical).
-    let t_dir = normalize(in.tangent.xyz);
-    let b_dir = normalize(cross(n_geo, t_dir)) * in.tangent.w;
+    var t_dir = normalize(in.tangent.xyz);
+    var b_dir = normalize(cross(n_geo, t_dir)) * in.tangent.w;
+    // Invert the screen differential of the material chart on the posed
+    // surface. Preserve handedness even across mirrored panel islands.
+    let det = cell_dx.x * cell_dy.y - cell_dx.y * cell_dy.x;
+    if (charted && abs(det) > 1e-5 * length(cell_dx) * length(cell_dy)) {
+        let hoop = (world_dx * cell_dy.y - world_dy * cell_dx.y) * sign(det);
+        let axial = (world_dy * cell_dx.x - world_dx * cell_dy.x) * sign(det);
+        let projected = hoop - n_geo * dot(hoop, n_geo);
+        let lateral = cross(n_geo, projected);
+        let orientation = dot(lateral, axial);
+        if (abs(orientation) > 1e-5 * length(hoop) * length(axial)) {
+            t_dir = normalize(projected);
+            b_dir = normalize(lateral) * sign(orientation);
+        }
+    }
     let n = normalize(n_geo + t_dir * n_pert.x * 0.34 + b_dir * n_pert.y * 0.34);
     let strand = t_dir * strand_axis.x + b_dir * strand_axis.y;
     let fiber_t = normalize(cross(strand, n));
@@ -617,7 +654,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let use_bundle = (u.extra_flags.w & BUNDLE_ACTIVE) != 0u;
     var filter_data = vec3<f32>(0.0);
     if (use_bundle && use_filaments && weave_type <= 1u && any(u.pbr_controls.yz > vec2<f32>(0.0))) {
-        filter_data = vec3<f32>(u.pbr_controls.yz, stitch_signal(in.uv * u.fabric.zw, cell_dx, cell_dy));
+        filter_data = vec3<f32>(u.pbr_controls.yz, stitch_signal(knit_cell, cell_dx, cell_dy));
     }
     var budget = vec4<f32>(0.0);
     let tau = k * denier * path / safe_pow(eff_stretch, stretch_power);
@@ -804,10 +841,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let light_glow = yarn * skin_lit * sss_term * 0.24 * smoothstep(0.45, 0.85, yarn_luma) * yarn_cover;
         let glint_k = eval_filament_glint(
             glint_cell, n, fiber_t, fiber_b, v_dir, rig.l_key, glint_footprint,
-            macro_weight, sheen, oiliness, u.skin_color.w,
+            macro_weight, sheen, oiliness, u.skin_color.w, stabilized,
         ) + 0.55 * eval_filament_glint(
             glint_cell, n, fiber_t, fiber_b, v_dir, rig.l_fill, glint_footprint,
-            macro_weight, sheen, oiliness, u.skin_color.w,
+            macro_weight, sheen, oiliness, u.skin_color.w, stabilized,
         );
         let extra_spec = safe_pow(ndoth, 56.0) * (silicone_band * 0.18 + knot_highlight * 0.24)
             + glint_k * 1.25 * specular_weight;

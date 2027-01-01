@@ -13,6 +13,7 @@ impl StockingRenderer {
         is_hdr_beauty: bool,
         use_skin_sss: bool,
         rev: u64,
+        capture_previous: bool,
     ) {
         let (
             Some(pipes),
@@ -50,6 +51,11 @@ impl StockingRenderer {
             return;
         };
 
+        let stocking_mesh = if capture_previous {
+            self.fade.as_ref().map(|f| &f.mesh)
+        } else {
+            self.stocking_mesh.as_ref()
+        };
         let clear_color = wgpu::Color {
             r: 0.04,
             g: 0.045,
@@ -57,8 +63,9 @@ impl StockingRenderer {
             a: 1.0,
         };
 
-        // Pass 1: Key-light shadow map (1024x1024 Depth32Float).
-        {
+        // Pass 1: Only the body and accessories cast shadows. Reuse this
+        // frame's map on the second draw of an automatic shell transition.
+        if capture_previous || self.fade.is_none() {
             let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("reachin_shadow_pass"),
                 color_attachments: &[],
@@ -202,7 +209,7 @@ impl StockingRenderer {
 
         // Back-facing cloth samples the opaque snapshot; front-facing cloth samples this result.
         if is_hdr_beauty
-            && let Some(stocking) = &self.stocking_mesh
+            && let Some(stocking) = stocking_mesh
         {
             {
                 let mut bpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -268,7 +275,7 @@ impl StockingRenderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                if let Some(stocking) = &self.stocking_mesh {
+                if let Some(stocking) = stocking_mesh {
                     hpass.set_pipeline(&pipes.stocking_hdr);
                     hpass.set_bind_group(0, stock_hdr_bg, &[]);
                     hpass.set_bind_group(1, ext_bg, &[]);
@@ -295,6 +302,13 @@ impl StockingRenderer {
                 }
             }
 
+            if let (Some(fade), Some(composite)) = (&self.fade, &self.composite) {
+                if capture_previous {
+                    composite.capture(encoder, scene_hdr_tex);
+                    return;
+                }
+                composite.mix(encoder, scene_hdr_view, fade.old_weight);
+            }
             let use_bloom = recipe.style.bloom_strength > 0.001
                 && self.bloom_down_bgs.len() == BLOOM_MIPS
                 && self.bloom_up_bgs.len() == BLOOM_MIPS - 1
@@ -407,7 +421,7 @@ impl StockingRenderer {
                 pass.draw(0..3, 0..1);
             }
 
-            if let Some(stocking) = &self.stocking_mesh {
+            if let Some(stocking) = stocking_mesh {
                 pass.set_pipeline(&pipes.stocking);
                 pass.set_bind_group(0, stock_bg, &[]);
                 pass.set_bind_group(1, ext_bg, &[]);

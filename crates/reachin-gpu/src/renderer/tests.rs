@@ -254,7 +254,7 @@ fn uniforms_struct_is_16_byte_aligned() {
     assert_eq!(std::mem::size_of::<crate::bundle::Preview>(), 240);
     assert_eq!(std::mem::align_of::<Uniforms>(), 4);
     assert_eq!(std::mem::size_of::<SkinUniforms>() % 16, 0);
-    assert_eq!(std::mem::size_of::<SkinUniforms>(), 1184);
+    assert_eq!(std::mem::size_of::<SkinUniforms>(), 1280);
     assert_eq!(std::mem::size_of::<BloomUniforms>() % 16, 0);
     assert_eq!(std::mem::size_of::<BloomUniforms>(), 16);
     assert_eq!(std::mem::size_of::<SssUniforms>() % 16, 0);
