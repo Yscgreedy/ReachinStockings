@@ -323,6 +323,17 @@ fn eval_lace(u_coord: f32, s: f32, s_end: f32, welt_h: f32, uv_fw: vec2<f32>) ->
     return vec3<f32>(alpha, relief, clamp(silicone_sheen, 0.0, 1.0));
 }
 
+// Shared nominal cuff material response; see reachin_textile::welt.
+fn lace_welt_material(base_cover: f32, denier: f32, motif: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(max(motif.x, base_cover * 0.16), max(denier, 128.0 * motif.x), motif.y * 0.40);
+}
+
+fn solid_welt_material(base_cover: f32, denier: f32, t: f32) -> vec3<f32> {
+    let bevel_top = exp(-sqr((t - 0.08) / 0.09)) * 0.42;
+    let bevel_bot = -exp(-sqr((t - 0.92) / 0.09)) * 0.36;
+    return vec3<f32>(max(base_cover, 0.96), clamp(denier * 2.3, 120.0, 180.0), bevel_top + bevel_bot);
+}
+
 // ============================================================================
 // Procedural Patterns (TopStripes, PolkaDot, Argyle, HeartMotif)
 // Returns motif coverage before opacity.

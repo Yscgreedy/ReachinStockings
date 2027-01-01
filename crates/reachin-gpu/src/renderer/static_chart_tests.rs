@@ -417,3 +417,102 @@ fn static_frozen_chart_and_knit_match_the_cpu_bake() {
     eprintln!("STATIC_CHART_PASS tris={} raw_vertices={} reference={:?} samples={} contributions={} raw_error={raw_error:.8} averaged_error={average_error:.8} max_code_error={max_codes} duplicated_stretch_caught={caught}",
         mesh.indices.len()/3, mesh.vertices.len(), reference, pixels.len(), hits.len());
 }
+
+
+/// Compare the actual production WGSL cuff motif and material helpers with the
+/// CPU bake's design-plane inputs, not a separately authored shader formula.
+#[test]
+fn welt_design_plane_matches_cpu_bake_inputs() {
+    let Some((device, queue)) = request_test_device() else {
+        assert!(std::env::var_os("REACHIN_REQUIRE_GPU_TESTS").is_none());
+        return;
+    };
+    let mut inputs = Vec::<[f32; 8]>::new();
+    for (end, height) in [(0.78, 0.065), (0.62, 0.09), (0.91, 0.035)] {
+        for size in [256.0, 1024.0] {
+            for x in 0..32 {
+                for row in [-1, 0, 1, 4, 9, 14, 16, 17] {
+                    let t = row as f32 / 16.0;
+                    let u = x as f32 / 31.0;
+                    let denier = [20.0, 65.0, 180.0][x % 3];
+                    inputs.push([u, end - height * t, end, height,
+                        1.0 / size, 1.0 / size, 0.12 + 0.8 * u, denier]);
+                }
+            }
+        }
+    }
+    let source = format!("{SHADER}\n{}", r#"
+struct WeltProbeInput { coords: vec4<f32>, inputs: vec4<f32> }
+struct WeltProbeOutput { motif: vec4<f32>, lace: vec4<f32>, solid: vec4<f32> }
+@group(0) @binding(4) var<storage, read> probes: array<WeltProbeInput>;
+@group(0) @binding(5) var<storage, read_write> results: array<WeltProbeOutput>;
+@compute @workgroup_size(64)
+fn welt_probe(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= arrayLength(&probes)) { return; }
+    let p = probes[i];
+    let m = eval_lace(p.coords.x, p.coords.y, p.coords.z, p.coords.w, p.inputs.xy);
+    let lace = lace_welt_material(p.inputs.z, p.inputs.w, m);
+    let t = (p.coords.z - p.coords.y) / max(p.coords.w, 0.001);
+    let solid = solid_welt_material(p.inputs.z, p.inputs.w, t);
+    results[i] = WeltProbeOutput(vec4<f32>(m, 0.0), vec4<f32>(lace, 0.0), vec4<f32>(solid, 0.0));
+}
+"#);
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("production welt design plane"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None, layout: None, module: &shader, entry_point: Some("welt_probe"),
+        compilation_options: Default::default(), cache: None,
+    });
+    let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None, contents: bytemuck::cast_slice(&inputs), usage: wgpu::BufferUsages::STORAGE,
+    });
+    let size = (inputs.len() * 48) as u64;
+    let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor {
+        label: None, size, usage, mapped_at_creation: false,
+    });
+    let output = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None, layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry { binding: 4, resource: input.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 5, resource: output.as_entire_binding() },
+        ],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bg, &[]);
+        pass.dispatch_workgroups((inputs.len() as u32).div_ceil(64), 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&output, 0, &read, 0, size);
+    queue.submit(Some(encoder.finish()));
+    let slice = read.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
+    device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).unwrap();
+    rx.recv().unwrap().unwrap();
+    let bytes = slice.get_mapped_range().unwrap();
+    let rows: &[[f32; 12]] = bytemuck::cast_slice(&bytes);
+    assert_eq!(rows.len(), inputs.len());
+    let mut max_error = 0.0_f32;
+    for (p, row) in inputs.iter().zip(rows) {
+        let m = reachin_textile::welt::lace_sample(p[0], p[1], p[2], p[3], [p[4], p[5]]);
+        let lace = reachin_textile::welt::lace_material(p[6], p[7], m);
+        let solid = reachin_textile::welt::solid_material(p[6], p[7], (p[2] - p[1]) / p[3]);
+        for (expected, actual) in [m, lace, solid].iter().zip(row.chunks_exact(4)) {
+            for (i, (&expected, &actual)) in expected.iter().zip(actual).enumerate() {
+                let error = (expected - actual).abs();
+                max_error = max_error.max(error);
+                // Denier has a 180x scale; remaining channels are unit range.
+                let tolerance = if i == 1 && expected > 1.0 { 0.08 } else { 0.0007 };
+                assert!(error <= tolerance, "input={p:?} expected={expected} actual={actual}");
+            }
+        }
+    }
+    eprintln!("welt shader/baker design plane: {} probes, max absolute channel delta {max_error}", rows.len());
+}
