@@ -210,3 +210,22 @@ blender --background --factory-startup --python-exit-code 1 \
 两组线性 RGB 按 seeds 顺序分别列出隔离 Alpha 和完整材质的白减黑背板增益变化。
 同面可跨组，单像素面也保留；报告供定位对应关系，不能据此认定单面显著性、
 覆盖率独立因果效应或实物透射率。
+
+### 在 Native Blender 中按需验收
+
+同仓 PR 在创建时将 `<!-- reachin-full-leg-v2 -->` 放入正文，或在下次提交前
+加入标记。单独修改正文不会触发工作流。仅在 Native 已选中运行时，
+`shard-native-rig` 在已有检查之后复用同一 Blender 5.3、桥和 FFI，
+用两个独立配置目录完成一次 v2 捕获及一次复算。新增捕获和复算步骤限时
+15 分钟，仍受整个作业的时限约束。普通 PR、外部 fork 和 main 推送不跑此渲染。
+相同入口也可在已备好上述构建产物的干净检出中执行：
+
+```sh
+python3 ci/blender/full_leg_v2.py "${CARGO_TARGET_DIR:-target}/release" "$work/full-leg-v2"
+```
+
+输出目录必须尚不存在。入口读取捕获进程唯一成功标记的散列，核对当前提交、
+脚本和构建产物，再交给独立复算的 `--face-report`。它核对 15 组像素账目，
+要求至少两个部位有未回退的源面。`FULL_LEG_V2_FACE_REPORT` 后依次是收据
+和逐面报告的 SHA-256。Hosted 保留 `full-leg-v2-<run_attempt>` 三天，
+含两次日志、证据目录和逐面报告。失败时只保留已产生的文件，不能据此认定通过。
