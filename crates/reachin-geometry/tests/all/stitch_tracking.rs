@@ -330,3 +330,98 @@ fn real_posed_pantyhose_preserve_owned_points_on_exact_lods() {
         Outcome::Unmapped { .. }
     ));
 }
+
+#[test]
+fn locate_shared_patch_before_filtering_by_retention() {
+    let body = BodySource::Bundled(BuiltinMannequin::Cc0FemaleStandard)
+        .load()
+        .unwrap();
+    let mut recipe = Recipe::default();
+    recipe.pose.mannequin = BuiltinMannequin::Cc0FemaleStandard;
+    recipe.silhouette.cut_type = CutType::Pantyhose;
+    recipe.silhouette.s_end = 1.;
+    let (assets, provenance) = generate_stocking_assets_with_provenance(&recipe, body.as_ref());
+    let palette = evaluate_pose(body.skeleton(), &recipe.pose, 0.);
+    let chart = patch(Owner::SharedCrotch);
+    let corners = [[1., 2.], [5., 2.], [1., 10.]].map(|p| chart.from_indices(p).unwrap());
+    let original = Binding {
+        source_triangle: 339,
+        vertices: [232, 242, 233],
+        reference: Reference::Patch(&chart, &corners),
+    };
+    // Author a second triangle on another actual mixed-support face.
+    // These coordinates are test data, not a generated saddle atlas.
+    let other = assets.lod0.indices.as_chunks::<3>().0.iter().enumerate()
+        .filter(|(i, _)| *i != 339)
+        .map(|(i, &vertices)| Binding {
+            source_triangle: i as u32,
+            vertices,
+            reference: Reference::Patch(&chart, &corners),
+        })
+        .find(|b| PosedFace::bind(&assets, &provenance, b, Level::Lod0, &palette).is_ok())
+        .expect("second shared witness");
+    let adjacent = [[5., 10.], [1., 10.], [5., 2.]].map(|p| chart.from_indices(p).unwrap());
+    let neighbour = Binding {
+        reference: Reference::Patch(&chart, &adjacent),
+        ..other
+    };
+    let query = |indices, sibling: &Binding<'_>| {
+        locate_patch(
+            &assets,
+            &provenance,
+            &palette,
+            Level::Lod2,
+            &original,
+            std::slice::from_ref(sibling),
+            &chart.from_indices(indices).unwrap(),
+        )
+    };
+    let hit = query([2., 4.], &neighbour).unwrap();
+    assert_eq!(hit.source_triangle, 339);
+    assert_eq!(hit.weights, [0.5, 0.25, 0.25]);
+    assert_eq!(hit.address, chart.from_indices([2., 4.]).unwrap());
+    let face = PosedFace::bind(&assets, &provenance, &original, Level::Lod2, &palette).unwrap();
+    let [a, b, c] = face.positions();
+    assert_eq!(hit.position, std::array::from_fn(|i| (2. * a[i] + b[i] + c[i]) / 4.));
+    assert_eq!(query([2., 4.], &other), Err(PatchQueryError::Overlap));
+    assert_eq!(query([3., 6.], &neighbour), Err(PatchQueryError::Overlap));
+    assert_eq!(query([4., 8.], &neighbour), Err(PatchQueryError::WrongSource));
+    assert_eq!(query([0., 0.], &neighbour), Err(PatchQueryError::Outside));
+    assert_eq!(query([2., 4.], &original), Err(PatchQueryError::Overlap));
+    let thirds = [[1., 2.], [4., 2.], [1., 10.]].map(|p| chart.from_indices(p).unwrap());
+    let unsupported = Binding {
+        reference: Reference::Patch(&chart, &thirds),
+        ..other
+    };
+    assert_eq!(query([2., 4.], &unsupported), Err(PatchQueryError::Unproven));
+
+    // A lost face still competes for the material point. Losing the
+    // original must never redirect the query to a neighbour.
+    let mut lost = provenance.clone();
+    let check = |map: &reachin_geometry::AssetProvenance, sibling: &Binding<'_>| {
+        locate_patch(
+            &assets,
+            map,
+            &palette,
+            Level::Lod2,
+            &original,
+            std::slice::from_ref(sibling),
+            &chart.from_indices([2., 4.]).unwrap(),
+        )
+    };
+    lost.lod2.as_mut().unwrap().face_retentions[other.source_triangle as usize] =
+        reachin_geometry::FaceRetention::LostReplaced;
+    assert_eq!(check(&lost, &other), Err(PatchQueryError::Overlap));
+    lost.lod2.as_mut().unwrap().face_retentions[339] =
+        reachin_geometry::FaceRetention::LostCollapsed;
+    assert_eq!(
+        check(&lost, &neighbour),
+        Err(PatchQueryError::Binding(Failure::Collapsed))
+    );
+    let mut stale = neighbour;
+    stale.vertices.swap(0, 1);
+    assert_eq!(
+        query([2., 4.], &stale),
+        Err(PatchQueryError::Binding(Failure::InvalidProvenance))
+    );
+}
