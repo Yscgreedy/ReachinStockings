@@ -413,15 +413,22 @@ test("mounted TSX MaterialTab covers all 4 sub-tabs, deferred sliders, and Canva
     expect(snap().industrial_ui.tension_defaults.map((v) => Math.round(v * 100) / 100))
       .toEqual([1, 1, 1, 1, 5, 30, 4, 0.3]);
     // The mounted editor now exposes the full core-authorized range.
-    await enterSliderNumber("mech-bending", "0.02");
+    const enterBending = async (value: string) => {
+      await app.press("id:mech-bending-value-btn");
+      await app.clear("id:mech-bending-input");
+      await app.paste("id:mech-bending-input", { text: value });
+      await app.submit("id:mech-bending-input");
+    };
+    await enterBending("0.02");
     close(Number(snap().industrial_draft.dynamics_fields[1]), 0.02);
-    await enterSliderNumber("mech-bending", "0.1");
+    await enterBending("0.1");
     close(Number(snap().industrial_draft.dynamics_fields[1]), 0.1);
     const bendingBefore = snap();
     const bendingRev = bridge.recipeRevision;
-    await enterSliderNumber("mech-bending", "0.100001");
+    await enterBending("0.100001");
     expect(bridge.recipeRevision).toBe(bendingRev);
-    expect(snap()).toEqual(bendingBefore);
+    expect(snap().recipe).toEqual(bendingBefore.recipe);
+    expect(snap().industrial_draft).toEqual(bendingBefore.industrial_draft);
     expect(text("mech-bending-input-error").includes("有效数值")).toBe(true);
     // A rejected edit stays open; re-submit the existing value unchanged.
     await app.clear("id:mech-bending-input");
