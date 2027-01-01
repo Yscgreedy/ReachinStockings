@@ -489,3 +489,209 @@ fn same_projection_across_bodies_separates_internal_gap_from_surface_area() {
     }
     println!("REGIONAL_STRAIN_218 synthetic bodies=3 cases=6 max_closure={maximum:e} rejected={rejected}");
 }
+
+
+#[test]
+fn checked_chart_matrix_keeps_partial_correspondence_and_strand_material_separate() {
+    // Exercise all nine checked-in size/body identities, not the modified
+    // 300 mm example. Surface and yarn observations below are deliberately
+    // nominal synthetic inputs; the chart's body row alone proves no mapping.
+    let chart = chart();
+    let original = serde_json::to_string(&chart).unwrap();
+    let c = chart.input();
+    assert_eq!(c.sizes.len(), 3);
+    assert_eq!(c.body_table.data.bodies.len(), 3);
+    let shares = [
+        [0.125, 0.125, 0.25, 0.125, 0.125, 0.25],
+        [0., 0., 0.5, 0.25, 0., 0.25],
+    ];
+    let fractions = [
+        [1., 1., 0.25, 1., 1., 0.],
+        [1., 1., 0.75, 1., 1., 0.],
+    ];
+    let source_lengths = [100., 50.];
+    let source_masses = [2., 2.];
+    let to_rows = |unknown_calf: bool| (0..2).map(|fi| StrandPartition {
+        feed: fi, strand: 0,
+        regions: std::array::from_fn(|i| RegionShare {
+            reference_fraction: shares[fi][i],
+            mapped_fraction: if i == 2 && !(fi == 0 && unknown_calf) {
+                Some(fractions[fi][i])
+            } else {
+                None // Full/empty reference coverage resolves its own split.
+            },
+        }),
+    }).collect::<Vec<_>>();
+
+    let mut cases = 0;
+    let mut refused = 0;
+    for si in 0..3 {
+        // Reuse one whole reference-domain source receipt for EVERY body.
+        let ledger = source(&plan(&chart, si, 0), false);
+        close(ledger.mass.retained_g, 4.);
+        let mut material_baseline = None;
+        for bi in 0..3 {
+            let mut input = plan(&chart, si, bi);
+            let rest = c.sizes[si].data.regions[2].dimensions;
+            let body = c.body_table.data.bodies[bi].data[2];
+            let len = rest.length_mm;
+            let width = len / 4.;
+            let arc = body.length_mm / 4.;
+            let hoop = body.circumference_mm;
+            input.regions[2].segments = vec![
+                mapped(0., width, arc, hoop, arc * 0.8, 0.2),
+                mapped(2. * width, 3. * width, arc, hoop, arc * 0.8, -0.2),
+            ];
+            // Assigned reference with incomplete or degenerate observation is
+            // not the same as material still awaiting a reference assignment.
+            input.regions[1].segments[0].hoop_surface = None;
+            input.regions[3].segments[0].shear_cos = Some(scalar(1.));
+            input.regions[5].segments.clear();
+            input.material = MaterialAllocation::Assigned {
+                source: Source::Nominal, rows: to_rows(false),
+            };
+            let report = regional_strain::evaluate(&chart, &input, Some(&ledger)).unwrap();
+            assert_eq!(report.material_source.as_ref(), Some(&ledger));
+            let calf = &report.regions[2];
+            assert_eq!(calf.rest.dimensions, rest);
+            assert_eq!(calf.body, body);
+            assert_eq!(calf.uncovered_reference, vec![
+                ReferenceInterval { start_mm: width, end_mm: 2. * width },
+                ReferenceInterval { start_mm: 3. * width, end_mm: len },
+            ]);
+            close(calf.reference_length_mm.mapped, len / 2.);
+            close(calf.reference_length_mm.unresolved, len / 2.);
+            close(calf.reference_area_m2.mapped, len * rest.circumference_mm / 2e6);
+            close(calf.reference_area_m2.unresolved, len * rest.circumference_mm / 2e6);
+            for seg in &calf.segments {
+                assert_eq!(seg.status, MappingStatus::Complete);
+                close(seg.axial_stretch, arc / width);
+                close(seg.hoop_stretch, hoop / rest.circumference_mm);
+                close(seg.projection_gap_mm, arc * 0.2);
+                close(seg.area_ratio, arc / width * hoop / rest.circumference_mm * (0.96_f64).sqrt());
+            }
+            close(Some(calf.segments[0].shear_cos.unwrap()), 0.2);
+            close(Some(calf.segments[1].shear_cos.unwrap()), -0.2);
+            for (i, status) in [(1, MappingStatus::Missing), (3, MappingStatus::Degenerate)] {
+                let region = &report.regions[i];
+                assert_eq!(region.segments[0].status, status);
+                assert_eq!(region.segments[0].area_ratio, None);
+                close(region.reference_length_mm.unresolved, 0.);
+                close(region.reference_area_m2.unresolved, 0.);
+                close(region.retained_g.unresolved, 0.);
+                let evidence = region.rest.dimensions.length_mm;
+                close(Some(region.mapped_but_missing_surface_mm),
+                    if i == 1 { evidence } else { 0. });
+                close(Some(region.mapped_but_degenerate_mm),
+                    if i == 3 { evidence } else { 0. });
+            }
+            let cuff = &report.regions[5];
+            assert!(cuff.segments.is_empty());
+            close(cuff.reference_length_mm.mapped, 0.);
+            close(cuff.reference_length_mm.unresolved, cuff.rest.dimensions.length_mm);
+            close(cuff.retained_g.mapped, 0.);
+            assert_eq!(cuff.uncovered_reference, vec![
+                ReferenceInterval { start_mm: 0., end_mm: cuff.rest.dimensions.length_mm },
+            ]);
+
+            // Independently evaluate each feed/strand quantity from declared
+            // shares; a geometric area fraction of 1/2 is not a mass policy.
+            let mut expected_length = 0.;
+            let mut expected_mass = 0.;
+            for i in 0..6 {
+                let regional = &report.regions[i];
+                assert_eq!(regional.material.len(), 2);
+                for fi in 0..2 {
+                    let strand = &regional.material[fi];
+                    assert_eq!((strand.feed, strand.strand), (fi, 0));
+                    let l = source_lengths[fi] * shares[fi][i];
+                    let m = source_masses[fi] * shares[fi][i];
+                    let f = fractions[fi][i];
+                    close(strand.effective_length_m.reference, l);
+                    close(strand.effective_length_m.mapped, l * f);
+                    close(strand.effective_length_m.unresolved, l * (1. - f));
+                    close(strand.retained_g.reference, m);
+                    close(strand.retained_g.mapped, m * f);
+                    close(strand.retained_g.unresolved, m * (1. - f));
+                    closed(strand.effective_length_m);
+                    closed(strand.retained_g);
+                    expected_length += l * f;
+                    expected_mass += m * f;
+                }
+                closed(regional.reference_length_mm);
+                closed(regional.reference_area_m2);
+                closed(regional.effective_length_m);
+                closed(regional.retained_g);
+            }
+            // Exact independent fractions for the two deliberately nonuniform
+            // yarn rows: ground 9/16 and reinforcement 5/8 mapped.
+            close(Some(expected_length), 87.5);
+            close(Some(expected_mass), 2.375);
+            close(report.effective_length_m.reference, 150.);
+            close(report.effective_length_m.mapped, expected_length);
+            close(report.effective_length_m.unresolved, 150. - expected_length);
+            close(report.retained_g.reference, 4.);
+            close(report.retained_g.mapped, expected_mass);
+            close(report.retained_g.unresolved, 4. - expected_mass);
+            closed(report.reference_length_mm);
+            closed(report.reference_area_m2);
+            closed(report.effective_length_m);
+            closed(report.retained_g);
+            assert!(report.max_relative_closure_error <= 1e-9);
+            let material = report.regions.iter().map(|r| (
+                r.rest, r.reference_length_mm, r.reference_area_m2, r.material.clone()
+            )).collect::<Vec<_>>();
+            if let Some(expected) = &material_baseline {
+                assert_eq!(&material, expected);
+            } else {
+                material_baseline = Some(material);
+            }
+
+            // Unknown nonzero assignment must not be silently turned into the
+            // geometric 1/2, but the other strand and whole source remain known.
+            let mut unknown = input.clone();
+            unknown.material = MaterialAllocation::Assigned {
+                source: Source::Nominal, rows: to_rows(true),
+            };
+            let report = regional_strain::evaluate(&chart, &unknown, Some(&ledger)).unwrap();
+            let calf = &report.regions[2];
+            close(calf.material[0].retained_g.reference, 0.5);
+            assert_eq!(calf.material[0].retained_g.mapped, None);
+            assert_eq!(calf.material[0].retained_g.unresolved, None);
+            close(calf.material[1].retained_g.mapped, 0.75);
+            close(calf.retained_g.reference, 1.5);
+            assert_eq!(calf.retained_g.mapped, None);
+            close(report.retained_g.reference, 4.);
+            assert_eq!(report.retained_g.mapped, None);
+            assert_eq!(report.retained_g.unresolved, None);
+
+            // Preserve total mapped axial length but overlap reference
+            // intervals: a sum-only conservation check would accept it.
+            let mut bad = input.clone();
+            bad.regions[2].segments[1].reference = ReferenceInterval {
+                start_mm: width / 2., end_mm: 3. * width / 2.,
+            };
+            let err = regional_strain::evaluate(&chart, &bad, Some(&ledger)).unwrap_err();
+            assert!(err.contains("overlapping"), "{err}");
+            let mut bad = input.clone();
+            if let MaterialAllocation::Assigned { rows, .. } = &mut bad.material {
+                rows[0].regions[1].mapped_fraction = Some(0.5);
+            }
+            let err = regional_strain::evaluate(&chart, &bad, Some(&ledger)).unwrap_err();
+            assert!(err.contains("contradicts empty/full"), "{err}");
+            let mut bad = input.clone();
+            bad.size.revision += 1;
+            let err = regional_strain::evaluate(&chart, &bad, Some(&ledger)).unwrap_err();
+            assert!(err.contains("stale rest size key"), "{err}");
+            let mut bad = input.clone();
+            bad.body.revision += 1;
+            let err = regional_strain::evaluate(&chart, &bad, Some(&ledger)).unwrap_err();
+            assert!(err.contains("stale body key"), "{err}");
+            refused += 4;
+            cases += 1;
+        }
+    }
+    assert_eq!((cases, refused), (9, 36));
+    assert_eq!(serde_json::to_string(&chart).unwrap(), original);
+    println!("REGIONAL_STRAIN_218 checked_chart_cases={cases} unknown_cases={cases} refusal_cases={refused}");
+}
