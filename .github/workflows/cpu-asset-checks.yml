@@ -105,6 +105,8 @@ jobs:
               ("test_skin_metrics", 17),
               ("test_skin_lit_response_metrics", 9),
               ("test_strain_gradient_metrics", 10),
+              ("test_strain_face_response", 4),
+              ("test_strain_replay_cli", 2),
               ("test_backing_path_metrics", 9),
               ("test_measure_dual_reference", 5),
               ("reference_studio.test_audit", 3),

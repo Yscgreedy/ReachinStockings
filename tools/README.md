@@ -1,6 +1,6 @@
 # `tools/` Script Index
 
-Covers all 124 top-level scripts (`.py`/`.cjs`/`.rs`, including 37 `test_*.py` modules) plus `ci_main_shadow_policy.json`, 4 helper modules in `compare_blender_studio_lib/`, and 8 scripts in `reference_studio/` (2 test modules); fixtures are listed separately. A role in this index does not imply the script runs on every PR or that a synthetic fixture constitutes measured textile calibration.
+Covers all 127 top-level scripts (`.py`/`.cjs`/`.rs`, including 39 `test_*.py` modules) plus `ci_main_shadow_policy.json`, 4 helper modules in `compare_blender_studio_lib/`, and 8 scripts in `reference_studio/` (2 test modules); fixtures are listed separately. A role in this index does not imply the script runs on every PR or that a synthetic fixture constitutes measured textile calibration.
 
 ## CI Gates & Packaging
 
@@ -15,21 +15,21 @@ Covers all 124 top-level scripts (`.py`/`.cjs`/`.rs`, including 37 `test_*.py` m
 - Exchange, material & dye/damage: `check_blender53_exchange.py`, `check_blender53_material_response.py`, `check_blender53_dye_footprint.py`, `check_blender53_single_leg_damage.py`, `check_blender53_single_leg_dye.py`
 - Engine & scene probes: `check_blender_engine_capabilities.py`, `check_blender_wrinkle_drive.py`, `check_display_scene_blender.py`, `check_openpbr_mapping_blender.py`
 - Native craft, seam and certified same-leg stack: `check_blender53_craft_response.py`, `check_blender53_seam.py`, `build_certified_stack_blender.py`, `check_certified_stack_blender.py`, `stack253_blender_host.py` (internal host helper), `verify_blender53_seam.py`, `verify_native_craft_capture.py`
-- Full-leg backing / Alpha / strain replay: `blender_backing_path_probe.py`, `blender_full_leg_alpha_closure.py` (diagnostic graph only), `replay_blender53_full_leg_strain.py`
+- Full-leg backing / Alpha / strain replay: `blender_backing_path_probe.py`, `blender_full_leg_alpha_closure.py` (diagnostic graph only), `replay_blender53_full_leg_strain.py`, `strain_face_response.py`
 
 ## Parity/Contract Checks
 
-- Offline oracles & ledgers: `check_image_observations.py`, `observation_handoff.py`, `check_ordered_wear_optics.py`, `check_regional_strain.py`, `check_wear_targets_223.py`, `check_yarn_mass_ledger.py`
+- Offline oracles & ledgers: `check_image_observations.py`, `observation_exr_decode.py`, `observation_handoff.py`, `check_ordered_wear_optics.py`, `check_regional_strain.py`, `check_wear_targets_223.py`, `check_yarn_mass_ledger.py`
 - Legacy diffing: `compare_pattern_exports.py`
 
 ## Unit Tests
 
-37 top-level test modules:
+39 top-level test modules:
 
 - Core, contract & calibration: `test_analytic_curvature.py`, `test_asset_contract.py`, `test_calibrate.py`, `test_check_product_export.py`, `test_check_hosiery_samples.py`, `test_check_image_observations.py`, `test_observation_handoff.py`, `test_check_yarn_compression_cycle.py`, `test_ci_change_classifier.py`, `test_ci_main_shadow.py`, `test_compare_blender_studio.py`, `test_contact_surface_audit.py`
 - Blender & optical checks: `test_blender_import_fit.py`, `test_blender_micro_normal.py`, `test_blender_single_leg.py`, `test_check_blender53_exchange.py`, `test_grazing.py`, `test_highlight_sweep_pairs.py`, `test_measure_dual_reference.py`, `test_measure_optical_coupon.py`, `test_render_binding_experiment.py`, `test_run_hosiery_blender.py`, `test_run_hosiery_samples.py`, `test_skin_metrics.py`, `test_verify_blender53_seam.py`
 - Fixtures, curvature & toe: `test_local_curvature_feasibility.py`, `test_pattern_layer_fixture.py`, `test_stitch_chart_fixture.py`, `test_toe_contact_experiment.py`, `test_toe_front_overlap.py`, `test_toe_gap_diagnostic.py`
-- Backing, curved optics, skin, highlight and certified-stack diagnostics: `test_backing_path_metrics.py`, `test_certified_stack_blender.py`, `test_curved_optics.py`, `test_highlight_profiles.py`, `test_skin_lit_response_metrics.py`, `test_strain_gradient_metrics.py`
+- Backing, curved optics, skin, highlight and certified-stack diagnostics: `test_backing_path_metrics.py`, `test_certified_stack_blender.py`, `test_curved_optics.py`, `test_highlight_profiles.py`, `test_skin_lit_response_metrics.py`, `test_strain_gradient_metrics.py`, `test_strain_face_response.py`, `test_strain_replay_cli.py`
 
 ## Runners/Workers
 
