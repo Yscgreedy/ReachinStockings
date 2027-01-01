@@ -64,3 +64,36 @@ triangles outside the authored-diagonal correspondence scope; it does not
 invent pairings. This subset is neither a raster/texel (overlap averaging,
 coverage or fallback), image/pixel, cross-resolution, nor posed comparison.
 No production algorithm or default is changed; A2 remains partial.
+
+### Posed and cross-resolution A2 probes
+
+Additional test-only probes in `mesher::quad_probe` extend the same parametric
+ring builder and whole-mesh AC/BD `strain::vertex_metrics` pipeline without
+changing any production algorithm or default:
+
+- **`posed_parametric_ring_vertex_aggregate_report`**: deforms the fixed 24×32
+  dual-leg ring via `reachin_body::evaluate_pose` and linear-blend skinning
+  (`skin_palette::{palette_mat4s, skin_point}`) using the generated vertices'
+  joints and weights, while keeping UVs, seam copies, connectivity, and the
+  reference scale fixed. Checks all 6,144 interior material addresses for
+  `APose` (near-identity bind-pose control, `max_disp < 1e-4 m`), `WalkStride`
+  (`max_disp ≈ 0.272 m`), and `Seated` (`max_disp ≈ 0.354 m`), reporting finite
+  face AC–BD, vertex AC–BD, vertex–face, and vertex–Q1 four-channel mean
+  absolute differences plus non-zero Q1 deformation deltas relative to rest for
+  the bent poses.
+- **`cross_resolution_parametric_ring_vertex_aggregate_report`**: evaluates the
+  same body range (`s ∈ [0.25, 0.65]`) at 12×16 (1,536 points), 24×32 (6,144
+  points), and 48×64 (24,576 points) dual-leg cells with 4 fixed interior
+  points per cell. All declared points pass with finite metrics. On this
+  fixture, hoop and shear face AC–BD spreads decrease with refinement while
+  axial vertex–face and vertex–Q1 spreads grow sharply at 48×64 (no global
+  diagonal winner is claimed).
+- **`posed_degenerate_triangle_is_rejected`**: confirms that collapsing posed
+  triangle vertices (or zeroing all posed positions) is explicitly rejected by
+  both `split_vertex_fields` and `probe` rather than emitting NaN/Inf.
+
+**Honest scope limits**: these probes remain CPU geometric/aggregate
+diagnostics on the explicit parametric ring fixture. They do **not** simulate
+rasterization, texel overlap/coverage, mip/shader filtering, pixel differences,
+or authored-diagonal correspondence on the default bundled triangle-only crop.
+A2 remains partial.
