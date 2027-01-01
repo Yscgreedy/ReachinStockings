@@ -8,7 +8,7 @@ use nsh_core::JsonValue;
 use reachin_core::{
     DebugViewMode, PatternType, StyleProfile, WeaveType,
     covered::Hand,
-    dynamics::DynamicRegion,
+    dynamics::{DynamicConfig, DynamicRegion},
     industrial::{Covering, IndustrialSpec, Source, Unit},
 };
 use serde::Deserialize;
@@ -416,9 +416,9 @@ pub(super) fn dispatch(ctrl: &mut StudioController, command: JsonValue) -> Resul
         }
         MaterialCommand::SetDynamicsParam { index, value } => {
             let v = match index {
-                0 => validate_range("dynamics_friction", value, 0.0, 1.5)?,
-                1 => validate_range("dynamics_bending_stiffness", value, 0.0, 0.01)?,
-                2 => validate_range("dynamics_damping", value, 0.0, 0.5)?,
+                0 => validate_range("dynamics_friction", value, 0.0, DynamicConfig::FRICTION_MAX)?,
+                1 => validate_range("dynamics_bending_stiffness", value, 0.0, DynamicConfig::BENDING_STIFFNESS_MAX)?,
+                2 => validate_range("dynamics_damping", value, 0.0, DynamicConfig::DAMPING_MAX)?,
                 _ => return Err(format!("invalid dynamics param index {index}")),
             };
             let formatted = format_draft_number(v);

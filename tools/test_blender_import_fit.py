@@ -4,6 +4,8 @@ blender -b --python-exit-code 1 -P tools/test_blender_import_fit.py -- <export-d
 """
 
 import json
+import math
+import zlib
 import runpy
 import shutil
 import struct
@@ -181,6 +183,135 @@ def thin_wall_controls(package, source_rest):
         print("BLENDER_LEGACY_THIN_WALL_PASS " + json.dumps({"control": raw_state, "cases": rows}))
 
 
+def optics_png(path, resolution, rgb):
+    """Write an exact RGB8 control, without color-management or a PNG dependency."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    header = struct.pack(">IIBBBBB", resolution, resolution, 8, 2, 0, 0, 0)
+    raw = (bytes([0]) + bytes(rgb) * resolution) * resolution
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def measure_managed_opacity(group, tmp, rgb, suffix):
+    """Exercise the actual managed shader group's numerical response in Cycles."""
+    image = next(n.image for n in group.nodes if n.type == "TEX_IMAGE")
+    control = bpy.data.images.new("Control", 1, 1, alpha=True)
+    control.colorspace_settings.name = "Non-Color"
+    control.pixels.foreach_set([*(v / 255.0 for v in rgb), 1.0])
+    image_node = next(n for n in group.nodes if n.type == "TEX_IMAGE")
+    image_node.image = control
+    previous = bpy.context.window.scene
+    scene = bpy.data.scenes.new("Managed opacity probe")
+    bpy.context.window.scene = scene
+    try:
+        scene.render.engine = "CYCLES"
+        scene.cycles.device = "CPU"
+        scene.cycles.samples = 2
+        scene.cycles.use_denoising = False
+        scene.render.resolution_x = scene.render.resolution_y = 16
+        scene.render.resolution_percentage = 100
+        scene.render.image_settings.file_format = "OPEN_EXR"
+        scene.render.image_settings.color_mode = "RGB"
+        scene.render.image_settings.color_depth = "32"
+        scene.render.image_settings.exr_codec = "ZIP"
+        mesh = bpy.data.meshes.new("Opacity coupon")
+        mesh.from_pydata([(-2, -2, 0), (2, -2, 0), (2, 2, 0), (-2, 2, 0)], [], [(0, 1, 2, 3)])
+        uv_name = next((n.uv_map for n in group.nodes if n.type == "NORMAL_MAP"), "UVMap")
+        uv_layer = mesh.uv_layers.new(name=uv_name or "UVMap")
+        uv_layer.data.foreach_set("uv", [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0])
+        mesh.update()
+        plane = bpy.data.objects.new("Opacity coupon", mesh)
+        scene.collection.objects.link(plane)
+        mat = bpy.data.materials.new("Opacity coupon")
+        mat.use_nodes = True
+        tree = mat.node_tree
+        tree.nodes.clear()
+        layer = tree.nodes.new("ShaderNodeGroup")
+        layer.node_tree = group
+        layer.inputs["UV"].default_value = (0.5, 0.5, 0)
+        layer.inputs["Baked Alpha"].default_value = 0.42
+        emission = tree.nodes.new("ShaderNodeEmission")
+        output = tree.nodes.new("ShaderNodeOutputMaterial")
+        tree.links.new(layer.outputs["Opacity"], emission.inputs["Color"])
+        tree.links.new(emission.outputs[0], output.inputs["Surface"])
+        plane.data.materials.append(mat)
+        # Use a flat orthographic coupon at 60 degrees, so all central viewing
+        # rays have dot(N,V)=0.5, independent of pixel/sample position.
+        camera = bpy.data.objects.new("Probe camera", bpy.data.cameras.new("Probe camera"))
+        scene.collection.objects.link(camera)
+        camera.location = (math.sqrt(3), 0, 1)
+        camera.rotation_euler = (-camera.location).to_track_quat("-Z", "Y").to_euler()
+        camera.data.type = "ORTHO"
+        camera.data.ortho_scale = 0.2
+        scene.camera = camera
+        path = tmp / (suffix + ".exr")
+        scene.render.filepath = str(path)
+        bpy.ops.render.render(write_still=True)
+        rendered = bpy.data.images.load(str(path), check_existing=False)
+        try:
+            return float(rendered.pixels[4 * (8 * 16 + 8)])
+        finally:
+            bpy.data.images.remove(rendered)
+    finally:
+        image_node.image = image
+        bpy.context.window.scene = previous
+        bpy.data.scenes.remove(scene)
+        bpy.data.images.remove(control)
+
+
+def managed_optics_controls(package):
+    with tempfile.TemporaryDirectory() as temporary:
+        tmp = Path(temporary)
+        variant = tmp / "asset"
+        shutil.copytree(package, variant)
+        manifest_path = variant / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        resolution = manifest["macro_resolution"]
+        assert 256 <= resolution <= 1024
+        descriptor = {
+            "version": 1, "encoding": "linear_rgb8", "file": "textures/OpticsV1.png",
+            "channels": {"r": "dynamic_projected_coverage",
+                         "g": "covered_transmission_at_normal_incidence",
+                         "b": "static_opacity"},
+            "stretch": "baked_rest_fit", "min_abs_ndotv": 0.09,
+        }
+        good = (160, 80, 32)
+        optics_png(variant / "textures" / "OpticsV1.png", resolution, good)
+        rows = []
+        for beta in (0.0, 1.05, -0.1):
+            manifest["optics"] = {**descriptor, "fresnel_beta": beta}
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            runpy.run_path(str(variant / "import_blender.py"), run_name="__main__")
+            garment = stocking()
+            tree = garment.data.materials[0].node_tree
+            bsdf, = [n for n in tree.nodes if n.type == "BSDF_PRINCIPLED"]
+            alpha_source = bsdf.inputs["Alpha"].links[0].from_node
+            if beta < 0:
+                assert alpha_source.type == "TEX_IMAGE"
+                rows.append({"beta": beta, "legacy_alpha": True})
+                continue
+            assert alpha_source.label == "Reachin Optics V1 (replaces baked alpha)"
+            fallback_link, = alpha_source.inputs["Baked Alpha"].links
+            assert fallback_link.from_node.type == "TEX_IMAGE"
+            assert fallback_link.from_socket.name == "Alpha"
+            # Isolate the actual imported shader graph from garment lights, UVs,
+            # and geometry; all colors are exact synthetic non-color fixtures.
+            group = alpha_source.node_tree.copy()
+            try:
+                for name, rgb in (("valid", good), ("opaque", (160, 0, 32)),
+                                  ("bad_g", (80, 160, 32)), ("bad_partition", (230, 120, 80))):
+                    r, g, b = (c / 255.0 for c in rgb)
+                    expected = 0.42 if g > r or r + b > 1.0 else b + r * (1.0 - (g/r)**(0.5**(-beta)))
+                    actual = measure_managed_opacity(group, tmp, rgb, f"{beta}_{name}")
+                    assert abs(actual - expected) < 0.003, (beta, name, actual, expected)
+                    rows.append({"beta": beta, "case": name, "expected": expected, "actual": actual})
+            finally:
+                bpy.data.node_groups.remove(group)
+        print("BLENDER_MANAGED_OPTICS_V1_PASS " + json.dumps(rows))
+
+
 def main():
     package, body_path = (Path(value).resolve() for value in sys.argv[sys.argv.index("--") + 1:])
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -216,6 +347,7 @@ def main():
         assert all(material_links(reopened)), "Material links were lost on save/reopen"
         assert thin_wall_state(reopened) == expected_sheet
     thin_wall_controls(package, source_rest)
+    managed_optics_controls(package)
     print("Blender fit regression passed")
 
 
