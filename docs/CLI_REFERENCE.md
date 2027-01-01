@@ -8,7 +8,7 @@ Verified against `main` (`d427521fcc95bfa60109228b3d8a183959881f35`) in [`crates
 | `export-all` | 1059 | inline | Export all built-in presets |
 | `list-presets` | 926 | inline | List built-in stocking presets |
 | `list-accessory-kits` | 932 | inline | List built-in accessory kits |
-| `product-library` | 847 | `product_commands::run` → `library::run` | Add, index, copy, freeze and resolve local Product V1 revisions |
+| `product-library` | 847 | `product_commands::run` → `library::run` | Add, index, copy (including batches), freeze and resolve local Product V1 revisions |
 | `migrate-product` | 847 | `product_commands::run` | Migrate a recipe to a namespaced product document |
 | `export-product` | 847 | `product_commands::run` | Export a product document package |
 | `material-look` | 856 | `material_look::run` | `list` or `apply` material look profiles |
@@ -37,7 +37,7 @@ Common export flags (the `parse_common_flag` helper): `--resolution <256..4096>`
 ## Pattern layers and local library
 
 - `pattern-layers --input <layers.json> [--png <SHA256> <path> | --svg <SHA256> <path>]... --out <new-dir>` builds the documented design swatch. Source assets are SHA-bound, including on edits and cold reopen. SVG is a bounded static polygon mask subset, also accepted by single-leg and native Blender dye bindings, without general SVG/XML support; see [pattern-layer V1](../validation/pattern-layer-v1/README.md).
-- `product-library --help` lists `add/index/copy/freeze/resolve/snapshot-recipe`. Exact `id@revision` selectors, declared source/license, and fresh no-overwrite output paths (a local filesystem supporting hard links) apply. `index` emits JSON; `freeze` creates a standalone library, and `resolve` writes a Product V1 document. See [ProductLibrary](PRODUCT_LIBRARY.md); this is not a remote catalog or rights-clearance service.
+- `product-library --help` lists `add/import-frozen/index/copy/copy-batch/freeze/resolve/snapshot-recipe`. Exact `id@revision` selectors, declared source/license, and fresh no-overwrite output paths (a local filesystem supporting hard links) apply. `index` emits JSON; `freeze` creates a standalone library, and `resolve` writes a Product V1 document. See [ProductLibrary](PRODUCT_LIBRARY.md); this is not a remote catalog or rights-clearance service.
 - `product-library snapshot-recipe < trial.json` reads up to 1 MiB of canonical single-instance freeze bytes from stdin. It emits one JSON object with exact legacy recipe text, typed keys, provenance, dependency fingerprints and SHA-256 digests. Unsupported or lossy conversions fail without stdout. See the [Blender workflow](../plugins/blender/README.md).
 
 ## Separate CPU wardrobe replay binary
