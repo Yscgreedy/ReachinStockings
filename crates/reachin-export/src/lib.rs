@@ -311,7 +311,27 @@ fn export_package_with_managed_blender_axis(
     static_assets::validate_recipe(recipe)?;
     let body_source = BodySource::from_recipe(recipe)?;
     let body = body_source.load()?;
-    export_loaded_package(recipe, out_dir, camera, &body_source, body.as_ref(), knit_axis)
+    export_loaded_package(recipe, out_dir, camera, &body_source, body.as_ref(), knit_axis, false)
+}
+
+/// Export the existing guarded static toe-contact fit as a real asset package.
+/// Only the tested neutral bilateral closed pantyhose scope is offered.
+/// A refused fit never writes a package or silently exports the baseline.
+pub fn export_package_with_toe_contact(
+    recipe: &Recipe,
+    out_dir: &Path,
+    camera: DisplayCamera,
+) -> Result<ExportReport, String> {
+    static_assets::validate_recipe(recipe)?;
+    if out_dir.exists() {
+        return Err("Toe-contact export requires a new output directory".into());
+    }
+    let source = BodySource::from_recipe(recipe)?;
+    if source.is_external() {
+        return Err("Toe-contact export requires a supported bundled body".into());
+    }
+    let body = source.load()?;
+    export_loaded_package(recipe, out_dir, camera, &source, body.as_ref(), false, true)
 }
 
 /// Parse and fingerprint the same external mesh snapshot before reserving a new
@@ -348,7 +368,7 @@ pub fn export_new_external_package(
     fs::create_dir(out_dir).map_err(|e| {
         format!("Cannot reserve new output directory {}: {e}", out_dir.display())
     })?;
-    let report = export_loaded_package(recipe, out_dir, camera, &source, &body, false)
+    let report = export_loaded_package(recipe, out_dir, camera, &source, &body, false, false)
         .map_err(|e| format!("Export failed in newly reserved {}: {e}", out_dir.display()))?;
     Ok((report, digest))
 }
@@ -360,6 +380,7 @@ fn export_loaded_package(
     body_source: &BodySource,
     body: &dyn reachin_body::BodyProfile,
     knit_axis: bool,
+    toe_contact: bool,
 ) -> Result<ExportReport, String> {
     let skeleton = body.skeleton();
     let display_scene = recipe
@@ -367,6 +388,12 @@ fn export_loaded_package(
         .display_scene
         .then(|| display_scene::DisplayScene::new(recipe, skeleton, camera))
         .transpose()?;
+    let (compiled, toe_fit) = if toe_contact {
+        let (compiled, fit) = static_assets::compile_toe_contact(recipe, body)?;
+        (compiled, Some(fit))
+    } else {
+        (static_assets::compile(recipe, body, body_source.is_external())?, None)
+    };
     let StaticAssets {
         assets,
         lods,
@@ -379,7 +406,7 @@ fn export_loaded_package(
         tangent_warnings,
         render_triangle_budget,
         ..
-    } = static_assets::compile(recipe, body, body_source.is_external())?;
+    } = compiled;
     let topology_reports: Vec<_> = lods
         .iter()
         .map(|lod| style_topology_json(lod.filename, &lod.topology))
@@ -391,6 +418,10 @@ fn export_loaded_package(
     if knit_axis.is_some() {
         fs::create_dir(out_dir).map_err(|e| {
             format!("Blender knit axis requires a new output directory: {e}")
+        })?;
+    } else if toe_fit.is_some() {
+        fs::create_dir(out_dir).map_err(|e| {
+            format!("Toe-contact export requires a new output directory: {e}")
         })?;
     }
     let tex_dir = out_dir.join("textures");
@@ -702,8 +733,12 @@ fn export_loaded_package(
             "ankle": ankle,
         })
     });
-    if is_refined && let Some(contact) = &mut contact_report {
-        contact["geometry_basis"] = serde_json::json!("original_fitted_lod0");
+    if let Some(contact) = &mut contact_report {
+        if toe_fit.is_some() {
+            contact["geometry_basis"] = serde_json::json!("pre_toe_contact_lod0");
+        } else if is_refined {
+            contact["geometry_basis"] = serde_json::json!("original_fitted_lod0");
+        }
     }
     let mut manifest = serde_json::json!({
         "schema_version": recipe.schema_version,
@@ -748,6 +783,25 @@ fn export_loaded_package(
         "obj_topology": {"quads": obj_export.quads, "triangles": obj_export.triangles},
         "files": exported_rel,
     });
+    if let Some(fit) = toe_fit {
+        manifest["toe_contact"] = serde_json::json!({
+            "version": 1,
+            "cli_option": "--toe-contact",
+            "scope": "nominal_static_bundled_closed_pantyhose",
+            "contacts": fit.contacts,
+            "spans": fit.spans,
+            "fixed": fit.fixed,
+            "pinned": fit.pinned,
+            "iterations": fit.iterations,
+            "active_passes": fit.active_passes,
+            "residual_m": fit.residual_m,
+            "contact_mean_before_m": fit.contact_mean_before_m,
+            "contact_mean_after_m": fit.contact_mean_after_m,
+            "max_span_move_m": fit.max_span_move_m,
+            "cap_area_m2": fit.cap_area_m2,
+            "changed_area_m2": fit.changed_area_m2,
+        });
+    }
     if let Some(report) = render_triangle_budget {
         manifest["render_triangle_budget"] = serde_json::json!(report);
         if is_refined {

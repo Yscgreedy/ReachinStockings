@@ -6,7 +6,9 @@ use std::f32::consts::TAU;
 use reachin_core::{
     OpenPbrSurface, Recipe,
     covered::Bundle,
+    dynamics::DynamicConfig,
     industrial::{Covering, IndustrialSpec},
+    tension::Profile,
 };
 use serde::{Deserialize, Serialize};
 
@@ -45,11 +47,32 @@ pub struct IndustrialUiMeta {
     pub covering_count: usize,
     pub has_needle_count: bool,
     pub machine_gauge_label: String,
+    pub dynamics_maxima: [f64; 3],
+    pub dynamics_defaults: [f32; 3],
+    pub tension_defaults: [f32; 8],
 }
 
 impl IndustrialUiMeta {
     pub fn from_draft(draft: &crate::industrial::Draft) -> Self {
         let covering_count = draft.covering.count();
+        let d = DynamicConfig::default();
+        let profile = Profile::default();
+        let dynamics_maxima = [
+            DynamicConfig::FRICTION_MAX,
+            DynamicConfig::BENDING_STIFFNESS_MAX,
+            DynamicConfig::DAMPING_MAX,
+        ];
+        let dynamics_defaults = [d.friction, d.bending_stiffness, d.damping];
+        let tension_defaults = [
+            profile.stiffness_scale[0],
+            profile.stiffness_scale[1],
+            profile.previous_peak[0],
+            profile.previous_peak[1],
+            profile.coupling_n_m,
+            profile.half_response_n_m,
+            profile.shear_n_m,
+            profile.poisson,
+        ];
         match draft.parse() {
             Ok(spec) => {
                 let g = spec
@@ -64,6 +87,9 @@ impl IndustrialUiMeta {
                     covering_count,
                     has_needle_count: spec.needle_count.is_some(),
                     machine_gauge_label: format!("{g} · {w}"),
+                    dynamics_maxima,
+                    dynamics_defaults,
+                    tension_defaults,
                 }
             }
             Err(_) => Self {
@@ -72,6 +98,9 @@ impl IndustrialUiMeta {
                 covering_count,
                 has_needle_count: false,
                 machine_gauge_label: "—".to_owned(),
+                dynamics_maxima,
+                dynamics_defaults,
+                tension_defaults,
             },
         }
     }

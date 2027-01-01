@@ -1,6 +1,8 @@
 use reachin_core::{
     DebugViewMode, PatternType, StyleProfile, WeaveType,
+    dynamics::DynamicConfig,
     industrial::Covering,
+    tension::Profile,
 };
 use reachin_studio::bridge::StudioBridge;
 use serde_json::{Value, json};
@@ -552,6 +554,28 @@ fn material_bridge_yarn_mechanics_deferred_staging_and_private_draft_invariants(
     bridge.material_dispatch(json!({"op": "toggle_dynamic_pause"})).unwrap();
     bridge.material_dispatch(json!({"op": "reset_dynamic_simulation"})).unwrap();
 
+    // The authoring bounds/defaults are published from the core contract.
+    let d = DynamicConfig::default();
+    let profile = Profile::default();
+    let ui = bridge.snapshot().unwrap()["industrial_ui"].clone();
+    assert_eq!(ui["dynamics_maxima"], json!([
+        DynamicConfig::FRICTION_MAX, DynamicConfig::BENDING_STIFFNESS_MAX, DynamicConfig::DAMPING_MAX
+    ]));
+    assert_eq!(ui["dynamics_defaults"], serialized([d.friction, d.bending_stiffness, d.damping]));
+    assert_eq!(ui["tension_defaults"], serialized([
+        profile.stiffness_scale[0], profile.stiffness_scale[1],
+        profile.previous_peak[0], profile.previous_peak[1],
+        profile.coupling_n_m, profile.half_response_n_m, profile.shear_n_m, profile.poisson
+    ]));
+    for bending in [0.02, DynamicConfig::BENDING_STIFFNESS_MAX] {
+        let before_rev = bridge.recipe_revision();
+        let res = bridge.material_dispatch(json!({
+            "op": "set_dynamics_param", "index": 1, "value": bending
+        })).unwrap();
+        close(res["recipe"]["industrial"]["dynamics"]["bending_stiffness"].as_f64().unwrap(), bending);
+        assert_eq!(bridge.recipe_revision(), before_rev + 1);
+    }
+
     // Reset weave default
     let res = bridge
         .material_dispatch(json!({"op": "reset_industrial_weave_default"}))
@@ -588,7 +612,8 @@ fn material_bridge_yarn_mechanics_deferred_staging_and_private_draft_invariants(
         json!({"op": "set_machine_cylinder", "diameter_in": 2.4}),
         json!({"op": "set_machine_cylinder", "diameter_in": 6.1}),
         json!({"op": "set_dynamics_param", "index": 0, "value": 1.6}),
-        json!({"op": "set_dynamics_param", "index": 1, "value": 0.02}),
+        json!({"op": "set_dynamics_param", "index": 1, "value": 0.100001}),
+        json!({"op": "set_dynamics_param", "index": 1, "value": -0.000001}),
         json!({"op": "set_dynamics_param", "index": 2, "value": 0.6}),
         json!({"op": "set_dynamics_param", "index": 3, "value": 0.1}),
         json!({"op": "stage_tension_param", "index": 0, "value": 0.05}),
