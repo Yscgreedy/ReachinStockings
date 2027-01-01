@@ -143,6 +143,26 @@ cargo test --locked -p reachin-cli --test all pattern_layers::
 - 这是独立设计面样片。未接入 Studio、穿着 chart、
   实际织物响应或跨宿主材质。工艺通道不会改写旧配方、几何或光学参数。
 
+## 局部位置、重复、旋转和镜像编辑
+
+已有图层配置不必另写整份 JSON。用 `--layout 图层ID JSON对象` 只修改该层的
+`offset`、`scale`、`rotation_deg`、`mirror_u`、`mirror_v` 或 `address`，
+可在 `--copy` / `--order` / `--edit` 之间多次执行，顺序生效。例如：
+
+```sh
+cargo run --locked -p reachin-cli -- pattern-layers \
+  --input swatch/layers.json \
+  --layout accent '{"offset":[0.125,-0.125],"rotation_deg":90,"mirror_u":true,"address":["repeat","outside_zero"]}' \
+  --out swatch-adjusted
+```
+
+未指定字段保留原值；双轴字段（`offset`、`scale`、`address`）请同时给出 U/V。
+空对象、未知/重复字段、null、非法值和不存在的 ID 都会在创建输出前拒绝。
+原图层作用范围、颜色、工艺和已验真的资源不变；只对布局实际变化所影响的
+图层/侧别重新采样。保存后的 `layers.json` 可冷重开；满足既有生产染色
+限制的配置，也可直接交给 `single-leg --dye-layers`（center）。
+这是 CLI 编辑，不是 Studio 图层编辑器，也不扩大 area 模式允许的变换。
+
 ## CLI 的 PNG 数据与亮度蒙版（#191，仍开放）
 
 在上述 V1 文档的 `assets` 中声明例如

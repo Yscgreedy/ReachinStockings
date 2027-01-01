@@ -151,6 +151,43 @@ fn edit_reuses_masks_and_evicts_only_changed_side() {
 }
 
 #[test]
+fn layout_refuses_invalid_patches_without_publishing() {
+    let root = setup("layout-refusal");
+    ok(&root, &["input", "--out", "saved"]);
+    let before = package(root.join("saved"));
+    let large = format!("{{{}}}", " ".repeat(1023));
+    for (id, patch, reason) in [
+        ("absent", r#"{"mirror_u":true}"#, "unknown layout layer"),
+        ("accent", "{}", "at least one field"),
+        ("accent", "[]", "must be a JSON object"),
+        ("accent", &large, "at most 1024 bytes"),
+        ("accent", r#"{"scope":"right"}"#, "unknown field"),
+        ("accent", r#"{"mirror_u":true,"mirror_u":false}"#, "duplicate field"),
+        ("accent", r#"{"mirror_u":null}"#, "invalid layout patch"),
+        ("accent", r#"{"rotation_deg":1e999}"#, "invalid layout patch"),
+        ("accent", r#"{"offset":[0]}"#, "invalid layout patch"),
+        ("accent", r#"{"offset":[1e6,0]}"#, "invalid scope, region or 2D transform"),
+        ("accent", r#"{"scale":[0,1]}"#, "invalid scope, region or 2D transform"),
+        ("accent", r#"{"rotation_deg":1e6}"#, "invalid scope, region or 2D transform"),
+        ("accent", r#"{"address":["clamp","repeat"]}"#, "invalid layout patch"),
+    ] {
+        let out = run(&root, &[
+            "saved/layers.json", "--layout", "accent", r#"{"offset":[0.125,0]}"#,
+            "--layout", id, patch, "--out", "bad",
+        ]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains(reason), "{patch}: {stderr}");
+        assert!(!root.join("bad").exists());
+        assert_eq!(package(root.join("saved")), before);
+    }
+    assert!(!run(&root, &[
+        "saved/layers.json", "--layout", "accent", r#"{"mirror_v":true}"#, "--out", "saved",
+    ]).status.success());
+    assert_eq!(package(root.join("saved")), before);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn bad_edits_and_unavailable_masks_leave_prior_files_intact() {
     let root = setup("reject");
     ok(&root, &["input", "--out", "saved"]);

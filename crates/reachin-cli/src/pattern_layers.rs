@@ -1,3 +1,4 @@
+mod layout;
 mod masks;
 
 use reachin_export::pattern_masks::Masks;
@@ -138,6 +139,11 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
                 masks::load(&mut masks, &edit, path, &mut args)?;
                 doc = edit;
             }
+            "--layout" => layout::apply(
+                &mut doc,
+                args.next().ok_or("missing layout layer ID")?,
+                args.next().ok_or("missing layout patch object")?,
+            )?,
             "--copy" => doc.copy_layer(
                 args.next().ok_or("missing source ID")?,
                 args.next().ok_or("missing new ID")?.to_string(),
