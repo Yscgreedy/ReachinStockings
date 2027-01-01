@@ -6,6 +6,19 @@ pattern cache and generated export package formats unchanged.
 
 ## CLI walkthrough
 
+### Reuse a frozen project in another catalog
+
+`reachin-cli product-library import-frozen --library catalog.json --snapshot donor.json --out joined.json`
+imports one canonical, legacy-compatible freeze (1 MiB maximum) into a fresh
+catalog, preserving its full Product V1 closure and declared source and license.
+The command verifies byte-identical re-freezing. Conflicting identities fail.
+Use `index` on the joined file, then `copy --material` to reuse that exact
+material on a different cut. The recipient keeps its body, rest pattern and
+knit (including textile denier). Declare rights for the new combination.
+Neither input is modified. No measurement or redistribution rights are implied.
+
+### Build a catalog
+
 Run from the repository root with `reachin-cli` on PATH and fresh output names.
 This example imports the existing black fixture. Its second revision is a
 synthetic edit in denier for testing. No measurement or license is implied.

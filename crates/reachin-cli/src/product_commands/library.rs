@@ -16,6 +16,7 @@ use reachin_core::{
 use serde_json::json;
 const HELP: &str = "reachin-cli product-library
   add [--library FILE] --document PRODUCT --source TEXT --license TEXT --out NEW
+  import-frozen --library FILE --snapshot FROZEN.json --out NEW
   index --library FILE
   copy --library FILE --from INSTANCE --product NEW_PRODUCT --instance NEW_INSTANCE
        [--material MATERIAL] --source TEXT --license TEXT --out NEW
@@ -104,29 +105,29 @@ fn publish(path: &Path, contents: &str) -> Result<(), String> {
     })
 }
 
-// A bounded stdin transaction lets the host pin the exact bytes it checked.
+// Read the same bounded snapshot bytes from stdin or an offline file.
 // Reuse the checked Product V1 compiler and metadata-preserving conversion.
-fn snapshot_recipe() -> Result<String, String> {
+fn snapshot_text(input: impl Read) -> Result<String, String> {
     let mut text = String::new();
-    io::stdin()
-        .lock()
+    input
         .take((FROZEN_SNAPSHOT_LIMIT + 1) as u64)
         .read_to_string(&mut text)
         .map_err(|e| format!("snapshot input: {e}"))?;
-    Ok(FrozenRecipeSnapshot::checked(&text)?.receipt().to_string())
+    Ok(text)
 }
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {
     let (action, pairs) = args.split_first().ok_or(HELP)?;
     if action == "snapshot-recipe" && pairs.is_empty() {
-        return write_json(&snapshot_recipe()?);
+        let text = snapshot_text(io::stdin().lock())?;
+        return write_json(&FrozenRecipeSnapshot::checked(&text)?.receipt().to_string());
     }
     if action == "--help" && pairs.is_empty() {
         return writeln!(std::io::stdout().lock(), "{HELP}").map_err(|e| e.to_string());
     }
     if !matches!(
         action.as_str(),
-        "add" | "index" | "copy" | "freeze" | "resolve"
+        "add" | "import-frozen" | "index" | "copy" | "freeze" | "resolve"
     ) {
         return Err(HELP.into());
     }
@@ -166,6 +167,19 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 let instance = key(take("--instance")?)?;
                 let material = flags.remove("--material").map(key).transpose()?;
                 library.copy_variant(&from, product, instance, material.as_ref(), provenance)?;
+            }
+            library.to_json()?
+        }
+        "import-frozen" => {
+            let file = fs::File::open(take("--snapshot")?)
+                .map_err(|e| format!("open frozen snapshot: {e}"))?;
+            let text = snapshot_text(file)?;
+            let checked = FrozenRecipeSnapshot::checked(&text)?;
+            // Resolve from the same bytes, never from the flattened Recipe.
+            let doc = ProductLibrary::from_json(&text)?.resolve(&checked.instance)?;
+            library.insert(doc, checked.provenance)?;
+            if library.freeze(&checked.instance)? != text {
+                return Err("import would change frozen project bytes".into());
             }
             library.to_json()?
         }

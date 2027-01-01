@@ -85,7 +85,7 @@ fn glb(bytes: &[u8]) -> (Value, &[u8]) {
     (serde_json::from_slice(&bytes[20..end]).unwrap(), &bytes[end..])
 }
 
-fn check_glb(out: &Path, lod: usize, painted: usize, corners: &Value, receipt: &Value) {
+fn check_glb(out: &Path, lod: usize, painted: usize, corners: &Value, receipt: &Value, print: bool) {
     let file = format!("zone_lod{lod}.glb");
     let before = fs::read(out.join(format!("stocking_lod{lod}.glb"))).unwrap();
     let after = fs::read(out.join(&file)).unwrap();
@@ -109,7 +109,36 @@ fn check_glb(out: &Path, lod: usize, painted: usize, corners: &Value, receipt: &
     assert_eq!(g["accessors"].as_array().unwrap().len(), n + parts.len() - 1);
     assert_eq!(g["materials"].as_array().unwrap().len(), 2);
     assert_eq!(g["materials"][0]["pbrMetallicRoughness"]["roughnessFactor"], 1.0);
-    assert_eq!(g["materials"][1]["pbrMetallicRoughness"]["roughnessFactor"], 0.53125);
+    if print {
+        // BIN includes every original PNG. Check the binding path too, so a
+        // changed texture index cannot hide behind identical image bytes.
+        for key in ["images", "textures", "samplers"] {
+            assert_eq!(base[key], g[key]);
+        }
+        let mut expected = base["materials"][0].clone();
+        let extras = expected.as_object_mut().unwrap().remove("extras").unwrap();
+        let bindings = &extras["reachin_stockings"]["texture_bindings"];
+        let mut images = vec![];
+        for key in ["base_color", "optics"] {
+            let texture = uint(&bindings[key]["texture"]);
+            let image = uint(&base["textures"][texture]["source"]);
+            assert_eq!(base["images"][image]["mimeType"], "image/png");
+            let view = &g["bufferViews"][uint(&g["images"][image]["bufferView"])];
+            let start = 8 + uint(&view["byteOffset"]);
+            let end = start + uint(&view["byteLength"]);
+            let field = if key == "base_color" { "base_color_png_sha256" } else { "optics_png_sha256" };
+            assert_eq!(receipt[field], digest(&new_bin[start..end]));
+            images.push(image);
+        }
+        assert_ne!(images[0], images[1]);
+        assert_eq!(bindings["base_color"]["texture"], expected["pbrMetallicRoughness"]["baseColorTexture"]["index"]);
+        assert_eq!(expected, g["materials"][0]);
+        expected["name"] = json!("Zone_finish_1");
+        expected["pbrMetallicRoughness"]["baseColorFactor"] = json!([1.0, 0.75, 0.5, 1.0]);
+        assert_eq!(expected, g["materials"][1]);
+    } else {
+        assert_eq!(g["materials"][1]["pbrMetallicRoughness"]["roughnessFactor"], 0.53125);
+    }
     let mut start = 0;
     for (run, part) in parts.iter().enumerate() {
         let id = if run == 0 { index } else { n + run - 1 };
@@ -181,10 +210,7 @@ fn discover(r: &Recipe, side: LegSide) -> Option<([usize; 3], SourceFaceReferenc
     Some((ids, kept, other, *clipped.first()?))
 }
 
-#[test]
-fn exact_zone_bands_cli() {
-    let scratch = Scratch::new();
-    let root = &scratch.0;
+fn setup(root: &Path) -> (Value, [usize; 3], SourceFaceReference, SourceFaceReference, SourceFaceReference) {
     let r = standard();
     let (side, (ids, kept, lost, clipped)) = [LegSide::Left, LegSide::Right].into_iter()
         .find_map(|side| discover(&r, side).map(|w| (side,w)))
@@ -204,6 +230,14 @@ fn exact_zone_bands_cli() {
         "chart":{"chart_id":"finish","mapping_version":1,"region":"ankle","course_end":"half_open",
             "start_mm":100.0,"length_mm":200.0,"circumference_mm":220.0,"needle_count":100,"course_count":100},
         "faces":[authored(&kept)]});
+    (map, ids, kept, lost, clipped)
+}
+
+#[test]
+fn exact_zone_bands_cli() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let (map, ids, kept, lost, clipped) = setup(root);
     inputs(root, &map);
     run(root, "off", false, None);
     run(root, "on", true, None);
@@ -253,7 +287,7 @@ fn exact_zone_bands_cli() {
         for (k, unit) in UNIT.iter().enumerate() {
             assert_eq!(record["corners"][k]["barycentric"], json!(unit));
         }
-        check_glb(&on, lod, id, &record["corners"], &receipt);
+        check_glb(&on, lod, id, &record["corners"], &receipt, false);
     }
 
     // The same source can be explicitly authored in the other supported
@@ -324,4 +358,111 @@ fn exact_zone_bands_cli() {
         inputs(root, &invalid);
         run(root, name, true, Some(reason));
     }
+}
+
+#[test]
+fn retained_face_print_cli() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let (map, ids, kept, lost, clipped) = setup(root);
+    let write = |chart: &Value, prints: Value| {
+        let bytes = serde_json::to_vec(chart).unwrap();
+        let spec = json!({"version":2,"chart_map_sha256":digest(&bytes),"prints":prints});
+        fs::write(root.join("chart.json"), bytes).unwrap();
+        fs::write(root.join("bands.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
+    };
+    let ink = |source: u32, enabled: bool, coverage: f64| json!({
+        "source_triangle":source,"enabled":enabled,"dye_coverage":coverage,"linear_rgb":[1.0,0.5,0.0]
+    });
+    let source = kept.source_triangle;
+    write(&map, json!([]));
+    run(root, "plain", false, None);
+    let plain = root.join("plain");
+    let inventory = |dir: &Path| fs::read_dir(dir).unwrap().map(|item| {
+        let item = item.unwrap();
+        (item.file_name(), digest(&fs::read(item.path()).unwrap()))
+    }).collect::<std::collections::BTreeMap<_,_>>();
+    let baseline = inventory(&plain);
+    for (name, prints) in [
+        ("empty", json!([])),
+        ("disabled", json!([ink(source, false, 1.)])),
+        ("zero", json!([ink(source, true, 0.)])),
+    ] {
+        write(&map, prints);
+        run(root, name, true, None);
+        assert_eq!(baseline, inventory(&root.join(name)));
+    }
+
+    write(&map, json!([ink(source, true, 0.5)]));
+    run(root, "print", true, None);
+    let out = root.join("print");
+    for (file, hash) in &baseline {
+        if file.to_str().unwrap() != "single_leg_manifest.json" {
+            assert_eq!(&digest(&fs::read(out.join(file)).unwrap()), hash);
+        }
+    }
+    let mut manifest = read(&out, "single_leg_manifest.json");
+    assert_eq!(manifest.as_object_mut().unwrap().remove("zone_bands").unwrap(),
+        json!({"input":"zone_bands.json","receipt":"zone_receipt.json"}));
+    assert_eq!(manifest, read(&plain, "single_leg_manifest.json"));
+    let receipt = read(&out, "zone_receipt.json");
+    assert_eq!(receipt["version"], 2);
+    assert_eq!(fs::read(out.join("zone_bands.json")).unwrap(), fs::read(root.join("bands.json")).unwrap());
+    for name in ["stocking_lod0.glb", "stocking_lod1.glb", "stocking_lod2.glb",
+                 "chart_map.json", "chart_samples.json", "chart_retained_lods.json"] {
+        assert_eq!(receipt["sources"][name], digest(&fs::read(out.join(name)).unwrap()));
+    }
+    assert_eq!(receipt["input_sha256"], digest(&fs::read(root.join("bands.json")).unwrap()));
+    assert_eq!(receipt["chart_map_sha256"], digest(&fs::read(out.join("chart_map.json")).unwrap()));
+    assert_eq!(receipt["faces"][0]["source_triangle"], source);
+    assert_eq!(receipt["faces"][0]["source_vertices"], json!(kept.source_vertices));
+    assert_eq!(receipt["faces"][0]["triangles"], json!(ids));
+    assert_eq!(receipt["faces"][0]["base_color_factor"], json!([1.0,0.75,0.5,1.0]));
+    let samples = read(&out, "chart_samples.json");
+    let retained = read(&out, "chart_retained_lods.json");
+    for (lod, id) in ids.into_iter().enumerate() {
+        let record = if lod == 0 { &samples["lods"][0]["triangles"][0] } else {
+            let face = &retained["lods"][lod-1]["faces"][0];
+            assert_eq!(face["status"], "retained");
+            assert_eq!(face["lod0_triangle"], ids[0]);
+            face
+        };
+        assert_eq!(record["source_triangle"], source);
+        assert_eq!(record["output_triangle"], id);
+        check_glb(&out, lod, id, &record["corners"], &receipt, true);
+    }
+
+    for (name, prints, reason) in [
+        ("over", json!([ink(source, true, 1.01)]), "dye coverage"),
+        ("wrong", json!([ink(lost.source_triangle, true, 1.)]), "not authored"),
+        ("stack", json!([ink(source, true, 0.7),ink(source, true, 0.7)]), "at most one"),
+    ] {
+        write(&map, prints);
+        run(root, name, true, Some(reason));
+    }
+    for (name, face, reason) in [
+        ("lost", lost, "not retained at every LOD"),
+        ("clipped", clipped, "clipped faces"),
+    ] {
+        let mut invalid = map.clone();
+        invalid["faces"] = json!([authored(&face)]);
+        write(&invalid, json!([ink(face.source_triangle, true, 1.)]));
+        run(root, name, true, Some(reason));
+    }
+    let mut invalid_rgb = ink(source, true, 1.);
+    invalid_rgb["linear_rgb"][1] = json!(-0.01);
+    write(&map, json!([invalid_rgb]));
+    run(root, "rgb", true, Some("linear RGB"));
+    let mut stale = map.clone();
+    stale["rest_pattern"]["revision"] = json!(98765);
+    write(&stale, json!([ink(source, true, 1.)]));
+    run(root, "wrong-rest", true, Some("identity mismatch"));
+    let mut wrong_side = map.clone();
+    wrong_side["side"] = if map["side"] == "left" { json!("right") } else { json!("left") };
+    write(&wrong_side, json!([ink(source, true, 1.)]));
+    run(root, "wrong-side", true, Some("identity mismatch"));
+    let mut outside = map;
+    outside["faces"][0]["source_triangle"] = json!(7796);
+    write(&outside, json!([ink(7796, true, 1.)]));
+    run(root, "outside", true, Some("source triangle 7796 ordered topology mismatch"));
 }
