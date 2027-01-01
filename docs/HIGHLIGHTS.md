@@ -133,6 +133,15 @@ python tools/measure_reference_studio_highlights.py --studio /path/to/private_ca
   --rigs strip broad rim --out target/studio-highlight.json
 ```
 
+有第二组采样时，保留原首帧 `continuity`，另报 `repeat_agreement`。例如 101 像素宽的
+截面里，窄峰移动 20 像素可能只改变两个采样点，差值 P90 仍为零。两帧在同一截面
+各自去基线、判峰并以同一 P90 检查信噪。可测截面的 `repeat_band` 保存第二帧结果，
+双方均为单峰时给出第二帧减首帧的峰位和半高宽差（`seed_peak_delta_px`、
+`seed_fwhm_delta_px`，沿截面正方向计峰位）。共同连续长度要求两帧同站峰位差、
+各帧相邻站峰位变化均不超过既有 `max_center_step_fraction`（默认 0.12，按各站
+首末采样点间距归一化）。`breaks` 列出每个不合格站及跳变落点，遮挡不跨接。
+宽度变化仅作记录。无重复帧不输出共同指标。此检查不替代更多种子或实物验证。
+
 ### 真实材料参照：Bonn AppBench 0412
 
 [University of Bonn AppBench 0412](https://cg.cs.uni-bonn.de/btf/APPBENCH/html/mat0412.html)
