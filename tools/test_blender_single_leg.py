@@ -536,6 +536,147 @@ def precision_controls(root,right,rp,mode):
             "unit_decimal_samples":len(unit_diffs),"optional_retained_link_only":True,"precision_negatives":3}
 
 
+def zone_witness(cli, root):
+    # Discover an actual survivor just as exact_zone_bands_cli does. Never
+    # substitute a nearby face or assume LOD0 ordinals survive decimation.
+    fans = json.loads((ROOT/"validation/chart-retained-lods-v1/interior-faces.json").read_bytes())
+    for side in ("left", "right"):
+        inp = root/("inputs-"+side)
+        chart = json.loads((inp/"chart_map.json").read_bytes())
+        chart["chart"].update(start_mm=100., length_mm=200., circumference_mm=220.)
+        chart["faces"] = fans[side]
+        path = root/("fans-"+side+".json")
+        jwrite(path, chart)
+        cmd = [str(cli), "single-leg", "--wardrobe", str(inp/"wardrobe.json"),
+               "--overrides", str(inp/"leg_overrides.json"), "--chart-retained-lods", "--chart-map"]
+        probe = root/("probe-"+side)
+        subprocess.run([*cmd, str(path), "--out", str(probe)], check=True, timeout=60)
+        levels = json.loads((probe/"chart_retained_lods.json").read_bytes())["lods"]
+        kept = [{f["source_triangle"] for f in level["faces"]
+                 if f["status"] == "retained" and f["output_triangle"] != f["lod0_triangle"]}
+                for level in levels]
+        for face in fans[side]:
+            if face["source_triangle"] in kept[0] & kept[1]:
+                chart["faces"] = [face]
+                face["corners"] = [{"needle": {"index": x, "fraction": .25},
+                                    "course": {"index": y, "fraction": .25}, "u_winding": 0}
+                                   for x, y in ((10, 10), (11, 10), (10, 11))]
+                return cmd, chart
+    raise AssertionError("no retained interior zone witness")
+
+
+def zone_roughness(material, orm):
+    bsdf, = [n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"]
+    socket = bsdf.inputs["Roughness"]
+    assert imp.upstream_packed_images(socket) == {orm}
+    link, = socket.links
+    factor = 1.
+    if link.from_node.type == "MATH":
+        node = link.from_node
+        assert node.operation == "MULTIPLY"
+        linked, = [s for s in node.inputs[:2] if s.is_linked]
+        factor, = [s.default_value for s in node.inputs[:2] if not s.is_linked]
+        link, = linked.links
+    assert link.from_node.type == "SEPARATE_COLOR" and link.from_socket == link.from_node.outputs[1]
+    return factor
+
+
+def zone_import(path, base, binary, record, painted):
+    # Import the unmodified file. Check every ordered corner against the
+    # baseline stream, allowing vertex duplication at primitive boundaries.
+    before = {o.as_pointer() for o in bpy.data.objects}
+    result = bpy.ops.import_scene.gltf(filepath=str(path), merge_vertices=False,
+                                       import_pack_images=True, disable_bone_shape=True)
+    assert result == {"FINISHED"}
+    obj, = [o for o in bpy.data.objects if o.type == "MESH" and o.as_pointer() not in before]
+    bpy.context.view_layer.update()
+    mesh = obj.data
+    primitive, = base["meshes"][0]["primitives"]
+
+    def stream(index, fmt):
+        acc = base["accessors"][index]
+        view = base["bufferViews"][acc["bufferView"]]
+        size = struct.calcsize(fmt)
+        assert view.get("byteStride", size) == size
+        start = view.get("byteOffset", 0) + acc.get("byteOffset", 0)
+        return list(struct.iter_unpack(fmt, binary[start:start + size*acc["count"]]))
+
+    vertices = stream(primitive["attributes"]["POSITION"], "<3f")
+    indices = [i for i, in stream(primitive["indices"], "<I")]
+    target = record["output_triangle"]
+    assert indices[3*target:3*target+3] == [c["output_vertex"] for c in record["corners"]]
+    assert len(indices) == 3*len(mesh.polygons) > 3
+    pbr = base["materials"][0]["pbrMetallicRoughness"]
+    texture = base["textures"][pbr["metallicRoughnessTexture"]["index"]]
+    view = base["bufferViews"][base["images"][texture["source"]]["bufferView"]]
+    start = view.get("byteOffset", 0)
+    orm = pkg.sha(binary[start:start+view["byteLength"]])
+    factors = [zone_roughness(mat, orm) for mat in mesh.materials]
+    assert sorted(factors) == ([.53125, 1.] if painted else [1.])
+    for i, poly in enumerate(mesh.polygons):
+        assert factors[poly.material_index] == (.53125 if painted and i == target else 1.), i
+        assert len(poly.vertices) == 3
+        for k, v in enumerate(poly.vertices):
+            x, y, z = vertices[indices[3*i+k]]
+            actual = obj.matrix_world @ mesh.vertices[v].co
+            assert all(abs(a-b) <= 4e-6 for a, b in zip(actual, (x, -z, y))), (i, k)
+
+
+def actual_zone(cli, root):
+    assert bpy.app.version[:2] == (5, 3)
+    cmd, chart = zone_witness(cli, root)
+    path, spec = root/"finish.json", root/"bands.json"
+    bands = [{"craft": {"id": name, "revision": 1}, "start_course": start, "courses": 4,
+              "feather_courses": 2., "roughness_factor": value}
+             for name, start, value in (("low", 9, .5), ("high", 10, .25))]
+
+    def export(name, region, enabled):
+        chart["chart"]["region"] = region
+        jwrite(path, chart)
+        jwrite(spec, dict(version=1, chart_map_sha256=pkg.sha(path.read_bytes()),
+                          nominal_cotton_tex=20., diameter_mm=.15, bands=bands))
+        out = root/name
+        args = ["--zone-bands", str(spec)] if enabled else []
+        result = subprocess.run([*cmd, str(path), *args, "--out", str(out)],
+                                text=True, capture_output=True, timeout=60)
+        if region == "calf":
+            assert result.returncode and "only knee or ankle" in result.stderr and not out.exists()
+        else:
+            assert result.returncode == 0, result.stderr
+        return out
+
+    export("unsupported", "calf", True)
+    off = export("plain", "ankle", False)
+    on = export("zoned", "ankle", True)
+    assert not list(off.glob("zone_*"))
+    pkg.inspect_package(off)
+    try:
+        pkg.inspect_package(on)
+    except ValueError as exc:
+        assert "unknown/missing single-leg manifest fields" in str(exc), str(exc)
+    else:
+        raise AssertionError("managed reader accepted zone extension")
+    plain, zone = off/"stocking_lod2.glb", on/"zone_lod2.glb"
+    for name in (plain.name, "chart_samples.json", "chart_retained_lods.json"):
+        assert (off/name).read_bytes() == (on/name).read_bytes()
+    receipt = json.loads((on/"zone_receipt.json").read_bytes())
+    face, = receipt["faces"]
+    source, = chart["faces"]
+    level = json.loads((off/"chart_retained_lods.json").read_bytes())["lods"][1]
+    record, = level["faces"]
+    assert level["lod"] == 2 and level["glb_sha256"] == pkg.sha(plain.read_bytes())
+    assert record["status"] == "retained" and record["source_vertices"] == source["source_vertices"]
+    assert record["source_triangle"] == source["source_triangle"] == face["source_triangle"]
+    assert record["output_triangle"] == face["triangles"][2] != record["lod0_triangle"]
+    assert receipt["outputs"][2]["sha256"] == pkg.sha(zone.read_bytes())
+    assert face["roughness_factor"] == .53125
+    base, binary = pkg.unpack_glb(plain.read_bytes())
+    zone_import(plain, base, binary, record, False)
+    zone_import(zone, base, binary, record, True)
+    return {"side": chart["side"], "source": face["source_triangle"],
+            "lod2": record["output_triangle"], "roughness_factor": .53125}
+
+
 def run(mode,root,cli):
     left=actual_package(cli,root,"left") if mode=="actual" else synthetic_package(root,"left")
     right=actual_package(cli,root,"right") if mode=="actual" else synthetic_package(root,"right")
@@ -576,9 +717,10 @@ def run(mode,root,cli):
     assert check_owner(bpy.data.collections[names[1]],rp)==sb
     assert bpy.data.objects.get("unrelated-preserve") is not None
     unchanged(root/"unavailable-left",lp); unchanged(root/"unavailable-right",rp)
+    zone = actual_zone(cli, root) if mode == "actual" else None
     prefix="BLENDER_SINGLE_LEG_ACTUAL_PASS" if mode=="actual" else "BLENDER_SINGLE_LEG_SYNTHETIC_PASS"
     print(prefix+" "+json.dumps({"left":sa,"right":sb,"negative_preflight":26,
-          "post_import_rollback":1,"repeat":True,"reopen":True,"mode":mode,"precision":precision},sort_keys=True))
+          "post_import_rollback":1,"repeat":True,"reopen":True,"mode":mode,"precision":precision,"zone":zone},sort_keys=True))
 
 
 def main():
