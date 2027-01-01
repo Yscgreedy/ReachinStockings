@@ -35,7 +35,7 @@ fn print_usage() {
     eprintln!("  reachin-cli material-look list");
     eprintln!("  reachin-cli material-look apply --recipe <path.rsk.json> --out <new.rsk.json> [--profile <id>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>]");
     eprintln!("  reachin-cli list-accessory-kits");
-    eprintln!("  reachin-cli product-library <add|import-frozen|index|copy|freeze|resolve|snapshot-recipe> (see product-library --help)");
+    eprintln!("  reachin-cli product-library <add|import-frozen|index|copy|copy-batch|freeze|resolve|snapshot-recipe> (see product-library --help)");
     eprintln!("  reachin-cli migrate-product --recipe <path.rsk.json> --namespace <id>");
     eprintln!("  reachin-cli export-product --document <product.json> --out <new-dir> [--external-body <path.obj|path.glb>] [export options, except --body/--body-axes/--body-units; no --preset/--recipe/--industrial]");
     eprintln!("  reachin-cli yarn-sample --spec <spec.json> --out <dir> [--stretch <0.75..2.75>]");

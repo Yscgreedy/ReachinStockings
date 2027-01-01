@@ -67,6 +67,48 @@ An existing destination is never replaced. Directory durability after power
 loss is outside this guarantee. The shell redirection for `migrate-product`
 above requires a fresh filename to avoid shell truncation.
 
+### Copy several material variants at once
+
+To compare pinned yarn or material revisions on one cut, save this copy plan
+as `plan.json` after the catalog walkthrough:
+
+```json
+{
+  "version": 1,
+  "variants": [
+    {
+      "product": "trial/original-product@1",
+      "instance": "trial/original-instance@1",
+      "source": "black fixture control",
+      "license": "unknown"
+    },
+    {
+      "product": "trial/edited-product@1",
+      "instance": "trial/edited-instance@1",
+      "material": "base/material@2",
+      "source": "synthetic edit",
+      "license": "unknown"
+    }
+  ]
+}
+```
+
+```sh
+reachin-cli product-library copy-batch --library two.json --from base/instance@1 --plan plan.json --out variants.json
+reachin-cli product-library index --library variants.json
+```
+
+A version 1 plan contains 1–64 rows and at most 256 KiB of UTF-8 JSON; extra or
+duplicate fields are rejected. Every row copies the same input instance, keeps
+its body, rest pattern, and knit, and selects an already-present exact
+material revision. Omit `material` (or set it to `null`) to keep the original.
+Both destination keys must be unused and IDs must not repeat within the
+plan, even at different revisions. Declare nonblank source and license for
+each complete variant. With any invalid row, nothing is published. The
+input catalog, copy plan, and any existing output stay unchanged. Each
+result can be independently frozen or resolved as before; this is not a
+batch render or an inferred material migration.
+
 ## Rust API for save and reopen
 
 Starting with an existing checked Product V1 document, the following function
