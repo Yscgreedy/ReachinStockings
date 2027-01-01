@@ -453,6 +453,24 @@ jobs:
             2>&1 | tee "$root/host.log"
           test "$(grep -c '^BILATERAL_REJECT ' "$root/host.log")" -eq 10
           test "$(grep -c '^BLENDER53_INDEPENDENT_BILATERAL_PASS ' "$root/host.log")" -eq 1
+      - name: Check full-leg capture and replay handoff guards
+        run: python3 -m unittest discover -s ci/blender -p test_full_leg_v2.py -v
+      - name: Capture and independently replay full-leg v2 with source-face reporting
+        id: full-leg
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '<!-- reachin-full-leg-v2 -->')
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 ci/blender/full_leg_v2.py "${CARGO_TARGET_DIR:-target}/release" "$RUNNER_TEMP/full-leg-v2"
+      - name: Retain full-leg evidence and both process logs
+        if: always() && (steps.full-leg.outcome == 'success' || steps.full-leg.outcome == 'failure')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: full-leg-v2-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/full-leg-v2
+          retention-days: 3
+          if-no-files-found: error
 
   shard-optics-legacy:
     needs: [classify, build-blender-artifacts]
