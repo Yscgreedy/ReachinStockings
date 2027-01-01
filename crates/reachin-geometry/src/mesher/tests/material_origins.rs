@@ -99,6 +99,8 @@ fn bundled_pantyhose_audit_every_vertex_before_contact() {
         Some(&mut diagnostic),
         Some(&mut capture),
         Some(&mut provenance),
+        None,
+        false,
     );
     let ordinary = build_unsolved(&recipe, body.as_ref());
     assert_same_generated_mesh(&ordinary.lod0, &assets.lod0);
