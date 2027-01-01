@@ -470,3 +470,77 @@ fn concurrent_scratch_allocations_skip_existing_file_and_directory() {
     assert_eq!(root.read("same-0"), "file");
     assert_eq!(root.read("same-1/marker"), "directory");
 }
+
+#[test]
+fn import_frozen_then_share_material_across_cuts() {
+    let s = Scratch::new();
+    let donor = s.create();
+    let freeze = |library: &str, instance: &str, out: &str| {
+        s.ok(&[
+            "product-library", "freeze", "--library", library, "--instance", instance, "--out", out,
+        ]);
+    };
+    freeze("one", "base/instance@1", "donor");
+    let frozen = s.read("donor");
+    fs::remove_file(s.0.join("one")).unwrap();
+    let mist = Recipe::from_json(include_str!(
+        "../../../../validation/asset-v1/mist-tangent97.rsk.json"
+    )).unwrap();
+    let mut target = ProductDocument::from_recipe("mist", mist).unwrap();
+    assert_ne!(target.rest_pattern.data, donor.rest_pattern.data);
+    assert_ne!(target.material.data, donor.material.data);
+    fs::write(s.0.join("mist.json"), target.to_json_pretty().unwrap()).unwrap();
+    s.ok(&[
+        "product-library", "add", "--document", "mist.json", "--source", "mist fixture",
+        "--license", "unknown", "--out", "catalog",
+    ]);
+    let catalog = s.read("catalog");
+    let import = |snapshot: &str, out: &str| {
+        s.run(&[
+            "product-library", "import-frozen", "--library", "catalog",
+            "--snapshot", snapshot, "--out", out,
+        ])
+    };
+    let result = import("donor", "joined");
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    freeze("joined", "base/instance@1", "again");
+    assert_eq!(s.read("again"), frozen);
+    s.ok(&[
+        "product-library", "copy", "--library", "joined", "--from", "mist/instance@1",
+        "--material", "base/material@1", "--product", "mix/product@2",
+        "--instance", "mix/instance@2", "--source", "fixture mix", "--license", "unknown",
+        "--out", "shared",
+    ]);
+    freeze("shared", "mix/instance@2", "standalone");
+    fs::remove_file(s.0.join("joined")).unwrap();
+    s.ok(&[
+        "product-library", "resolve", "--library", "standalone", "--instance", "mix/instance@2",
+        "--out", "resolved",
+    ]);
+    target.material = donor.material;
+    target.product.data.material = target.material.key.clone();
+    target.product.key.id = "mix/product".into();
+    target.product.key.revision = 2;
+    target.instance.data.product = target.product.key.clone();
+    target.instance.key.id = "mix/instance".into();
+    target.instance.key.revision = 2;
+    assert_eq!(ProductDocument::from_json(&s.read("resolved")).unwrap(), target);
+
+    // Same instance key, different provenance must not silently replace the root.
+    s.ok(&[
+        "product-library", "add", "--document", "mist.json", "--source", "other",
+        "--license", "unknown", "--out", "conflict",
+    ]);
+    freeze("conflict", "mist/instance@1", "collision");
+    fs::write(s.0.join("padded"), format!("{frozen} ")).unwrap();
+    fs::write(s.0.join("oversize"), vec![b' '; 1024 * 1024 + 1]).unwrap();
+    for path in ["collision", "padded", "oversize", "shared", "missing"] {
+        assert!(!import(path, "bad").status.success(), "{path}");
+        assert!(!s.0.join("bad").exists());
+    }
+    for path in ["donor", "catalog"] {
+        assert!(!import("donor", path).status.success());
+    }
+    assert_eq!(s.read("catalog"), catalog);
+    assert_eq!(s.read("donor"), frozen);
+}
