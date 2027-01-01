@@ -83,6 +83,80 @@ class ProfileMeasurementTests(unittest.TestCase):
         p=measure_leg_profiles(a,full.astype(int),vertical,spec_off_rgb=b,side_support={1:full})
         self.assertIn("center_jump",[x["kind"] for x in p["tracks"]["left"]["continuity"]["breaks"]])
 
+    def test_repeat_tracks_sparse_displaced_or_missing_peaks_even_at_zero_p90(self):
+        # 101 samples, 21 stations at 3px. One impulse smooths to [.25,.5,.25],
+        # so exact half-height crossings are two pixels apart.
+        _, x = np.indices((91, 121))
+        mask = (abs(x - 60) <= 50).astype(int)
+        tracks = {"leg": LegTrack(1, tuple((60, j) for j in (75, 60, 45, 30, 15)))}
+        primary = np.repeat((x == 60)[..., None], 3, axis=2).astype(float)
+
+        def read(first, second):
+            return measure_leg_profiles(first, mask, tracks, repeat_rgb=second,
+                                        direct_glossy_pass=True)["tracks"]["leg"]
+
+        self.assertNotIn("repeat_agreement", read(primary, None))
+        for value, status, kind in ((80, "single", "seed_center_disagreement"),
+                                    (-1, "no_peak", "not_both_single")):
+            other = primary.copy()
+            other[45] = (x[45] == value)[:, None]
+            leg = read(primary, other)
+            row = leg["sections"][10]
+            self.assertEqual(row["repeat_abs_difference_p90"], 0)
+            self.assertEqual(row["repeat_band"]["status"], status)
+            if value == 80:
+                self.assertEqual(row["seed_peak_delta_px"], 20)
+                self.assertEqual(row["seed_fwhm_delta_px"], 0)
+                self.assertEqual(row["repeat_band"]["fwhm_px"], 2)
+            else:
+                self.assertNotIn("seed_peak_delta_px", row)
+            self.assertEqual(leg["continuity"]["longest_unbroken_arc_px"], 60)
+            joint = leg["repeat_agreement"]
+            self.assertEqual(joint["breaks"], [{"arc_px": 30, "kind": kind}])
+            self.assertEqual(joint["longest_unbroken_arc_px"], 27)
+            self.assertEqual(joint, read(other, primary)["repeat_agreement"])
+
+    def test_repeat_width_change_is_observed_but_not_a_position_break(self):
+        _, x = np.indices((91, 121))
+        mask = (abs(x - 60) <= 50).astype(int)
+        tracks = {"leg": LegTrack(1, tuple((60, j) for j in (75, 60, 45, 30, 15)))}
+        first = np.repeat((x == 60)[..., None], 3, axis=2).astype(float)
+        for support, status in ((abs(x - 60) <= 2, "single"),
+                                (abs(x - 60) == 10, "multiple"), (x == 10, "clipped")):
+            other = np.repeat(support[..., None], 3, axis=2).astype(float)
+            leg = measure_leg_profiles(first, mask, tracks, repeat_rgb=other)["tracks"]["leg"]
+            row = leg["sections"][10]
+            self.assertEqual(row["repeat_band"]["status"], status)
+            if status == "single":
+                # Five unit samples give half-height crossings at +/-2.5px.
+                self.assertEqual(row["seed_fwhm_delta_px"], 3)
+                self.assertAlmostEqual(row["repeat_band"]["fwhm_over_leg_width"], 5 / 101)
+                self.assertEqual(leg["repeat_agreement"]["longest_unbroken_arc_px"], 60)
+            else:
+                self.assertNotIn("seed_fwhm_delta_px", row)
+                self.assertEqual(leg["repeat_agreement"]["longest_unbroken_arc_px"], 0)
+
+    def test_joint_arc_checks_both_traces_and_shared_visibility(self):
+        y, x = np.indices((91, 121))
+        full = abs(x - 60) <= 50
+        tracks = {"leg": LegTrack(1, tuple((60, j) for j in (75, 60, 45, 30, 15)))}
+        # Each peak is within 10% of its counterpart. Only the repeat jumps 20%.
+        a = np.repeat((x == 60)[..., None], 3, axis=2).astype(float)
+        b = np.repeat((x == np.where(y > 45, 50, 70))[..., None], 3, axis=2).astype(float)
+        mask = full.astype(int)
+        mask[30, 55] = 0
+        off = np.full_like(a, 0.25)
+        report = measure_leg_profiles(a + off, mask, tracks, spec_off_rgb=off,
+            repeat_rgb=b + 2 * off, repeat_spec_off_rgb=2 * off, side_support={1: full})
+        leg = report["tracks"]["leg"]
+        self.assertNotIn("repeat_band", leg["sections"][15])
+        joint = leg["repeat_agreement"]
+        self.assertEqual(joint["breaks"], [
+            {"arc_px": 30, "kind": "center_jump", "traces": ["repeat"]},
+            {"arc_px": 45, "kind": "occluded"}])
+        self.assertEqual(joint["longest_unbroken_arc_px"], 27)
+        self.assertEqual(joint["counts"], {"agreed": 20, "occluded": 1})
+
     def test_bad_data_and_missing_repeat_pair_refuse(self):
         a,b,m,t,f=self.patch()
         with self.assertRaisesRegex(ValueError,"both frames"):

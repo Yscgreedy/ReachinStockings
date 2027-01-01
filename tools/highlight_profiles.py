@@ -138,6 +138,56 @@ def characterize_band(values, repeat=None, *, min_peak_luma=0.002, snr_multiple=
     return result | {"status": "single", "peak_sample": peak_x, "fwhm_px": fwhm}, details
 
 
+def _place_band(band, start, width):
+    if band["status"] == "single":
+        peak = band.pop("peak_sample")
+        band["peak_offset_px"] = float(start + peak)
+        band["peak_x_fraction"] = peak / (width - 1)
+        band["fwhm_over_leg_width"] = band["fwhm_px"] / width
+    return band
+
+
+def _repeat_agreement(rows, step_gate):
+    # P90 can miss a narrow band entirely. Require agreement across seeds
+    # at each station AND continuity along each of the two independent traces.
+    counts = Counter()
+    breaks = []
+    previous = None
+    current = longest = 0.0
+    for row in rows:
+        repeat = row.get("repeat_band")
+        if repeat is None:
+            reason = row["status"]  # shared geometry exclusion
+        elif row["status"] != "single" or repeat["status"] != "single":
+            reason = "not_both_single"
+        elif abs(row["peak_x_fraction"] - repeat["peak_x_fraction"]) > step_gate:
+            reason = "seed_center_disagreement"
+        else:
+            reason = "agreed"
+        counts[reason] += 1
+        arc = row["arc_px"]
+        if reason != "agreed":
+            breaks.append({"arc_px": arc, "kind": reason})
+            previous = None
+            current = 0.0
+            continue
+        if previous is not None:
+            jumped = [name for name, a, b in (
+                ("primary", previous, row), ("repeat", previous["repeat_band"], repeat)
+            ) if abs(a["peak_x_fraction"] - b["peak_x_fraction"]) > step_gate]
+            if jumped:
+                breaks.append({"arc_px": arc, "kind": "center_jump", "traces": jumped})
+                current = 0.0
+            else:
+                current += arc - previous["arc_px"]
+                longest = max(longest, current)
+        previous = row
+    length = rows[-1]["arc_px"] - rows[0]["arc_px"]
+    return {"counts": dict(sorted(counts.items())), "breaks": breaks,
+            "longest_unbroken_arc_px": longest,
+            "longest_unbroken_track_fraction": longest / length if length > 0 else None}
+
+
 def _continuity(rows, step_gate):
     status_counts = dict(sorted(Counter(r["status"] for r in rows).items()))
     visible = [r for r in rows if r["status"] not in {
@@ -258,12 +308,15 @@ def measure_leg_profiles(
             replicate = None if repeat is None else _sample_cross_section(repeat, ids, side, points)[0][lo:hi]
             observation, profiles = characterize_band(signal[lo:hi], replicate,
                     min_peak_luma=settings.min_peak_luma, snr_multiple=settings.snr_multiple)
-            row.update(observation)
-            if row["status"] == "single":
-                peak = row.pop("peak_sample")
-                row["peak_offset_px"] = float(radii[lo]+peak)
-                row["peak_x_fraction"] = peak/(width-1)
-                row["fwhm_over_leg_width"] = row["fwhm_px"]/width
+            row.update(_place_band(observation, radii[lo], width))
+            if replicate is not None:
+                other, _ = characterize_band(
+                    replicate, signal[lo:hi], min_peak_luma=settings.min_peak_luma,
+                    snr_multiple=settings.snr_multiple)
+                row["repeat_band"] = _place_band(other, radii[lo], width)
+                if row["status"] == other["status"] == "single":
+                    row["seed_peak_delta_px"] = other["peak_offset_px"] - row["peak_offset_px"]
+                    row["seed_fwhm_delta_px"] = other["fwhm_px"] - row["fwhm_px"]
             if row["landmark"]:
                 row.update(profiles)
                 if bare is not None:
@@ -271,4 +324,7 @@ def measure_leg_profiles(
         report["tracks"][name] = {"mask_id": side, "anchors_px": track.anchors_px, "sections": measured_rows,
                                   "unobserved_landmarks": list(LANDMARKS[len(track.anchors_px):]),
                                   "continuity": _continuity(measured_rows, settings.max_center_step_fraction)}
+        if repeat is not None:
+            report["tracks"][name]["repeat_agreement"] = _repeat_agreement(
+                measured_rows, settings.max_center_step_fraction)
     return report
