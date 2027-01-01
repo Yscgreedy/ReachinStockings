@@ -150,7 +150,7 @@ fn check_glb(out: &Path, lod: usize, painted: usize, corners: &Value, receipt: &
         assert_eq!(slice["type"], "SCALAR");
         assert_eq!(uint(&slice["byteOffset"]), start * 12);
         let len = uint(&slice["count"]);
-        assert!(len > 0 && len % 3 == 0);
+        assert!(len > 0 && len.is_multiple_of(3));
         for i in start..start + len/3 {
             assert_eq!(uint(&part["material"]), usize::from(i == painted));
         }

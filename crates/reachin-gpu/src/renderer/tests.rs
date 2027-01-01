@@ -370,10 +370,10 @@ fn specular_weight_changes_only_primary_lobes() {
     let mut energetic = 0;
     let mut retained = 0;
     let mut unmatched = 0;
-    for (((a, b), c), d) in auto.chunks_exact(8).zip(one.chunks_exact(8))
-        .zip(half_weight.chunks_exact(8)).zip(zero.chunks_exact(8))
+    for (((a, b), c), d) in auto.as_chunks::<8>().0.iter().zip(one.as_chunks::<8>().0)
+        .zip(half_weight.as_chunks::<8>().0).zip(zero.as_chunks::<8>().0)
     {
-        let [a, b, c, d] = [a, b, c, d].map(read);
+        let [a, b, c, d] = [a, b, c, d].map(|p| read(p));
         let marked = [a, b, c, d].map(|x| x[2] < -0.5);
         if !marked.into_iter().any(|x| x) {
             continue;
@@ -404,7 +404,7 @@ fn specular_weight_changes_only_primary_lobes() {
     let smooth_coat = capture(&mut diagnostic, Some(0.0), Some(0.2), wgpu::TextureFormat::Rgba16Float);
     let rough_coat = capture(&mut diagnostic, Some(0.0), Some(0.8), wgpu::TextureFormat::Rgba16Float);
     let mut coat_changes = 0;
-    for (a, b) in smooth_coat.chunks_exact(8).zip(rough_coat.chunks_exact(8)) {
+    for (a, b) in smooth_coat.as_chunks::<8>().0.iter().zip(rough_coat.as_chunks::<8>().0) {
         let (a, b) = (read(a), read(b));
         if a[2] < -0.5 && b[2] < -0.5 {
             assert!(a[0].abs() < 0.003 && b[0].abs() < 0.003);
@@ -419,7 +419,7 @@ fn specular_weight_changes_only_primary_lobes() {
     beauty.prepare(&device, &queue);
     let matte = capture(&mut beauty, Some(0.0), None, wgpu::TextureFormat::Rgba8Unorm);
     let glossy = capture(&mut beauty, Some(1.0), None, wgpu::TextureFormat::Rgba8Unorm);
-    let deltas = matte.chunks_exact(4).zip(glossy.chunks_exact(4))
+    let deltas = matte.as_chunks::<4>().0.iter().zip(glossy.as_chunks::<4>().0)
         .filter(|(lo, hi)| (0..3).any(|i| hi[i].saturating_sub(lo[i]) > 2))
         .count();
     assert!(deltas > 100, "real viewport principal reflection was unchanged ({deltas})");
@@ -457,7 +457,7 @@ fn specular_weight_changes_only_primary_lobes() {
         }
         let changed = probe(&variant, &mut diagnostic);
         let mut count = 0;
-        for (a, b) in baseline.chunks_exact(8).zip(changed.chunks_exact(8)) {
+        for (a, b) in baseline.as_chunks::<8>().0.iter().zip(changed.as_chunks::<8>().0) {
             let (a, b) = (read(a), read(b));
             if a[2] < -0.5 && b[2] < -0.5 {
                 if mode != "flat" {
@@ -551,12 +551,14 @@ fn roughness_variation_does_not_reshape_retained_coat_in_beauty() {
         let retained_smooth = capture(style, 0.0, 0.6, None, Some(0.18), linear);
         let glossy_smooth = capture(style, 1.0, 0.6, None, Some(0.18), linear);
         let count_changes = |a: &[u8], b: &[u8], relative_tolerance: f32| {
-            a.chunks_exact(8)
-                .zip(b.chunks_exact(8))
+            a.as_chunks::<8>()
+                .0
+                .iter()
+                .zip(b.as_chunks::<8>().0)
                 .filter(|(a, b)| {
-                    read_linear_rgb16(a)
+                    read_linear_rgb16(*a)
                         .into_iter()
-                        .zip(read_linear_rgb16(b))
+                        .zip(read_linear_rgb16(*b))
                         .any(|(a, b)| {
                             (a - b).abs() > 0.00003 + relative_tolerance * a.abs().max(b.abs())
                         })
@@ -818,6 +820,7 @@ impl ContactDebugPixels {
 /// Count matching actual and deliberately injected diagnostic values at the
 /// same pixel coordinates. The controls have an identical solved mesh;
 /// only the diagnostic scalar changes, not position, UV or lighting.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn contact_debug_pixels(
     actual_contact: &[u8],
     actual_gap: &[u8],

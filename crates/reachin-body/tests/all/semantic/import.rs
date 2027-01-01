@@ -202,7 +202,7 @@ fn reject_mismatched_source_frames_and_unreferenced_surface_points() {
         .unwrap();
     let vertex = points.iter().position(|&p| p == toe).unwrap() as u32;
     triangles = triangles
-        .chunks_exact(3)
+        .as_chunks::<3>().0.iter()
         .filter(|t| !t.contains(&vertex))
         .flatten()
         .copied()

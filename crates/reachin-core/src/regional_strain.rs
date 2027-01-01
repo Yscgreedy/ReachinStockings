@@ -336,10 +336,9 @@ fn region(input: &RegionInput, rest: RestRegion, body: Dimensions, maximum: &mut
     if input.region != rest.dimensions.region { return Err("region identity/order differs from SizeChart".into()); }
     let total = positive(rest.dimensions.length_mm)?;
     let hoop_ref = positive(rest.dimensions.circumference_mm)?;
-    if let Some(l) = input.limits {
-        if positive(l.axial_min)? > positive(l.axial_max)? || positive(l.hoop_min)? > positive(l.hoop_max)?
-            || fraction(l.max_abs_shear)? >= 1. { return Err("invalid authored geometric limits".into()); }
-    }
+    if let Some(l) = input.limits
+        && (positive(l.axial_min)? > positive(l.axial_max)? || positive(l.hoop_min)? > positive(l.hoop_max)?
+            || fraction(l.max_abs_shear)? >= 1.) { return Err("invalid authored geometric limits".into()); }
     let area = input.reference_area.map(area_m2).transpose()?;
     let mut segments = Vec::new();
     let mut gaps = Vec::new();
@@ -401,6 +400,7 @@ fn shares(row: RegionShare, reg: &RegionReport) -> Result<(f64,Option<f64>,Optio
     Ok((assigned,mapped,mapped.map(|x| 1.-x)))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_row(feed:usize,strand:usize,length:Option<f64>,mass:Option<f64>,
     share:Option<f64>,mapped:Option<f64>,unresolved:Option<f64>, maximum:&mut f64) -> Result<StrandReport,String> {
     let l = split(portion(length,share)?,mapped,unresolved)?;

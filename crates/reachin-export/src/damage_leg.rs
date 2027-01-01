@@ -431,13 +431,15 @@ fn rasterize(
     DamageRaster::new(size, pixels)
 }
 
+type EncodedGlb = (Vec<u8>, Vec<u8>, Vec<u8>);
+
 fn encode_glb(
     compiled: &StaticAssets,
     recipe: &Recipe,
     identity: Value,
     textures: &BakedTextureSet,
     optics: &BakedOpticsV1,
-) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), String> {
+) -> Result<EncodedGlb, String> {
     let bc = encode_png(&textures.base_color)?;
     let orm = encode_png(&textures.orm)?;
     let mut normal = textures.normal.clone();

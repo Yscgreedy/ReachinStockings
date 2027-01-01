@@ -26,7 +26,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     if !args.len().is_multiple_of(2) {
         return Err("source-address expects flag/value pairs".into());
     }
-    for pair in args.chunks_exact(2) {
+    for pair in args.as_chunks::<2>().0 {
         match pair[0].as_str() {
             "--recipe" if recipe.is_none() => recipe = Some(PathBuf::from(&pair[1])),
             "--map" if map.is_none() => map = Some(PathBuf::from(&pair[1])),

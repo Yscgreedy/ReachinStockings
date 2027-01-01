@@ -576,6 +576,7 @@ pub struct ResolvedLeg {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum LegOutcome {
     Active { descriptor: ResolvedLeg },
     Inactive { reason: InactiveReason },

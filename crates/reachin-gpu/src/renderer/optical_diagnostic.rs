@@ -336,8 +336,10 @@ mod tests {
         assert_eq!(&a.bare_rgba[..3], &a.stocking_rgba[..3]);
         let changed = |first: &[u8], second: &[u8]| {
             first
-                .chunks_exact(4)
-                .zip(second.chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(second.as_chunks::<4>().0)
                 .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 1))
                 .count()
         };

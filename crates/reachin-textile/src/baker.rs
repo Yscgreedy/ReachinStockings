@@ -592,6 +592,7 @@ fn optics_v1_pixel(coverage: f32, alpha: f32, static_only: bool) -> [u8; 3] {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bake_textile_maps_inner<const OPTICS_V1: bool>(
     recipe: &Recipe,
     stretch_at: impl Fn(f32) -> f32,

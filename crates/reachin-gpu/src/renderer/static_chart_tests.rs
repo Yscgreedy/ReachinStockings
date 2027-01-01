@@ -199,6 +199,7 @@ fn contributors(mesh: &GeneratedMesh, reference: Reference, pixels: &[[usize; 2]
     output
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch<T: Pod>(
     device: &wgpu::Device,
     queue: &wgpu::Queue,

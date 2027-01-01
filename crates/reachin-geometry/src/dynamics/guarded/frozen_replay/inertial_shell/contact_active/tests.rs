@@ -290,7 +290,7 @@ fn audit_step(
     assert_eq!(from, end);
     assert_eq!(from_shell, r.after.shell_positions_m);
     assert_eq!(r.accepted_iterates.len(), r.iterations);
-    assert!(r.iterations > 0 && r.objective_evaluations >= r.iterations + 1);
+    assert!(r.iterations > 0 && r.objective_evaluations > r.iterations);
     let exact = contact::certify_scene(&independent_scene(m, start, end), true);
     assert_eq!(exact.verdict, Verdict::CertifiedClear);
     assert_eq!(exact, r.swept);

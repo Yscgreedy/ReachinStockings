@@ -297,7 +297,7 @@ impl RestField {
             || neutral.vertices.len() != posed.vertices.len()
             || neutral.indices != posed.indices
             || neutral.indices.is_empty()
-            || neutral.indices.len() % 3 != 0
+            || !neutral.indices.len().is_multiple_of(3)
             || neutral.vertices.len() > 100_000
             || neutral.indices.len() > 600_000
             || !reference.metres.iter().all(|x| x.is_finite() && *x > 0.)

@@ -605,7 +605,7 @@ impl Rng {
 
 #[test]
 fn ten_thousand_legal_joint_rgb_partitions_match_closed_form_and_pack() {
-    let mut rng = Rng(0x204_163_0062);
+    let mut rng = Rng(0x0020_4163_0062);
     let (mut closure_error, mut packed_error, mut oracle_error) = (0_f64, 0_f64, 0_f64);
     for i in 0..10_000 {
         let a = rng.specimen();

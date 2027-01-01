@@ -179,13 +179,15 @@ pub extern "C" fn reachin_live_multi_item_handle_count() -> usize {
     LIVE_MULTI_ITEM_HANDLES.load(Ordering::Acquire)
 }
 
+type ParsedBodyInputs = (Vec<[f32; 3]>, Vec<u32>, bool);
+
 unsafe fn parse_body_inputs(
     body_kind: u32,
     body_positions: *const f32,
     body_position_floats: usize,
     body_indices: *const u32,
     body_index_count: usize,
-) -> Result<(Vec<[f32; 3]>, Vec<u32>, bool), (i32, String)> {
+) -> Result<ParsedBodyInputs, (i32, String)> {
     match body_kind {
         REACHIN_BODY_BUNDLED => {
             if !body_positions.is_null()
@@ -237,7 +239,7 @@ unsafe fn parse_body_inputs(
             let pos = unsafe { slice::from_raw_parts(body_positions, body_position_floats) };
             let idx = unsafe { slice::from_raw_parts(body_indices, body_index_count) };
             Ok((
-                pos.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
+                pos.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect(),
                 idx.to_vec(),
                 true,
             ))

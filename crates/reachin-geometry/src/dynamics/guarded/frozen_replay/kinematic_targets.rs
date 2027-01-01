@@ -359,7 +359,7 @@ impl KinematicTargetMap {
             || self.rim != frozen.envelope.rim()
             || body.vertices.len() != replay.template.vertices.len()
             || body.indices != replay.template.indices
-            || body.indices.len() % 3 != 0
+            || !body.indices.len().is_multiple_of(3)
             || body
                 .indices
                 .iter()

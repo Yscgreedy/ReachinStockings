@@ -249,6 +249,7 @@ fn measure_peak(points: &[LinearPoint]) -> Option<PeakMetrics> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_coupon_case(
     id: String,
     recipe: &Recipe,

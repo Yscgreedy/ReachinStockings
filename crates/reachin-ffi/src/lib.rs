@@ -144,6 +144,8 @@ where
     }
 }
 
+// Retained for future minor bumps where REACHIN_ABI_MINOR > 0.
+#[allow(clippy::absurd_extreme_comparisons)]
 fn is_version_compatible(major: u32, minor: u32) -> bool {
     major == REACHIN_ABI_MAJOR && minor <= REACHIN_ABI_MINOR
 }
@@ -317,7 +319,7 @@ pub unsafe extern "C" fn reachin_generate_static_assets(
                 let indices =
                     unsafe { slice::from_raw_parts(req.body_indices, req.body_index_count) };
                 let positions: Vec<[f32; 3]> = pos_slice
-                    .chunks_exact(3)
+                    .as_chunks::<3>().0.iter()
                     .map(|c| [c[0], c[1], c[2]])
                     .collect();
                 generate_static_assets(

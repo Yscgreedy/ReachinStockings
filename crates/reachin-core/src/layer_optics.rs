@@ -60,11 +60,13 @@ mod tests {
     use serde_json::json;
     #[test]
     fn strict_identity_and_roundtrip() {
-        let mut r = Recipe::default();
-        r.industrial = crate::industrial::IndustrialSpec::parse(include_str!(
-            "../../../docs/industrial-v1.json"
-        ))
-        .unwrap();
+        let r = Recipe {
+            industrial: crate::industrial::IndustrialSpec::parse(include_str!(
+                "../../../docs/industrial-v1.json"
+            ))
+            .unwrap(),
+            ..Recipe::default()
+        };
         let mut doc = serde_json::to_value(&r).unwrap();
         assert!(doc.get("layer_optics").is_none());
         let entry = json!({"component":0,"material":"PU","source":"example","ior":1.6});

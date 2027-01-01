@@ -52,7 +52,7 @@ fn measure<'a>(
             return Err(format!("{label}: incomplete RGBA16Float image"));
         }
         let expected = [Some(0.0), Some(1.0), Some(0.18), None, None][i];
-        for rgba in data.chunks_exact(8) {
+        for rgba in data.as_chunks::<8>().0 {
             let color = rgb(rgba);
             if color.iter().any(|&v| {
                 !v.is_finite() || expected.is_some_and(|level| (v - level).abs() > PLATE_TOL)

@@ -44,7 +44,7 @@ impl Patch {
         };
         let mut tris: Vec<_> = mesh
             .indices
-            .chunks_exact(3)
+            .as_chunks::<3>().0.iter()
             .map(|t| [t[0], t[1], t[2]].map(|i| i as usize))
             .filter(|t| t.iter().any(|&i| mode(i) != DVec2::ZERO))
             .collect();
@@ -70,7 +70,7 @@ impl Patch {
         // between the moving one-ring and endpoint triangles.
         tris = mesh
             .indices
-            .chunks_exact(3)
+            .as_chunks::<3>().0.iter()
             .map(|t| [t[0], t[1], t[2]].map(|i| i as usize))
             .filter(|t| t.iter().all(|i| ids.binary_search(i).is_ok()))
             .collect();
@@ -276,7 +276,7 @@ fn pierces([a, b]: [DVec3; 2], [p, q, r]: [DVec3; 3]) -> bool {
 fn witness(patch: &Patch, points: &[DVec3], body: &GeneratedMesh) -> Option<([usize; 3], usize)> {
     let lo = points.iter().copied().reduce(DVec3::min).unwrap();
     let hi = points.iter().copied().reduce(DVec3::max).unwrap();
-    for (bi, t) in body.indices.chunks_exact(3).enumerate() {
+    for (bi, t) in body.indices.as_chunks::<3>().0.iter().enumerate() {
         let b = [t[0], t[1], t[2]]
             .map(|i| DVec3::from_array(body.vertices[i as usize].position.map(f64::from)));
         if b[0].min(b[1]).min(b[2]).cmpgt(hi).any() || b[0].max(b[1]).max(b[2]).cmplt(lo).any() {

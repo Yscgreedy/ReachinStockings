@@ -351,7 +351,7 @@ fn pack(p: &[DVec3], free: &[usize]) -> Vec<f64> {
 }
 fn unpack(base: &[DVec3], free: &[usize], q: &[f64]) -> Vec<DVec3> {
     let mut p = base.to_vec();
-    for (&i, v) in free.iter().zip(q.chunks_exact(3)) {
+    for (&i, v) in free.iter().zip(q.as_chunks::<3>().0) {
         p[i] = DVec3::new(v[0], v[1], v[2]);
     }
     p

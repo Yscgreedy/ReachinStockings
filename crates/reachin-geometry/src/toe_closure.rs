@@ -143,7 +143,7 @@ fn undirected(a: u32, b: u32) -> (u32, u32) {
 
 fn edges(indices: &[u32]) -> HashSet<(u32, u32)> {
     indices
-        .chunks_exact(3)
+        .as_chunks::<3>().0.iter()
         .flat_map(|t| {
             [
                 undirected(t[0], t[1]),

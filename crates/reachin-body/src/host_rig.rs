@@ -78,12 +78,12 @@ impl JointSide {
     /// Returns true only when this side is compatible with `target`.
     /// Left/Right never match each other; Unknown is never silently accepted.
     pub fn matches_semantic_side(self, target: SemanticSide) -> bool {
-        match (self, target) {
-            (Self::Center, _) => true,
-            (Self::Left, SemanticSide::Left) => true,
-            (Self::Right, SemanticSide::Right) => true,
-            _ => false,
-        }
+        matches!(
+            (self, target),
+            (Self::Center, _)
+                | (Self::Left, SemanticSide::Left)
+                | (Self::Right, SemanticSide::Right)
+        )
     }
 }
 

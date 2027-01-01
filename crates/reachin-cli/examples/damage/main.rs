@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         for (col, l) in [&DamageLayer::new(&chart), layer].into_iter().enumerate() {
             let (maps, _) = bake_damage_swatch(&recipe, |_| 1.2, &l.compile(&chart)?)?;
-            for (i, p) in maps.base_color.pixels.chunks_exact(4).enumerate() {
+            for (i, p) in maps.base_color.pixels.as_chunks::<4>().0.iter().enumerate() {
                 let offset = ((row * 256 + i / 256) * 512 + col * 256 + i % 256) * 3;
                 // Diagnostic display composite, with relief from the baked tangent normal.
                 let light = 1. + (f32::from(maps.normal.pixels[i * 4]) - 128.) / 220.;

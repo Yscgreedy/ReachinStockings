@@ -745,8 +745,10 @@ fn skin_sss_diffuses_the_same_warm_scene_without_filtering_background() {
     let control = render_offscreen(&device, &queue, &mut renderer, size);
     let mut changed_inside = 0;
     for (i, (a, b)) in diffused
-        .chunks_exact(4)
-        .zip(control.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(control.as_chunks::<4>().0)
         .enumerate()
     {
         let x = i % size as usize;

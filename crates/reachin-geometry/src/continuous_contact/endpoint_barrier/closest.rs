@@ -150,13 +150,12 @@ fn edge_edge(
     // Exactly parallel segments attain a minimum at at least one segment
     // endpoint; their continuum, when projected intervals overlap, is
     // represented by multiple distinct point-edge candidates above.
-    if sin2 <= NEAR_PARALLEL_SIN2 {
-        if let Some(lower) =
+    if sin2 <= NEAR_PARALLEL_SIN2
+        && let Some(lower) =
             near_parallel_lower([a[i], a[(i + 1) % 3]], [b[j], b[(j + 1) % 3]], u, v)
         {
             uncertain.push(lower);
         }
-    }
     if sin2 == 0. {
         return;
     }

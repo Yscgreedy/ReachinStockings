@@ -198,7 +198,7 @@ impl CompressionCoupon {
 
     fn line(&self, span: f64, q: &[f64]) -> Vec<DVec2> {
         std::iter::once(DVec2::ZERO)
-            .chain(q.chunks_exact(2).map(|xy| DVec2::new(xy[0], xy[1])))
+            .chain(q.as_chunks::<2>().0.iter().map(|xy| DVec2::new(xy[0], xy[1])))
             .chain(std::iter::once(DVec2::new(span, 0.0)))
             .collect()
     }
@@ -293,8 +293,8 @@ impl CompressionCoupon {
                     q[2 * (i - 1) + 1] = v.y;
                 }
             }
-            if q.chunks_exact(2).all(|v| v[1] < relaxed * 1e-7) {
-                for (i, v) in q.chunks_exact_mut(2).enumerate() {
+            if q.as_chunks::<2>().0.iter().all(|v| v[1] < relaxed * 1e-7) {
+                for (i, v) in q.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                     let u = (i + 1) as f64 / self.nx as f64;
                     v[1] = relaxed * 1e-4 * 4.0 * u * (1.0 - u);
                 }
@@ -363,14 +363,12 @@ impl CompressionCoupon {
                         .zip(&direction)
                         .map(|(v, d)| v + step * d)
                         .collect();
-                    if self.safe_graph(span, &trial).is_ok() {
-                        if let Ok(next) = self.evaluate(span, &trial) {
-                            if next.0.total_j() <= energy.total_j() + 1e-4 * step * slope {
+                    if self.safe_graph(span, &trial).is_ok()
+                        && let Ok(next) = self.evaluate(span, &trial)
+                            && next.0.total_j() <= energy.total_j() + 1e-4 * step * slope {
                                 accepted = Some((trial, next));
                                 break;
                             }
-                        }
-                    }
                     step *= 0.5;
                 }
                 if accepted.is_some() {
@@ -543,7 +541,7 @@ mod tests {
         let span = 0.098;
         let mut q = coupon.flat(span);
         let direction: Vec<_> = (0..q.len()).map(|i| ((i as f64) * 0.7).cos()).collect();
-        for (i, p) in q.chunks_exact_mut(2).enumerate() {
+        for (i, p) in q.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             p[1] = 0.003 * (1.0 - ((2 * (i + 1)) as f64 / coupon.nx as f64 - 1.0).powi(2));
         }
         let (_, g, _) = coupon.evaluate(span, &q).unwrap();
