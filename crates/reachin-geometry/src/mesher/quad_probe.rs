@@ -313,3 +313,217 @@ fn default_crop_has_no_authored_diagonal_correspondence() {
     assert!(split_vertex_fields(mesh, reference).is_none());
     println!("default crop: {} source triangles, 0 authored diagonal correspondences; all source triangles outside quad-probe scope", mesh.tri_count());
 }
+
+const AGGREGATE_LABELS: [&str; 6] = [
+    "face AC-BD",
+    "vertex AC-BD",
+    "vertex-face AC",
+    "vertex-face BD",
+    "vertex AC-Q1",
+    "vertex BD-Q1",
+];
+
+fn build_ring_fixture(body: &dyn BodyProfile, name: &str, rings: usize, segments: usize) -> GeneratedMesh {
+    build_pair_mesh(MeshBuildParams {
+        name,
+        body,
+        s_start: 0.25,
+        s_end: 0.65,
+        rings,
+        segments,
+        normal_offset: 0.0016,
+        squish_s_end: None,
+        squish_strength: 0.,
+        is_stocking: true,
+        cap_closed_toe: false,
+    })
+}
+
+fn evaluate_aggregate_probe(mesh: &GeneratedMesh, reference: Reference) -> ([Vec4; 6], Vec<[Vec4; 5]>) {
+    let fields = split_vertex_fields(mesh, reference)
+        .expect("exact regular AC source and BD alternative");
+    let mut sums = [Vec4::ZERO; 6];
+    let mut samples = Vec::with_capacity(mesh.quads.len() * POINTS.len());
+    for &ids in &mesh.quads {
+        let vs = ids.map(|i| mesh.vertices[i as usize]);
+        let pos = vs.map(|a| a.position.into());
+        let uv = vs.map(|a| a.uv.into());
+        for pt in POINTS {
+            let [ac, bd, q] = probe(pos, uv, reference, pt)
+                .expect("every declared interior material point must remain valid");
+            let va = interpolated_vertex_metric(&fields[0], ids, reference, false, pt)
+                .expect("valid AC vertex aggregate");
+            let vb = interpolated_vertex_metric(&fields[1], ids, reference, true, pt)
+                .expect("valid BD vertex aggregate");
+            for (sum, delta) in sums.iter_mut().zip([ac - bd, va - vb, va - ac, vb - bd, va - q, vb - q]) {
+                *sum += delta.abs();
+            }
+            samples.push([ac, bd, q, va, vb]);
+        }
+    }
+    let total = mesh.quads.len() * POINTS.len();
+    assert_eq!(samples.len(), total, "every declared fixed material point must match");
+    let means = sums.map(|sum| {
+        assert!(sum.is_finite());
+        sum / total as f32
+    });
+    (means, samples)
+}
+
+fn skin_mesh_for_pose(
+    rest: &GeneratedMesh,
+    body: &dyn BodyProfile,
+    pose: &reachin_core::PoseParams,
+) -> GeneratedMesh {
+    let palette = crate::skin_palette::palette_mat4s(&reachin_body::evaluate_pose(
+        body.skeleton(),
+        pose,
+        0.0,
+    ));
+    let mut posed = rest.clone();
+    for v in &mut posed.vertices {
+        let p = crate::skin_palette::skin_point(
+            Vec3::from_array(v.position),
+            &v.joints,
+            &v.weights,
+            &palette,
+        );
+        assert!(p.is_finite(), "skinned vertex position must stay finite");
+        v.position = p.to_array();
+    }
+    posed
+}
+
+#[test]
+fn posed_parametric_ring_vertex_aggregate_report() {
+    use reachin_core::{PoseParams, PosePreset};
+
+    let recipe = Recipe::default();
+    let body = BodySource::Bundled(recipe.pose.mannequin).load().unwrap();
+    let reference = Reference::from_recipe(&recipe).unwrap();
+    let rest = build_ring_fixture(body.as_ref(), "quad-posed-probe", 24, 32);
+    let (rest_means, rest_samples) = evaluate_aggregate_probe(&rest, reference);
+    let expected = rest.quads.len() * POINTS.len();
+    assert_eq!(expected, 6_144, "24 x 32 dual-leg cells, four fixed samples per cell");
+
+    println!("rest valid {}/{} same material points", rest_samples.len(), expected);
+    for (label, mean) in AGGREGATE_LABELS.into_iter().zip(rest_means) {
+        println!("  rest {label}: {:?}", mean.to_array());
+    }
+
+    let poses = [
+        ("neutral_a_pose", PosePreset::APose, false),
+        ("walk_stride", PosePreset::WalkStride, true),
+        ("seated", PosePreset::Seated, true),
+    ];
+    for (tag, preset, expect_deform) in poses {
+        let pose = PoseParams {
+            preset,
+            ..Default::default()
+        };
+        let posed = skin_mesh_for_pose(&rest, body.as_ref(), &pose);
+        let max_disp = rest
+            .vertices
+            .iter()
+            .zip(&posed.vertices)
+            .map(|(a, b)| Vec3::from_array(b.position).distance(Vec3::from_array(a.position)))
+            .fold(0.0f32, f32::max);
+        let (means, samples) = evaluate_aggregate_probe(&posed, reference);
+        assert_eq!(samples.len(), expected);
+
+        let mut delta_vs_rest = [Vec4::ZERO; 5];
+        for (p_s, r_s) in samples.iter().zip(&rest_samples) {
+            for ((acc, &pv), &rv) in delta_vs_rest.iter_mut().zip(p_s.iter()).zip(r_s.iter()) {
+                *acc += (pv - rv).abs();
+            }
+        }
+        let mean_q1_delta = delta_vs_rest[2] / expected as f32;
+        assert!(mean_q1_delta.is_finite());
+        if expect_deform {
+            assert!(
+                max_disp > 1e-4 && mean_q1_delta.max_element() > 1e-6,
+                "pose {tag} must induce non-zero deformation relative to rest (max_disp={max_disp}, q1_delta={mean_q1_delta:?})"
+            );
+        } else {
+            assert!(
+                max_disp < 1e-4,
+                "neutral control {tag} should stay near rest bind pose (max_disp={max_disp})"
+            );
+        }
+
+        println!(
+            "pose {tag} ({preset:?}) valid {}/{expected}, max_disp={max_disp:.5}m, mean|Q1-rest|={:?}",
+            samples.len(),
+            mean_q1_delta.to_array()
+        );
+        for (label, mean) in AGGREGATE_LABELS.into_iter().zip(means) {
+            assert!(mean.is_finite());
+            println!("  {tag} {label}: {:?}", mean.to_array());
+        }
+    }
+}
+
+#[test]
+fn cross_resolution_parametric_ring_vertex_aggregate_report() {
+    let recipe = Recipe::default();
+    let body = BodySource::Bundled(recipe.pose.mannequin).load().unwrap();
+    let reference = Reference::from_recipe(&recipe).unwrap();
+
+    for (rings, segments) in [(12usize, 16usize), (24, 32), (48, 64)] {
+        let mesh = build_ring_fixture(body.as_ref(), "quad-res-probe", rings, segments);
+        let expected = 2 * rings * segments * POINTS.len();
+        let (means, samples) = evaluate_aggregate_probe(&mesh, reference);
+        assert_eq!(mesh.quads.len(), 2 * rings * segments);
+        assert_eq!(samples.len(), expected);
+
+        println!("resolution {rings}x{segments} valid {}/{expected}", samples.len());
+        for (label, mean) in AGGREGATE_LABELS.into_iter().zip(means) {
+            assert!(mean.is_finite());
+            println!("  {rings}x{segments} {label}: {:?}", mean.to_array());
+        }
+    }
+}
+
+#[test]
+fn posed_degenerate_triangle_is_rejected() {
+    use bytemuck::Zeroable;
+
+    let recipe = Recipe::default();
+    let reference = Reference::from_recipe(&recipe).unwrap();
+    let mut mesh = GeneratedMesh {
+        name: "posed-degenerate-control".into(),
+        vertices: UV
+            .map(|v| crate::GarmentVertex {
+                position: [v.x, v.y, 0.],
+                uv: [v.x, v.y],
+                ..crate::GarmentVertex::zeroed()
+            })
+            .to_vec(),
+        indices: vec![0, 1, 2, 0, 2, 3],
+        quads: vec![[0, 1, 2, 3]],
+        squish_morph_deltas: vec![],
+    };
+    assert!(split_vertex_fields(&mesh, reference).is_some());
+
+    // Collapse posed vertices of triangle [0, 1, 2] onto a line.
+    mesh.vertices[1].position = mesh.vertices[0].position;
+    assert!(split_vertex_fields(&mesh, reference).is_none());
+    let pos = mesh.quads[0].map(|i| Vec3::from_array(mesh.vertices[i as usize].position));
+    let uv = mesh.quads[0].map(|i| Vec2::from_array(mesh.vertices[i as usize].uv));
+    assert!(probe(pos, uv, reference, POINTS[0]).is_none());
+
+    // Verify a zeroing skinning transform is likewise rejected instead of emitting NaN/Inf.
+    let collapsed = GeneratedMesh {
+        vertices: mesh
+            .vertices
+            .iter()
+            .map(|v| {
+                let mut c = *v;
+                c.position = [0.0; 3];
+                c
+            })
+            .collect(),
+        ..mesh
+    };
+    assert!(split_vertex_fields(&collapsed, reference).is_none());
+}
