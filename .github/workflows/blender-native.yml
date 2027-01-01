@@ -417,7 +417,10 @@ jobs:
               --python plugins/blender/test_svg_dye_addon.py -- "$bridge" "$root/review" "$lib" \
               2>&1 | tee "$root/host-$cold.log"
           done
-          test "$(grep -c '^DYED_NATIVE_REJECT ' "$root/host-0.log")" -eq 5
+          test "$(grep -c '^DYED_NATIVE_REJECT ' "$root/host-0.log")" -eq 8
+          test -s "$root/review/placed-svg.blend"
+          test "$(grep -Ecx 'PLACED_SVG_PASS [0-9a-f]{64}' "$root/host-0.log")" -eq 1
+          test "$(grep -Ecx 'PLACED_SVG_COLD_PASS [0-9a-f]{64}' "$root/host-1.log")" -eq 1
           grep -q '^SVG_DYE_PASS ' "$root/host-0.log"
           grep -q '^SVG_DYE_COLD_PASS ' "$root/host-1.log"
       - name: Verify saved dye revision editor in the installed Blender 5.3 ZIP

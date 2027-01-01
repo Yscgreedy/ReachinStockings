@@ -114,3 +114,21 @@ Existing lookup, track and default recipes are unchanged. This sparse test leave
 full garment coverage, production static bake, Studio/GPU parity, animated
 subpixel shifts, distant linear area filtering, aliasing and physical
 calibration open. The legacy textile baker has no PatternLayers input.
+
+## Authored patch query
+
+[locate_patch](../../crates/reachin-geometry/src/stitch_tracking/certified/query.rs)
+starts from a native address and the trusted original binding. Supply all
+other original bindings for that one patch, including lost faces. The caller
+owns completeness and authored corner assignments. Skinning only guards
+ownership. The query checks each LOD0 binding, solves in needle/course space
+and rejects duplicate faces, shared edges, overlapping hits and a unique
+hit on another source. Only then can an exactly retained target return its
+ordered weights, original and output IDs, address and verified XYZ. Even a
+second hit with an unsupported denominator blocks success. Rounded positions
+can fail certification. Keep the original track on any error.
+
+Run `cargo test --locked -p reachin-geometry --test all locate_shared_patch`.
+The test authors a two-triangle material domain on eligible Standard faces.
+Its diagonal is a material boundary in the fixture. Physical adjacency and
+coverage of the generated garment are not assumed.

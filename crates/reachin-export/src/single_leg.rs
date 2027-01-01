@@ -153,11 +153,11 @@ fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, 
         compile_single_leg(&recipe, side, chart_map.as_ref(), retained_lods)?
     };
     let zones = if let Some(input) = zone_input {
-        Some(crate::glb::zone_bands::Plan::compile(
+        crate::glb::zone_bands::Plan::compile(
             input, &piece.product, chart_map.as_ref().ok_or("missing chart")?,
             faces.as_deref().ok_or("missing source references")?,
             retained.as_ref().ok_or("missing retained LOD references")?,
-        )?)
+        )?
     } else { None };
     let mut variants = Vec::new();
     let bc = encode_png(&compiled.textures.base_color)?;
@@ -242,6 +242,15 @@ fn export_single_leg_package_inner(wardrobe:&Wardrobe, overrides:&LegOverrides, 
     } else if chart_map.is_some() { return Err("chart observation missing from compiled garment".into()); }
     if let (Some(plan), Some(input)) = (zones, zone_input) {
         let mut receipt = plan.receipt;
+        if receipt["version"] == 2 {
+            use crate::regional_fit::sha;
+            receipt["base_color_png_sha256"] = json!(sha(&bc));
+            receipt["optics_png_sha256"] = json!(optics.as_deref().map(sha));
+            receipt["sources"] = json!(files.iter()
+                .filter(|(name, _)| name.ends_with(".glb") || name.starts_with("chart_"))
+                .map(|(name, bytes)| (name.to_string(), sha(bytes)))
+                .collect::<std::collections::BTreeMap<_, _>>());
+        }
         receipt["outputs"] = json!(variants.iter().map(|(file, bytes)|
             json!({"file":file, "sha256":crate::regional_fit::sha(bytes)})).collect::<Vec<_>>());
         manifest["zone_bands"] = json!({"input":"zone_bands.json", "receipt":"zone_receipt.json"});

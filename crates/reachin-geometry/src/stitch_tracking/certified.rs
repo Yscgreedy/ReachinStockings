@@ -121,6 +121,10 @@ fn solve(positions: [[f64; 3]; 3], point: [f64; 3]) -> Option<Weights> {
 // the fractional parts and unwrapped (signed) needle cycle. Roundoff in the
 // existing chart arithmetic must never manufacture a boundary witness.
 fn proves_axis(w: Weights, axis: [(i128, f64); 4]) -> Option<bool> {
+    w.proves(axis_differences(axis)?)
+}
+
+fn axis_differences(axis: [(i128, f64); 4]) -> Option<[i128; 3]> {
     let [a, b, c, p] = axis.map(|(_, f)| f);
     let [fa, fb, fc, fp, unit] = lattice([a, b, c, p, 1.])?;
     let mut values = [0; 4];
@@ -131,7 +135,7 @@ fn proves_axis(w: Weights, axis: [(i128, f64); 4]) -> Option<bool> {
             .checked_mul(unit)?
             .checked_add(n)?;
     }
-    w.proves(differences(values)?)
+    differences(values)
 }
 
 fn proves_address(w: Weights, refs: [&ReferenceCorner; 4]) -> bool {
@@ -219,6 +223,9 @@ impl PosedFace<'_> {
         Ok(())
     }
 }
+
+mod query;
+pub use query::{PatchHit, PatchQueryError, locate_patch};
 
 #[cfg(test)]
 mod tests {

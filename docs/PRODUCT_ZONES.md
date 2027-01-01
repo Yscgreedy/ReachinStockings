@@ -124,3 +124,28 @@ reachin-cli single-leg --wardrobe wardrobe.json --overrides leg_overrides.json -
 
 既有 CPU CI 的 reachin-cli 测试包含此用例。独立复核可执行
 `cargo test --locked -p reachin-cli --test all zone_bands:: -- --nocapture`。
+
+### V2 单面染色
+
+沿用上面的命令。将图表缩减至一个未裁剪、三档均保留的完整源面，在
+`bands.json` 中填入该面的零基源序号及最终图表文件的 SHA-256。示例中的
+序号仅演示格式，不能假定任意配方都保留该面。
+
+```json
+{"version":2,"chart_map_sha256":"替换为最终图表文件的 SHA256","prints":[{"source_triangle":5774,"enabled":true,"dye_coverage":0.5,"linear_rgb":[1,0.5,0]}]}
+```
+
+V2 与 V1 粗糙度带互斥，不能和 `--dye-layers` 叠用。沿用 Standard
+开趾单腿、半开 knee 或 ankle 图表及无绕回限制。区域由作者声明。
+一次最多一项染色，整面使用相同颜色。面心针位只作追踪，不代表针格
+遮罩、实物毫米定位、实际纱线或材料用量。各通道和染色权重均在 [0,1]。
+线性 RGB 乘数为 `1 - dye_coverage × (1 - linear_rgb)`，例中得到
+`[1, 0.75, 0.5]`，透明度乘数固定为 1。着色不修改底图 alpha、静态透射
+或动态覆盖。仅按标准 glTF 查看伴随文件，原 Optics V1 数据保留在原包，
+伴随文件沿用 V1 的单材料扩展移除规则，不保证宿主应用该光学模型。
+
+有效输入中空列表、禁用、零权重和纯白均与省略 `--zone-bands` 的同一
+保留图表导出一致，不生成伴随文件。启用后 `zone_receipt.json` 记录源面
+有序顶点、面心地址、三档面号、RGBA 乘数、输入与输出哈希、原 GLB
+和图表附档哈希，以及 BaseColor 和可选 Optics PNG 哈希。无 Optics 时
+对应值为 null。独立运行 `cargo test --locked -p reachin-cli --test all zone_bands::retained_face_print_cli -- --exact --nocapture`。
