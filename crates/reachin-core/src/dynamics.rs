@@ -102,14 +102,21 @@ impl Default for DynamicConfig {
 }
 
 impl DynamicConfig {
+    // Decimal boundary values are also used by authoring UIs before f32 parsing.
+    pub const FRICTION_MAX: f64 = 1.5;
+    pub const BENDING_STIFFNESS_MAX: f64 = 0.1;
+    pub const DAMPING_MAX: f64 = 0.5;
+
     pub fn validate(&self) -> Result<(), String> {
-        if !self.friction.is_finite() || !(0.0..=1.5).contains(&self.friction) {
+        if !self.friction.is_finite() || !(0.0..=Self::FRICTION_MAX as f32).contains(&self.friction) {
             return Err("dynamics.friction must be finite and within [0, 1.5]".into());
         }
-        if !self.bending_stiffness.is_finite() || !(0.0..=0.1).contains(&self.bending_stiffness) {
+        if !self.bending_stiffness.is_finite()
+            || !(0.0..=Self::BENDING_STIFFNESS_MAX as f32).contains(&self.bending_stiffness)
+        {
             return Err("dynamics.bending_stiffness must be finite and within [0, 0.1]".into());
         }
-        if !self.damping.is_finite() || !(0.0..=0.5).contains(&self.damping) {
+        if !self.damping.is_finite() || !(0.0..=Self::DAMPING_MAX as f32).contains(&self.damping) {
             return Err("dynamics.damping must be finite and within [0, 0.5]".into());
         }
         if !(1..=8).contains(&self.substeps) {
