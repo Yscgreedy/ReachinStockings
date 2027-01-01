@@ -74,7 +74,8 @@ pub fn solid_material(base_cover: f32, denier: f32, t: f32) -> [f32; 3] {
     let top = (t - 0.08) / 0.09;
     let bottom = (t - 0.92) / 0.09;
     [
-        base_cover.max(0.96),
+        // Preserve the frozen export static-opacity contract (242/255).
+        base_cover.max(0.95),
         (denier * 2.3).clamp(120.0, 180.0),
         (-top * top).exp() * 0.42 - (-bottom * bottom).exp() * 0.36,
     ]
@@ -104,6 +105,7 @@ mod tests {
         assert!(open > 50 && floral > 50, "open={open}, floral={floral}");
         assert_eq!(lace_sample(0.1, 0.8, 0.78, 0.065, [0.001; 2]), [0.0; 3]);
         assert_eq!(lace_sample(0.1, 0.6, 0.78, 0.065, [0.001; 2]), [0.0; 3]);
+        assert_eq!(solid_material(0.2, 20.0, 0.5)[0], 0.95);
         assert_eq!(solid_material(0.2, 20.0, 0.5)[1], 120.0);
         assert_eq!(solid_material(0.2, 180.0, 0.5)[1], 180.0);
         assert!(solid_material(0.2, 20.0, 0.08)[2] > 0.41);
@@ -142,7 +144,7 @@ mod tests {
                     assert!(lace.base_color.pixels[idx + 3] >= 229);
                     dense += 1;
                 }
-                assert!(solid.base_color.pixels[idx + 3] >= 244);
+                assert!(solid.base_color.pixels[idx + 3] >= 242);
                 assert!(solid.denier_stretch_alpha.pixels[idx] >= 170);
             }
         }

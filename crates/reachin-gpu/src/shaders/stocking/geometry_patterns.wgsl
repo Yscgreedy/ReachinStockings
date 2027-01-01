@@ -331,7 +331,7 @@ fn lace_welt_material(base_cover: f32, denier: f32, motif: vec3<f32>) -> vec3<f3
 fn solid_welt_material(base_cover: f32, denier: f32, t: f32) -> vec3<f32> {
     let bevel_top = exp(-sqr((t - 0.08) / 0.09)) * 0.42;
     let bevel_bot = -exp(-sqr((t - 0.92) / 0.09)) * 0.36;
-    return vec3<f32>(max(base_cover, 0.96), clamp(denier * 2.3, 120.0, 180.0), bevel_top + bevel_bot);
+    return vec3<f32>(max(base_cover, 0.95), clamp(denier * 2.3, 120.0, 180.0), bevel_top + bevel_bot);
 }
 
 // ============================================================================
