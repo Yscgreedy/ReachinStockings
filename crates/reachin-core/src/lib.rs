@@ -9,6 +9,7 @@ pub mod accessory;
 pub mod adaptive_refinement;
 pub mod covered;
 pub mod dynamics;
+pub mod external_contact;
 pub mod fabric;
 pub mod industrial;
 pub mod knit;
