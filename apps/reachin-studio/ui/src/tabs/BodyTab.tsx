@@ -58,6 +58,16 @@ const UNIT_OPTIONS: ReadonlyArray<{
   { value: "mm", label: "mm", testID: "body-unit-mm" },
 ];
 
+// Joint values are additive to the current pose on the current body. The
+// number alone cannot identify the target of a delayed edit or drag.
+function poseEditKey(snapshot: StudioSnapshot): string {
+  const { pose, body_mesh_path, body_mesh_required, body_input } = snapshot.recipe;
+  return JSON.stringify([
+    pose.preset, pose.animate_walk, pose.mannequin,
+    body_mesh_path ?? null, Boolean(body_mesh_required), body_input ?? null,
+  ]);
+}
+
 export function BodyTab(props: {
   snapshot: StudioSnapshot;
   bodyError: string | null;
@@ -69,6 +79,7 @@ export function BodyTab(props: {
   const ui = () => props.snapshot.body_ui;
   const pose = () => props.snapshot.recipe.pose;
   const draft = () => props.snapshot.body_input_draft;
+  const editKey = () => poseEditKey(props.snapshot);
 
   const draftHint = () => {
     if (!props.snapshot.body_input_can_apply) {
@@ -282,7 +293,9 @@ export function BodyTab(props: {
           max={1.2}
           step={0.05}
           value={pose().transition_duration}
-          formatValue={(v) => `${v.toFixed(2)}s`}
+          editable
+          gestureKey={editKey()}
+          formatValue={(v) => `${v.toFixed(3)}s`}
           onCommit={(seconds) =>
             props.dispatchBody({ op: "set_transition_duration", seconds })
           }
@@ -304,6 +317,9 @@ export function BodyTab(props: {
           ) : undefined
         }
       >
+        <Text style={{ fontSize: 10, color: THEME.textMuted }}>
+          点击数值可输入归一化比例（例如 0.237 = 23.7%）。
+        </Text>
         <StepperSlider
           testID="body-knee-bend"
           label="屈膝幅度"
@@ -311,7 +327,9 @@ export function BodyTab(props: {
           max={1.0}
           step={0.05}
           value={pose().knee_bend}
-          formatValue={(v) => `${(v * 100).toFixed(0)}%`}
+          editable
+          gestureKey={editKey()}
+          formatValue={(v) => `${(v * 100).toFixed(2)}%`}
           onCommit={(value) => props.dispatchBody({ op: "set_knee_bend", value })}
         />
         <StepperSlider
@@ -321,7 +339,9 @@ export function BodyTab(props: {
           max={1.0}
           step={0.05}
           value={pose().hip_shift}
-          formatValue={(v) => `${v >= 0 ? "+" : ""}${(v * 100).toFixed(0)}%`}
+          editable
+          gestureKey={editKey()}
+          formatValue={(v) => `${v >= 0 ? "+" : ""}${(v * 100).toFixed(2)}%`}
           onCommit={(value) => props.dispatchBody({ op: "set_hip_shift", value })}
         />
         <StepperSlider
@@ -331,7 +351,9 @@ export function BodyTab(props: {
           max={1.0}
           step={0.05}
           value={pose().heel_arch}
-          formatValue={(v) => `${(v * 100).toFixed(0)}%`}
+          editable
+          gestureKey={editKey()}
+          formatValue={(v) => `${(v * 100).toFixed(2)}%`}
           onCommit={(value) => props.dispatchBody({ op: "set_heel_arch", value })}
         />
       </Card>

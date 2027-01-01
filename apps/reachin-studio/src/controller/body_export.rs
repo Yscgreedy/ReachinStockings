@@ -99,7 +99,7 @@ impl BodyUiMeta {
         };
         let p = &rc.pose;
         let has_nonzero_joints =
-            p.knee_bend.abs() > 0.005 || p.hip_shift.abs() > 0.005 || p.heel_arch.abs() > 0.005;
+            p.knee_bend != 0.0 || p.hip_shift != 0.0 || p.heel_arch != 0.0;
         Self {
             external_selected: ext_selected,
             has_external_path: ext_path,
