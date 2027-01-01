@@ -621,7 +621,9 @@ def load_optics_v1(manifest, alpha, color_plan=None):
         return None
     beta = optics.get("fresnel_beta")
     min_cosine = optics.get("min_abs_ndotv")
-    if (type(beta) not in (int, float) or not 0.01 <= beta <= 4.0
+    # Optics V1 supports angle-independent yarn (beta=0), matching native
+    # add-on and core semantics. Retain the managed descriptor bounds.
+    if (type(beta) not in (int, float) or not 0.0 <= beta <= 4.0
             or type(min_cosine) not in (int, float) or not 0.01 <= min_cosine <= 1.0):
         print("ReachinStockings: invalid optics parameters; keeping baked alpha.")
         return None
@@ -662,6 +664,7 @@ def layer_optics_v1(tree, alpha, optics, surface_uv):
     image, beta, min_cosine, source = optics
     group = bpy.data.node_groups.new("Reachin Optics V1", "ShaderNodeTree")
     group.interface.new_socket(name="UV", in_out="INPUT", socket_type="NodeSocketVector")
+    group.interface.new_socket(name="Baked Alpha", in_out="INPUT", socket_type="NodeSocketFloat")
     group.interface.new_socket(name="Opacity", in_out="OUTPUT", socket_type="NodeSocketFloat")
 
     def node(kind, label, column, row):
@@ -681,7 +684,9 @@ def layer_optics_v1(tree, alpha, optics, surface_uv):
                 group.links.new(value, n.inputs[index])
         return n.outputs[0]
 
-    uv = node("NodeGroupInput", "", 0, 0).outputs["UV"]
+    group_inputs = node("NodeGroupInput", "", 0, 0).outputs
+    uv = group_inputs["UV"]
+    fallback = group_inputs["Baked Alpha"]
     split = node("ShaderNodeSeparateXYZ", "Separate UV", 1, 0)
     group.links.new(uv, split.inputs[0])
     half_texel = 0.5 / image.size[1]
@@ -721,10 +726,25 @@ def layer_optics_v1(tree, alpha, optics, surface_uv):
     t0 = math("DIVIDE", "Normal-incidence strand transmission", 9, 1,
               covered_transmission, safe_coverage, clamp=True)
     t = math("POWER", "Oblique strand transmission", 10, 1, t0, path)
-    strand_opacity = math("SUBTRACT", "Strand opacity", 11, 1, 1.0, t)
-    dynamic = math("MULTIPLY", "Area-weighted opacity", 12, 1, coverage, strand_opacity)
-    opacity = math("ADD", "Add angle-invariant opacity", 13, 0, residual, dynamic, clamp=True)
-    out = node("NodeGroupOutput", "", 14, 0)
+    t0_pos = math("GREATER_THAN", "t0 > 0", 10, 2, t0, 0.0)
+    t_safe = math("MULTIPLY", "Safe oblique T", 11, 1, t, t0_pos)
+    strand_opacity = math("SUBTRACT", "Strand opacity", 12, 1, 1.0, t_safe)
+    dynamic = math("MULTIPLY", "Area-weighted opacity", 13, 1, coverage, strand_opacity)
+    raw_opacity = math("ADD", "Add angle-invariant opacity", 14, 0, residual, dynamic, clamp=True)
+
+    # Same filtered-channel guard as core and the native add-on.  Invalid
+    # transmission or overlapping area must retain the original per-UV alpha.
+    partition = math("ADD", "Coverage + static", 11, 4, coverage, residual)
+    bad_partition = math("GREATER_THAN", "Invalid coverage partition", 12, 4,
+                         partition, 1.0 + 4.0 * 2**-23)
+    bad_transmission = math("GREATER_THAN", "G > R", 12, 5,
+                            covered_transmission, coverage)
+    invalid = math("MAXIMUM", "Invalid channels", 13, 4,
+                   bad_partition, bad_transmission)
+    delta = math("SUBTRACT", "Static fallback delta", 15, 1, fallback, raw_opacity)
+    opacity = math("MULTIPLY_ADD", "Validated opacity", 16, 0,
+                   invalid, delta, raw_opacity, clamp=True)
+    out = node("NodeGroupOutput", "", 17, 0)
     group.links.new(opacity, out.inputs["Opacity"])
 
     layered = tree.nodes.new("ShaderNodeGroup")
@@ -736,6 +756,8 @@ def layer_optics_v1(tree, alpha, optics, surface_uv):
     else:
         uv = tree.nodes.new("ShaderNodeUVMap").outputs["UV"]
     tree.links.new(uv, layered.inputs["UV"])
+    # Capture the existing texture alpha socket before replacing the BSDF link.
+    tree.links.new(alpha.links[0].from_socket, layered.inputs["Baked Alpha"])
     tree.links.new(layered.outputs["Opacity"], alpha)
 
 
