@@ -28,6 +28,7 @@ pub mod pattern_masks;
 pub mod pattern_png;
 pub mod templates;
 pub mod yarn;
+pub mod staple_sample;
 pub mod zone_samples;
 
 mod display_scene;

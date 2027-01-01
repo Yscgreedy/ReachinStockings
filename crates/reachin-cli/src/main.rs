@@ -39,6 +39,7 @@ fn print_usage() {
     eprintln!("  reachin-cli migrate-product --recipe <path.rsk.json> --namespace <id>");
     eprintln!("  reachin-cli export-product --document <product.json> --out <new-dir> [--external-body <path.obj|path.glb>] [export options, except --body/--body-axes/--body-units; no --preset/--recipe/--industrial]");
     eprintln!("  reachin-cli yarn-sample --spec <spec.json> --out <dir> [--stretch <0.75..2.75>]");
+    eprintln!("  reachin-cli yarn-sample --staple <coupon.json> --out <new-dir>");
     eprintln!("  reachin-cli validate-industrial (--spec <spec.json> | --recipe <path.rsk.json>) [--coupon-json]");
     eprintln!(
         "  reachin-cli dynamic-experiment (--spec <spec.json> [--preset <id>] | --recipe <path.rsk.json>) --out <dir> [--region <knee|ankle>] [--dt <sec>] [--ablation]"
@@ -822,15 +823,27 @@ fn validate_industrial(args: &[String]) -> Result<(), String> {
 }
 
 fn yarn_sample(args:&[String])->Result<(),String>{
-    let (mut path,mut out,mut stretch)=(None,None,None);
+    let (mut path,mut out,mut stretch,mut staple)=(None,None,None,None);
     for pair in args.chunks(2){
         let [key,value]=pair else{return Err("Missing argument value".into());};
         match key.as_str(){
             "--spec" if path.is_none()=>path=Some(value),
+            "--staple" if staple.is_none()=>staple=Some(value),
             "--out" if out.is_none()=>out=Some(PathBuf::from(value)),
             "--stretch" if stretch.is_none()=>stretch=Some(value.parse::<f64>().map_err(|_|"Invalid stretch")?),
             _=>return Err(format!("Unknown or duplicate option {key}")),
         }
+    }
+    if let Some(coupon) = staple {
+        use std::io::Read;
+        if path.is_some() || stretch.is_some() {
+            return Err("--staple cannot be combined with --spec or --stretch".into());
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(coupon)
+            .and_then(|file| file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes))
+            .map_err(|e| format!("{coupon}: {e}"))?;
+        return reachin_export::staple_sample::export(&bytes, &out.ok_or("Missing --out")?);
     }
     let spec=load_industrial(path.ok_or("Missing --spec")?)?;
     reachin_export::yarn::export_sample(&spec,stretch.unwrap_or(1.),&out.ok_or("Missing --out")?)
