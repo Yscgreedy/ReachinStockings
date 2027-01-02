@@ -11,5 +11,6 @@ mod periodic_wrinkle;
 mod reference_shell;
 mod rig_transfer;
 mod stitch_tracking;
+mod toe_contact_audit;
 mod wardrobe_cache;
 mod wardrobe_cli;

@@ -14,6 +14,7 @@ mod conformal_cut;
 mod toe_box;
 pub mod toe_closure;
 pub mod toe_contact;
+pub mod toe_contact_audit;
 pub mod contact;
 pub mod continuous_contact;
 pub mod dynamics;
