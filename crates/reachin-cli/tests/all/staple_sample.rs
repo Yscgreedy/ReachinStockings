@@ -76,7 +76,7 @@ fn source_staple_paths_become_meter_scale_obj_surfaces() {
         assert_eq!(m["polygons"].as_u64().unwrap(), faces.len() as u64);
         assert!(faces.iter().all(|f| (f.len() == 4 || f.len() == 8)
             && f.iter().all(|v| (first..first + vertices.len()).contains(v))));
-        for (ring, center) in vertices.chunks_exact(8).zip(&path.points_mm) {
+        for (ring, center) in vertices.as_chunks::<8>().0.iter().zip(&path.points_mm) {
             for vertex in ring {
                 let r = center.iter().zip(vertex).map(|(v,c)| (v / 1000. - c).powi(2)).sum::<f64>().sqrt();
                 assert!((r - path.diameter_um * 0.5e-6).abs() < 2e-12);

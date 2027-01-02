@@ -505,7 +505,7 @@ fn welt_probe(@builtin(global_invocation_id) gid: vec3<u32>) {
         let m = reachin_textile::welt::lace_sample(p[0], p[1], p[2], p[3], [p[4], p[5]]);
         let lace = reachin_textile::welt::lace_material(p[6], p[7], m);
         let solid = reachin_textile::welt::solid_material(p[6], p[7], (p[2] - p[1]) / p[3]);
-        for (expected, actual) in [m, lace, solid].iter().zip(row.chunks_exact(4)) {
+        for (expected, actual) in [m, lace, solid].iter().zip(row.as_chunks::<4>().0.iter()) {
             for (i, (&expected, &actual)) in expected.iter().zip(actual).enumerate() {
                 let error = (expected - actual).abs();
                 max_error = max_error.max(error);
