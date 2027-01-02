@@ -13,6 +13,16 @@ use reachin_core::external_contact::{
 use crate::continuous_contact::{self, Face, Id, Surface, Verdict};
 
 pub(super) const EPS_GEOM: f64 = 1e-12;
+/// Match the bounded scene domain of continuous_contact, preventing
+/// cancellation in world/local transforms from erasing real clearance.
+pub(super) const MAX_CERTIFICATION_COORD_M: f64 = 100.0;
+
+#[inline]
+pub(super) fn in_numeric_domain(p: [f64; 3]) -> bool {
+    p.iter()
+        .all(|x| x.is_finite() && x.abs() <= MAX_CERTIFICATION_COORD_M)
+}
+
 pub(super) const EPS_SURFACE: f64 = 1e-9;
 pub(super) const EPS_AREA_SQ: f64 = 1e-18;
 const SOLID_ANGLE_EPS: f64 = 1e-6;
@@ -362,22 +372,29 @@ pub(super) fn eval_collider_point(
     collider: &ValidatedCollider,
     point_m: [f64; 3],
 ) -> ColliderPointEval {
+    if !in_numeric_domain(point_m) {
+        return ColliderPointEval {
+            clearance_m: f64::NAN,
+            sign: SignedStatus::Unknown,
+            source_triangle: None,
+            push_normal_world: None,
+        };
+    }
+    let p_local = collider.transform.inverse_transform_point(point_m);
+    if !in_numeric_domain(p_local) {
+        return ColliderPointEval {
+            clearance_m: f64::NAN,
+            sign: SignedStatus::Unknown,
+            source_triangle: None,
+            push_normal_world: None,
+        };
+    }
     let q = query_point(collider, point_m);
     if q.sign == SignedStatus::Unknown || !q.min_distance_m.is_finite() {
         return ColliderPointEval {
             clearance_m: q.min_distance_m,
             sign: SignedStatus::Unknown,
             source_triangle: q.source_triangle,
-            push_normal_world: None,
-        };
-    }
-
-    let p_local = collider.transform.inverse_transform_point(point_m);
-    if !is_finite3(p_local) {
-        return ColliderPointEval {
-            clearance_m: f64::NAN,
-            sign: SignedStatus::Unknown,
-            source_triangle: None,
             push_normal_world: None,
         };
     }

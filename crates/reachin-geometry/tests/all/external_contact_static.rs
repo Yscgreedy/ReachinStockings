@@ -1285,6 +1285,112 @@ fn finite_coordinates_that_erase_hard_thickness_fail_closed() {
         report
             .diagnostics
             .iter()
-            .any(|note| note.contains("thickness mapping"))
+            .any(|note| note.contains("numeric domain"))
     );
+}
+
+#[test]
+fn oversized_caller_tolerance_cannot_waive_the_hard_thickness_constraint() {
+    let mut sock = flat_sock_patch(0.0, 0.01, 0.0, 0.01, 0.00005);
+    sock.pinned.fill(true);
+    let body = BodyObstacle::Plane(AnalyticPlane {
+        origin: [0.0, 0.0, 0.0],
+        normal: [0.0, 1.0, 0.0],
+    });
+    let solve = |sock: &SockMesh, ymax, tolerance_m| {
+        let set = validate_collider_set(&collider_set(vec![plane_collider(
+            "ceiling",
+            ObstacleCategory::ExternalObstacle,
+            [0.0, ymax, 0.0],
+            [0.0, -1.0, 0.0],
+            None,
+        )]))
+        .unwrap();
+        solve_bilateral_static(&BilateralStaticRequest {
+            sock,
+            body: &body,
+            colliders: &set,
+            offsets: explicit_offsets(0.00025, 0.00025),
+            last_feasible_positions: None,
+            settings: SolverSettings {
+                max_iterations: 1,
+                tolerance_m,
+                ..SolverSettings::default()
+            },
+        })
+    };
+    let invalid = solve(&sock, 0.0001, 0.01);
+    assert!(matches!(
+        invalid.feasibility,
+        Feasibility::Infeasible { .. }
+    ));
+    assert!(
+        invalid
+            .diagnostics
+            .iter()
+            .any(|note| note.contains("tolerance_m"))
+    );
+    let boundary = reachin_geometry::external_contact::static_solver::MAX_CERTIFICATION_TOLERANCE_M;
+    assert!(matches!(
+        solve(&sock, 0.0001, boundary).feasibility,
+        Feasibility::Infeasible { .. }
+    ));
+    for p in &mut sock.vertices {
+        p[1] = 0.0003;
+    }
+    assert_eq!(
+        solve(&sock, 0.0007, boundary).feasibility,
+        Feasibility::Feasible
+    );
+    assert_eq!(
+        solve(&sock, 0.0007, SolverSettings::default().tolerance_m).feasibility,
+        Feasibility::Feasible
+    );
+}
+
+#[test]
+fn huge_local_transform_cannot_cancel_a_real_clearance_violation() {
+    let mut sock = flat_sock_patch(0.0, 0.01, 0.0, 0.01, 0.0002);
+    sock.pinned.fill(true);
+    let body = BodyObstacle::Plane(AnalyticPlane {
+        origin: [0.0, 0.0, 0.0],
+        normal: [0.0, 1.0, 0.0],
+    });
+    let solve = |origin, translation| {
+        let mut obstacle = plane_collider(
+            "ceiling",
+            ObstacleCategory::ExternalObstacle,
+            [0.0, origin, 0.0],
+            [0.0, -1.0, 0.0],
+            None,
+        );
+        obstacle.transform.translation = [0.0, translation, 0.0];
+        let set = validate_collider_set(&collider_set(vec![obstacle])).unwrap();
+        solve_bilateral_static(&BilateralStaticRequest {
+            sock: &sock,
+            body: &body,
+            colliders: &set,
+            offsets: explicit_offsets(0.0001, 0.0001),
+            last_feasible_positions: None,
+            settings: SolverSettings::default(),
+        })
+    };
+    // The world ceiling is y=0; a 1e15 m frame previously erased the
+    // submillimetre clearance before the local-plane query.
+    let invalid = solve(-1e15, 1e15);
+    assert!(matches!(
+        invalid.feasibility,
+        Feasibility::Infeasible { .. }
+    ));
+    assert!(
+        invalid
+            .diagnostics
+            .iter()
+            .any(|note| note.contains("world/local numeric domain"))
+    );
+    assert!(matches!(
+        solve(-0.04, 0.04).feasibility,
+        Feasibility::Infeasible { .. }
+    ));
+    assert_eq!(solve(-0.04, 0.0404).feasibility, Feasibility::Feasible);
 }

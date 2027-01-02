@@ -21,7 +21,7 @@ mod queries;
 use std::collections::BTreeSet;
 
 use reachin_core::external_contact::{
-    ColliderCapability, ExternalColliderSet, SignedStatus, ValidatedColliderSet,
+    ColliderCapability, ExternalColliderSet, SignedStatus, ValidatedColliderSet, ValidatedSurface,
     validate_collider_set,
 };
 use reachin_core::thickness::{Session, ThicknessProfile};
@@ -30,10 +30,11 @@ use serde::{Deserialize, Serialize};
 use crate::envelope::{Offsets, Policy};
 
 use self::queries::{
-    EPS_AREA_SQ, EPS_SURFACE, ThicknessHull, add3, certify_body_mesh, closest_mesh_point,
-    compute_vertex_normals, dist3, dot3, eval_collider_point, exact_triangle_body_mesh_check,
-    exact_triangle_collider_check, is_finite3, normalize3, point_solid_angle_outside, scale3, sub3,
-    triangle_area, triangle_area_sq, triangle_normal_raw,
+    EPS_AREA_SQ, EPS_SURFACE, MAX_CERTIFICATION_COORD_M, ThicknessHull, add3, certify_body_mesh,
+    closest_mesh_point, compute_vertex_normals, dist3, dot3, eval_collider_point,
+    exact_triangle_body_mesh_check, exact_triangle_collider_check, in_numeric_domain, is_finite3,
+    normalize3, point_solid_angle_outside, scale3, sub3, triangle_area, triangle_area_sq,
+    triangle_normal_raw,
 };
 
 /// Default maximum projection iterations for `solve_bilateral_static`.
@@ -41,6 +42,10 @@ pub const DEFAULT_MAX_ITERATIONS: usize = 64;
 
 /// Default convergence tolerance in meters (`1 um`).
 pub const DEFAULT_TOLERANCE_M: f64 = 1e-6;
+
+/// Maximum geometric certificate tolerance (10 um). Larger caller-selected
+/// projection tolerances must not waive the hard-thickness constraint.
+pub const MAX_CERTIFICATION_TOLERANCE_M: f64 = 1e-5;
 
 /// Retained for API compatibility; certification uses exact geometric checks
 /// rather than finite barycentric sampling.
@@ -380,7 +385,63 @@ fn validate_mesh_triangles(
     Ok(())
 }
 
+fn validate_numeric_domain(req: &BilateralStaticRequest<'_>) -> Result<(), String> {
+    let body_ok = match req.body {
+        BodyObstacle::Plane(p) => in_numeric_domain(p.origin),
+        BodyObstacle::Mesh { vertices, .. } => vertices.iter().copied().all(in_numeric_domain),
+    };
+    if !body_ok || !req.sock.vertices.iter().copied().all(in_numeric_domain) {
+        return Err(
+            "sock or body coordinates are outside the static numeric domain (±100 m)".into(),
+        );
+    }
+    for collider in &req.colliders.colliders {
+        // ValidatedSurface and transform are already meter normalized.
+        let domain_point =
+            |p| in_numeric_domain(p) && in_numeric_domain(collider.transform.transform_point(p));
+        let local_bounds = |b: &[[f64; 3]; 2]| b.iter().copied().all(in_numeric_domain);
+        let geometry_ok = match &collider.surface {
+            ValidatedSurface::AnalyticPlane {
+                origin,
+                valid_domain_bounds,
+                ..
+            } => domain_point(*origin) && valid_domain_bounds.as_ref().is_none_or(local_bounds),
+            ValidatedSurface::AnalyticBox { min, max, .. } => (0..8).all(|i| {
+                domain_point(std::array::from_fn(|k| {
+                    if i & (1 << k) == 0 { min[k] } else { max[k] }
+                }))
+            }),
+            ValidatedSurface::ThinSheet {
+                vertices,
+                valid_domain_bounds,
+                half_thickness_m,
+                ..
+            } => {
+                *half_thickness_m <= MAX_CERTIFICATION_COORD_M
+                    && local_bounds(valid_domain_bounds)
+                    && vertices.iter().copied().all(domain_point)
+            }
+            ValidatedSurface::OpenSingleSided {
+                vertices,
+                valid_domain_bounds,
+                ..
+            } => local_bounds(valid_domain_bounds) && vertices.iter().copied().all(domain_point),
+            ValidatedSurface::ClosedSolid { vertices, .. } => {
+                vertices.iter().copied().all(domain_point)
+            }
+        };
+        if !in_numeric_domain(collider.transform.translation) || !geometry_ok {
+            return Err(format!(
+                "collider '{}' is outside the static world/local numeric domain (±100 m)",
+                collider.collider_id
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_request(req: &BilateralStaticRequest<'_>) -> Result<(), String> {
+    validate_numeric_domain(req)?;
     validate_mesh_triangles("sock", &req.sock.vertices, &req.sock.triangles)?;
     if req.sock.pinned.len() != req.sock.vertices.len() {
         return Err("sock pinned mask length must match vertex count".into());
@@ -401,9 +462,11 @@ fn validate_request(req: &BilateralStaticRequest<'_>) -> Result<(), String> {
         || !req.offsets.outer_m.is_finite()
         || req.offsets.inner_m < 0.0
         || req.offsets.outer_m < 0.0
+        || req.offsets.inner_m > MAX_CERTIFICATION_COORD_M
+        || req.offsets.outer_m > MAX_CERTIFICATION_COORD_M
         || !(req.offsets.inner_m + req.offsets.outer_m).is_finite()
     {
-        return Err("thickness offsets inner_m and outer_m must be finite and >= 0".into());
+        return Err("thickness offsets inner_m and outer_m must be finite and in 0..=100 m".into());
     }
     match req.body {
         BodyObstacle::Plane(p) => {
@@ -418,8 +481,11 @@ fn validate_request(req: &BilateralStaticRequest<'_>) -> Result<(), String> {
             validate_mesh_triangles("body", vertices, triangles)?;
         }
     }
-    if !req.settings.tolerance_m.is_finite() || req.settings.tolerance_m <= 0.0 {
-        return Err("solver tolerance_m must be finite and > 0".into());
+    if !req.settings.tolerance_m.is_finite()
+        || req.settings.tolerance_m <= 0.0
+        || req.settings.tolerance_m > MAX_CERTIFICATION_TOLERANCE_M
+    {
+        return Err("solver tolerance_m must be finite and in (0, 1e-5] m".into());
     }
     if !req.settings.relaxation.is_finite()
         || req.settings.relaxation <= 0.0
@@ -493,6 +559,9 @@ fn valid_thickness_mapping(
     normals: &[[f64; 3]],
     offsets: Offsets,
 ) -> bool {
+    if !positions.iter().copied().all(in_numeric_domain) {
+        return false;
+    }
     if offsets.inner_m + offsets.outer_m == 0.0 {
         return true;
     }
@@ -508,14 +577,16 @@ fn valid_thickness_mapping(
         }
         let inner: [_; 3] = std::array::from_fn(|i| sub3(mid[i], scale3(n[i], offsets.inner_m)));
         let outer: [_; 3] = std::array::from_fn(|i| add3(mid[i], scale3(n[i], offsets.outer_m)));
-        if !inner.iter().chain(&outer).all(|&p| is_finite3(p)) {
+        if !inner.iter().chain(&outer).copied().all(in_numeric_domain) {
             return false;
         }
         // Finite world coordinates alone do not guarantee a representable
         // offset: far from the origin submillimetre displacements can round
         // back to the mid-surface (or change the requested offset length).
-        let offset_matches =
-            |actual: f64, expected: f64| (actual - expected).abs() <= (expected * 1e-6).max(1e-12);
+        let offset_matches = |actual: f64, expected: f64| {
+            (expected == 0.0 || actual > 0.0)
+                && (actual - expected).abs() <= (expected * 1e-6).max(1e-12)
+        };
         if (0..3).any(|i| {
             !offset_matches(dot3(sub3(mid[i], inner[i]), n[i]), offsets.inner_m)
                 || !offset_matches(dot3(sub3(outer[i], mid[i]), n[i]), offsets.outer_m)
@@ -1106,11 +1177,11 @@ pub fn solve_bilateral_static(req: &BilateralStaticRequest<'_>) -> BilateralStat
             }
         }
 
-        if positions.iter().any(|&p| !is_finite3(p)) {
+        if positions.iter().any(|&p| !in_numeric_domain(p)) {
             return make_infeasible_report(
                 req,
                 true,
-                "projection produced non-finite vertex coordinate".into(),
+                "projection produced a vertex outside the numeric domain (±100 m)".into(),
                 iterations,
                 f64::INFINITY,
                 Vec::new(),

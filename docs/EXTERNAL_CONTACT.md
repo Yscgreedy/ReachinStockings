@@ -22,6 +22,7 @@
 
 - **翻转/坍塌面严格拒绝**：求解后同时检查反向面（参考与求解法线点积 `<= 0`）与坍塌/退化/非有限面积面；若 `material_budget.flipped_faces > 0`，绝不返回 `Feasibility::Feasible`，而是 fail-closed 返回 `Infeasible` 或 `PreservedLastFeasible`。
 - **整片占用厚度的保守证书**：将每个面的内、外端点组成保守凸包，不用有限重心采样或只看中面/外面。平面、凸盒容量以及有效范围检查全部六个端点；禁入盒用投影分离轴排除整个凸包，厚薄片须找到足以证明半厚度间隙的分离下界；无法证明即拒绝，可能保守地产生误拒。闭合人体先做壳体认证与点内外检查，再排除凸包与壳体相交。
+- **数值边界**：静态证书只支持有界的世界/碰撞物局部坐标及平移（每轴 ±100 m），与连续接触域一致；认证容差必须在 `(0, 1e-5] m`，默认 1 μm。拒绝超域或不可表达的厚度，不把调用者放宽的收敛容差作为硬厚度豁免。
 - **拒绝不可信的厚度映射与回退**：拒绝切向或相消法线、翻转或退化的层。调用方给出的上次位置只有通过当前场景的厚度、固定点、面朝向与碰撞检查，才报告 `PreservedLastFeasible`；否则原样返回输入基线与 `Infeasible`。通道诊断对应返回几何，不把尝试失败的位移变成输出。
 - **`DiagnosticOnly` 拒绝与兼容**：对齐 `#476` 契约，`OpenSingleSided`（含 `from_nominal_shoe_panel`）、`ClosedSolid` 及任意携带 `SdfGrid` 的碰撞物均拒绝认证为 `Feasible`，同时继续输出三通道诊断数据。
 - **保留硬厚度与空集基线**：空 `ExternalColliderSet` 返回零位移且逐字节不变的输入顶点；空间过紧时绝不减薄织物或缩脚。
@@ -49,7 +50,7 @@ cargo run --locked -p reachin-cli -- external-contact-static --input request.jso
 cargo run --locked -p reachin-cli -- external-contact-replay --input request.json
 ```
 
-两个入口均实施严格 JSON 字段检查（`deny_unknown_fields`）、`schema_version == 1`、8 MiB 输入限制及网格、帧、子步、全候选对与几何查询预算（保守最坏情形上限，超限稀疏网格也会拒绝。重放单子步最多 100 万候选对，累计最多 2000 万组配额；不是运行时长保证），不修改输入文件，出错时非零退出且**不输出任何 stdout**。重放 JSON 收据省略墙钟耗时（`step_cost_us`），保证重复执行字节级确定性。
+两个入口均实施严格 JSON 字段检查（`deny_unknown_fields`）、`schema_version == 1`、8 MiB 输入限制及网格、帧、子步、全候选对与几何查询预算（保守最坏情形上限，超限稀疏网格也会拒绝。静态人体壳体认证、重放单子步各最多 100 万候选对，累计最多 2000 万组配额；不是运行时长保证），不修改输入文件，出错时非零退出且**不输出任何 stdout**。重放 JSON 收据省略墙钟耗时（`step_cost_us`），保证重复执行字节级确定性。
 
 ## 复跑验证命令
 

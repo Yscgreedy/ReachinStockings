@@ -255,7 +255,9 @@ fn static_and_replay_cli_reject_invalid_requests_without_stdout() {
     let mut bad_extra = replay_crossing_request(false);
     bad_extra["extra"] = json!(1);
 
-    for invalid in [bad_ts, bad_quat, bad_extra] {
+    let mut bad_motion_field = replay_crossing_request(false);
+    bad_motion_field["obstacle_frames"][0]["colliders"][0]["motion"]["unexpected"] = json!(true);
+    for invalid in [bad_ts, bad_quat, bad_extra, bad_motion_field] {
         let out =
             Input::new(&serde_json::to_vec(&invalid).unwrap()).invoke("external-contact-replay");
         assert!(!out.status.success());
@@ -328,4 +330,25 @@ fn cli_rejects_static_projection_budget_for_many_primitive_queries() {
         Input::new(&serde_json::to_vec(&request).unwrap()).invoke("external-contact-static");
     assert!(!failure.status.success() && failure.stdout.is_empty());
     assert!(String::from_utf8_lossy(&failure.stderr).contains("geometry query work"));
+}
+
+#[test]
+fn cli_rejects_dense_body_certificate_before_pair_materialization() {
+    let mut request = static_plane_request();
+    request["body"] = json!({
+        "kind":"mesh",
+        "vertices": [[0.,0.,0.],[0.,0.,0.01],[0.01,0.,0.]],
+        "triangles": vec![[0,1,2];1500],
+    });
+    // This arithmetic negative never reaches body validation or pair allocation.
+    request["settings"] = json!({
+        "max_iterations":0,"tolerance_m":1e-6,"face_sample_steps":4,"relaxation":1.0,
+    });
+    let failure =
+        Input::new(&serde_json::to_vec(&request).unwrap()).invoke("external-contact-static");
+    assert!(!failure.status.success() && failure.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&failure.stderr)
+            .contains("body certificate candidate count exceeds per-sweep budget")
+    );
 }

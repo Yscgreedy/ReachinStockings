@@ -197,6 +197,13 @@ pub fn eval_static_json(raw: &[u8]) -> Result<Value, String> {
     if body_tris > MAX_OBS_TRIANGLES || body_verts > MAX_OBS_TRIANGLES.saturating_mul(3) {
         return Err("external-contact-static body mesh exceeds budget".into());
     }
+    let body_pairs = unordered_pairs(body_tris);
+    if body_pairs > MAX_CCD_PAIRS_PER_SWEEP {
+        return Err(
+            "external-contact-static body certificate candidate count exceeds per-sweep budget"
+                .into(),
+        );
+    }
     let mut obs_tris = body_tris;
     let mut collider_features = 0usize;
     for c in &req.collider_set.colliders {
@@ -230,7 +237,7 @@ pub fn eval_static_json(raw: &[u8]) -> Result<Value, String> {
         .saturating_add(tris.saturating_mul(7))
         .saturating_mul(features)
         .saturating_add(body_verts.saturating_mul(collider_features));
-    let work = unordered_pairs(body_tris)
+    let work = body_pairs
         .saturating_add(projection)
         .saturating_add(
             report.saturating_mul(if req.last_feasible_positions.is_some() {

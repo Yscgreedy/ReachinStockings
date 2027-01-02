@@ -43,7 +43,12 @@ pub enum ObstacleSurfaceKind {
 
 /// Per-frame obstacle motion description.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum ObstacleMotion {
     /// Rigid transform applied to `base_vertices` in meters (right-handed Y-up).
     Rigid(RigidTransform),
