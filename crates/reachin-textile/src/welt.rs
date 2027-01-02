@@ -114,8 +114,10 @@ mod tests {
 
     #[test]
     fn baked_welt_retains_holes_and_solid_denier_floor() {
-        let mut recipe = reachin_core::Recipe::default();
-        recipe.silhouette = Default::default();
+        let mut recipe = reachin_core::Recipe {
+            silhouette: Default::default(),
+            ..Default::default()
+        };
         recipe.textile.denier = 20.0;
         recipe.export.macro_resolution = 256;
         recipe.export.micro_resolution = 64;
