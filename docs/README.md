@@ -8,22 +8,24 @@
 - **架构与决策记录（ADR）**：定义模块边界、数据流与已冻结的设计取舍（历史决策正文保留，进度另注）。
 - **冻结验证契约（`validation/`）**：锁定样品输入、哈希、容差与验收边界，不得随意弱化或覆盖。
 - **有界实验与 QA 记录**：仅覆盖文中声明的输入、提交、宿主版本与开关；通过合成或源级诊断不代表实物标定。
+- **项目进度**：[路线图](ROADMAP.md)说明当前工作主线与验收边界，关联 Issue 正文列剩余缺口；下表是使用入口，不用历史 QA 或某条绿色 CI 替代功能状态。
 
 ## 按任务与问题路由
 
 | 问题 / 任务 | 建议查阅顺序 |
 | --- | --- |
 | 第一次生成袜子与调整材质 | [启动 Studio](../README.md#预览) → [调整材质](STUDIO.md) → [导出并回烘](../README.md#导出) |
-| Studio 开发与混合 TSX 壳层 | [Studio 材质与预览](STUDIO.md) → [ADR-001：UI 架构决策](adr/ADR-001-studio-ui-architecture.md) → [构建与测试性能](BUILD_PERF.md) |
+| Studio 开发与混合 TSX 壳层 | [Studio 材质与预览](STUDIO.md) → [ADR-001：UI 架构决策](adr/ADR-001-studio-ui-architecture.md) → [实际窗口 QA](STUDIO_HOST_QA.md) / [构建与测试性能](BUILD_PERF.md) |
 | CLI 导出、配方与产品库 | [CLI 命令索引](CLI_REFERENCE.md) → [静态资产导出](EXPORT.md) → [本地 ProductLibrary](PRODUCT_LIBRARY.md) → [单文件 GLB](GLB_MATERIAL_V1.md) |
 | Blender / UE 原生插件接入 | [Blender 插件总览](../plugins/blender/README.md) → [导入与打包](../plugins/blender/docs/IMPORT_AND_PACKAGING.md) / [绑定、染色与光学](../plugins/blender/docs/RIG_DYE_AND_OPTICS.md) · [UE 5.9 插件](../plugins/unreal/README.md) |
 | 人台错位、袜口闭合或趾尖接触 | [轴向与单位](METAHUMAN_IMPORT.md) → [边界环](EXPORT.md#版型拓扑校验) → [袜口接触](CUFF_HANDOFF.md) → [闭趾袜尖三维接触](TOE_CONTACT_3D.md) |
 | 宿主里的透肤或高光不一致 | [贴图通道](OPTICS_V1.md) → [参数映射](OPENPBR_MAPPING.md) → [标准样片](OPTICAL_COUPON_BASELINE.md) → [掠射角](GRAZING.md) → [主高光与微结构](HIGHLIGHTS.md) |
 | 产品、花型、单腿与叠穿工作流 | [单件产品与配方](../validation/product-v1/README.md) → [花型图层](../validation/pattern-layer-v1/README.md) → [穿戴组合](../validation/wardrobe-v1/README.md) → [多件跨宿主契约](MULTI_ITEM_CONTRACT.md) |
+| 外部碰撞物点查询、静态求解和离线重放 | [输入与点查询](EXTERNAL_CONTACT_INPUT.md) → [静态/重放 CLI 与认证限制](EXTERNAL_CONTACT.md) |
 | 动力学、连续接触与褶皱诊断 | [局部动力学](DYNAMICS.md) → [连续接触概览](CONTINUOUS_CONTACT.md) → [`#292` 实验索引](CONTINUOUS_CONTACT_EXPERIMENTS.md) → [膝后褶皱驱动](WRINKLE_DRIVE_V1.md) |
 | 判断某种袜子能否交付 | [样品输入](../validation/hosiery-v1/README.md) → [实际执行范围](../validation/hosiery-runner-v1/README.md#实际执行范围) → [开放任务](ROADMAP.md#开放任务与验收边界) |
 | 接入共享核心（Rust / C ABI） | [Rust 资产接口](STATIC_ASSETS.md) → [C ABI](C_ABI.md) → [冻结样本](../validation/asset-v1/README.md) |
-| CI 分级、本地 Runner 与构建耗时 | [CI 分级与 Merge Queue](CI_TIERS.md) → [本地构建与测试性能](BUILD_PERF.md) → [混合 Self-Hosted Runner](../ci/local-runner/README.md) → [工具与脚本索引](../tools/README.md) |
+| CI 分级、本地 Runner 与构建耗时 | [CI 分级与 Merge Queue](CI_TIERS.md) → [本地构建与测试性能](BUILD_PERF.md) → [按需 LocalCI 与 Runner 工具包](../ci/local-runner/README.md) → [工具与脚本索引](../tools/README.md) |
 
 ## 专题目录
 
@@ -68,13 +70,13 @@
 ### 足部与袜尖
 
 - [足部局部坐标诊断](FOOT_FRAME_DIAGNOSTIC.md) · [前足间隙基线](TOE_GAP_QA.md) · [真实人台趾前投影重叠检查](TOE_FRONT_OVERLAP_QA.md)
-- [袜尖闭合线来源追踪](TOE_CLOSURE_LINEAGE.md) · [袜尖接触与跨趾桥接实验](TOE_CONTACT_BRIDGE_EXPERIMENT.md) · [闭趾袜尖三维接触](TOE_CONTACT_3D.md)
+- [袜尖闭合线来源追踪](TOE_CLOSURE_LINEAGE.md) · [袜尖接触与跨趾桥接实验](TOE_CONTACT_BRIDGE_EXPERIMENT.md) · [闭趾袜尖三维接触](TOE_CONTACT_3D.md) · [可选袜尖接触导出](toe-contact-export.md)
 
 ### 力学与接触
 
 - [厚度压缩与包络](THICKNESS.md) · [连续接触与子步检查](CONTINUOUS_CONTACT.md) · [连续接触实验索引（#292）](CONTINUOUS_CONTACT_EXPERIMENTS.md)
   - [物理边缘重采样与目标交接](continuous-contact/rim-and-handoff.md) · [惯性薄壳实验（C2 / C2.2）](continuous-contact/inertial-shell-c2.md) · [接触屏障与隐式实验（C3a / C3b）](continuous-contact/contact-barrier-c3.md)
-- [静态叠穿与偏移对照](STATIC_LAYERS.md) · [袜口接触区域交接](CUFF_HANDOFF.md) · [局部动力学与摩擦回复](DYNAMICS.md) · [局部动力学历史实验与内鞋可行性](DYNAMICS_EXPERIMENTS.md)
+- [静态叠穿与偏移对照](STATIC_LAYERS.md) · [外部接触双边静态求解与动态重放](EXTERNAL_CONTACT.md) · [袜口接触区域交接](CUFF_HANDOFF.md) · [局部动力学与摩擦回复](DYNAMICS.md) · [局部动力学历史实验与内鞋可行性](DYNAMICS_EXPERIMENTS.md)
 - [膝后褶皱驱动诊断](WRINKLE_DRIVE_V1.md) · [膝后单折截面试算与踝前张力对照](KNEE_SECTION.md) · [固定参考坐标的薄壳样片](REFERENCE_SHELL.md)
 - [周期条带起皱稳定性](PERIODIC_WRINKLE.md) · [局部单折压缩求解样片](COMPRESSION_COUPON.md) · [纱线压缩样片](YARN_COMPRESSION.md)
 
@@ -92,4 +94,4 @@
 - [架构与职责](ARCHITECTURE.md) · [ADR-001：Studio UI 架构决策](adr/ADR-001-studio-ui-architecture.md) · [路线图与验收边界](ROADMAP.md) · [Rust 静态资产接口](STATIC_ASSETS.md)
 - [C ABI 与跨语言调用](C_ABI.md) · [工具与脚本索引](../tools/README.md) · [黑薄丝静态资产基线](../validation/asset-v1/README.md) · [四类袜样输入](../validation/hosiery-v1/README.md)
 - [四类袜样分层回归](../validation/hosiery-runner-v1/README.md) · [图像观测与留出清单](../validation/image-observation-v1/README.md) · [实物标定与公开数据](CALIBRATION.md)
-- [CI 并行、缓存与变更观察](CI_TIERS.md) · [混合 Self-Hosted Runner](../ci/local-runner/README.md) · [本地构建与测试性能](BUILD_PERF.md)
+- [CI 并行、缓存与变更观察](CI_TIERS.md) · [按需 LocalCI 与 Runner 工具包](../ci/local-runner/README.md) · [本地构建与测试性能](BUILD_PERF.md)

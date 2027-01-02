@@ -1,6 +1,9 @@
 mod adaptive_refinement;
 mod compression_coupon;
 mod continuous_contact;
+mod external_contact_dynamic;
+mod external_contact_integration;
+mod external_contact_static;
 mod knee_section;
 mod nominal_friction;
 mod periodic_wrinkle;

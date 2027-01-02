@@ -3,6 +3,7 @@ mod charted_pair;
 mod damage;
 mod display_scene;
 mod dynamics;
+mod external_contact_eval;
 mod external_contact_query;
 mod industrial;
 mod material_look;
