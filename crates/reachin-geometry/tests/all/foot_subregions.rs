@@ -3,12 +3,12 @@ use reachin_core::{BuiltinMannequin, CutType, Recipe};
 use reachin_geometry::{
     GeneratedMesh,
     foot_frame::{
-        CutLoop, DiagnosticInputError, FootFallback, FootSide, NeutralBodyFrame, TransitionEvidence,
-        diagnose_neutral_feet,
+        CutLoop, DiagnosticInputError, FeetObservation, FootFallback, FootSide, NeutralBodyFrame,
+        TransitionEvidence, diagnose_neutral_feet,
     },
     foot_subregions::{
         CALIBRATION_STATUS, FOOT_SUBREGIONS_SCHEMA_VERSION, FootSubregion, FootSubregionReport,
-        classify_garment_foot_subregions, classify_neutral_foot_subregions,
+        WrapStartSource, classify_garment_foot_subregions, classify_neutral_foot_subregions,
     },
     generate_stocking_assets_for_body,
 };
@@ -261,6 +261,7 @@ fn bundled_cc0_neutral_subregions_and_wrap_start_provenance() {
                 assert!(band.chord_length_m > 0.01);
             }
             let ws = side.wrap_start.as_ref().unwrap();
+            assert_eq!(ws.source, WrapStartSource::NeutralBodyMesh);
             assert!(ws.is_simple_closed_ring);
             assert_eq!(ws.evidence, TransitionEvidence::ClosedSectionSplit);
             assert!(ws.ring_world_m.len() >= 8);
@@ -458,7 +459,10 @@ fn garment_subregions_across_lods_open_toe_and_default_generation_invariance() {
             }
             for side in [&diag.left, &diag.right] {
                 assert_eq!(side.fallback, None);
-                assert!(side.wrap_start.is_some());
+                assert_eq!(
+                    side.wrap_start.as_ref().unwrap().source,
+                    WrapStartSource::BodyObservation
+                );
                 assert_all_eight_subregions_present(side, &format!("{name}-lod{lod_idx}"));
                 println!(
                     "garment {name} LOD{lod_idx} {:?} (tris={}): FF={} CR={} PK={} IS={} DO={} PL={} MM={} LM={}",
@@ -702,7 +706,8 @@ fn negative_controls_fail_closed_cleanly() {
     );
 
     // Corrupt left cut loop into a self-intersecting bow-tie while leaving fallback=None.
-    if let Some(transition) = obs.left.transition_candidate.as_mut() {
+    {
+        let transition = obs.left.transition_candidate.as_mut().unwrap();
         let s_m = transition.candidate_section.s_m;
         let f = obs.left.frame.as_ref().unwrap();
         let pt = |u: f64, v: f64| {
@@ -725,7 +730,9 @@ fn negative_controls_fail_closed_cleanly() {
             ],
             width_m: 0.08,
             height_m: 0.05,
-            area_m2: 0.002,
+            // The positive absolute shoelace area passes the metric guard;
+            // rejection must not be explained by a mismatched declared area.
+            area_m2: 0.0008,
         };
     }
     let tampered = classify_garment_foot_subregions(&assets.lod2, false, &obs).unwrap();
@@ -737,4 +744,122 @@ fn negative_controls_fail_closed_cleanly() {
     assert_eq!(tampered.right.fallback, None);
     assert_eq!(tampered.right.side, FootSide::Right);
     assert_all_eight_subregions_present(&tampered.right, "tampered-bowtie-right");
+}
+
+
+#[test]
+fn garment_refuses_tampered_body_observations_per_side() {
+    let body = BodySource::Bundled(BuiltinMannequin::Cc0FemaleStandard)
+        .load()
+        .unwrap();
+    let (positions, triangles) = imported_body_mesh(CC0[0].1);
+    let obs = diagnose_neutral_feet(&positions, &triangles, FRAME).unwrap();
+    let assets = generate_stocking_assets_for_body(&Recipe::default(), body.as_ref());
+    let baseline = classify_garment_foot_subregions(&assets.lod2, false, &obs).unwrap();
+    assert_eq!(baseline.left.fallback, None);
+    assert_eq!(baseline.right.fallback, None);
+
+    let mut wrong_side = obs.clone();
+    wrong_side.right = obs.left.clone();
+    let got = classify_garment_foot_subregions(&assets.lod2, false, &wrong_side).unwrap();
+    assert_eq!(got.left, baseline.left);
+    assert_eq!(got.right.side, FootSide::Right);
+    assert!(got.right.frame.is_none());
+    assert_failed_closed(&got.right, FootFallback::MissingSide, "wrong-right-side");
+
+    let left_refused = |tampered: &FeetObservation, fallback, tag| {
+        let got = classify_garment_foot_subregions(&assets.lod2, false, tampered).unwrap();
+        assert_eq!(got.left.side, FootSide::Left);
+        assert_failed_closed(&got.left, fallback, tag);
+        assert_eq!(got.right, baseline.right, "{tag}: unaffected side drifted");
+    };
+    let s_cut = obs.left.transition_candidate.as_ref().unwrap().candidate_section.s_m;
+    let toe = obs.left.frame.as_ref().unwrap().toe_s_m;
+    for (bracket, tag) in [
+        ([s_cut + 0.02, s_cut - 0.02], "reversed-bracket"),
+        ([s_cut - 0.01, s_cut + 0.01], "cut-not-lower-endpoint"),
+        ([s_cut, s_cut], "empty-bracket"),
+        ([s_cut, toe], "upper-not-inside-foot"),
+        ([s_cut, f64::INFINITY], "nonfinite-bracket"),
+    ] {
+        let mut tampered = obs.clone();
+        tampered.left.transition_candidate.as_mut().unwrap().s_interval_m = bracket;
+        left_refused(&tampered, FootFallback::NoClosedForefootSection, tag);
+    }
+    for (s_m, tag) in [(f64::NAN, "nonfinite-broad-s"), (toe, "distal-broad-s")] {
+        let mut tampered = obs.clone();
+        tampered.left.forefoot_section.as_mut().unwrap().s_m = s_m;
+        left_refused(&tampered, FootFallback::NoClosedForefootSection, tag);
+    }
+
+    let mut oversized = obs.clone();
+    let transition = oversized.left.transition_candidate.as_mut().unwrap();
+    let first = transition.candidate_section.ring_m[0];
+    transition.candidate_section.ring_m.resize(1025, first);
+    left_refused(&oversized, FootFallback::NoClosedForefootSection, "oversized-cut-ring");
+    let mut oversized_broad = obs.clone();
+    let section = oversized_broad.left.forefoot_section.as_mut().unwrap();
+    let first = section.ring_m[0];
+    section.ring_m.resize(1025, first);
+    left_refused(
+        &oversized_broad,
+        FootFallback::NoClosedForefootSection,
+        "oversized-broad-ring",
+    );
+
+    let mut too_many_peaks = obs.clone();
+    let first = too_many_peaks.left.distal_peak_candidates[0].clone();
+    too_many_peaks.left.distal_peak_candidates.resize(6, first);
+    left_refused(&too_many_peaks, FootFallback::UnresolvedDistalPeaks, "oversized-peaks");
+
+    let mut overflow = obs.clone();
+    overflow.left.frame.as_mut().unwrap().plantar_band_center_m = [f64::MAX; 3];
+    left_refused(&overflow, FootFallback::AmbiguousAxis, "out-of-domain-derived-frame");
+}
+
+#[test]
+fn garment_cut_reference_does_not_certify_a_garment_cycle() {
+    let body = BodySource::Bundled(BuiltinMannequin::Cc0FemaleStandard)
+        .load()
+        .unwrap();
+    let (positions, triangles) = imported_body_mesh(CC0[0].1);
+    let obs = diagnose_neutral_feet(&positions, &triangles, FRAME).unwrap();
+    let assets = generate_stocking_assets_for_body(&Recipe::default(), body.as_ref());
+    let baseline = classify_garment_foot_subregions(&assets.lod2, false, &obs).unwrap();
+    let wrap = baseline.left.wrap_start.as_ref().unwrap();
+    assert_eq!(wrap.source, WrapStartSource::BodyObservation);
+    assert!(wrap.is_simple_closed_ring);
+    assert!(baseline.left.face_count(FootSubregion::CutRing) > 0);
+
+    let mut broken = assets.lod2.clone();
+    let frame = obs.left.frame.as_ref().unwrap();
+    let world_s = |i: u32| {
+        frame.local_coordinates_m(broken.vertices[i as usize].position.map(f64::from))[2]
+    };
+    let triangle = broken
+        .indices
+        .chunks_exact(3)
+        .zip(&baseline.left.face_labels)
+        .find(|(_, label)| **label == FootSubregion::CutRing)
+        .unwrap()
+        .0;
+    let below = *triangle.iter().min_by(|a, b| world_s(**a).total_cmp(&world_s(**b))).unwrap();
+    let above = *triangle.iter().max_by(|a, b| world_s(**a).total_cmp(&world_s(**b))).unwrap();
+    assert!(world_s(below) < wrap.s_cut_m && world_s(above) > wrap.s_cut_m);
+
+    // Remove every classified crossing of the body plane on this side. The
+    // remaining topology is not a closed garment cut ring; retain only the body
+    // observation as provenance. A zero-area triangle must not restore a label.
+    broken.indices = assets.lod2.indices.chunks_exact(3)
+        .zip(&baseline.left.face_labels)
+        .filter(|(_, label)| **label != FootSubregion::CutRing)
+        .flat_map(|(tri, _)| tri.iter().copied())
+        .chain([below, above, below])
+        .collect();
+    let got = classify_garment_foot_subregions(&broken, false, &obs).unwrap();
+    assert_eq!(got.left.fallback, None);
+    assert_eq!(got.left.wrap_start.as_ref(), Some(wrap));
+    assert_eq!(got.left.face_count(FootSubregion::CutRing), 0);
+    assert_eq!(got.left.face_labels.last(), Some(&FootSubregion::Unclassified));
+    assert_eq!(got.right.face_labels.last(), Some(&FootSubregion::Unclassified));
 }

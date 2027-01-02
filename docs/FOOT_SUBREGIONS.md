@@ -8,18 +8,19 @@
 
 - **`FootSubregion`**：按面片分配的 9 类足部局部分区枚举：
   - `Forefoot`：位于包覆起点切环近端的前足区（`s_forefoot_start_m <= s_c < s_cut_m`）。
-  - `CutRing`：跨越已校验包覆起点切面 `s_cut_m` 的闭合切环面片带。
+  - `CutRing`：跨越人台参考切面 `s_cut_m` 的面片带；袜体上的此标签不表示这些面片构成闭环。
   - `ToePeak`：围绕 `#117` 远端突出见证点（`DistalPeak`）的趾端突出区。
   - `InterToeSpan`：位于相邻两个远端见证点横向区间 `[u_min_m, u_max_m]` 内且处于过渡分裂面 `s_interval_m[1]` 远端的跨趾悬空带。
   - `ToeDorsal` / `ToePlantar`：远端趾区的背侧（`+up`）与跖侧（`-up`）表面。
   - `ToeMedialMargin` / `ToeLateralMargin`：远端趾区的内侧（大趾侧，`-lateral`）与外侧（小趾侧，`+lateral`）边缘，受单足侧向位置约束，避免趾缝内壁被误标为对侧外缘。
-  - `Unclassified`：足前区外（足跟/踝/小腿/大腿/对侧腿）或触发显式回退（fail-closed）时的所有面片。
-- **`WrapStartSpec`**：包覆起点切环的局部与世界坐标来源，包含 `s_cut_m`、相对足长比例 `s_fraction`、过渡区间 `s_interval_m`、`TransitionEvidence`、非重复闭合环点列 `ring_world_m` / `ring_local_m`、`width_m`、`height_m`、`perimeter_m`、`area_m2`、`closure_error_m`（轴向平面残差与闭合环共享边插值错配的最大值）、`max_edge_length_m` 及 `is_simple_closed_ring`。
+  - `Unclassified`：足前区外（足跟/踝/小腿/大腿/对侧腿）、退化零面积面或触发显式回退（fail-closed）时的所有面片。
+- **`WrapStartSpec`**：人台参考切环的局部与世界坐标来源，`source` 区分 `neutral_body_mesh`（独立复核人台截面连接关系）和 `body_observation`（只校验传入的人台观测截环），包含 `s_cut_m`、相对足长比例 `s_fraction`、过渡区间 `s_interval_m`、`TransitionEvidence`、非重复闭合环点列 `ring_world_m` / `ring_local_m`、`width_m`、`height_m`、`perimeter_m`、`area_m2`、`closure_error_m`（轴向平面残差；仅 `neutral_body_mesh` 包含人台闭环共享边插值错配）、`max_edge_length_m` 及 `is_simple_closed_ring`。
 - **`FootSubregionReport` / `FeetSubregionDiagnostic`**：支持 `serde::Serialize`（`schema_version: 1`），记录每侧回退原因、置信度、局部坐标系摘要、包覆起点切环、按内侧→外侧排序的远端见证点、跨趾带与弦段、分区域面数/面积/局部包围盒/面积质心，以及与输入三角形同序的 `face_labels`。
 - **`classify_neutral_foot_subregions(positions_m, triangles, frame)`**：在中立人台网格上调用 `diagnose_neutral_feet`，独立复核切面单环闭合度并在 `LocalFootFrame` 局部坐标内完成分区。
 - **`classify_garment_foot_subregions(garment_mesh, open_toe, body_observation)`**：在不改变拓扑的前提下对已配准袜体网格（任意 LOD）进行局部坐标分区：
   - `open_toe == true` 时保留露趾语义，不构造闭合 `WrapStartSpec`、`peaks`、`inter_toe_bands`，也不产生任何 `ToePeak` 或 `InterToeSpan` 面片。
-  - 任一侧存在 `fallback.is_some()`、置信度非正、局部坐标系非正交或切环不满足简单闭合校验时，该侧 fail-closed：`fallback` 显式保留、`confidence == 0.0`、`wrap_start == None`、全部面片标为 `Unclassified`。
+  - 闭趾的 `wrap_start.source == "body_observation"` 只描述传入的人台参考环，即使袜体切面有开口也不声称袜体闭合；`is_simple_closed_ring` 与 `closure_error_m` 均不是袜体拓扑或接缝测量。
+  - 任一侧已有回退、左右侧标记不匹配、置信度不在 `(0, 1]`、局部坐标系不合法、截面/过渡括号不一致或参考环不简单时，该侧 fail-closed：显式 `fallback`、`confidence == 0.0`、`wrap_start == None`、全部面片标为 `Unclassified`，不影响另一侧。过渡括号下端必须是候选切面，上端须严格位于足尖之前；最宽截面不得落在切面远端。每环最多 1024 点、每侧至多 5 个远端见证点；有限局部坐标的数值上限为 1000 m，不是物理阈值。
 
 ## 运行与复现命令
 
@@ -67,11 +68,11 @@ cargo run --locked -p reachin-geometry --example foot_frame_diagnostic -- athlet
 
 1. **刚体 SE(3) 旋转与平移不变性**：对中立人台与闭趾 LOD0 袜体施加任意三维旋转与平移后，局部切环坐标、`s_cut_m`、周长、面积、见证点及跨趾带误差 `< 1e-12`，全部三角形标签逐面一致。
 2. **单侧偏航与非对称水平缩放**：对左足施加 30° 单侧偏航或 `0.88×` 水平缩放后，未修改的右足 `FootSubregionReport` 逐字段完全一致，变换后的左足所有面片分区标签完全保持不变。
-3. **负对照与 fail-closed**：双圆柱（`AmbiguousAxis`）、缺失单侧（`MissingSide`）、稀疏低区支持（`InsufficientSupport`）、人为开口前足（`NoClosedForefootSection`）、光滑融合单趾球（`UnresolvedDistalPeaks`）、非法坐标系与越界/非三角索引（`InvalidFrame` / `InvalidMesh`）、以及人为篡改的自交蝴蝶结切环，均在对应侧 fail-closed 或返回错误。
+3. **负对照与 fail-closed**：双圆柱（`AmbiguousAxis`）、缺失单侧（`MissingSide`）、稀疏低区支持（`InsufficientSupport`）、人为开口前足（`NoClosedForefootSection`）、光滑融合单趾球（`UnresolvedDistalPeaks`）、非法坐标系与越界/非三角索引（`InvalidFrame` / `InvalidMesh`）、以及人台观测左右错置、轴向括号或截面篡改、超限环/峰和面积一致的自交蝴蝶结切环，均在对应侧 fail-closed 或返回错误。移除袜体某侧所有切面交叉面后只保留人台参考环，添加零面积交叉面不会被计为有效分区。
 4. **重复调用确定性**：相同输入多次调用返回完全一致的结构体与逐字节一致的 JSON 序列化输出。
 
 ## 限制与未验证边界
 
 - 本分区依赖 `#117A` 的中立姿态足部局部坐标系、前足过渡截面与远端轮廓显著峰见证点；远端峰为表面突出见证，不与五根生物脚趾一一对应，也不能替代摆姿识别或解剖骨骼绑定。
-- 切环验证仅证明人台在 `s_cut_m` 处存在简单闭合单环；是否可安全用于闭趾缝合或局部细分仍须结合 `#118` 双向间隙/穿透基准与 `#119` 连续碰撞约束共同验收。
+- 仅中立人台入口对实际人台网格的 `s_cut_m` 交线复核单环连接；袜体入口没有人台网格，只验证传入的人台参考环，更不验证袜体切面闭合；是否可安全用于闭趾缝合或局部细分仍须结合 `#118` 双向间隙/穿透基准与 `#119` 连续碰撞约束共同验收。
 - 本次验证在 Linux CPU-only 环境执行，未在本地运行 GPU、Windows MSVC 或 Blender 5.3 宿主验收；Issue `#117` 保持开放直至下游验收闭环。
