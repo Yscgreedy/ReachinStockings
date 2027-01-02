@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 import statistics
 from xml.sax.saxutils import escape as xml_escape
@@ -29,19 +30,42 @@ VALID_SELECTION_RULES = frozenset({"all_vertices", "centroid"})
 FRAME_ORTHO_TOL = 1e-4
 
 
+# These helpers are also used by the curvature controls with six-component
+# feature vectors. Keep their dimension-generic contract.
 def sub(a, b):
-    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+    return tuple(x - y for x, y in zip(a, b))
 
 
 def add(a, b):
-    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+    return tuple(x + y for x, y in zip(a, b))
 
 
 def scale(x, s):
-    return (x[0] * s, x[1] * s, x[2] * s)
+    return tuple(a * s for a in x)
 
 
 def dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def norm2(a):
+    return dot(a, a)
+
+
+# The diagnostic hot paths have known 3D operands.
+def _sub3(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _add3(a, b):
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+
+def _scale3(x, s):
+    return (x[0] * s, x[1] * s, x[2] * s)
+
+
+def _dot3(a, b):
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
@@ -51,8 +75,8 @@ def cross(a, b):
     return (y * w - z * v, z * u - x * w, x * v - y * u)
 
 
-def norm2(a):
-    return a[0] * a[0] + a[1] * a[1] + a[2] * a[2]
+def _norm2_3(a):
+    return _dot3(a, a)
 
 
 def normalize(a):
@@ -163,7 +187,7 @@ def parse_frame(name, raw):
     lat = unit_vector(raw["lateral"])
     up = unit_vector(raw["up"])
     fwd = unit_vector(raw["forward"])
-    if max(abs(dot(lat, up)), abs(dot(lat, fwd)), abs(dot(up, fwd))) > FRAME_ORTHO_TOL:
+    if max(abs(_dot3(lat, up)), abs(_dot3(lat, fwd)), abs(_dot3(up, fwd))) > FRAME_ORTHO_TOL:
         raise ValueError(f"frame '{name}': basis axes are not mutually orthogonal")
     peaks = tuple(position(p) for p in raw.get("distal_peaks_local_m", []))
     bounds_raw = raw.get("foot_local_bounds_m")
@@ -217,13 +241,13 @@ def obj(data):
 
 def triangle_area(tri):
     a, b, c = tri
-    return math.sqrt(norm2(cross(sub(b, a), sub(c, a)))) * .5
+    return math.sqrt(_norm2_3(cross(_sub3(b, a), _sub3(c, a)))) * .5
 
 
 def triangle_normal(tri):
     a, b, c = tri
-    n = cross(sub(b, a), sub(c, a))
-    length = math.sqrt(norm2(n))
+    n = cross(_sub3(b, a), _sub3(c, a))
+    length = math.sqrt(_norm2_3(n))
     if length <= DOUBLE_AREA_EPSILON:
         return None
     inv = 1.0 / length
@@ -465,7 +489,7 @@ def area_samples(surface, ids, count):
     for i in range(count):
         a, b, c = surface.triangles[ids[bisect_right(prefix, total * ((i + .5) / count))]]
         u, v = math.sqrt(halton(i + 1, 2)), halton(i + 1, 3)
-        yield add(add(scale(a, 1. - u), scale(b, u * (1. - v))), scale(c, u * v))
+        yield _add3(_add3(_scale3(a, 1. - u), _scale3(b, u * (1. - v))), _scale3(c, u * v))
 
 
 def stats_mm(values):
@@ -531,7 +555,7 @@ def selected_local(surface, frame, boxes, selection_rule, normal_sector):
             # Project right-handed world normal onto local axes so left/right
             # lateral reflection never inverts outward normal orientation.
             n_local = frame.vec_to_local(n_world)
-            if dot(n_local, normal_sector[0]) < normal_sector[1]:
+            if _dot3(n_local, normal_sector[0]) < normal_sector[1]:
                 continue
         if selection_rule == "all_vertices":
             loc_pts = (frame.to_local(tri[0]), frame.to_local(tri[1]), frame.to_local(tri[2]))
@@ -576,7 +600,7 @@ def dorsal_height(surface, x, z):
     # Top envelope at a declared section location. Missing support is not zero.
     heights = []
     for a, b, c in surface.triangles:
-        ab, ac, d = sub(b, a), sub(c, a), (x - a[0], 0., z - a[2])
+        ab, ac, d = _sub3(b, a), _sub3(c, a), (x - a[0], 0., z - a[2])
         det = ab[0] * ac[2] - ab[2] * ac[0]
         if abs(det) <= DOUBLE_AREA_EPSILON:
             continue
@@ -622,18 +646,25 @@ def local_dorsal_height(surface, frame, target_u, target_s, v_window=None):
     return max(heights, default=None)
 
 
+BRIDGE_STATIONS = (0.25, 0.375, 0.5, 0.625, 0.75)
+
+
 def measure_span_bridges(body, sock, frame, chords_raw):
+    if not isinstance(chords_raw, (list, tuple)) or not 1 <= len(chords_raw) <= 16:
+        raise ValueError("declare 1..16 inter-toe bridge chords")
     chords = []
     worst_vs_chord = None
     for chord in chords_raw:
         if not isinstance(chord, (list, tuple)) or len(chord) != 2:
             raise ValueError("each span bridge chord must be [peak_a_local_m, peak_b_local_m]")
         pa, pb = position(chord[0]), position(chord[1])
+        if pa[0] == pb[0]:
+            raise ValueError("inter-toe bridge chord must span the lateral axis")
         mid = tuple(0.5 * (x + y) for x, y in zip(pa, pb))
         body_mid = local_dorsal_height(body, frame, mid[0], mid[2])
         sock_mid = local_dorsal_height(sock, frame, mid[0], mid[2])
         station_deltas = []
-        for t in (0.25, 0.375, 0.5, 0.625, 0.75):
+        for t in BRIDGE_STATIONS:
             su = pa[0] + t * (pb[0] - pa[0])
             sv = pa[1] + t * (pb[1] - pa[1])
             ss = pa[2] + t * (pb[2] - pa[2])
@@ -654,10 +685,12 @@ def measure_span_bridges(body, sock, frame, chords_raw):
             "stocking_over_body_mid_up_mm": (
                 None if sock_mid is None or body_mid is None else (sock_mid - body_mid) * 1000.0
             ),
+            "stocking_stations_sampled": len(station_deltas),
             "min_stocking_vs_chord_up_mm": min_delta,
         })
     return {
         "chord_count": len(chords),
+        "stations_per_chord": len(BRIDGE_STATIONS),
         "min_stocking_vs_chord_up_mm": worst_vs_chord,
         "chords": chords,
     }
@@ -1197,8 +1230,15 @@ def _render_frame_svg(body, sock, frame, section_spec, report_meta, region_summa
 
 def write_contour_svgs(body, sock, config, report, svg_dir):
     svg_dir = Path(svg_dir)
-    svg_dir.mkdir(exist_ok=False)
     schema = config["schema"]
+    names = config.get("frames", {}) if schema == 2 else [
+        region["name"] for region in config["regions"]
+    ]
+    if any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name)
+           for name in names):
+        raise ValueError("SVG frame and region names must be safe filename components")
+    if len({name.casefold() for name in names}) != len(names):
+        raise ValueError("SVG names collide on case-insensitive filesystems")
     section_planes = config.get("section_planes", {}) if schema == 2 else {}
     meta = f"fixture={config.get('fixture', 'custom')} pose={config.get('pose', 'unknown')}"
     written = []
@@ -1227,6 +1267,7 @@ def write_contour_svgs(body, sock, config, report, svg_dir):
             )
             frame_items.append((region["name"], fr, None))
 
+    svg_dir.mkdir(exist_ok=False)
     for fname, fr, sec_spec in frame_items:
         legacy_key = f"{fname}_forefoot" if f"{fname}_forefoot" in report["regions"] else fname
         r_data = report["regions"].get(legacy_key)

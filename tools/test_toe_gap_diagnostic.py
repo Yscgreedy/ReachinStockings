@@ -11,6 +11,11 @@ import xml.etree.ElementTree as ET
 from toe_gap_diagnostic import (
     Mesh,
     Surface,
+    add,
+    dot,
+    norm2,
+    scale,
+    sub,
     analyze,
     area_samples,
     obj,
@@ -18,7 +23,7 @@ from toe_gap_diagnostic import (
     sha,
     write_contour_svgs,
 )
-from toe_gap_suite import run_suite
+from toe_gap_suite import discover_plan, run_suite
 
 
 def box(lo, hi):
@@ -449,6 +454,41 @@ def schema_v2_config(
     }
 
 
+def bilateral_mesh(mesh, offset=.20):
+    right = Mesh(
+        tuple((offset - x, y, z) for x, y, z in mesh.vertices),
+        tuple((a, c, b) for a, b, c in mesh.faces),
+    )
+    return merge(mesh, right)
+
+
+def bilateral_config(body_id="standard", pose_id="neutral", fallback=None):
+    left = schema_v2_config(fallback=fallback)
+    right = schema_v2_config(
+        frame_name="right", side="right", origin=(.20, 0.0, 0.0),
+        lateral=(-1.0, 0.0, 0.0), fallback=fallback,
+    )
+    left["frames"].update(right["frames"])
+    left["regions"].extend(right["regions"])
+    left["dorsal_probes"].extend(right["dorsal_probes"])
+    left["section_planes"].update(right["section_planes"])
+    left["fixture"] = body_id
+    left["pose_preset"] = pose_id
+    left["pose"] = "neutral_unskinned" if pose_id == "neutral" else pose_id
+    return left
+
+
+def nested_manifest(bodies=("standard",), poses=("neutral",), lods=(0,)):
+    return {
+        "schema": 2,
+        "layout": "body_pose_nested",
+        "contact_mode": "baseline",
+        "bodies": list(bodies),
+        "poses": list(poses),
+        "lods": list(lods),
+    }
+
+
 class ToeGapSchemaV2AndSuiteTests(unittest.TestCase):
     def test_schema_v2_normal_sectors_and_right_foot_reflection(self):
         body = two_toe_body()
@@ -687,22 +727,16 @@ class ToeGapSchemaV2AndSuiteTests(unittest.TestCase):
                     cdir = root / bid / pid
                     cdir.mkdir(parents=True)
                     b_mesh = overrides.get((bid, pid, "body"), body)
-                    (cdir / "body.obj").write_bytes(serialize(b_mesh))
+                    (cdir / "body.obj").write_bytes(serialize(bilateral_mesh(b_mesh)))
                     fb = overrides.get((bid, pid, "fallback"), "UnsupportedDistalTransition" if bid == "generic" else None)
-                    cfg = schema_v2_config(fallback=fb)
-                    cfg["fixture"] = bid
-                    cfg["pose_preset"] = pid
+                    cfg = bilateral_config(bid, pid, fb)
                     (cdir / "regions.json").write_bytes(json.dumps(cfg).encode())
                     for lod in (0, 1, 2):
                         s_mesh = overrides.get((bid, pid, lod), healthy_sock)
-                        (cdir / f"stocking-lod{lod}.obj").write_bytes(serialize(s_mesh))
-            (root / "suite-manifest.json").write_text(json.dumps({
-                "schema": 2,
-                "layout": "body_pose_nested",
-                "bodies": list(bodies),
-                "poses": list(poses),
-                "lods": [0, 1, 2],
-            }), encoding="utf-8")
+                        (cdir / f"stocking-lod{lod}.obj").write_bytes(serialize(bilateral_mesh(s_mesh)))
+            (root / "suite-manifest.json").write_text(
+                json.dumps(nested_manifest(bodies, poses, (0, 1, 2))), encoding="utf-8"
+            )
 
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -726,7 +760,11 @@ class ToeGapSchemaV2AndSuiteTests(unittest.TestCase):
             md_text = ok_md.read_text(encoding="utf-8")
             self.assertIn("#19", md_text)
             self.assertIn("fallback:UnsupportedDistalTransition", md_text)
-            self.assertTrue((ok_svg / "standard" / "neutral" / "lod0" / "left_contours.svg").is_file())
+            for side in ("left", "right"):
+                self.assertTrue(
+                    (ok_svg / "standard" / "neutral" / "lod0" / f"{side}_contours.svg").is_file()
+                )
+            self.assertTrue(all(len(case["regions"]) == 16 for case in ok_rep["cases"]))
 
             # 2. Missing input file fails closed with exit code 2 and writes no partial JSON.
             miss_tree = d / "miss_tree"
@@ -747,7 +785,8 @@ class ToeGapSchemaV2AndSuiteTests(unittest.TestCase):
             pen_json = d / "pen.json"
             pen_res = subprocess.run(
                 [sys.executable, str(suite_tool), "--input-dir", str(pen_tree),
-                 "--samples", "32", "--output-json", str(pen_json)],
+                 "--samples", "32", "--bodies", "standard", "--poses", "high_heel",
+                 "--lods", "1", "--output-json", str(pen_json)],
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(pen_res.returncode, 1)
@@ -758,7 +797,7 @@ class ToeGapSchemaV2AndSuiteTests(unittest.TestCase):
             # 4. Non-penetrating inter-toe cleft collapse fails closed with exit code 1.
             col_tree = d / "col_tree"
             build_tree(col_tree, {("athletic", "neutral", 0): bridging_envelope(.002, .002, .018)})
-            col_rep = run_suite(col_tree, samples=32)
+            col_rep = run_suite(col_tree, "athletic", "neutral", "0", samples=32)
             self.assertFalse(col_rep["summary"]["gate_passed"])
             self.assertEqual(col_rep["summary"]["total_penetration_inside_samples"], 0)
             self.assertTrue(any("inter-toe bridge collapse" in f for f in col_rep["summary"]["hard_failures"]))
@@ -766,15 +805,163 @@ class ToeGapSchemaV2AndSuiteTests(unittest.TestCase):
             # 5. Gross envelope inflation and unexpected fallback on standard fail closed.
             inf_tree = d / "inf_tree"
             build_tree(inf_tree, {("standard", "neutral", 0): bridging_envelope(.022, .022, 0.0)})
-            inf_rep = run_suite(inf_tree, samples=32)
+            inf_rep = run_suite(inf_tree, "standard", "neutral", "0", samples=32)
             self.assertFalse(inf_rep["summary"]["gate_passed"])
             self.assertTrue(any("gross envelope inflation" in f for f in inf_rep["summary"]["hard_failures"]))
 
             fb_tree = d / "fb_tree"
             build_tree(fb_tree, {("standard", "neutral", "fallback"): "UnresolvedDistalPeaks"})
-            fb_rep = run_suite(fb_tree, samples=32)
+            fb_rep = run_suite(fb_tree, "standard", "neutral", "0", samples=32)
             self.assertFalse(fb_rep["summary"]["gate_passed"])
             self.assertTrue(any("unexpected unsupported_reason" in f for f in fb_rep["summary"]["hard_failures"]))
+
+
+    def test_shared_vector_helpers_preserve_six_term_quadratic_features(self):
+        a = (1, 2, 3, 4, 5, 6)
+        b = (6, 5, 4, 3, 2, 1)
+        self.assertEqual(dot(a, b), 56)
+        self.assertAlmostEqual(dot(a, (0, 0, 0, .004, -.002, .003)), .024)
+        self.assertEqual(add(a, b), (7,) * 6)
+        self.assertEqual(sub(a, b), (-5, -3, -1, 1, 3, 5))
+        self.assertEqual(scale(a, 2), (2, 4, 6, 8, 10, 12))
+        self.assertEqual(norm2(a), 91)
+
+    def test_manifest_plan_refuses_empty_duplicate_or_unknown_dimensions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            manifest = d / "suite-manifest.json"
+            mutations = (
+                {"bodies": []}, {"poses": []}, {"lods": []},
+                {"bodies": ["standard", "standard"]},
+                {"bodies": ["../standard"]}, {"poses": ["high_heel", "high_heel"]},
+                {"poses": ["squat"]}, {"lods": [0, 0]}, {"lods": [True]},
+                {"lods": ["0"]}, {"lods": [3]}, {"schema": True},
+                {"layout": "flat_neutral"}, {"contact_mode": "other"},
+            )
+            for typo in mutations:
+                with self.subTest(typo=typo):
+                    manifest.write_text(json.dumps({**nested_manifest(), **typo}), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        discover_plan(d, None, None, None)
+            manifest.write_text(json.dumps(nested_manifest()), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "outside the suite manifest"):
+                discover_plan(d, None, "high_heel", None)
+
+    def test_suite_refuses_missing_identity_topology_and_bridge_evidence(self):
+        body = two_toe_body()
+        sock = bridging_envelope()
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            case_dir = d / "standard" / "neutral"
+            case_dir.mkdir(parents=True)
+            (d / "suite-manifest.json").write_text(json.dumps(nested_manifest()), encoding="utf-8")
+            body_path, sock_path, cfg_path = (
+                case_dir / name for name in ("body.obj", "stocking-lod0.obj", "regions.json")
+            )
+            body_path.write_bytes(serialize(bilateral_mesh(body)))
+            sock_path.write_bytes(serialize(bilateral_mesh(sock)))
+
+            def save(config):
+                cfg_path.write_text(json.dumps(config), encoding="utf-8")
+
+            for field, bad_value in (("fixture", "athletic"), ("pose_preset", "high_heel"),
+                                     ("contact_mode", "toe_contact"), ("schema", 1)):
+                with self.subTest(field=field):
+                    cfg = bilateral_config()
+                    cfg[field] = bad_value
+                    save(cfg)
+                    with self.assertRaises(ValueError):
+                        run_suite(d, samples=32)
+
+            cfg = bilateral_config()
+            cfg["regions"].pop()
+            save(cfg)
+            with self.assertRaisesRegex(ValueError, "all bilateral"):
+                run_suite(d, samples=32)
+
+            cfg = bilateral_config()
+            cfg["regions"][-1]["frame"] = "left"
+            save(cfg)
+            with self.assertRaisesRegex(ValueError, "mismatched region"):
+                run_suite(d, samples=32)
+
+            cfg = bilateral_config()
+            left_span = next(row for row in cfg["regions"] if row["name"] == "left_inter_toe_span")
+            left_span.pop("span_bridge_chords_local_m")
+            save(cfg)
+            report = run_suite(d, samples=32)
+            self.assertFalse(report["summary"]["gate_passed"])
+            self.assertTrue(any("missing or incomplete inter-toe bridge" in msg
+                                for msg in report["summary"]["hard_failures"]))
+
+            left_span["span_bridge_chords_local_m"] = [[[-.022, .030, .055], [.022, .030, .100]]]
+            save(cfg)
+            report = run_suite(d, samples=32)
+            bridge = report["cases"][0]["regions"]["left_inter_toe_span"]["span_bridge_metrics"]
+            hits = bridge["chords"][0]["stocking_stations_sampled"]
+            self.assertGreater(hits, 0)
+            self.assertLess(hits, bridge["stations_per_chord"])
+            self.assertFalse(report["summary"]["gate_passed"])
+
+            save(bilateral_config())
+            sock_path.write_bytes(serialize(bilateral_mesh(bridging_envelope(-.006, .002))))
+            # Opening a single body face must not hide real penetration behind Unknown.
+            body_path.write_bytes(serialize(bilateral_mesh(Mesh(body.vertices, body.faces[:-1]))))
+            opened = run_suite(d, samples=32)
+            self.assertFalse(opened["summary"]["gate_passed"])
+            self.assertTrue(any("not eligible for signed parity" in msg
+                                for msg in opened["summary"]["hard_failures"]))
+            self.assertGreater(opened["cases"][0]["regions"]["left_toe_dorsal"]["stocking_to_body"]
+                               ["sign_class_counts"].get("unknown_topology", 0), 0)
+
+            body_path.write_bytes(serialize(bilateral_mesh(body)))
+            closed = run_suite(d, samples=32)
+            self.assertFalse(closed["summary"]["gate_passed"])
+            self.assertGreater(closed["summary"]["total_penetration_inside_samples"], 0)
+
+    def test_suite_preserves_flat_legacy_bilateral_schema_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            case_dir = d / "standard"
+            case_dir.mkdir()
+            (case_dir / "body.obj").write_bytes(serialize(bilateral_mesh(two_toe_body())))
+            (case_dir / "stocking-lod0.obj").write_bytes(serialize(bilateral_mesh(bridging_envelope())))
+            cfg = {
+                "schema": 1,
+                "fixture": "standard",
+                "pose": "neutral_unskinned",
+                "units": "m",
+                "regions": [
+                    {"name": "left_forefoot", "min": [-.06, -.01, -.01], "max": [.06, .05, .10]},
+                    {"name": "right_forefoot", "min": [.14, -.01, -.01], "max": [.26, .05, .10]},
+                ],
+            }
+            (case_dir / "regions.json").write_text(json.dumps(cfg), encoding="utf-8")
+            report = run_suite(d, "standard", None, "0", samples=32)
+            self.assertEqual(report["config"]["layout"], "flat_neutral")
+            self.assertEqual(report["summary"]["total_cases"], 1)
+            self.assertTrue(report["summary"]["gate_passed"], report["summary"]["hard_failures"])
+            self.assertEqual(report["cases"][0]["schema"], 1)
+
+    def test_svg_rejects_unsafe_frame_and_region_names_before_directory_creation(self):
+        body = Surface(two_toe_body())
+        sock = Surface(bridging_envelope())
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            for schema in (1, 2):
+                for name in ("../outside", "/absolute", "a\\b", "a:b"):
+                    with self.subTest(schema=schema, name=name):
+                        cfg = (
+                            {"schema": 1, "regions": [{"name": name}]}
+                            if schema == 1 else {"schema": 2, "frames": {name: {}}}
+                        )
+                        with self.assertRaisesRegex(ValueError, "safe filename"):
+                            write_contour_svgs(body, sock, cfg, {}, d / "new-svg")
+                        self.assertFalse((d / "new-svg").exists())
+            with self.assertRaisesRegex(ValueError, "case-insensitive"):
+                write_contour_svgs(body, sock, {"schema": 2, "frames": {"Left": {}, "left": {}}},
+                                   {}, d / "new-svg")
+            self.assertEqual(list(d.iterdir()), [])
 
 
 if __name__ == "__main__":

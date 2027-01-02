@@ -15,6 +15,7 @@ from pathlib import Path
 import sys
 
 from toe_gap_diagnostic import (
+    BRIDGE_STATIONS,
     Surface,
     analyze_surfaces,
     obj,
@@ -26,6 +27,18 @@ from toe_gap_diagnostic import (
 DEFAULT_BODIES = ("standard", "generic", "athletic")
 DEFAULT_LODS = (0, 1, 2)
 KNOWN_POSES = ("neutral", "a_pose", "seated", "seated_crossed", "high_heel")
+CONTACT_MODES = ("baseline", "toe_contact")
+EXPECTED_SUBREGIONS = {
+    "forefoot": ("forefoot_legacy", "legacy_band"),
+    "cut_ring": ("cut_ring", "cut_ring"),
+    "toe_peak": ("toe_peak", "contact_expected"),
+    "toe_dorsal": ("toe_dorsal", "contact_expected"),
+    "toe_plantar": ("toe_plantar", "contact_expected"),
+    "toe_medial_margin": ("toe_medial_margin", "contact_expected"),
+    "toe_lateral_margin": ("toe_lateral_margin", "contact_expected"),
+    "inter_toe_span": ("inter_toe_span", "span_suspension_allowed"),
+}
+SIDES = ("left", "right")
 
 ENGINEERING_PROXY_THRESHOLDS = {
     "calibration_status": "uncalibrated_engineering_proxy",
@@ -65,52 +78,68 @@ def parse_csv(raw, transform=str):
     return tuple(items)
 
 
+def plan_values(value, allowed, label):
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError(f"{label} must be a nonempty list")
+    if any(type(item) is not type(allowed[0]) or item not in allowed for item in value):
+        raise ValueError(f"{label} contains an unsupported value")
+    if len(set(value)) != len(value):
+        raise ValueError(f"{label} contains duplicate values")
+    return tuple(value)
+
+
+def parse_plan_manifest(input_dir):
+    path = input_dir / "suite-manifest.json"
+    if not path.exists() and not path.is_symlink():
+        return None
+    manifest = json.loads(source(path, 64 << 10))
+    if (
+        not isinstance(manifest, dict)
+        or type(manifest.get("schema")) is not int
+        or manifest["schema"] not in (1, 2)
+        or manifest.get("layout") != "body_pose_nested"
+        or manifest.get("contact_mode") not in CONTACT_MODES
+    ):
+        raise ValueError("invalid nested suite manifest schema, layout, or contact_mode")
+    for key, allowed in (("bodies", DEFAULT_BODIES), ("poses", KNOWN_POSES), ("lods", DEFAULT_LODS)):
+        manifest[key] = plan_values(manifest.get(key), allowed, f"suite manifest {key}")
+    return manifest
+
+
 def discover_plan(input_dir, bodies_arg, poses_arg, lods_arg):
     if not input_dir.is_dir():
         raise ValueError(f"input directory does not exist: {input_dir}")
-    manifest_path = input_dir / "suite-manifest.json"
-    manifest = json.loads(source(manifest_path, 64 << 10)) if manifest_path.is_file() else None
-
-    bodies = (
-        parse_csv(bodies_arg)
-        if bodies_arg
-        else tuple(manifest["bodies"])
-        if manifest and "bodies" in manifest
-        else DEFAULT_BODIES
+    manifest = parse_plan_manifest(input_dir)
+    bodies = plan_values(
+        parse_csv(bodies_arg) if bodies_arg is not None
+        else manifest["bodies"] if manifest else DEFAULT_BODIES,
+        DEFAULT_BODIES, "bodies",
     )
-    lods = (
-        parse_csv(lods_arg, int)
-        if lods_arg
-        else tuple(int(x) for x in manifest["lods"])
-        if manifest and "lods" in manifest
-        else DEFAULT_LODS
+    lods = plan_values(
+        parse_csv(lods_arg, int) if lods_arg is not None
+        else manifest["lods"] if manifest else DEFAULT_LODS,
+        DEFAULT_LODS, "lods",
     )
-    if any(lod < 0 or lod > 2 for lod in lods):
-        raise ValueError("LOD indices must be within 0..2")
-
     first_body_dir = input_dir / bodies[0]
-    flat_layout = (first_body_dir / "body.obj").is_file()
-
-    if poses_arg:
-        poses = KNOWN_POSES if poses_arg == "all" else parse_csv(poses_arg)
-        if flat_layout and poses != ("neutral",):
-            raise ValueError(
-                f"input directory '{input_dir}' uses flat neutral layout; cannot evaluate poses {poses}"
-            )
-    elif manifest and "poses" in manifest:
-        poses = tuple(manifest["poses"])
-        flat_layout = False
+    flat_layout = manifest is None and (first_body_dir / "body.obj").is_file()
+    if poses_arg is not None:
+        poses = (
+            (manifest["poses"] if manifest else KNOWN_POSES)
+            if poses_arg == "all" else parse_csv(poses_arg)
+        )
+    elif manifest:
+        poses = manifest["poses"]
     elif flat_layout:
         poses = ("neutral",)
     else:
-        if not first_body_dir.is_dir():
-            raise ValueError(f"missing body directory: {first_body_dir}")
-        discovered = [
-            p for p in KNOWN_POSES if (first_body_dir / p).is_dir()
-        ]
-        if not discovered:
-            raise ValueError(f"no recognized pose subdirectories under {first_body_dir}")
-        poses = tuple(discovered)
+        poses = tuple(p for p in KNOWN_POSES if (first_body_dir / p).is_dir())
+    poses = plan_values(poses, KNOWN_POSES, "poses")
+    if flat_layout and poses != ("neutral",):
+        raise ValueError("the flat snapshot layout only supports neutral pose")
+    if manifest:
+        for key, values in (("bodies", bodies), ("poses", poses), ("lods", lods)):
+            if not set(values).issubset(manifest[key]):
+                raise ValueError(f"requested {key} are outside the suite manifest")
 
     missing = []
     entries = []
@@ -134,10 +163,65 @@ def discover_plan(input_dir, bodies_arg, poses_arg, lods_arg):
         preview = ", ".join(missing[:6])
         more = f" (+{len(missing) - 6} more)" if len(missing) > 6 else ""
         raise ValueError(f"missing required snapshot inputs ({len(missing)}): {preview}{more}")
-    return bodies, poses, lods, flat_layout, entries
+    return bodies, poses, lods, flat_layout, entries, manifest
 
 
-def evaluate_region_gates(body_id, pose_id, lod, rname, rdata, body_parity, thresholds):
+def validate_case_config(config, body_id, pose_id, expected_schema, expected_mode):
+    prefix = f"{body_id}/{pose_id}"
+    if not isinstance(config, dict) or type(config.get("schema")) is not int:
+        raise ValueError(f"{prefix}: expected a versioned regions object")
+    schema = config["schema"]
+    if schema not in (1, 2) or (expected_schema is not None and schema != expected_schema):
+        raise ValueError(f"{prefix}: region schema does not match the suite")
+    pose_label = "neutral_unskinned" if pose_id == "neutral" else pose_id
+    if config.get("fixture") != body_id or config.get("pose") != pose_label:
+        raise ValueError(f"{prefix}: fixture or pose does not match the suite case")
+
+    mode = config.get("contact_mode") if schema == 2 else expected_mode
+    if schema == 2 and (
+        config.get("pose_preset") != pose_id
+        or mode not in CONTACT_MODES
+        or (expected_mode is not None and mode != expected_mode)
+    ):
+        raise ValueError(f"{prefix}: pose preset or contact_mode does not match the suite case")
+
+    regions = config.get("regions")
+    if not isinstance(regions, list) or any(not isinstance(r, dict) for r in regions):
+        raise ValueError(f"{prefix}: expected a region list")
+    names = [r.get("name") for r in regions]
+    suffixes = ("forefoot",) if schema == 1 else tuple(EXPECTED_SUBREGIONS)
+    expected = {f"{side}_{suffix}" for side in SIDES for suffix in suffixes}
+    if any(not isinstance(n, str) for n in names) or len(names) != len(expected) or set(names) != expected:
+        raise ValueError(f"{prefix}: expected all bilateral schema-{schema} regions exactly once")
+
+    if schema == 2:
+        frames = config.get("frames")
+        if not isinstance(frames, dict) or set(frames) != set(SIDES):
+            raise ValueError(f"{prefix}: expected exactly two named side frames")
+        for side in SIDES:
+            if not isinstance(frames[side], dict) or frames[side].get("side") != side:
+                raise ValueError(f"{prefix}: mismatched {side} frame")
+        for row in regions:
+            side, suffix = row["name"].split("_", 1)
+            subregion, role = EXPECTED_SUBREGIONS[suffix]
+            expected_kinds = ("world_aabb", "local_box") if suffix == "forefoot" else ("local_box", "unsupported")
+            kind = row.get("kind")
+            actual_frame = row.get("frame")
+            expected_frame = None if kind == "world_aabb" else side
+            if (
+                row.get("side") != side
+                or row.get("subregion") != subregion
+                or row.get("subregion_role") != role
+                or row.get("span_suspension_allowed") is not (suffix == "inter_toe_span")
+                or kind not in expected_kinds
+                or (kind == "unsupported") != (row.get("unsupported_reason") is not None)
+                or actual_frame != expected_frame
+            ):
+                raise ValueError(f"{prefix}/{row['name']}: mismatched region kind, role, side, or frame")
+    return schema, mode
+
+
+def evaluate_region_gates(body_id, pose_id, lod, rname, rdata, samples, thresholds):
     hard = thresholds["hard_gates"]
     prox = thresholds["aspirational_contact_proxies"]
     failures = []
@@ -148,14 +232,25 @@ def evaluate_region_gates(body_id, pose_id, lod, rname, rdata, body_parity, thre
     prefix = f"{body_id}/{pose_id}/lod{lod}/{rname}"
 
     if unsupported is not None:
-        if body_id in hard["expected_bilateral_supported_bodies"]:
+        if (
+            body_id in hard["expected_bilateral_supported_bodies"]
+            or role == "legacy_band"
+            or unsupported != "UnsupportedDistalTransition"
+        ):
             failures.append(f"{prefix}: unexpected unsupported_reason '{unsupported}'")
         return failures, proxy_notes, "unsupported_fallback"
 
     fwd = rdata["stocking_to_body"]
-    if hard["require_nonempty_supported_subregions"] and fwd["candidate_faces"] == 0:
-        failures.append(f"{prefix}: zero candidate stocking faces in supported region")
-        return failures, proxy_notes, "hard_fail"
+    # The recessed span can contain no body surface at all. The forward
+    # signed samples and every stocking bridge station are still mandatory.
+    lanes = (fwd,) if role == "span_suspension_allowed" else (fwd, rdata["body_to_stocking"])
+    if hard["require_nonempty_supported_subregions"] and any(
+        row["candidate_faces"] == 0 or row["sample_count"] != samples
+        or row["unsigned_distance_mm"] is None for row in lanes
+    ):
+        failures.append(f"{prefix}: incomplete body or stocking sample evidence in supported region")
+    if body_id == "generic" and role != "legacy_band":
+        failures.append(f"{prefix}: expected explicit Generic UnsupportedDistalTransition fallback")
 
     inside_count = fwd["sign_class_counts"].get("inside", 0)
     if inside_count > hard["max_penetration_inside_samples"]:
@@ -168,11 +263,9 @@ def evaluate_region_gates(body_id, pose_id, lod, rname, rdata, body_parity, thre
             f"{prefix}: min signed distance {signed_stats['min']:.3f} mm < "
             f"{hard['min_signed_known_distance_mm']:.2f} mm"
         )
-    if body_parity and fwd["classified_fraction"] is not None:
-        if fwd["classified_fraction"] < hard["min_closed_body_classified_fraction"]:
-            failures.append(
-                f"{prefix}: low classified fraction {fwd['classified_fraction']:.3f} on closed body"
-            )
+    classified = fwd["classified_fraction"]
+    if signed_stats is None or classified is None or classified < hard["min_closed_body_classified_fraction"]:
+        failures.append(f"{prefix}: insufficient forward signed evidence (classified fraction {classified})")
 
     u_stats = fwd["unsigned_distance_mm"]
     if role == "contact_expected" and u_stats is not None:
@@ -196,6 +289,11 @@ def evaluate_region_gates(body_id, pose_id, lod, rname, rdata, body_parity, thre
             )
     elif role == "span_suspension_allowed":
         bridge = rdata.get("span_bridge_metrics")
+        if not bridge or not bridge["chord_count"] or any(
+            chord["stocking_stations_sampled"] != len(BRIDGE_STATIONS)
+            for chord in bridge["chords"]
+        ):
+            failures.append(f"{prefix}: missing or incomplete inter-toe bridge station evidence")
         if bridge and bridge.get("min_stocking_vs_chord_up_mm") is not None:
             min_chord = bridge["min_stocking_vs_chord_up_mm"]
             if min_chord < hard["min_span_bridge_vs_chord_up_mm"]:
@@ -236,9 +334,12 @@ def run_suite(
     thresholds=None,
 ):
     thresholds = thresholds or ENGINEERING_PROXY_THRESHOLDS
-    bodies, poses, lods, flat_layout, entries = discover_plan(
+    bodies, poses, lods, flat_layout, entries, manifest = discover_plan(
         Path(input_dir), bodies_arg, poses_arg, lods_arg
     )
+    expected_schema = manifest["schema"] if manifest else None
+    expected_mode = manifest["contact_mode"] if manifest else None
+    svg_lods = plan_values(svg_lods, DEFAULT_LODS, "SVG LODs")
     baseline_idx = load_baseline_index(Path(baseline_json)) if baseline_json else {}
     svg_root = Path(svg_dir) if svg_dir is not None else None
     if svg_root is not None:
@@ -254,6 +355,9 @@ def run_suite(
         body_bytes = source(body_obj)
         region_bytes = source(regions_json, 256 << 10)
         config = json.loads(region_bytes)
+        expected_schema, expected_mode = validate_case_config(
+            config, body_id, pose_id, expected_schema, expected_mode
+        )
         body_surf = Surface(obj(body_bytes))
         body_sha = sha(body_bytes)
         region_sha = sha(region_bytes)
@@ -277,6 +381,10 @@ def run_suite(
                 svg_files = [f"{body_id}/{pose_id}/lod{lod}/{name}" for name in written]
 
             case_failures = []
+            if not body_parity:
+                case_failures.append(
+                    f"{body_id}/{pose_id}/lod{lod}: body topology is not eligible for signed parity"
+                )
             case_proxy = []
             region_verdicts = {}
             base_regions = baseline_idx.get((body_id, pose_id, lod), {})
@@ -284,7 +392,7 @@ def run_suite(
             has_fallback = False
             for rname, rdata in report["regions"].items():
                 r_fail, r_prox, status = evaluate_region_gates(
-                    body_id, pose_id, lod, rname, rdata, body_parity, thresholds
+                    body_id, pose_id, lod, rname, rdata, samples, thresholds
                 )
                 if status == "unsupported_fallback":
                     has_fallback = True
@@ -323,9 +431,9 @@ def run_suite(
             })
 
     hard_passed = sum(1 for c in cases if c["hard_gate_passed"])
-    gate_ok = (len(all_hard_failures) == 0) and (
-        not fail_on_proxy_targets or len(all_proxy_notes) == 0
-    )
+    if len(cases) != len(bodies) * len(poses) * len(lods) or not cases:
+        raise ValueError("suite produced no cases or an incomplete selection")
+    gate_ok = not all_hard_failures and (not fail_on_proxy_targets or not all_proxy_notes)
     return {
         "schema": "reachin.toe-gap-suite.v1",
         "thresholds": thresholds,
@@ -338,6 +446,10 @@ def run_suite(
             "near_mm": near_mm,
             "fail_on_proxy_targets": fail_on_proxy_targets,
             "has_baseline_comparison": bool(baseline_idx),
+            "baseline_comparison_semantics": (
+                "unverified keyed deltas for diagnostics only; not used by gates"
+                if baseline_idx else None
+            ),
         },
         "summary": {
             "total_cases": len(cases),

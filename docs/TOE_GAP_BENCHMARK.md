@@ -25,7 +25,8 @@
 在具备 Rust 工具链与 Python 3 标准库环境的仓库根目录中，使用全新 `/tmp/` 目录执行（切勿提交临时输出）：
 
 ```sh
-# 1. 编译并导出 3 人台 × 5 姿态 × 3 LOD 的 baseline 与 --contact 快照（schema: 2）
+# 1. 创建尚不存在的父目录，再编译并导出 baseline 与 --contact 快照（schema: 2）
+mkdir /tmp/reachin-118b
 CARGO_BUILD_JOBS=2 cargo build --locked --release -p reachin-geometry --example toe_gap_inputs
 ./target/release/examples/toe_gap_inputs /tmp/reachin-118b/v2-baseline --schema-v2 --poses all
 ./target/release/examples/toe_gap_inputs /tmp/reachin-118b/v2-contact --contact --schema-v2 --poses all
@@ -65,18 +66,20 @@ python3 -m unittest discover -s tools -p 'test_toe_gap_*.py' -v
 
 | 类别 | 指标 | 阈值 | 说明（均非实物标定） |
 | --- | --- | ---: | --- |
-| 硬门禁（失败退出码 `2`） | 输入文件完整性与清单校验 | 全部必需文件存在 | 缺失任意 `body.obj` / `stocking-lod*.obj` / `regions.json` 或输出路径已存在时立即中止 |
+| 硬门禁（失败退出码 `2`） | 输入文件完整性与清单校验 | 全部必需文件存在 | 空/重复/未支持的清单维度、快照身份或侧别不符、双侧分区缺失、必需文件缺失或输出路径已存在均拒绝 |
 | 硬门禁（失败退出码 `1`） | 正向有符号穿透样本 `inside` | `0` 样本 | 任意有效分区出现负有符号穿透即 fail-closed |
 | 硬门禁（失败退出码 `1`） | 最小有符号正向距离 | `>= -0.10 mm` | 对应 `#119` 最小安全间隙工程代理，非压力或厚度标定 |
-| 硬门禁（失败退出码 `1`） | `inter_toe_span` 峰间弦最低相对高度 | `>= -4.0 mm` | 捕获未穿透但深陷进趾间沟的桥接塌陷 |
+| 硬门禁（失败退出码 `1`） | `inter_toe_span` 峰间弦最低相对高度 | `>= -4.0 mm` | 每条声明峰间弦必须取得全部 5 个袜面站点；缺证据不视为通过，同时筛查未穿透的桥接塌陷 |
 | 硬门禁（失败退出码 `1`） | `contact_expected` 极端膨胀 `p50` | `<= 18.0 mm` | 捕获包络异常膨胀回归 |
-| 硬门禁（失败退出码 `1`） | 闭合人台正向分类率 | `>= 95.0%` | 防止射线歧义或拓扑退化静默掩盖穿透 |
-| 硬门禁（失败退出码 `1`） | 预期双侧支持人台（`standard`/`athletic`） | 全部局部分区非空且无意外回退 | `Generic` 回退记为 `unsupported_fallback`，不误报失败也不伪造读数 |
+| 硬门禁（失败退出码 `1`） | 闭合人台正向分类率 | `>= 95.0%` | 人台必须满足带朝向的闭合边拓扑检查且有正向符号证据；开放、非流形或缺样本不得通过。袜腰开放造成的反向符号未知仍只作诊断 |
+| 硬门禁（失败退出码 `1`） | 预期双侧支持人台（`standard`/`athletic`） | 全部局部分区非空且无意外回退 | 两侧 2 个历史波段 + 14 个局部分区必须齐备；有效分区有双向样本（趾间沟无人体表面时允许反向为空，仍须正向符号及全部袜面桥接站点），`Generic` 的 14 个局部回退明确记为 `unsupported_fallback` |
 | 参考代理目标（`--fail-on-proxy-targets` 可选启用） | `contact_expected` `p50` / `p95` / `cut_ring` `p50` | `<= 3.0` / `<= 6.0` / `<= 4.0 mm` | 供 `#119`/`#121` 迭代跟踪的工程代理目标；当前基线普遍在 `3.4–7.2 mm`，实际物理验收待 `#19` |
+
+> `--baseline-json` 仅按人台、姿态、LOD 和分区名附加未验证的差值，不能证明两次输入或参数相同，也不参与门禁。
 
 ## 实测结果（Linux CPU VM，512 样本 / 分区，2 mm 邻近阈值）
 
-以下数据由本分支编译的 `--release` `toe_gap_inputs` 与 `tools/toe_gap_suite.py` 在当前主机实际生成（共 `90` 组网格对、`522,240` 个面积分层正向采样点、`60` 张 LOD0 独立轮廓 SVG）。
+以下是覆盖门禁收紧前保留的原始实测，由本分支编译的 `--release` `toe_gap_inputs` 与 `tools/toe_gap_suite.py` 在当前主机实际生成（共 `90` 组网格对、`522,240` 个面积分层正向采样点、`60` 张 LOD0 独立轮廓 SVG）。
 
 ### 汇总概览
 
