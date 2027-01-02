@@ -2,6 +2,7 @@
 
 import copy
 import json
+import math
 import struct
 import tempfile
 import unittest
@@ -14,20 +15,59 @@ from geometry_budget import (
 )
 
 
-def fake_glb(count, image=b"texture", animations=None):
+# Independent ordered integer witnesses, in quarter cells, for one known CCW
+# face. Includes a reindexed vertex table to emulate GLB tangent-domain splits.
+ONE = [((0, 0), (4, 0), (0, 4))]
+FOUR = [((0, 0), (2, 0), (0, 2)), ((2, 0), (2, 2), (0, 2)),
+        ((0, 2), (2, 2), (0, 4)), ((2, 0), (4, 0), (2, 2))]
+SIXTEEN = [
+    ((0, 0), (1, 0), (0, 1)), ((1, 0), (1, 1), (0, 1)),
+    ((0, 1), (1, 1), (0, 2)), ((1, 1), (1, 2), (0, 2)),
+    ((0, 2), (1, 2), (0, 3)), ((1, 2), (1, 3), (0, 3)),
+    ((0, 3), (1, 3), (0, 4)), ((1, 0), (2, 0), (1, 1)),
+    ((2, 0), (2, 1), (1, 1)), ((1, 1), (2, 1), (1, 2)),
+    ((2, 1), (2, 2), (1, 2)), ((1, 2), (2, 2), (1, 3)),
+    ((2, 0), (3, 0), (2, 1)), ((3, 0), (3, 1), (2, 1)),
+    ((2, 1), (3, 1), (2, 2)), ((3, 0), (4, 0), (3, 1)),
+]
+
+
+def fake_glb(count, image=b"texture", animations=None, stride=1, change=None):
+    unit = {1: ONE, 4: FOUR, 16: SIXTEEN}[stride]
+    points = np.array([(x/4, y/4, i/1024)
+                       for i in range(math.ceil(count / stride))
+                       for child in unit for x, y in child][:count * 3], dtype="<f4")
+    indices = np.arange(len(points)-1, -1, -1, dtype="<u4")
+    if change == "displaced":
+        points[1][2] += .25
+    elif change == "flip":
+        indices[[0, 1]] = indices[[1, 0]]
+    elif change == "duplicate":
+        indices[3:6] = indices[:3]
+    elif change == "out-of-range-index":
+        indices[0] = len(points)
+    pos, idx = points[::-1].tobytes(), indices.tobytes()
+    binary = pos + idx + image
     doc = {
-        "buffers": [{"byteLength": len(image)}],
-        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": len(image)}],
-        "accessors": [{"count": 3 * count}],
-        "meshes": [{"primitives": [{"indices": 0, "material": 0}]}],
+        "buffers": [{"byteLength": len(binary)}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": len(pos)},
+            {"buffer": 0, "byteOffset": len(pos), "byteLength": len(idx)},
+            {"buffer": 0, "byteOffset": len(pos) + len(idx), "byteLength": len(image)},
+        ],
+        "accessors": [
+            {"bufferView": 0, "type": "VEC3", "componentType": 5126, "count": len(points)},
+            {"bufferView": 1, "type": "SCALAR", "componentType": 5125, "count": 3 * count},
+        ],
+        "meshes": [{"primitives": [{"indices": 1, "attributes": {"POSITION": 0}, "material": 0}]}],
         "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
-        "textures": [{"source": 0}], "images": [{"mimeType": "image/png", "bufferView": 0}],
+        "textures": [{"source": 0}], "images": [{"mimeType": "image/png", "bufferView": 2}],
     }
     if animations:
         doc["animations"] = animations
     data = json.dumps(doc).encode()
     data += b" " * (-len(data) % 4)
-    payload = image + b"\0" * (-len(image) % 4)
+    payload = binary + b"\0" * (-len(binary) % 4)
     return (struct.pack("<4sIII4s", b"glTF", 2, 28 + len(data) + len(payload), len(data), b"JSON")
             + data + struct.pack("<I4s", len(payload), b"BIN\0") + payload)
 
@@ -55,7 +95,7 @@ def fake_package(path, mode, orig=200, **kwargs):
     (path / "recipe.rsk.json").write_text(json.dumps(recipe))
     (path / "manifest.json").write_text(json.dumps(manifest))
     (path / "openpbr_material.json").write_text("{}")
-    (path / "stocking_lod0.glb").write_bytes(fake_glb(count, **kwargs))
+    (path / "stocking_lod0.glb").write_bytes(fake_glb(count, stride=MODES[mode], **kwargs))
     return path
 
 
@@ -66,7 +106,9 @@ class GeometryBudgetTest(unittest.TestCase):
             a, b, c = [package(fake_package(root / mode, mode)) for mode in MODES]
             self.assertEqual([v["count"] for v in (a, b, c)], [200, 800, 3200])
             pair(a, b)
-            pair(b, c)
+            pair(b, c, a)
+            with self.assertRaisesRegex(ValueError, "needs the original"):
+                pair(b, c)
             for x, y in ((a, c), (b, a), (b, b)):
                 with self.assertRaisesRegex(ValueError, "adjacent"):
                     pair(x, y)
@@ -92,6 +134,19 @@ class GeometryBudgetTest(unittest.TestCase):
             path = fake_package(root / "wrong", "4x")
             (path / "stocking_lod0.glb").write_bytes(fake_glb(799))
             with self.assertRaisesRegex(ValueError, "count"):
+                package(path)
+
+    def test_actual_position_or_index_tampering_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a = package(fake_package(root / "original", "original", orig=1))
+            for case in ("displaced", "flip", "duplicate"):
+                with self.subTest(case=case):
+                    b = package(fake_package(root / case, "4x", orig=1, change=case))
+                    with self.assertRaisesRegex(ValueError, "POSITION/index witness"):
+                        pair(a, b)
+            path = fake_package(root / "bad-index", "4x", orig=1, change="out-of-range-index")
+            with self.assertRaisesRegex(ValueError, "indices or positions"):
                 package(path)
 
     def test_animated_glb_refused(self):

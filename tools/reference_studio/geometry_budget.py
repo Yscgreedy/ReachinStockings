@@ -32,9 +32,12 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def glb_materials(path):
+def glb_contents(path):
     # Portable proof that the ordinary importer sees the same embedded material
     # and images in every package. Only the pinned production GLB form is used.
+    import numpy as np
+
+    require(28 <= path.stat().st_size <= 96 * 1024**2, "invalid or oversized GLB")
     raw = path.read_bytes()
     magic, version, size, length, chunk = struct.unpack_from("<4sIII4s", raw)
     require((magic, version, size, chunk) == (b"glTF", 2, len(raw), b"JSON"),
@@ -52,21 +55,48 @@ def glb_materials(path):
     require(len(primitives) == 1 and primitives[0].get("mode", 4) == 4
             and primitives[0].get("material") == 0,
             "expected a triangle mesh with one material")
-    index_count = doc["accessors"][primitives[0]["indices"]]["count"]
-    require(type(index_count) is int and 0 < index_count <= 3 * MAX_TRIANGLES
-            and index_count % 3 == 0, "invalid triangle indices")
+    def view_bytes(view_index):
+        require(type(view_index) is int and 0 <= view_index < len(doc["bufferViews"]),
+                "invalid GLB buffer view")
+        view = doc["bufferViews"][view_index]
+        start = view.get("byteOffset", 0)
+        count = view["byteLength"]
+        require(view["buffer"] == 0 and "byteStride" not in view
+                and type(start) is int and type(count) is int
+                and 0 <= start < start + count <= len(binary),
+                "invalid or interleaved GLB buffer view")
+        return binary[start:start+count]
+
+    def accessor(index, semantic, component, width, dtype):
+        require(type(index) is int and 0 <= index < len(doc["accessors"]),
+                "invalid GLB accessor index")
+        acc = doc["accessors"][index]
+        count = acc["count"]
+        data = view_bytes(acc["bufferView"])
+        offset = acc.get("byteOffset", 0)
+        item = np.dtype(dtype).itemsize
+        require(acc["type"] == semantic and acc["componentType"] == component
+                and not acc.get("normalized", False) and "sparse" not in acc
+                and type(count) is int and 0 < count <= 3 * MAX_TRIANGLES
+                and type(offset) is int and 0 <= offset and offset % item == 0
+                and offset + count * width * item <= len(data),
+                "unsupported or invalid production GLB accessor")
+        return np.frombuffer(data, dtype=dtype, count=count * width, offset=offset)
+
+    p = primitives[0]
+    require("targets" not in p, "morph geometry not supported")
+    positions = accessor(p["attributes"]["POSITION"], "VEC3", 5126, 3, "<f4").reshape(-1, 3)
+    indices = accessor(p["indices"], "SCALAR", 5125, 1, "<u4")
+    require(len(indices) % 3 == 0 and int(indices.max()) < len(positions)
+            and np.isfinite(positions).all(), "invalid GLB triangle indices or positions")
+    triangles = positions[indices].reshape(-1, 3, 3)
     images = []
     for img in doc["images"]:
         require("uri" not in img, "external image in GLB")
-        view = doc["bufferViews"][img["bufferView"]]
-        start = view.get("byteOffset", 0)
-        count = view["byteLength"]
-        require(view["buffer"] == 0 and 0 <= start < start + count <= len(binary),
-                "invalid embedded image view")
-        images.append([img["mimeType"], hashlib.sha256(binary[start:start+count]).hexdigest()])
+        images.append([img["mimeType"], hashlib.sha256(view_bytes(img["bufferView"])).hexdigest()])
     require(images, "missing embedded textures")
     signature = [doc["materials"], doc["textures"], doc.get("samplers", []), images]
-    return index_count // 3, signature
+    return triangles, signature
 
 
 def package(directory):
@@ -98,25 +128,63 @@ def package(directory):
         "original_triangles": original, "target_triangles": count, "actual_triangles": count,
         "subdivision_levels": tuple(MODES).index(mode), "shortfall": None,
     }, "invalid or short render-budget receipt")
-    triangles, signature = glb_materials(asset)
-    require(triangles == manifest["lod_budgets"]["lod0_tris"] == count, "GLB triangle count differs")
+    triangles, signature = glb_contents(asset)
+    require(len(triangles) == manifest["lod_budgets"]["lod0_tris"] == count,
+            "GLB triangle count differs")
     require(manifest["lod_budgets"]["accessory_lod0_tris"] == 0, "accessory geometry present")
     textures = {p.name: sha(p) for p in (directory / "textures").glob("*.png")}
     require(TEXTURES.issubset(textures), "incomplete package maps")
     material_path = directory / "openpbr_material.json"
     return {
         "asset": asset, "mode": mode, "count": count, "recipe": recipe,
-        "original": original, "embedded_material": signature, "baked_textures": textures,
+        "original": original, "triangle_positions": triangles,
+        "embedded_material": signature, "baked_textures": textures,
         "baked_material_sha256": sha(material_path),
         "file_sha256": {"recipe": sha(recipe_path), "manifest": sha(manifest_path), "glb": sha(asset)},
     }
 
 
-def pair(a, b):
-    require((a["mode"], b["mode"]) in ADJACENT, "run adjacent tiers in order; 64x is not supported")
+def same_source(a, b):
     require(a["original"] == b["original"], "coarse triangle count changed")
     for k in ("recipe", "embedded_material", "baked_textures", "baked_material_sha256"):
         require(a[k] == b[k], "uncontrolled package change: " + k)
+
+
+def dyadic_children(triangles, n, np):
+    # Fixed producer face order and winding; MikkTSpace splits vertex IDs, not
+    # corner POSITION or indices' order. Compute in f64 before rounding to f32
+    # (a 16x mesh is divided directly from 1x, never rounded through 4x).
+    coords = []
+    for b in range(n):
+        for c in range(n - b):
+            coords.append(((b, c), (b + 1, c), (b, c + 1)))
+            if c + 1 < n - b:
+                coords.append(((b + 1, c), (b + 1, c + 1), (b, c + 1)))
+    b, c = np.asarray(coords, dtype=np.float64).transpose(2, 0, 1) / n
+    a = 1.0 - b - c
+    p, q, r = triangles.astype(np.float64).transpose(1, 0, 2)
+    return ((p[:, None, None, :] * a[None, :, :, None]
+             + q[:, None, None, :] * b[None, :, :, None])
+            + r[:, None, None, :] * c[None, :, :, None]).astype("<f4").reshape(-1, 3, 3)
+
+
+def pair(a, b, origin=None):
+    import numpy as np
+
+    require((a["mode"], b["mode"]) in ADJACENT, "run adjacent tiers in order; 64x is not supported")
+    same_source(a, b)
+    if a["mode"] == "original":
+        require(origin is None, "the first pair already includes the 1x origin")
+        origin = a
+    else:
+        require(origin is not None and origin["mode"] == "original", "4x/16x needs the original GLB")
+        same_source(origin, a)
+    for entry in (a, b):
+        n = math.isqrt(MODES[entry["mode"]])
+        expected = dyadic_children(origin["triangle_positions"], n, np)
+        require(np.array_equal(entry["triangle_positions"], expected),
+                "GLB POSITION/index witness differs from ordered dyadic children: " + entry["mode"])
+    return origin
 
 
 def load_stock(bpy, entry, surface):
@@ -188,12 +256,13 @@ def compare_pixels(a, b, replay, independent, m0, m1, np):
     }
 
 
-def render_pair(args, a, b):
+def render_pair(args, a, b, origin):
     import bpy
     import numpy as np
 
     require(bpy.app.version[:2] == (5, 3), "Blender 5.3 required")
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    here = Path(__file__).resolve().parent
+    sys.path[:0] = [str(here), str(here.parent)]
     import audit
     from capture import graph, render_lock
     from masks import first_hits
@@ -263,7 +332,10 @@ def render_pair(args, a, b):
                            geometry_domain["a-baseline"], geometry_domain["b-candidate"], np)
     report = {
         "schema": "reachin.public-neutral-geometry-budget.v1",
-        "source": args.source, "blender": bpy.app.version_string,
+        "producer_source_claim": args.source,
+        "source_authentication": "caller-declared commit; package bytes and dyadic geometry independently checked",
+        "origin_glb_sha256": origin["file_sha256"]["glb"],
+        "blender": bpy.app.version_string,
         "build": bpy.app.build_hash.decode(), "device": "Cycles CPU",
         "scope": "ordinary GLB bind pose, fixed Standard CC0 scene, uniform linear control only",
         "does_not_measure": ["curvature reconstruction", "posed fit", "physical pressure", "photo match"],
@@ -284,13 +356,14 @@ def main(argv):
     p.add_argument("baseline", type=Path)
     p.add_argument("candidate", type=Path)
     p.add_argument("--out", type=Path)
-    p.add_argument("--source", help="exact source commit used to produce both packages")
+    p.add_argument("--origin", type=Path, help="required original package for the 4x/16x pair")
+    p.add_argument("--source", help="caller-declared producer commit; not a signed build receipt")
     p.add_argument("--samples", type=int, default=20)
     p.add_argument("--seed", type=int, default=37)
     p.add_argument("--inspect-only", action="store_true", help="verify packages without Blender")
     args = p.parse_args(argv)
     a, b = package(args.baseline.resolve()), package(args.candidate.resolve())
-    pair(a, b)
+    origin = pair(a, b, package(args.origin.resolve()) if args.origin else None)
     if args.inspect_only:
         print(json.dumps([{"mode": e["mode"], "triangles": e["count"], "sha256": e["file_sha256"]}
                           for e in (a, b)], indent=2))
@@ -299,7 +372,7 @@ def main(argv):
                 and all(c in "0123456789abcdef" for c in args.source)
                 and 1 <= args.samples <= 128 and 0 <= args.seed < 2147483647,
                 "new --out, exact --source commit, 1..128 --samples and valid --seed required")
-        render_pair(args, a, b)
+        render_pair(args, a, b, origin)
 
 
 if __name__ == "__main__":
