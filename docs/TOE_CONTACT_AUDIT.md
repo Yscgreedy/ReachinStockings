@@ -11,7 +11,7 @@
 为遵守单文件体积约束与职责隔离，本次在 `crates/reachin-geometry/src/` 下新增独立兄弟模块：
 
 - `toe_contact_audit.rs`：结构化审计报告（`ToeContactAuditReport`）、参数来源（`ToeSolverParameters`）、目标面契约（`ToeTargetSurfaceContract`）、多姿势 × 多 LOD 指标（`Vec<ToePoseLodAudit>`）及可选入口 `generate_with_toe_contact_audited(recipe, body)`。
-- `toe_contact_audit/validator.rs`：面向 `#121` 的可复用公共安全校验器 `validate_toe_surface_displacement` 与结构化结果 `ToeDisplacementCheck`。
+- `toe_contact_audit/validator.rs`：面向 `#121` 的可复用公共位移校验器 `validate_toe_surface_displacement` 与结构化结果 `ToeDisplacementCheck`。
 - `toe_contact_audit/geometry.rs`：三维线段-三角形精确最小距离、网格面积/法向畸变追踪与分位数统计。
 - `toe_contact.rs`：仅暴露 `pub(crate)` 常量与可选内部跟踪钩子（`FitTrace` / `run_toe_contact_observed`）；`generate_with_toe_contact` 执行路径保持未变且输出逐字节一致。
 
@@ -42,7 +42,7 @@
 
 ---
 
-## 3. 面向 `#121` 的目标面契约与复用校验器
+## 3. 面向 `#121` 的目标面契约与复用位移校验器
 
 ### 3.1 目标面契约（`ToeTargetSurfaceContract`）
 
@@ -59,7 +59,7 @@
 3. **非对称内侧（大拇趾）vs 外侧（小趾）轮廓剖面（`silhouette_profiles: [ToeSilhouetteProfile; 2]`）**：
    - 在 `#117` 局部足坐标系（`LocalFootFrame`）内，以远端峰值横向中点 `split_lateral_m` 划分大拇趾侧（`medial`）与小趾侧（`lateral`），记录拟合前后平均/最小间隙、前向趾尖伸出量、内外侧宽度伸展量以及前向非对称度（`tip_forward_asymmetry_before_m` → `tip_forward_asymmetry_after_m`、`asymmetry_preserved`）。
 
-### 3.2 复用安全校验器（`validate_toe_surface_displacement`）
+### 3.2 复用位移校验器（`validate_toe_surface_displacement`）
 
 `#121` 在对袜尖细分后的网格执行贴合或平滑位移（`old_mesh -> new_mesh`）时，可直接调用：
 
@@ -80,24 +80,30 @@ if let Some(contract) = report.target_surface_contract.as_ref() {
         params.min_skin_clearance_m,
         params.chord_clearance_m,
     )?;
-    assert!(check.is_safe(), "blocked: {:?}", check.rejection_reasons);
+    if !check.passes_displacement_guards() {
+        // NoChangedTriangles is not a certified baseline or a successful displacement.
+        return Err(format!("{:?}: {:?}", check.status, check.rejection_reasons));
+    }
 }
 ```
 
-校验器统一封装 `#119` 的全部几何安全守卫：
+校验器复用 `#119` 的局部位移守卫。只检查变动三角形相对同坐标系静态人台/弦的同步线性位移，以及变动三角形的终点自交；不验证未变动面的既有穿插、退化或整条轨迹的服装自碰撞。提供弦时另审衣面整体对弦的终点距离。按可信袜体拓扑使用：坐标相同的索引顶点被视作 UV 缝线副本，不适用于任意重合独立层。
 
-1. **输入域与缝线拓扑故障闭合（返回 `Err`）**：拒绝空网格、非 3 倍数索引、越界索引、非有限坐标、无非退化三角形人台、负/非有限间隙阈值、拓扑不一致，以及 UV 缝线副本分离（canonical 后索引不一致）。
+1. **输入域与缝线拓扑故障闭合（返回 `Err`）**：拒绝空网格、非 3 倍数索引、越界索引、非有限坐标、无非退化三角形人台、负/非有限间隙阈值、拓扑不一致，以及 UV 缝线副本分离或新增合并（规范化 `+0/-0` 后按坐标生成的索引不一致）。
 2. **连续法向投影守卫（`orientation_violations`）**：基于二次时间多项式 `keeps_orientation`，阻断终点同号但中途塌缩或翻转的三角形。
 3. **终点面积/法向畸变界（`area_or_normal_violations`）**：校验投影面积比 `>= 0.8`、面积比 `<= 1.2`、法向余弦 `>= 0.96`。
-4. **同步扫掠三角形皮肤安全间隙守卫（`skin_clearance_violations`）**：通过 `BodySurface::blocks_triangle_motion` 阻断路径中点穿透或小于 `min_skin_clearance_m` 的碰撞。
+4. **同步扫掠三角形皮肤安全间隙守卫（`skin_clearance_violations`）**：通过 `BodySurface::blocks_triangle_motion` 阻断穿透风险、小于 `min_skin_clearance_m` 或不能证明分离的路径。
 5. **峰值弦扫掠与终点全网格分离守卫（`peak_chord_violations` / `final_chord_violations`）**：通过 `motion_may_hit` 与 `BodySurface::blocks_step` 阻断趾间塌陷侵入 `min_chord_clearance_m`。
-6. **终点共顶点/共边邻接及非邻接自交守卫（`self_intersection_violations`）**：通过 `BodySurface::final_triangle_hit` 捕获取消共享边/共顶点内部重叠与重复面。
+6. **终点共顶点/共边邻接及非邻接自交守卫（`self_intersection_violations`）**：通过 `BodySurface::final_triangle_hit` 拒绝相邻或非相邻三角形的终点内部重叠与重复面。
+
+
+结果 `ChangedTrianglesPassed` 仅表示这次变动通过请求的守卫。`NoChangedTriangles` 不通过且没有采样间隙结果；`Rejected` 记录守卫阻断。校验器 `sampled_min_skin_clearance_m` 和姿态审计 `sampled_min_skin_clearance_before_m` / `sampled_min_skin_clearance_after_m` 是变动面每面七点的无符号端点采样最小值，为真实最小距离的上界（无样本为 `null`），不替代扫掠判定。峰值弦距离也是浮点端点数值估计，不作为扫掠证书。
 
 ---
 
 ## 4. 实测数据（Release，3 人台 × 3 LOD × 6 姿势）
 
-以下全部数据由本分支当前代码在 Linux x86_64 CPU-only 环境实测产出：
+以下基线数据来自本 PR 原始提交 `bc631c7` 在 Linux x86_64 CPU-only 环境的实测，不作为后续审计修正的耗时复测：
 
 ```sh
 CARGO_BUILD_JOBS=2 cargo test --release --locked -p reachin-geometry --test all toe_contact_audit:: -- --test-threads=1 --nocapture
@@ -194,7 +200,7 @@ CARGO_BUILD_JOBS=2 cargo test --release --locked -p reachin-geometry --test all 
 - 三具内置人台 `generate_with_toe_contact_audited` 与 `generate_with_toe_contact` 逐字节网格一致性及 JSON 序列化校验。
 - `Standard` 与 `Athletic` 6 姿势 × 3 LOD 全量指标、角色计数对账、峰值弦祖先验证、非对称轮廓保留及 `#121` 校验器回检。
 - `Generic` 与 `open_toe = true` 显式回退并与基线逐字节一致；重复调用确定性校验。
-- `validate_toe_surface_displacement` 负对照：趾间塌陷违反 `0.6 mm` 峰值弦、路径中点同步穿皮碰撞、共顶点邻接内部重叠、中途塌缩/终点翻转/共线零面积面、UV 缝线撕裂、超限面积拉伸（`> 1.2x`）均被准确阻断。
+- `validate_toe_surface_displacement` 负对照：趾间塌陷违反 `0.6 mm` 峰值弦、路径中点同步穿皮碰撞、共顶点邻接内部重叠、中途塌缩/终点翻转/共线零面积面、UV 缝线撕裂、超限面积拉伸（`> 1.2x`）均被准确阻断。补充异号零缝线撕裂与联动正控、无位移不认证基线、退化改动阻断及亚微米弦穿面数值回归。
 - 合成无效/不支持人台输入（空网格、`NaN` 顶点、越界索引、零面积人台、负/非有限安全阈值、双圆柱无趾人台与 `NaN` 预览网格）全部故障闭合。
 
 ---

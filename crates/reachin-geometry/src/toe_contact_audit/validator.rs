@@ -1,8 +1,8 @@
-//! Reusable `#119` toe-surface displacement safety validator for downstream
+//! Scoped `#119` toe-surface displacement guards for downstream
 //! `#121` adaptive toe subdivision and audit verification. All dimensions are metres.
 
 use super::geometry::{
-    DistortionTracker, finite_or_zero, min_mesh_chords_distance, triangle_sample_skin_clearance,
+    DistortionTracker, min_mesh_chords_distance, triangle_sample_skin_clearance,
 };
 use crate::{
     GeneratedMesh,
@@ -15,11 +15,21 @@ use glam::DVec3;
 use serde::Serialize;
 use std::collections::BTreeSet;
 
-/// Result of running `#119`'s reusable safety guards on a candidate surface
-/// displacement (`old_mesh -> new_mesh`) against a static body mesh and
-/// protected peak-chord segments.
+/// Outcome of the scoped displacement checks. This is not a baseline certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToeDisplacementStatus {
+    ChangedTrianglesPassed,
+    NoChangedTriangles,
+    Rejected,
+}
+
+/// Result of checking a candidate surface displacement (`old_mesh -> new_mesh`)
+/// against a static body mesh and optional protected peak-chord segments.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ToeDisplacementCheck {
+    pub status: ToeDisplacementStatus,
+    /// True only if changed triangles were checked and all requested guards passed.
     pub passed: bool,
     pub changed_triangles: usize,
     pub orientation_violations: usize,
@@ -30,7 +40,11 @@ pub struct ToeDisplacementCheck {
     pub self_intersection_violations: usize,
     pub blocked_vertices: Vec<u32>,
     pub blocked_triangles: Vec<usize>,
-    pub min_skin_clearance_m: f64,
+    /// Minimum over seven endpoint samples per changed triangle, an upper bound
+    /// on the true unsigned surface minimum. Not used by the swept guard.
+    /// Absent if no triangle moved.
+    pub sampled_min_skin_clearance_m: Option<f64>,
+    /// Numerical endpoint-distance estimate, not the swept chord guard's result.
     pub min_chord_clearance_m: Option<f64>,
     pub min_area_ratio: f64,
     pub max_area_ratio: f64,
@@ -40,19 +54,27 @@ pub struct ToeDisplacementCheck {
 }
 
 impl ToeDisplacementCheck {
-    pub const fn is_safe(&self) -> bool {
+    pub const fn passes_displacement_guards(&self) -> bool {
         self.passed
     }
 }
 
-/// Reusable safety validator wrapping `#119`'s synchronous swept-triangle skin
+/// Reusable displacement validator wrapping `#119`'s synchronous swept-triangle skin
 /// clearance guard, peak-chord separation guard, continuous normal projection
 /// guard, endpoint area/normal distortion bounds, and final incident
 /// self-intersection guard.
 ///
-/// Returns `Err(reason)` on structurally invalid/unsupported inputs (fail-closed)
-/// and `Ok(ToeDisplacementCheck)` with `passed == false` and exact violation
-/// diagnostics when any geometric safety guard blocks the displacement.
+/// Use same-topology garment snapshots with *trusted* seam identity: numerically
+/// coincident referenced vertices are treated as seam copies, not distinguished
+/// as separate coincident layers. The body and chords must share the mesh frame.
+/// Changed triangles are checked along synchronous linear displacement; the
+/// self-intersection check is endpoint-only. Unchanged faces are not validated
+/// against the body (baseline overlaps or degeneracy may still exist). Chords,
+/// when supplied, also get an endpoint check against the whole garment.
+///
+/// Structurally invalid inputs return `Err`. A no-op reports no checked
+/// displacement and never passes. Violations count blocked or unresolved
+/// checks; neither a pass nor the sampled clearance certifies a complete mesh.
 pub fn validate_toe_surface_displacement(
     old_mesh: &GeneratedMesh,
     new_mesh: &GeneratedMesh,
@@ -92,8 +114,8 @@ pub fn validate_toe_surface_displacement(
     }
 
     let (mut a, mut b) = (old_mesh.clone(), new_mesh.clone());
-    canonical(&mut a);
-    canonical(&mut b);
+    canonical_for_displacement(&mut a);
+    canonical_for_displacement(&mut b);
     if a.indices != b.indices {
         return Err("seam connectivity mismatch between old_mesh and new_mesh".into());
     }
@@ -150,13 +172,6 @@ pub fn validate_toe_surface_displacement(
         min_skin = min_skin.min(triangle_sample_skin_clearance(&body_surface, end));
     }
 
-    if distortion.count == 0 {
-        for v in 0..new_mesh.vertices.len() as u32 {
-            let p = point(new_mesh, v);
-            min_skin = min_skin.min(p.distance(body_surface.closest(p).0));
-        }
-    }
-
     let final_chord_violations = bridges
         .iter()
         .filter(|&&[p, q]| final_shell.blocks_step([p, q, p, q], min_chord_clearance_m))
@@ -201,8 +216,16 @@ pub fn validate_toe_surface_displacement(
 
     let (min_area_ratio, max_area_ratio, min_projected_area_ratio, min_normal_cos) =
         distortion.finish();
+    let status = if !rejection_reasons.is_empty() {
+        ToeDisplacementStatus::Rejected
+    } else if distortion.count == 0 {
+        ToeDisplacementStatus::NoChangedTriangles
+    } else {
+        ToeDisplacementStatus::ChangedTrianglesPassed
+    };
     Ok(ToeDisplacementCheck {
-        passed: rejection_reasons.is_empty(),
+        status,
+        passed: status == ToeDisplacementStatus::ChangedTrianglesPassed,
         changed_triangles: distortion.count,
         orientation_violations,
         area_or_normal_violations,
@@ -212,7 +235,7 @@ pub fn validate_toe_surface_displacement(
         self_intersection_violations,
         blocked_vertices: blocked_vertices.into_iter().collect(),
         blocked_triangles,
-        min_skin_clearance_m: finite_or_zero(min_skin),
+        sampled_min_skin_clearance_m: min_skin.is_finite().then_some(min_skin),
         min_chord_clearance_m: min_chord_obs,
         min_area_ratio,
         max_area_ratio,
@@ -220,6 +243,19 @@ pub fn validate_toe_surface_displacement(
         min_normal_cos,
         rejection_reasons,
     })
+}
+
+fn canonical_for_displacement(mesh: &mut GeneratedMesh) {
+    // IEEE signed zeros denote the same Cartesian position. Normalize only
+    // the validator's snapshots so production fit/output retain bit parity.
+    for vertex in &mut mesh.vertices {
+        for coordinate in &mut vertex.position {
+            if *coordinate == 0.0 {
+                *coordinate = 0.0;
+            }
+        }
+    }
+    canonical(mesh);
 }
 
 fn validate_mesh_domain(mesh: &GeneratedMesh, label: &str) -> Result<(), String> {

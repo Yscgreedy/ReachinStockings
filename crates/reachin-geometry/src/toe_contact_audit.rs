@@ -5,7 +5,9 @@
 mod geometry;
 mod validator;
 
-pub use self::validator::{ToeDisplacementCheck, validate_toe_surface_displacement};
+pub use self::validator::{
+    ToeDisplacementCheck, ToeDisplacementStatus, validate_toe_surface_displacement,
+};
 
 use self::geometry::{
     DistortionTracker, finite_or_zero, mean, min_mesh_chords_distance, min_of, quantile,
@@ -297,10 +299,13 @@ pub struct ToePoseLodAudit {
     pub span_site_count: usize,
     pub span_travel_mean_m: f64,
     pub span_travel_max_m: f64,
+    /// Numerical endpoint-distance estimates; swept chord guards are separate.
     pub min_chord_clearance_before_m: f64,
     pub min_chord_clearance_after_m: f64,
-    pub min_skin_clearance_before_m: f64,
-    pub min_skin_clearance_after_m: f64,
+    /// Sampled (seven per changed face) unsigned endpoint separation, not a
+    /// true surface minimum or a swept-clearance result.
+    pub sampled_min_skin_clearance_before_m: Option<f64>,
+    pub sampled_min_skin_clearance_after_m: Option<f64>,
     pub cap_triangle_count: usize,
     pub changed_triangle_count: usize,
     pub triangle_body_intersections_before: usize,
@@ -748,8 +753,8 @@ fn audit_one_pose_lod(
         span_travel_max_m: span_travels.iter().copied().fold(0.0f64, f64::max),
         min_chord_clearance_before_m: min_mesh_chords_distance(&old_posed, bridges),
         min_chord_clearance_after_m: min_mesh_chords_distance(&new_posed, bridges),
-        min_skin_clearance_before_m: finite_or_zero(min_skin_before),
-        min_skin_clearance_after_m: finite_or_zero(min_skin_after),
+        sampled_min_skin_clearance_before_m: min_skin_before.is_finite().then_some(min_skin_before),
+        sampled_min_skin_clearance_after_m: min_skin_after.is_finite().then_some(min_skin_after),
         cap_triangle_count,
         changed_triangle_count: distortion.count,
         triangle_body_intersections_before: body_hits_before,

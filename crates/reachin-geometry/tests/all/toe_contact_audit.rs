@@ -6,7 +6,8 @@ use reachin_geometry::{
     toe_contact::generate_with_toe_contact,
     toe_contact_audit::{
         AuditPose, CALIBRATION_STATUS_UNCALIBRATED_PROXY, FootSideLabel, ToeCapSiteRole,
-        ToeSolverParameters, generate_with_toe_contact_audited, validate_toe_surface_displacement,
+        ToeDisplacementStatus, ToeSolverParameters, generate_with_toe_contact_audited,
+        validate_toe_surface_displacement,
     },
 };
 
@@ -299,8 +300,8 @@ fn multi_pose_multi_lod_audit_and_target_surface_contract_on_supported_mannequin
                 cell.span_travel_max_m * 1000.0,
                 cell.min_chord_clearance_before_m * 1000.0,
                 cell.min_chord_clearance_after_m * 1000.0,
-                cell.min_skin_clearance_before_m * 1000.0,
-                cell.min_skin_clearance_after_m * 1000.0,
+                cell.sampled_min_skin_clearance_before_m.unwrap() * 1000.0,
+                cell.sampled_min_skin_clearance_after_m.unwrap() * 1000.0,
                 cell.triangle_body_intersections_before,
                 cell.triangle_body_intersections_after,
                 cell.final_incident_self_intersections_before,
@@ -350,7 +351,9 @@ fn multi_pose_multi_lod_audit_and_target_surface_contract_on_supported_mannequin
                 cell.lod,
                 cell.span_travel_max_m
             );
-            assert!(cell.min_skin_clearance_after_m >= params.min_skin_clearance_m - 1e-6);
+            assert!(
+                cell.sampled_min_skin_clearance_after_m.unwrap() >= params.min_skin_clearance_m - 1e-6
+            );
             assert!(cell.min_projected_area_ratio >= params.min_projected_area_ratio - 1e-6);
             assert!(cell.max_area_ratio <= params.max_area_ratio + 1e-6);
             assert!(cell.min_normal_cos >= params.min_normal_cos - 1e-6);
@@ -372,9 +375,14 @@ fn multi_pose_multi_lod_audit_and_target_surface_contract_on_supported_mannequin
                 params.chord_clearance_m,
             )
             .expect("validator accepts actual fitted LOD pair");
-            assert!(check.is_safe(), "actual fitted LOD failed validator: {check:?}");
+            assert!(
+                check.passes_displacement_guards(),
+                "actual fitted LOD failed validator: {check:?}"
+            );
             assert!(check.changed_triangles > 0);
-            assert!(check.min_skin_clearance_m >= params.min_skin_clearance_m - 1e-6);
+            assert!(
+                check.sampled_min_skin_clearance_m.unwrap() >= params.min_skin_clearance_m - 1e-6
+            );
             assert!(check.min_chord_clearance_m.unwrap() >= params.chord_clearance_m - 1e-6);
         }
     }
@@ -452,7 +460,7 @@ fn validator_negative_control_cleft_collapse_violating_peak_chord() {
         0.0006,
     )
     .expect("valid inputs evaluate guards");
-    assert!(!bad.is_safe());
+    assert!(!bad.passes_displacement_guards());
     assert_eq!(bad.orientation_violations, 0);
     assert_eq!(bad.area_or_normal_violations, 0);
     assert_eq!(bad.skin_clearance_violations, 0);
@@ -471,7 +479,10 @@ fn validator_negative_control_cleft_collapse_violating_peak_chord() {
         0.0006,
     )
     .expect("valid inputs evaluate guards");
-    assert!(good.is_safe(), "safe displacement should pass: {good:?}");
+    assert!(
+        good.passes_displacement_guards(),
+        "clear displacement should pass: {good:?}"
+    );
     assert!(good.min_chord_clearance_m.unwrap() >= 0.0006);
 }
 
@@ -505,7 +516,7 @@ fn validator_negative_control_midpath_simultaneous_skin_collision() {
 
     let bad = validate_toe_surface_displacement(&old, &new, &obstacle, &[], 0.0001, 0.0006)
         .expect("valid inputs evaluate guards");
-    assert!(!bad.is_safe());
+    assert!(!bad.passes_displacement_guards());
     assert_eq!(bad.orientation_violations, 0);
     assert_eq!(bad.area_or_normal_violations, 0);
     assert_eq!(bad.peak_chord_violations, 0);
@@ -521,7 +532,10 @@ fn validator_negative_control_midpath_simultaneous_skin_collision() {
     );
     let good = validate_toe_surface_displacement(&old, &new, &clear_obstacle, &[], 0.0001, 0.0006)
         .expect("valid inputs evaluate guards");
-    assert!(good.is_safe(), "shifted obstacle should pass: {good:?}");
+    assert!(
+        good.passes_displacement_guards(),
+        "shifted obstacle should pass: {good:?}"
+    );
 }
 
 #[test]
@@ -552,7 +566,7 @@ fn validator_negative_control_incident_shared_vertex_self_overlap() {
 
     let bad = validate_toe_surface_displacement(&old, &overlap, &body, &[], 0.0001, 0.0006)
         .expect("valid inputs evaluate guards");
-    assert!(!bad.is_safe());
+    assert!(!bad.passes_displacement_guards());
     assert_eq!(bad.orientation_violations, 0);
     assert_eq!(bad.area_or_normal_violations, 0);
     assert_eq!(bad.skin_clearance_violations, 0);
@@ -579,7 +593,7 @@ fn validator_negative_control_flipped_and_collapsed_triangles() {
     let res_mid =
         validate_toe_surface_displacement(&old, &mid_collapse, &body, &[], 0.0001, 0.0006)
             .expect("valid domain");
-    assert!(!res_mid.is_safe());
+    assert!(!res_mid.passes_displacement_guards());
     assert_eq!(res_mid.orientation_violations, 1);
     assert_eq!(res_mid.blocked_vertices, vec![0, 1, 2]);
 
@@ -591,7 +605,7 @@ fn validator_negative_control_flipped_and_collapsed_triangles() {
     );
     let res_flip = validate_toe_surface_displacement(&old, &flipped, &body, &[], 0.0001, 0.0006)
         .expect("valid domain");
-    assert!(!res_flip.is_safe());
+    assert!(!res_flip.passes_displacement_guards());
     assert_eq!(res_flip.orientation_violations, 1);
 
     // 3. Collinear zero-area collapse at endpoint (distinct vertex positions).
@@ -602,7 +616,7 @@ fn validator_negative_control_flipped_and_collapsed_triangles() {
     );
     let res_col = validate_toe_surface_displacement(&old, &collinear, &body, &[], 0.0001, 0.0006)
         .expect("valid domain");
-    assert!(!res_col.is_safe());
+    assert!(!res_col.passes_displacement_guards());
     assert_eq!(res_col.orientation_violations, 1);
 }
 
@@ -837,10 +851,100 @@ fn validator_negative_controls_seam_split_and_area_distortion() {
     );
     let check = validate_toe_surface_displacement(&tri_old, &tri_stretched, &body, &[], 0.0001, 0.0006)
         .expect("valid domain");
-    assert!(!check.is_safe());
+    assert!(!check.passes_displacement_guards());
     assert_eq!(check.orientation_violations, 0);
     assert_eq!(check.area_or_normal_violations, 1);
     assert!(check.max_area_ratio > 1.2);
+}
+
+#[test]
+fn validator_preserves_signed_zero_seam_identity() {
+    let body = far_body_mesh();
+    let idx = [0, 1, 2, 3, 4, 5];
+    let old = fixture_mm(
+        "split_uv_square",
+        &[
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [0.0, 10.0, -0.0],
+            [10.0, 0.0, -0.0],
+            [10.0, 10.0, -0.0],
+        ],
+        &idx,
+    );
+    assert_eq!(old.vertices[3].position[2].to_bits(), (-0.0f32).to_bits());
+
+    // Each face is individually a rigid translation or the identity; only
+    // welding the numeric-coincident seam copies reveals the tear.
+    let mut torn = old.clone();
+    for v in &mut torn.vertices[3..] {
+        v.position[2] = 0.001;
+    }
+    let reason = validate_toe_surface_displacement(&old, &torn, &body, &[], 0.0001, 0.0006)
+        .expect_err("signed-zero UV copies must not separate");
+    assert!(reason.contains("seam connectivity mismatch"), "{reason}");
+
+    let mut moved_together = torn;
+    for v in &mut moved_together.vertices[..3] {
+        v.position[2] = 0.001;
+    }
+    let check = validate_toe_surface_displacement(
+        &old,
+        &moved_together,
+        &body,
+        &[],
+        0.0001,
+        0.0006,
+    )
+    .expect("intact signed-zero seam remains welded");
+    assert_eq!(
+        check.status,
+        ToeDisplacementStatus::ChangedTrianglesPassed,
+        "{check:?}"
+    );
+    assert_eq!(check.changed_triangles, 2);
+}
+
+#[test]
+fn validator_noop_does_not_certify_unchecked_baseline() {
+    let cloth = fixture_mm(
+        "cloth",
+        &[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
+        &[0, 1, 2],
+    );
+    let interior_overlap = fixture_mm(
+        "overlap_between_samples",
+        &[[2.0, 2.0, 0.0], [2.1, 2.0, 0.0], [2.0, 2.1, 0.0]],
+        &[0, 1, 2],
+    );
+    for body in [&interior_overlap, &far_body_mesh()] {
+        let check = validate_toe_surface_displacement(&cloth, &cloth, body, &[], 0.0001, 0.0006)
+            .expect("the input is structurally valid");
+        assert_eq!(check.status, ToeDisplacementStatus::NoChangedTriangles);
+        assert!(!check.passes_displacement_guards());
+        assert_eq!(check.changed_triangles, 0);
+        assert_eq!(check.sampled_min_skin_clearance_m, None);
+    }
+
+    let line = fixture_mm(
+        "degenerate",
+        &[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 0.0, 0.0]],
+        &[0, 1, 2],
+    );
+    let mut displaced_line = line.clone();
+    displaced_line.vertices[2].position[1] = 0.005;
+    let check = validate_toe_surface_displacement(
+        &line,
+        &displaced_line,
+        &far_body_mesh(),
+        &[],
+        0.0001,
+        0.0006,
+    )
+    .expect("degenerate changed input is reported as a guard violation");
+    assert_eq!(check.status, ToeDisplacementStatus::Rejected);
+    assert_eq!(check.orientation_violations, 1);
 }
 
 #[test]
@@ -864,7 +968,10 @@ fn audited_generation_is_deterministic() {
         assert_eq!(x.lod, y.lod);
         assert_eq!(x.contact_gap_after_mean_m.to_bits(), y.contact_gap_after_mean_m.to_bits());
         assert_eq!(x.min_chord_clearance_after_m.to_bits(), y.min_chord_clearance_after_m.to_bits());
-        assert_eq!(x.min_skin_clearance_after_m.to_bits(), y.min_skin_clearance_after_m.to_bits());
+        assert_eq!(
+            x.sampled_min_skin_clearance_after_m.map(f64::to_bits),
+            y.sampled_min_skin_clearance_after_m.map(f64::to_bits)
+        );
         assert_eq!(x.span_travel_max_m.to_bits(), y.span_travel_max_m.to_bits());
     }
 }

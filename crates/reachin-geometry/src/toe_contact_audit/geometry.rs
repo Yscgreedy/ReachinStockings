@@ -125,7 +125,10 @@ fn segment_intersects_triangle(p0: DVec3, p1: DVec3, [a, b, c]: [DVec3; 3]) -> b
     let e2 = c - a;
     let h = dir.cross(e2);
     let det = e1.dot(h);
-    if det.abs() <= 1e-18 {
+    // det is cubic in length. An absolute cutoff mistakes small, well-
+    // conditioned triangles and chords for parallel geometry.
+    let scale = e1.length() * e2.length() * dir.length();
+    if !scale.is_finite() || scale == 0.0 || det.abs() <= 16.0 * f64::EPSILON * scale {
         return false;
     }
     let inv_det = 1.0 / det;
@@ -182,8 +185,8 @@ fn segment_segment_distance(p0: DVec3, p1: DVec3, q0: DVec3, q1: DVec3) -> f64 {
             ((-c / a).clamp(0.0, 1.0), 0.0)
         } else {
             let b = d1.dot(d2);
-            let denom = a * e - b * b;
-            let mut s = if denom > 1e-30 {
+            let denom = d1.cross(d2).length_squared();
+            let mut s = if denom > 16.0 * f64::EPSILON * a * e {
                 ((b * f - c * e) / denom).clamp(0.0, 1.0)
             } else {
                 0.0
@@ -236,4 +239,22 @@ pub(super) fn finite_or_zero(value: f64) -> f64 {
 
 pub(super) fn finite_or(value: f64, fallback: f64) -> f64 {
     if value.is_finite() { value } else { fallback }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::segment_triangle_distance;
+    use glam::DVec3;
+
+    #[test]
+    fn segment_distance_detects_small_well_conditioned_face_crossings() {
+        for side in [5e-7, 5e-4, 5e-2] {
+            let tri = [DVec3::ZERO, DVec3::X * side, DVec3::Y * side];
+            let center = DVec3::new(0.4 * side, 0.4 * side, 0.0);
+            let d = DVec3::Z * (0.5 * side);
+            assert_eq!(segment_triangle_distance(center - d, center + d, tri), 0.0);
+            let clear = segment_triangle_distance(center + d, center + 2.0 * d, tri);
+            assert!((clear - d.z).abs() <= side * 1e-12, "{side}: {clear}");
+        }
+    }
 }
