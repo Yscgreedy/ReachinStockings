@@ -110,6 +110,25 @@ pub struct RidgeLod {
     pub continuous_exact_index_chain: bool,
 }
 
+/// Internal, invocation-bound evidence for closed-cap faces. Not a material or
+/// anatomical identity and never inferred from the final vertex positions.
+#[derive(Debug, Clone)]
+pub(crate) struct CapSourceWitness {
+    pub(crate) sides: Vec<Option<ConstructorSide>>,
+    pub(crate) source_snapshot: [u8; 32],
+}
+impl CapSourceWitness {
+    pub(crate) fn snapshot(source: &crate::GeneratedMesh) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(source.vertex_count().to_le_bytes());
+        h.update(bytemuck::cast_slice::<_, u8>(&source.vertices));
+        h.update(source.indices.len().to_le_bytes());
+        h.update(bytemuck::cast_slice::<_, u8>(&source.indices));
+        h.finalize().into()
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct SourceRidge {
     pub last_ring: Vec<u32>,

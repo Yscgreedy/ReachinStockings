@@ -7,6 +7,8 @@
 use crate::{GarmentVertex, GeneratedMesh};
 
 mod contact_surface;
+mod curved_static;
+pub use curved_static::{CurvedRenderReport, CurvedRenderSurface, GapStats};
 pub use contact_surface::{ContactSurface, SurfaceReport, build_fitted_surface_mask};
 pub(crate) use contact_surface::reconstruct_contact_from_refined;
 

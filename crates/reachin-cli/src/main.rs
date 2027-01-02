@@ -6,7 +6,7 @@ use reachin_core::{
     StyleProfile, create_design, find_accessory_kit, find_preset,
 };
 use reachin_core::industrial::IndustrialSpec;
-use reachin_export::{DisplayCamera, export_package_with_blender_knit_axis, export_package_with_camera, export_package_with_toe_contact};
+use reachin_export::{DisplayCamera, export_package_with_blender_knit_axis, export_package_with_camera, export_package_with_contact_render_surface, export_package_with_toe_contact};
 
 mod adaptive_refinement;
 mod material_look;
@@ -56,7 +56,7 @@ fn print_usage() {
         "  reachin-cli adaptive-refinement --out <new-dir> [--preset <id> | --recipe <path.rsk.json>] [--budget <4x|16x|u32>] [--max-level <1|2|3>] [--curvature-weight <f32>] [--contact-weight <f32>] [--strain-weight <f32>] [--geometry-only] [--contact-reconstruct] [--write-linear-objs] [--body <path.obj|path.glb> [--body-axes <axes|auto> [--body-units <m|dm|cm|mm>]]]"
     );
     eprintln!(
-        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--blender-knit-axis | --toe-contact] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--anisotropy <auto|0..1>] [--axis-rotation <auto|0..1>] [--micro-normal <auto|0..1>] [--roughness-variation <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
+        "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--blender-knit-axis | --toe-contact | --contact-render-surface] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--anisotropy <auto|0..1>] [--axis-rotation <auto|0..1>] [--micro-normal <auto|0..1>] [--roughness-variation <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
     );
     eprintln!(
         "  reachin-cli export-all --out <dir> [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--anisotropy <auto|0..1>] [--axis-rotation <auto|0..1>] [--micro-normal <auto|0..1>] [--roughness-variation <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"
@@ -983,6 +983,7 @@ fn main() -> ExitCode {
             let mut overrides = ExportOverrides::default();
             let mut blender_knit_axis = false;
             let mut toe_contact = false;
+            let mut contact_render_surface = false;
 
             let mut i = 1;
             while i < args.len() {
@@ -996,6 +997,10 @@ fn main() -> ExitCode {
                     }
                 }
                 match args[i].as_str() {
+                    "--contact-render-surface" if !contact_render_surface => {
+                        contact_render_surface = true;
+                        i += 1;
+                    }
                     "--toe-contact" if !toe_contact => {
                         toe_contact = true;
                         i += 1;
@@ -1071,12 +1076,18 @@ fn main() -> ExitCode {
             }
 
             let camera = overrides.display_camera.unwrap_or_default();
+            if contact_render_surface && (toe_contact || blender_knit_axis) {
+                eprintln!("--contact-render-surface cannot be combined with --toe-contact or --blender-knit-axis");
+                return ExitCode::FAILURE;
+            }
             if toe_contact && blender_knit_axis {
                 eprintln!("--toe-contact and --blender-knit-axis cannot be combined");
                 return ExitCode::FAILURE;
             }
             let result = if toe_contact {
                 export_package_with_toe_contact(&recipe, &out_dir, camera)
+            } else if contact_render_surface {
+                export_package_with_contact_render_surface(&recipe, &out_dir)
             } else if blender_knit_axis {
                 export_package_with_blender_knit_axis(&recipe, &out_dir, camera)
             } else {
