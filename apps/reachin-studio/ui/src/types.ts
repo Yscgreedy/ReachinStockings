@@ -132,6 +132,9 @@ export interface IndustrialUiMeta {
   covering_count: number;
   has_needle_count: boolean;
   machine_gauge_label: string;
+  dynamics_maxima: [number, number, number];
+  dynamics_defaults: [number, number, number];
+  tension_defaults: [number, number, number, number, number, number, number, number];
 }
 
 export interface YarnDraftSnapshot {

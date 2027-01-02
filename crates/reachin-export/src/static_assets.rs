@@ -223,6 +223,41 @@ pub(crate) fn compile(
     compile_assets(recipe, fit_recipe, body, external, assets, false)
 }
 
+/// Bounded, explicit consumer of the guarded toe-fit implementation.
+pub(crate) fn compile_toe_contact(
+    recipe: &Recipe,
+    body: &dyn BodyProfile,
+) -> Result<(StaticAssets, reachin_geometry::toe_contact::ToeFit), String> {
+    use reachin_core::{BuiltinMannequin, CutType, PosePreset};
+    if recipe.pose.mannequin == BuiltinMannequin::Cc0FemaleGeneric
+        || recipe.silhouette.cut_type != CutType::Pantyhose
+        || recipe.silhouette.open_toe
+        || recipe.pose.preset != PosePreset::Relaxed
+        || recipe.pose.knee_bend != 0.0
+        || recipe.pose.hip_shift != 0.0
+        || recipe.pose.heel_arch != 0.0
+        || recipe.pose.animate_walk
+        || recipe.export.display_scene
+        || recipe.export.render_triangle_budget.is_some()
+        || !recipe.accessories.is_empty()
+    {
+        return Err("Toe-contact export supports neutral bundled Standard/Athletic closed pantyhose without accessories, display scenes or render subdivision".into());
+    }
+    let mut fit_recipe = recipe.clone();
+    if recipe.export.fit_basis == ExportFitBasis::TargetNeutral {
+        fit_recipe.silhouette.thigh_squish = 0.0;
+    }
+    if fit_recipe.silhouette.thigh_squish != 0.0 {
+        return Err("Toe-contact export requires zero generation thigh squish (use --fit-basis target-neutral)".into());
+    }
+    let (assets, fit) = reachin_geometry::toe_contact::generate_with_toe_contact(&fit_recipe, body);
+    if let Some(reason) = fit.fallback {
+        return Err(format!("Toe-contact fit refused: {reason}"));
+    }
+    let compiled = compile_assets(recipe, &fit_recipe, body, false, assets, false)?;
+    Ok((compiled, fit))
+}
+
 type SingleLegCompilation = (
     StaticAssets,
     reachin_geometry::SingleLegSource,

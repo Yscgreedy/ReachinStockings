@@ -36,6 +36,8 @@ pub const DEFAULT_TOP_COLOR: [f32; 3] = [0.22, 0.055, 0.085];
 pub const DEFAULT_PATTERN_COLOR: [f32; 3] = [0.12, 0.10, 0.11];
 pub const DEFAULT_EXPORT_STATUS: &str = "就绪：选择文件夹后一键导出工程资产。";
 pub const YARN_CLOSEUP_CAMERA_INDEX: usize = CAMERA_VIEWPOINTS.len();
+const MESH_PENDING_COMPACT: &str = "网格更新中…";
+const MESH_PENDING_DETAIL: &str = "等待当前网格生成";
 
 type WakeCallback = Box<dyn Fn() + Send + Sync>;
 
@@ -367,16 +369,6 @@ impl StudioController {
     pub fn new(initial: Recipe) -> Self {
         let shared: SharedViewportState = Arc::new(Mutex::new(ViewportState::new(initial.clone())));
         let waker = ViewportWaker::default();
-        let (stats_compact, stats_detail) = {
-            let s = shared.lock().unwrap_or_else(|e| e.into_inner()).stats;
-            (
-                format!("LOD0 {}", format_compact_tris(s.lod0_tris)),
-                format!(
-                    "LOD0: {} tris ({} quads)  ·  LOD1: {}  ·  LOD2: {}",
-                    s.lod0_tris, s.lod0_quads, s.lod1_tris, s.lod2_tris
-                ),
-            )
-        };
         let bundle = BundlePreview::from_env();
         let body_input_draft = BodyInputDraft::from_recipe(&initial);
         let industrial_draft = Draft::new(&initial.industrial);
@@ -399,8 +391,8 @@ impl StudioController {
             active_camera: Some(1),
             keep_accessories_on_preset: true,
             selected_accessory: None,
-            stats_compact,
-            stats_detail,
+            stats_compact: MESH_PENDING_COMPACT.to_owned(),
+            stats_detail: MESH_PENDING_DETAIL.to_owned(),
             body_mesh_error: None,
             body_mesh_pending: true,
             hdri_name: None,
@@ -530,7 +522,7 @@ impl StudioController {
             )
         };
         let (next_compact, next_detail) = if body_mesh_pending {
-            ("网格更新中…".to_owned(), "等待当前网格生成".to_owned())
+            (MESH_PENDING_COMPACT.to_owned(), MESH_PENDING_DETAIL.to_owned())
         } else if body_mesh_error.is_some() {
             (
                 "人台未加载".to_owned(),
@@ -966,6 +958,24 @@ mod tests {
         let snap = ctrl.snapshot();
         let json = serde_json::to_string(&snap).expect("serialize studio snapshot");
         assert!(json.contains("\"sheer_20d_black\""));
+    }
+
+    #[test]
+    fn initial_pending_mesh_stats_match_first_sync() {
+        let mut ctrl = StudioController::new_default();
+        let initial = ctrl.snapshot();
+        assert!(initial.body_mesh_pending);
+        assert!(initial.body_mesh_error.is_none());
+        assert_eq!(initial.stats_compact, "网格更新中…");
+        assert_eq!(initial.stats_detail, "等待当前网格生成");
+
+        // No viewport publication occurred. A first sync cannot change labels
+        // simply because a mount fallback or event ran after initial snapshot.
+        assert!(!ctrl.sync_stats());
+        let synced = ctrl.snapshot();
+        assert!(synced.body_mesh_pending);
+        assert_eq!(synced.stats_compact, initial.stats_compact);
+        assert_eq!(synced.stats_detail, initial.stats_detail);
     }
 
     #[test]

@@ -569,23 +569,23 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             let l = eval_lace(in.uv.x, in.s_param, s_end, welt_h, uv_fw);
             in_lace_region = true;
             cutout_alpha = max(l.x, weave_alpha * 0.12);
-            weave_alpha = max(l.x, weave_alpha * 0.16);
-            denier = max(denier, 128.0 * l.x);
-            n_pert.y += l.y * 0.40;
+            let material = lace_welt_material(weave_alpha, denier, l);
+            weave_alpha = material.x;
+            denier = material.y;
+            n_pert.y += material.z;
             silicone_band = l.z;
             if (l.x > 0.05) {
                 in_solid_region = true;
             }
         } else {
-            denier = max(denier * 2.3, 120.0);
-            weave_alpha = max(weave_alpha, 0.96);
+            // Knitted elastic cuff: same bounded denier and bevel as CPU bake.
+            let t_top = (s_end - in.s_param) / max(welt_h, 0.001);
+            let material = solid_welt_material(weave_alpha, denier, t_top);
+            weave_alpha = material.x;
+            denier = material.y;
+            n_pert.y += material.z;
             cutout_alpha = 1.0;
             in_solid_region = true;
-            // Knitted elastic cuff edge bevel normals at upper rim and lower hem.
-            let t_top = (s_end - in.s_param) / max(welt_h, 0.001);
-            let bevel_top = exp(-sqr((t_top - 0.08) / 0.09)) * 0.42;
-            let bevel_bot = -exp(-sqr((t_top - 0.92) / 0.09)) * 0.36;
-            n_pert.y += bevel_top + bevel_bot;
         }
     }
 
