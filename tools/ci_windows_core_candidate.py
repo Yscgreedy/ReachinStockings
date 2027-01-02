@@ -22,7 +22,7 @@ from ci_main_shadow import (
     require, validate_commit, validate_job,
 )
 
-ANCHOR = "ed1ba30e9bcbcf7eca3ebcbfd030e900e4061727"
+ANCHOR_ENV = "REACHIN_WINDOWS_CORE_DEDUPE_ANCHOR"
 CPU_WORKFLOW_ID = 466239239
 CPU_WORKFLOW_PATH = ".github/workflows/cpu-asset-checks.yml"
 CPU_WORKFLOW_BLOB = "ac30bbd031648978e556337869888ef7e4d65774"
@@ -89,14 +89,6 @@ CORE = ["cargo", "+stable-x86_64-pc-windows-msvc", "test", "--locked"] + [
     ) for part in ("-p", crate)
 ]
 LINUX_STEP = "Run cargo +stable test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli"
-# These candidate implementation files cannot change the audited geometry
-# code/fixtures/dependencies. Any other change since ANCHOR requires re-review.
-OWN_FILES = frozenset((
-    ".github/workflows/windows-checks.yml",
-    "tools/ci_windows_core_candidate.py",
-    "tools/test_ci_windows_core_candidate.py",
-    "docs/CI_WINDOWS_CORE_CANDIDATE.md",
-))
 LEAF = re.compile(r"crates/reachin-(?:cli|ffi)/src/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.rs")
 STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ")
 
@@ -115,15 +107,14 @@ def delta(before, after):
     return list(zip(fields[::2], fields[1::2]))
 
 
-def eligible(rows, *, since_anchor=False):
-    return bool(rows or since_anchor) and all(
-        status in ("A", "M") and
-        (LEAF.fullmatch(path) or since_anchor and path in OWN_FILES)
+def eligible(rows, *, allow_empty=False):
+    return bool(rows or allow_empty) and all(
+        status in ("A", "M") and LEAF.fullmatch(path)
         for status, path in rows
     ) and len({path for _, path in rows}) == len(rows)
 
 
-def identity(event, merge):
+def identity(event, merge, anchor):
     pr = event["pull_request"]
     number = positive(pr["number"])
     base, head = oid(pr["base"]["sha"]), oid(pr["head"]["sha"])
@@ -142,14 +133,15 @@ def identity(event, merge):
             == CPU_WORKFLOW_BLOB, "cpu-workflow-drift")
     changed = delta(base, merge)
     require(eligible(changed), "not-leaf-rust-source-only")
-    for _status, path in changed:
-        require(git("ls-tree", merge, "--", path).startswith(b"100644 blob "),
-                "not-regular-leaf-rust-source")
-    require(not git("status", "--porcelain", "--untracked-files=no"), "dirty-source")
-    require(git("merge-base", ANCHOR, base).decode().strip() == ANCHOR,
+    require(git("merge-base", anchor, base).decode().strip() == anchor,
             "review-anchor-not-ancestor")
-    require(eligible(delta(ANCHOR, base), since_anchor=True),
-            "reviewed-upstream-anchor-drift")
+    since_anchor = delta(anchor, base)
+    require(eligible(since_anchor, allow_empty=True), "reviewed-upstream-anchor-drift")
+    for end, rows in ((merge, changed), (base, since_anchor)):
+        for _status, path in rows:
+            require(git("ls-tree", end, "--", path).startswith(b"100644 blob "),
+                    "not-regular-leaf-rust-source")
+    require(not git("status", "--porcelain", "--untracked-files=no"), "dirty-source")
     return number, base, head, pr["head"]["ref"]
 
 
@@ -220,37 +212,83 @@ def linux_receipt(api, *, number, base, head, branch, merge, tree, now):
 def list_names(stdout):
     return collections.Counter(
         match.group(1) for line in stdout.splitlines()
-        if (match := re.fullmatch(r"(\S+): test", line.strip()))
+        if (match := re.fullmatch(r"(.+): test", line.strip()))
     )
 
 
-def exact_subset(before, after):
+OMITTED = collections.Counter(OMIT)
+SKIP_ARGS = ["--exact"] + [
+    part for n in sorted(OMIT) for part in ("--skip", n)
+]
+INCLUDE_ARGS = ["--exact", *sorted(OMIT)]
+LIST = CORE + ["--lib", "--tests", "--", "--list"]
+
+
+def exact_partition(before, after, complement):
     require(bool(before) and all(before[name] == 1 for name in OMIT),
             "windows-omit-name-missing-or-duplicate")
     expected = before.copy()
     for name in OMIT:
         del expected[name]
-    require(after == expected, "windows-filter-did-not-remove-exact-set")
+    require(after == expected and complement == OMITTED,
+            "windows-filters-do-not-form-exact-partition")
     return expected
 
 
-def actual_names(output):
-    # Doc-tests follow ordinary test targets; keep them in the actual cargo
-    # command, but do not mix their source-path names with libtest inventory.
+def actual_names(output, *, passed_only=False):
+    # Doc-tests follow ordinary test targets; keep them in the original
+    # command, but don't mix source-path names with libtest inventory.
     result = collections.Counter()
     for line in output.splitlines():
         if "Doc-tests " in line:
             break
-        m = re.fullmatch(r"test (\S+) \.\.\. (?:ok|ignored(?:,.*)?)", line.strip())
-        if m:
+        m = re.fullmatch(r"test (.+) \.\.\. (ok|ignored(?:,.*)?)", line.strip())
+        if m and (not passed_only or m.group(2) == "ok"):
             result[m.group(1)] += 1
     return result
 
 
+# Actual unchanged upstream doc-harness counts from #469; FFI src changes
+# can add doctests, but all six doc targets must run with no filtered tests.
+DOCS = {"reachin_body": 0, "reachin_core": 0, "reachin_export": 1,
+        "reachin_ffi": None, "reachin_geometry": 1, "reachin_textile": 0}
+
+
+def docs_complete(output):
+    found = {}
+    current = None
+    for line in output.splitlines():
+        line = line.strip()
+        m = re.fullmatch(r"Doc-tests (\S+)", line)
+        if m:
+            if current is not None or m.group(1) not in DOCS or m.group(1) in found:
+                return False
+            current = m.group(1)
+        elif current is not None and line.startswith("test result:"):
+            summary = re.match(
+                r"test result: ok\. (\d+) passed; 0 failed; (\d+) ignored; "
+                r"0 measured; 0 filtered out;", line)
+            if not summary:
+                return False
+            passed, ignored = map(int, summary.groups())
+            if DOCS[current] is not None and (passed != DOCS[current] or ignored):
+                return False
+            found[current] = passed
+            current = None
+    return current is None and set(found) == set(DOCS)
+
+
 def run(command, *, capture=False):
     start = time.monotonic()
+    # Cargo/rustc/test binaries never receive the receipt token or write-only
+    # Actions step-output environment; the parent writes the coverage receipt.
+    env = {k: v for k, v in os.environ.items() if k not in {
+        "REACHIN_CORE_RECEIPT_TOKEN", "GITHUB_OUTPUT", "GITHUB_ENV",
+        "GITHUB_PATH", "GITHUB_STATE", "GITHUB_STEP_SUMMARY",
+        "REACHIN_WINDOWS_CORE_COVERAGE",
+    }}
     result = subprocess.run(command, check=False, text=True, encoding="utf-8",
-                            errors="replace",
+                            errors="replace", env=env,
                             stdout=subprocess.PIPE if capture else None,
                             stderr=subprocess.STDOUT if capture else None)
     print(f"Windows core command elapsed: {time.monotonic()-start:.2f}s", flush=True)
@@ -262,59 +300,134 @@ def full(reason):
     return run(CORE).returncode
 
 
-def main():
-    # Do not propagate the read-only Actions credential to cargo/rustc tests.
-    token = os.environ.pop("REACHIN_CORE_RECEIPT_TOKEN", "")
-    if os.environ.get("REACHIN_WINDOWS_CORE_DEDUPE") != "1":
-        return full("disabled")
-    try:
-        require(os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
-                and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
-                and bool(token), "unsupported-event-or-no-token")
-        require(all(os.environ.get(key) == value for key, value in {
-            "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG": "0",
-            "CARGO_PROFILE_DEV_OPT_LEVEL": "1",
-        }.items()), "reviewed-msvc-profile-drift")
-        merge = oid(os.environ["GITHUB_SHA"])
-        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-        number, base, head, branch = identity(event, merge)
-        version = subprocess.check_output(
-            ["rustc", "+stable-x86_64-pc-windows-msvc", "--version"],
-            text=True, timeout=20).strip()
-        require(version == RUSTC, "reviewed-msvc-toolchain-drift")
-        tree = oid(git("rev-parse", f"{merge}^{{tree}}").decode().strip())
-    except Exception:
-        # Never print raw API/credential/path errors to the CI log.
-        return full("preflight-not-proven")
+def coverage_value(mode):
+    # Bound the earlier step output to the exact candidate and approved
+    # anchor; this is an in-job GitHub output, not a transferable artifact.
+    merge = oid(os.environ["GITHUB_SHA"])
+    if mode == "full":
+        return f"full:{merge}"
+    anchor = oid(os.environ[ANCHOR_ENV])
+    require(mode == "remaining", "invalid-coverage-mode")
+    return f"remaining:{merge}:{anchor}"
 
-    # Same seven-package default test build, including tests that may be
-    # replaced by Linux execution. A compiler/link error remains a failure.
+
+def emit(mode):
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        output.write(f"coverage={coverage_value(mode)}\n")
+
+
+def full_start(reason):
+    status = full(reason)
+    if status == 0:
+        emit("full")
+    return status
+
+
+def preflight():
+    require(os.environ.get("REACHIN_WINDOWS_CORE_DEDUPE") == "1"
+            and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+            and os.environ.get("GITHUB_RUN_ATTEMPT") == "1",
+            "unsupported-event")
+    require(all(os.environ.get(key) == value for key, value in {
+        "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG": "0",
+        "CARGO_PROFILE_DEV_OPT_LEVEL": "1",
+    }.items()), "reviewed-msvc-profile-drift")
+    merge = oid(os.environ["GITHUB_SHA"])
+    anchor = oid(os.environ[ANCHOR_ENV])
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+    number, base, head, branch = identity(event, merge, anchor)
+    version = subprocess.check_output(
+        ["rustc", "+stable-x86_64-pc-windows-msvc", "--version"],
+        text=True, timeout=20).strip()
+    require(version == RUSTC, "reviewed-msvc-toolchain-drift")
+    tree = oid(git("rev-parse", f"{merge}^{{tree}}").decode().strip())
+    return {"number": number, "base": base, "head": head,
+            "branch": branch, "merge": merge, "tree": tree}
+
+
+def start():
+    # No Linux receipt lookup before the substantial Windows work.
+    os.environ.pop("REACHIN_CORE_RECEIPT_TOKEN", None)
+    if os.environ.get("REACHIN_WINDOWS_CORE_DEDUPE") != "1":
+        return full_start("disabled")
+    try:
+        info = preflight()
+    except Exception:
+        return full_start("preflight-not-proven")
+
+    # Same seven-package default test build, including all candidates.
     prebuild = run(CORE + ["--no-run"])
     if prebuild.returncode:
         return prebuild.returncode
     try:
-        rid = linux_receipt(GitHub(token), number=number, base=base, head=head,
-                           branch=branch, merge=merge, tree=tree,
-                           now=dt.datetime.now(dt.timezone.utc))
-        skip_args = ["--exact"] + [part for n in sorted(OMIT) for part in ("--skip", n)]
-        listed = run(CORE + ["--lib", "--tests", "--", "--list"], capture=True)
-        filtered = run(CORE + ["--lib", "--tests", "--", "--list", *skip_args], capture=True)
-        require(listed.returncode == filtered.returncode == 0, "windows-list-failed")
-        expected = exact_subset(list_names(listed.stdout), list_names(filtered.stdout))
+        listed = run(LIST, capture=True)
+        filtered = run(LIST + SKIP_ARGS, capture=True)
+        complement = run(LIST + INCLUDE_ARGS, capture=True)
+        require(listed.returncode == filtered.returncode == complement.returncode == 0,
+                "windows-list-failed")
+        expected = exact_partition(list_names(listed.stdout), list_names(filtered.stdout),
+                                   list_names(complement.stdout))
     except Exception:
-        return full("linux-receipt-or-exact-filter-not-proven")
-
-    print(f"Windows core candidate: Linux run {rid}; exact merge {merge}; "
-          f"{len(OMIT)} reviewed test names delegated, remaining {sum(expected.values())} named Windows tests", flush=True)
-    result = run(CORE + ["--", *skip_args], capture=True)
+        return full_start("exact-partition-not-proven")
+    print(f"Windows core provisional remaining: exact merge {info['merge']}; "
+          f"{len(OMIT)} deferred names, {sum(expected.values())} current Windows names", flush=True)
+    result = run(CORE + ["--", *SKIP_ARGS], capture=True)
     print(result.stdout, flush=True)
     if result.returncode:
         return result.returncode
-    if actual_names(result.stdout) != expected:
-        return full("actual-windows-inventory-mismatch")
-    print("Windows core route: candidate (exact filtered Windows inventory and Linux receipt)", flush=True)
+    if actual_names(result.stdout) != expected or not docs_complete(result.stdout):
+        return full_start("actual-remaining-or-doc-inventory-mismatch")
+    emit("remaining")
+    return 0
+
+
+def complement():
+    # Receipt unavailable *after* ABI/path checks. Prove exact inclusion
+    # again before executing only the 50 deferred tests with the same seven
+    # package feature selection. No doctest or already-run test repetition.
+    try:
+        listing = run(LIST + INCLUDE_ARGS, capture=True)
+        require(listing.returncode == 0 and list_names(listing.stdout) == OMITTED,
+                "late-complement-list-mismatch")
+    except Exception:
+        return full("late-complement-not-proven")
+    result = run(CORE + ["--lib", "--tests", "--", *INCLUDE_ARGS], capture=True)
+    print(result.stdout, flush=True)
+    if result.returncode:
+        return result.returncode
+    if actual_names(result.stdout) != OMITTED or actual_names(result.stdout, passed_only=True) != OMITTED:
+        return full("late-complement-execution-mismatch")
+    print("Windows core route: complete Windows partition; no Linux reuse", flush=True)
+    return 0
+
+
+def finish():
+    # This step runs only after normal CLI/FFI build, the two DLL Python
+    # clients and Unicode/space replay succeeded. No aggregate passes early.
+    token = os.environ.pop("REACHIN_CORE_RECEIPT_TOKEN", "")
+    value = os.environ.get("REACHIN_WINDOWS_CORE_COVERAGE", "")
+    try:
+        if value == coverage_value("full"):
+            return 0
+        require(value == coverage_value("remaining"), "missing-start-output")
+        info = preflight()
+    except Exception:
+        return full("late-start-or-source-binding-not-proven")
+    try:
+        require(bool(token), "missing-linux-token")
+        rid = linux_receipt(GitHub(token), **info, now=dt.datetime.now(dt.timezone.utc))
+    except Exception:
+        # Linux is optional for dedup, never optional for its own required
+        # gate. No polling. A real Windows test failure stays a failure.
+        return complement()
+    print(f"Windows core route: late exact Linux run {rid}; "
+          f"{len(OMIT)} named tests covered by same-tree Linux execution", flush=True)
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if sys.argv[1:] == ["start"]:
+        raise SystemExit(start())
+    if sys.argv[1:] == ["finish"]:
+        raise SystemExit(finish())
+    raise SystemExit("Expected explicit start or finish phase")

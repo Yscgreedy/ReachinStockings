@@ -3,6 +3,7 @@ import collections
 import copy
 import datetime as dt
 import os
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -154,38 +155,161 @@ class CandidateTest(unittest.TestCase):
                 self.assertFalse(candidate.eligible([("M", path)]))
         self.assertFalse(candidate.eligible([("D", "crates/reachin-cli/src/commands.rs")]))
         self.assertFalse(candidate.eligible([("M", "crates/reachin-cli/src/commands.rs")] * 2))
-        self.assertTrue(candidate.eligible([("A", "tools/ci_windows_core_candidate.py")], since_anchor=True))
-        self.assertFalse(candidate.eligible([("M", "tools/ci_main_shadow.py")], since_anchor=True))
+        self.assertTrue(candidate.eligible([], allow_empty=True))
+        for path in ("tools/ci_windows_core_candidate.py", "tools/ci_main_shadow.py",
+                     ".github/workflows/windows-checks.yml"):
+            self.assertFalse(candidate.eligible([("M", path)], allow_empty=True))
 
-    def test_exact_filter_keeps_all_other_names(self):
+    def test_exact_partition_keeps_all_other_names(self):
         before = collections.Counter(candidate.OMIT)
         before["platform::path"] = 2
         after = collections.Counter({"platform::path": 2})
-        self.assertEqual(candidate.exact_subset(before, after), after)
+        self.assertEqual(candidate.exact_partition(before, after, candidate.OMITTED), after)
         after["platform::path"] = 1
         with self.assertRaises(shadow.KeepFull):
-            candidate.exact_subset(before, after)
+            candidate.exact_partition(before, after, candidate.OMITTED)
+        with self.assertRaises(shadow.KeepFull):
+            candidate.exact_partition(before, collections.Counter({"platform::path": 2}),
+                                      collections.Counter())
         before[min(candidate.OMIT)] += 1
         with self.assertRaises(shadow.KeepFull):
-            candidate.exact_subset(before, after)
+            candidate.exact_partition(before, after, candidate.OMITTED)
 
     def test_actual_inventory_keeps_ignored_and_excludes_doctests(self):
         log = "test a ... ok\ntest b ... ignored, diagnostic\n   Doc-tests target\ntest foo ... ok\n"
         self.assertEqual(candidate.actual_names(log), {"a": 1, "b": 1})
 
+    def test_docs_all_retained_and_no_filters(self):
+        output = "\n".join(
+            f"Doc-tests {name}\ntest result: ok. {passed or 0} passed; 0 failed; "
+            "0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+            for name, passed in candidate.DOCS.items())
+        self.assertTrue(candidate.docs_complete(output))
+        self.assertFalse(candidate.docs_complete(output.replace("0 filtered out", "1 filtered out", 1)))
+        self.assertFalse(candidate.docs_complete(output.replace("Doc-tests reachin_body", "")))
+
     def test_default_no_api_no_prebuild(self):
         env = {"REACHIN_CORE_RECEIPT_TOKEN": "synthetic-token"}
-        with patch.dict(os.environ, env, clear=True), patch.object(candidate, "full", return_value=7) as full:
-            self.assertEqual(candidate.main(), 7)
+        with patch.dict(os.environ, env, clear=True), patch.object(candidate, "full_start", return_value=7) as full:
+            self.assertEqual(candidate.start(), 7)
             full.assert_called_once_with("disabled")
             self.assertNotIn("REACHIN_CORE_RECEIPT_TOKEN", os.environ)
 
     def test_enabled_wrong_event_full(self):
-        env = {"REACHIN_WINDOWS_CORE_DEDUPE": "1", "GITHUB_EVENT_NAME": "push",
-               "REACHIN_CORE_RECEIPT_TOKEN": "synthetic-token"}
-        with patch.dict(os.environ, env, clear=True), patch.object(candidate, "full", return_value=0) as full:
-            self.assertEqual(candidate.main(), 0)
+        env = {"REACHIN_WINDOWS_CORE_DEDUPE": "1", "GITHUB_EVENT_NAME": "push"}
+        with patch.dict(os.environ, env, clear=True), patch.object(candidate, "full_start", return_value=0) as full:
+            self.assertEqual(candidate.start(), 0)
             full.assert_called_once_with("preflight-not-proven")
+
+    def test_start_never_waits_for_linux_and_emits_verified_remaining(self):
+        listing = "\n".join(f"{n}: test" for n in sorted(candidate.OMIT))
+        full_list = listing + "\nplatform::path: test"
+        docs = "\n".join(
+            f"Doc-tests {name}\ntest result: ok. {passed or 0} passed; 0 failed; "
+            "0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+            for name, passed in candidate.DOCS.items())
+        output = "test platform::path ... ok\n" + docs
+        env = {"REACHIN_WINDOWS_CORE_DEDUPE": "1"}
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(candidate, "preflight", return_value={"merge": MERGE}), \
+                patch.object(candidate, "run", side_effect=[
+                    subprocess.CompletedProcess([], 0),
+                    subprocess.CompletedProcess([], 0, full_list),
+                    subprocess.CompletedProcess([], 0, "platform::path: test"),
+                    subprocess.CompletedProcess([], 0, listing),
+                    subprocess.CompletedProcess([], 0, output),
+                ]) as run, patch.object(candidate, "emit") as emit, \
+                patch.object(candidate, "linux_receipt") as linux, \
+                patch.object(candidate, "full_start") as full:
+            self.assertEqual(candidate.start(), 0)
+            emit.assert_called_once_with("remaining")
+            linux.assert_not_called()
+            full.assert_not_called()
+            self.assertEqual(run.call_args_list[0].args[0], candidate.CORE + ["--no-run"])
+
+    def test_start_real_compilation_failure_not_hidden(self):
+        with patch.dict(os.environ, {"REACHIN_WINDOWS_CORE_DEDUPE": "1"}, clear=True), \
+                patch.object(candidate, "preflight", return_value={}), \
+                patch.object(candidate, "run", return_value=subprocess.CompletedProcess([], 101)), \
+                patch.object(candidate, "emit") as emit, patch.object(candidate, "full_start") as full:
+            self.assertEqual(candidate.start(), 101)
+            emit.assert_not_called()
+            full.assert_not_called()
+
+    def test_anchor_is_exact_and_no_implicit_default(self):
+        with patch.dict(os.environ, {"GITHUB_SHA": MERGE}, clear=True):
+            self.assertEqual(candidate.coverage_value("full"), f"full:{MERGE}")
+            with self.assertRaises(KeyError):
+                candidate.coverage_value("remaining")
+            os.environ[candidate.ANCHOR_ENV] = BASE
+            self.assertEqual(candidate.coverage_value("remaining"), f"remaining:{MERGE}:{BASE}")
+
+    def test_late_receipt_proves_completed_partition(self):
+        env = {"GITHUB_SHA": MERGE, candidate.ANCHOR_ENV: BASE,
+               "REACHIN_WINDOWS_CORE_COVERAGE": f"remaining:{MERGE}:{BASE}",
+               "REACHIN_CORE_RECEIPT_TOKEN": "synthetic-token"}
+        info = {"number": PR, "base": BASE, "head": HEAD,
+                "branch": "leaf", "merge": MERGE, "tree": TREE}
+        with patch.dict(os.environ, env, clear=True), patch.object(candidate, "preflight", return_value=info), \
+                patch.object(candidate, "GitHub", return_value=Api(self.data, self.logs)), \
+                patch.object(candidate, "linux_receipt", return_value=RUN) as receipt, \
+                patch.object(candidate, "complement") as fallback:
+            self.assertEqual(candidate.finish(), 0)
+            receipt.assert_called_once()
+            self.assertEqual(receipt.call_args.kwargs["merge"], MERGE)
+            fallback.assert_not_called()
+            self.assertNotIn("REACHIN_CORE_RECEIPT_TOKEN", os.environ)
+
+    def test_late_missing_receipt_executes_complement_not_full(self):
+        env = {"GITHUB_SHA": MERGE, candidate.ANCHOR_ENV: BASE,
+               "REACHIN_WINDOWS_CORE_COVERAGE": f"remaining:{MERGE}:{BASE}",
+               "REACHIN_CORE_RECEIPT_TOKEN": "synthetic-token"}
+        with patch.dict(os.environ, env, clear=True), patch.object(candidate, "preflight", return_value={}), \
+                patch.object(candidate, "linux_receipt", side_effect=shadow.KeepFull("late")), \
+                patch.object(candidate, "complement", return_value=9) as fallback:
+            self.assertEqual(candidate.finish(), 9)
+            fallback.assert_called_once()
+
+    def test_late_missing_or_wrong_start_output_full(self):
+        env = {"GITHUB_SHA": MERGE, candidate.ANCHOR_ENV: BASE,
+               "REACHIN_WINDOWS_CORE_COVERAGE": f"remaining:{HEAD}:{BASE}"}
+        with patch.dict(os.environ, env, clear=True), patch.object(candidate, "full", return_value=0) as full:
+            self.assertEqual(candidate.finish(), 0)
+            full.assert_called_once_with("late-start-or-source-binding-not-proven")
+
+    def test_full_start_does_not_repeat_at_finish(self):
+        env = {"GITHUB_SHA": MERGE, "REACHIN_WINDOWS_CORE_COVERAGE": f"full:{MERGE}"}
+        with patch.dict(os.environ, env, clear=True), patch.object(candidate, "run") as run:
+            self.assertEqual(candidate.finish(), 0)
+            run.assert_not_called()
+
+    def test_complement_only_exact_pass_names(self):
+        listing = "\n".join(f"{n}: test" for n in sorted(candidate.OMIT))
+        output = "\n".join(f"test {n} ... ok" for n in sorted(candidate.OMIT))
+        with patch.object(candidate, "run", side_effect=[
+            subprocess.CompletedProcess([], 0, listing), subprocess.CompletedProcess([], 0, output)
+        ]) as run, patch.object(candidate, "full") as full:
+            self.assertEqual(candidate.complement(), 0)
+            self.assertEqual(run.call_args_list[1].args[0],
+                             candidate.CORE + ["--lib", "--tests", "--", *candidate.INCLUDE_ARGS])
+            full.assert_not_called()
+
+    def test_complement_ignored_or_missing_falls_back_full(self):
+        listing = "\n".join(f"{n}: test" for n in sorted(candidate.OMIT))
+        output = "\n".join(f"test {n} ... ignored" for n in sorted(candidate.OMIT))
+        with patch.object(candidate, "run", side_effect=[
+            subprocess.CompletedProcess([], 0, listing), subprocess.CompletedProcess([], 0, output)
+        ]), patch.object(candidate, "full", return_value=0) as full:
+            self.assertEqual(candidate.complement(), 0)
+            full.assert_called_once_with("late-complement-execution-mismatch")
+
+    def test_real_complement_failure_is_not_hidden(self):
+        listing = "\n".join(f"{n}: test" for n in sorted(candidate.OMIT))
+        with patch.object(candidate, "run", side_effect=[
+            subprocess.CompletedProcess([], 0, listing), subprocess.CompletedProcess([], 101, "failure")
+        ]), patch.object(candidate, "full") as full:
+            self.assertEqual(candidate.complement(), 101)
+            full.assert_not_called()
 
 
 if __name__ == "__main__":
