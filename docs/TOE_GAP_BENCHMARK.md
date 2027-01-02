@@ -157,3 +157,22 @@ python3 -m unittest discover -s tools -p 'test_toe_gap_*.py' -v
 - **未标定几何代理**：所有距离、邻近率与桥接相对弦高均属纯几何观测，未包含实物织物张力、厚度压缩、皮肤软组织顺应性或鞋衬交互（物理标定见 `#19`）。
 - **开放壳体与离散采样边界**：连裤袜腰口天然开放，因此反向 `body_to_stocking` 无法证明内外符号（诚实输出 `unknown_topology`）；面积分层离散采样与三射线奇偶校验不能替代连续碰撞检测（CCD）或全局无自交证明。
 - **`Generic` 人台与外部人台**：`Generic` 因缺少远端趾裂过渡证据而保持显式 `UnsupportedDistalTransition` 回退；本基准覆盖内置三套 CC0 人台，尚未纳入自定义外部 MetaHuman/扫描体验收。
+
+
+## #119 同源面配对诊断（单独输出，不参与门禁）
+
+同一分区在拟合前后可能选择不同的三角面，面积变化也会重排分层采样。原 `suite-*.json` 的 P50/P95 描述各自分区的距离分布；即使输入来源一致，差值也不等于同一面点的位移。对两份由同一生产器保序生成的 schema 2 快照，另行执行：
+
+```sh
+python3 tools/toe_gap_paired.py \
+  --baseline-dir /tmp/reachin-118b/v2-baseline \
+  --contact-dir /tmp/reachin-118b/v2-contact \
+  --baseline-receipt /tmp/reachin-118b/suite-baseline.json \
+  --contact-receipt /tmp/reachin-118b/suite-contact.json \
+  --poses neutral,high_heel --lods 1,2 --regions right_toe_peak --samples 4096 \
+  --output /tmp/reachin-118b/paired-toe-peak.json
+```
+
+报告为独立的 `reachin.toe-gap-paired-diagnostic.v1`，保留两份 #118 原分区读数，同时提供两个固定面选样对照：整个 baseline 选区，以及 baseline/contact 选区交集。两个对照均按 baseline 面积冻结面序号与重心权重，以同一人体曲面的无符号距离比较两种姿态快照输出。列出增/退面序号、共同面积覆盖比例、分位数变化及逐点距离差。0.001 mm 只用于近/远/持平的诊断分箱，不是物理容差。
+
+要求两套清单/区域定义除路由一致、人体/配方字节相同，且两份 #118 收据逐用例的 OBJ/区域 SHA 匹配。配对还要求顶点数及有序面角点索引完全一致。任何缺证据、共同面为空或固定面退化均拒绝；不会覆盖现有输出。仅限已支持的 Standard/Athletic 和局部区域，不以 Generic 回退冒充材料地址。相同序号与权重不证明任意两份资产的材料身份；只在可信同生产器保序约定下解释。维持 #118 原始统计、报告契约和硬门限；不视为穿透、实物贴合、逐姿态重求解或宿主验收。

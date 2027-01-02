@@ -1,6 +1,6 @@
 # `tools/` Script Index
 
-Covers all 130 top-level scripts (`.py`/`.cjs`/`.rs`, including 40 `test_*.py` modules) plus `ci_main_shadow_policy.json`, 4 helper modules in `compare_blender_studio_lib/`, and 8 scripts in `reference_studio/` (2 test modules); fixtures are listed separately. A role in this index does not imply the script runs on every PR or that a synthetic fixture constitutes measured textile calibration.
+Covers all 130 top-level scripts (`.py`/`.cjs`/`.rs`, including 40 `test_*.py` modules) plus `ci_main_shadow_policy.json`, 4 helper modules in `compare_blender_studio_lib/`, and 10 scripts in `reference_studio/` (3 test modules); fixtures are listed separately. A role in this index does not imply the script runs on every PR or that a synthetic fixture constitutes measured textile calibration.
 
 ## CI Gates & Packaging
 
@@ -48,6 +48,7 @@ Covers all 130 top-level scripts (`.py`/`.cjs`/`.rs`, including 40 `test_*.py` m
 ## Reference studio and retained fixtures
 
 - [`reference_studio/`](reference_studio/): `reference_studio/capture.py`, `reference_studio/audit.py`, `reference_studio/host_checks.py`, `reference_studio/masks.py`, `reference_studio/prepare_control.py`, `reference_studio/demo.py` (synthetic smoke), and `reference_studio/test_audit.py`, `reference_studio/test_capture_evidence.py`. Read [the dual-reference baseline](../docs/DUAL_REFERENCE_BASELINE.md) before interpreting captures.
+- [Public neutral geometry budget control](reference_studio/GEOMETRY_BUDGET.md): `reference_studio/geometry_budget.py` and `reference_studio/test_geometry_budget.py`. Adjacent-tier ordinary GLB A/B/A, independent of the frozen posed references.
 - Frozen JSON fixtures: `fixtures/shoe_contact_reference_v1.json`, `fixtures/stack253_chart_u_v1.json`, `reference_studio/fixtures/CHARCOAL82D.json`, `reference_studio/fixtures/MIST55D.json`.
 
 See [docs/CLI_REFERENCE.md](../docs/CLI_REFERENCE.md) for `reachin-cli` subcommands and [docs/C_ABI.md](../docs/C_ABI.md) for the C ABI surface.

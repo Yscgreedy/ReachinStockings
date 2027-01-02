@@ -53,7 +53,7 @@ fn print_usage() {
         "  reachin-cli decoupled-dynamics (--spec <spec.json> [--preset <id>] | --recipe <path.rsk.json>) --out <dir> [--dt <sec>] [--max-level <0|1|2>]"
     );
     eprintln!(
-        "  reachin-cli adaptive-refinement --out <new-dir> [--preset <id> | --recipe <path.rsk.json>] [--budget <4x|16x|u32>] [--max-level <1|2|3>] [--curvature-weight <f32>] [--contact-weight <f32>] [--strain-weight <f32>] [--geometry-only] [--contact-reconstruct] [--body <path.obj|path.glb> [--body-axes <axes|auto> [--body-units <m|dm|cm|mm>]]]"
+        "  reachin-cli adaptive-refinement --out <new-dir> [--preset <id> | --recipe <path.rsk.json>] [--budget <4x|16x|u32>] [--max-level <1|2|3>] [--curvature-weight <f32>] [--contact-weight <f32>] [--strain-weight <f32>] [--geometry-only] [--contact-reconstruct] [--write-linear-objs] [--body <path.obj|path.glb> [--body-axes <axes|auto> [--body-units <m|dm|cm|mm>]]]"
     );
     eprintln!(
         "  reachin-cli export [--industrial <spec.json>] [--preset <id> | --recipe <path.rsk.json>] --out <dir> [--accessory-kit <id> | --accessories <path.rsk-acc.json>] [--resolution <u32>] [--normal <dx|gl>] [--fit-basis <preview|target-neutral>] [--style <photoreal|stylized|anime>] [--body <path.obj|path.glb>] [--body-axes <axes|auto> --body-units <m|dm|cm|mm>] [--runs <0.0..1.0>] [--optics-v1] [--blender-knit-axis | --toe-contact | --contact-render-surface] [--gltf-sheen <legacy|weighted>] [--coat-weight <auto|0..1>] [--specular-roughness <auto|0..1>] [--specular-weight <auto|0..1>] [--anisotropy <auto|0..1>] [--axis-rotation <auto|0..1>] [--micro-normal <auto|0..1>] [--roughness-variation <auto|0..1>] [--coat-roughness <auto|0..1>] [--strict-topology] [--display-scene [--display-camera <ex,ey,ez,tx,ty,tz>]]"

@@ -27,6 +27,8 @@ use reachin_geometry::{
     render_subdivision::SubdivisionLimits,
 };
 
+mod linear_obj;
+
 /// Requested target triangle budget for adaptive refinement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdaptiveBudgetSpec {
@@ -119,6 +121,7 @@ fn write_reports(
     out_dir: &Path,
     comparison_json: &str,
     error_map_json: &str,
+    extra_artifacts: &[(&str, String)],
 ) -> Result<(PathBuf, PathBuf), String> {
     if let Some(parent) = out_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|e| {
@@ -135,16 +138,20 @@ fn write_reports(
 
     let comparison_path = out_dir.join("comparison_report.json");
     let error_map_path = out_dir.join("error_map.json");
-    let mut created = Vec::with_capacity(2);
+    let mut created = Vec::with_capacity(2 + extra_artifacts.len());
     let write_result = (|| {
-        for (path, contents) in [
-            (&error_map_path, error_map_json),
-            (&comparison_path, comparison_json),
-        ] {
+        let reports = [
+            ("error_map.json", error_map_json),
+            ("comparison_report.json", comparison_json),
+        ];
+        for (name, contents) in reports.into_iter().chain(
+            extra_artifacts.iter().map(|(name, text)| (*name, text.as_str())),
+        ) {
+            let path = out_dir.join(name);
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(path)?;
+                .open(&path)?;
             created.push(path);
             file.write_all(contents.as_bytes())?;
         }
@@ -176,6 +183,25 @@ pub fn run_adaptive_refinement_benchmark(
     recipe: &Recipe,
     request: &AdaptiveBenchmarkRequest,
     out_dir: &Path,
+) -> Result<AdaptiveBenchmarkOutput, String> {
+    run_benchmark(recipe, request, out_dir, false)
+}
+
+/// Opt-in static, audited linear LOD0 OBJ witnesses of the actual comparison.
+pub fn run_adaptive_refinement_with_linear_objs(
+    recipe: &Recipe,
+    request: &AdaptiveBenchmarkRequest,
+    out_dir: &Path,
+) -> Result<AdaptiveBenchmarkOutput, String> {
+    linear_obj::validate_request(recipe, request)?;
+    run_benchmark(recipe, request, out_dir, true)
+}
+
+fn run_benchmark(
+    recipe: &Recipe,
+    request: &AdaptiveBenchmarkRequest,
+    out_dir: &Path,
+    write_linear_objs: bool,
 ) -> Result<AdaptiveBenchmarkOutput, String> {
     match fs::symlink_metadata(out_dir) {
         Ok(_) => return Err(output_already_exists(out_dir)),
@@ -243,7 +269,7 @@ pub fn run_adaptive_refinement_benchmark(
         silhouette: &recipe.silhouette,
         toe_cap_faces,
     };
-    let (_plan, error_map, budget_report) =
+    let (plan, error_map, budget_report) =
         AdaptiveSubdivisionPlan::build(&assets.lod0, &config, &inputs, limits)?;
 
     let cross_frame = if request.geometry_only {
@@ -267,8 +293,21 @@ pub fn run_adaptive_refinement_benchmark(
         .map_err(|e| format!("Failed to serialize comparison report: {e}"))?;
     let error_map_json = serde_json::to_string_pretty(&error_map)
         .map_err(|e| format!("Failed to serialize error map: {e}"))?;
+    let extra_artifacts = if write_linear_objs {
+        linear_obj::build(linear_obj::WitnessInputs {
+            source: &assets.lod0,
+            plan: &plan,
+            report: &report,
+            recipe,
+            comparison_json: &comparison_json,
+            error_map_json: &error_map_json,
+            limits,
+        })?
+    } else {
+        Vec::new()
+    };
     let (comparison_report_path, error_map_path) =
-        write_reports(out_dir, &comparison_json, &error_map_json)?;
+        write_reports(out_dir, &comparison_json, &error_map_json, &extra_artifacts)?;
 
     Ok(AdaptiveBenchmarkOutput {
         report,

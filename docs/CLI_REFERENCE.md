@@ -26,7 +26,7 @@ The [top-level `main` dispatch](../crates/reachin-cli/src/main.rs) is canonical.
 | `validate-industrial` | `validate_industrial` | Validate an industrial spec or recipe (optional `--coupon-json`) |
 | `dynamic-experiment` | `run_dynamic_experiment` | Run knee/ankle dynamic experiment (optional `--ablation`) |
 | `decoupled-dynamics` | `run_decoupled_dynamics` | Run decoupled dynamics report (`--max-level 0\|1\|2`) |
-| `adaptive-refinement` | `adaptive_refinement::run` | Run fixed-budget adaptive refinement benchmark and write `comparison_report.json` + `error_map.json` (see [ADAPTIVE_REFINEMENT.md](ADAPTIVE_REFINEMENT.md)) |
+| `adaptive-refinement` | `adaptive_refinement::run` | Run fixed-budget adaptive refinement benchmark and write `comparison_report.json` + `error_map.json` (opt-in `--write-linear-objs` for a bounded static OBJ comparison) (see [ADAPTIVE_REFINEMENT.md](ADAPTIVE_REFINEMENT.md)) |
 
 ## Export and body routing
 

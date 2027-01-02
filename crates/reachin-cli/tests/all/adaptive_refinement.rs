@@ -323,3 +323,178 @@ fn negative_controls_fail_closed() {
 
     assert!(!out.exists(), "failed runs must not create --out");
 }
+
+#[derive(Default)]
+struct TriangleObj {
+    positions: Vec<[f32; 3]>,
+    uv: Vec<[f32; 2]>,
+    normal_count: usize,
+    triangles: Vec<[usize; 3]>,
+}
+
+fn obj_components<'a, const N: usize>(fields: impl Iterator<Item = &'a str>) -> [f32; N] {
+    let values: Vec<f32> = fields.map(|x| x.parse().unwrap()).collect();
+    assert!(values.iter().all(|x| x.is_finite()));
+    values.try_into().unwrap()
+}
+
+fn hex_sha256(raw: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(raw).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn read_obj(out: &std::path::Path, receipt: &Value) -> TriangleObj {
+    let raw = fs::read_to_string(out.join(receipt["file"].as_str().unwrap())).unwrap();
+    assert_eq!(receipt["sha256"], hex_sha256(raw.as_bytes()));
+    let mut obj = TriangleObj::default();
+    for line in raw.lines() {
+        let mut fields = line.split_whitespace();
+        match fields.next() {
+            Some("v") => obj.positions.push(obj_components(fields)),
+            Some("vt") => obj.uv.push(obj_components(fields)),
+            Some("vn") => {
+                let n: [f32; 3] = obj_components(fields);
+                assert!(n.iter().any(|&x| x != 0.0));
+                obj.normal_count += 1;
+            }
+            Some("f") => {
+                let indices: Vec<_> = fields
+                    .map(|field| {
+                        let ids: Vec<usize> = field
+                            .split('/')
+                            .map(|x| x.parse::<usize>().unwrap().checked_sub(1).unwrap())
+                            .collect();
+                        assert_eq!(ids, vec![ids[0]; 3]);
+                        assert!(ids[0] < obj.positions.len());
+                        ids[0]
+                    })
+                    .collect();
+                obj.triangles.push(indices.try_into().unwrap());
+            }
+            Some("#" | "o") | None => {}
+            directive => panic!("unexpected OBJ directive {directive:?}"),
+        }
+    }
+    assert_eq!(obj.positions.len(), obj.uv.len());
+    assert_eq!(obj.positions.len(), obj.normal_count);
+    assert_eq!(obj.positions.len(), receipt["vertices"].as_u64().unwrap() as usize);
+    assert_eq!(obj.triangles.len(), receipt["triangles"].as_u64().unwrap() as usize);
+    obj
+}
+
+fn check_obj_lineage(source: &TriangleObj, derived: &TriangleObj, receipt: &Value) -> Vec<usize> {
+    let d = receipt["denominator"].as_u64().unwrap();
+    let witnesses = receipt["faces"].as_array().unwrap();
+    assert_eq!(witnesses.len(), derived.triangles.len());
+    let mut counts = vec![0usize; source.triangles.len()];
+    let mut areas = vec![0i64; counts.len()];
+    for (triangle, witness) in derived.triangles.iter().zip(witnesses) {
+        let parent = witness["source_face"].as_u64().unwrap() as usize;
+        counts[parent] += 1;
+        let parent_corners = source.triangles[parent];
+        let bary: [[u64; 3]; 3] = serde_json::from_value(witness["barycentric_num"].clone()).unwrap();
+        for (&v, b) in triangle.iter().zip(bary) {
+            assert_eq!(b.iter().sum::<u64>(), d);
+            let interp = |samples: [f32; 3]| {
+                (samples.iter().zip(b).map(|(&x, n)| f64::from(x) * n as f64).sum::<f64>()
+                    / d as f64) as f32
+            };
+            for j in 0..3 {
+                assert_eq!(derived.positions[v][j], interp(parent_corners.map(|i| source.positions[i][j])));
+            }
+            for j in 0..2 {
+                assert_eq!(derived.uv[v][j], interp(parent_corners.map(|i| source.uv[i][j])));
+            }
+        }
+        let [a, b, c] = bary.map(|b| b.map(|n| n as i64));
+        let area = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]);
+        assert!(area > 0);
+        areas[parent] += area;
+    }
+    assert!(areas.iter().all(|&area| area == (d * d) as i64));
+    counts
+}
+
+#[test]
+fn opt_in_emits_real_adaptive_linear_obj_and_same_cap_control() {
+    let out = temp_dir("linear_obj");
+    let output = cli()
+        .args([
+            "adaptive-refinement",
+            "--preset",
+            "sheer_20d_black",
+            "--geometry-only",
+            "--write-linear-objs",
+            "--budget",
+            "4x",
+            "--out",
+            out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 6);
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(out.join("linear_obj_receipt.json")).unwrap()).unwrap();
+    assert_eq!(receipt["schema_version"], 1);
+    assert_eq!(receipt["kind"], "static_linear_lod0_geometry_comparison");
+    assert_eq!(receipt["axes"], "right_handed_y_up");
+    assert_eq!(receipt["units"], "m");
+    let recipe = reachin_core::find_preset("sheer_20d_black").unwrap().to_json_pretty().unwrap();
+    assert_eq!(receipt["recipe_sha256"], hex_sha256(recipe.as_bytes()));
+    let report_raw = fs::read(out.join("comparison_report.json")).unwrap();
+    assert_eq!(receipt["comparison_report_sha256"], hex_sha256(&report_raw));
+    let map_raw = fs::read(out.join("error_map.json")).unwrap();
+    assert_eq!(receipt["error_map_sha256"], hex_sha256(&map_raw));
+    let report: Value = serde_json::from_slice(&report_raw).unwrap();
+    assert_linear_variants(&report);
+    assert_eq!(receipt["target_triangles"], report["target_triangles"]);
+    let source = read_obj(&out, &receipt["source"]);
+    let uniform = read_obj(&out, &receipt["uniform"]);
+    let adaptive = read_obj(&out, &receipt["adaptive"]);
+    assert_eq!(receipt["source"]["file"], "coarse_source.obj");
+    assert_eq!(receipt["uniform"]["file"], "uniform_linear.obj");
+    assert_eq!(receipt["adaptive"]["file"], "adaptive_linear.obj");
+    assert_eq!(
+        receipt["equal_actual_triangle_counts"],
+        uniform.triangles.len() == adaptive.triangles.len()
+    );
+    for (index, obj) in [(0, &source), (1, &uniform), (2, &adaptive)] {
+        assert_eq!(report["variants"][index]["triangles"], obj.triangles.len());
+        assert_eq!(report["variants"][index]["t_junction_count"], 0);
+        assert_eq!(report["variants"][index]["style_topology_matches"], true);
+    }
+    let uniform_counts = check_obj_lineage(&source, &uniform, &receipt["uniform"]);
+    let adaptive_counts = check_obj_lineage(&source, &adaptive, &receipt["adaptive"]);
+    assert!(uniform_counts.iter().all(|&count| count == 4));
+    assert!(adaptive_counts.iter().any(|&count| count < 4));
+    assert!(adaptive_counts.iter().any(|&count| count > 4));
+    assert_ne!(uniform_counts, adaptive_counts, "must not emit the uniform control twice");
+
+    let _ = fs::remove_dir_all(&out);
+}
+
+#[test]
+fn opt_in_refuses_unsupported_inputs_before_creating_output() {
+    let out = temp_dir("linear_obj_invalid");
+    for (args, needle) in [
+        (vec![], "requires --geometry-only"),
+        (vec!["--geometry-only", "--max-level", "3"], "max-level 1 or 2"),
+        (vec!["--geometry-only", "--contact-reconstruct"], "no --contact-reconstruct"),
+        (vec!["--geometry-only", "--preset", "glossy_oil_15d"], "closed thigh-high"),
+        (vec!["--geometry-only", "--body", "missing.obj"], "bundled Standard"),
+    ] {
+        let result = cli()
+            .args(["adaptive-refinement", "--write-linear-objs", "--out", out.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(needle),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(!out.exists());
+    }
+}
