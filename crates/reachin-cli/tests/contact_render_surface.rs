@@ -128,7 +128,7 @@ fn read_glb(glb: &Glb) -> Vec<Corner> {
 }
 
 fn area(tri: &[Corner]) -> [f64; 3] {
-    let delta = |k| std::array::from_fn::<_, 3, _>(|j| {
+    let delta = |k: usize| std::array::from_fn::<_, 3, _>(|j| {
         f64::from(tri[k].position[j]) - f64::from(tri[0].position[j])
     });
     let [a,b,c] = delta(1usize);
