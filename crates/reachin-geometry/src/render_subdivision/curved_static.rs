@@ -7,13 +7,14 @@ use crate::{
     conformal_clearance::BodySurface,
     mesher::{AssetProvenance, bind_leg},
     style_topology::{StyleTopology, inspect_subdivision_style_topology},
-    toe_closure::{ClosureStatus, ConstructorSide},
+    toe_closure::{CapSourceWitness, ClosureStatus, ConstructorSide},
     toe_contact_audit::validate_toe_surface_displacement,
 };
 use glam::DVec3;
 use reachin_body::LegSide;
 use reachin_core::{CutType, StockingSilhouette};
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MIN_SKIN_GAP_M: f64 = 0.0001;
 const MAX_MOVE_M: f64 = 0.00049;
@@ -83,32 +84,89 @@ fn immutable(a: &GarmentVertex, b: &GarmentVertex) -> bool {
 fn closed_cap_witness(source: &GeneratedMesh, provenance: &AssetProvenance) -> bool {
     let cap = &provenance.lod0_toe_cap_faces;
     let closure = &provenance.toe_closure;
+    let Some(witness) = &provenance.cap_source else {
+        return false;
+    };
     if cap.len() != source.tri_count()
+        || witness.sides.len() != source.vertex_count()
+        || witness.source_snapshot != CapSourceWitness::snapshot(source)
         || closure.status != ClosureStatus::ObservedRidge
         || !closure.missing_constructor_sides.is_empty()
+        || closure.ridges.len() != 2
     {
         return false;
     }
-    [ConstructorSide::PositiveX, ConstructorSide::NegativeX]
-        .into_iter()
-        .all(|side| {
-            closure.ridges.iter().any(|ridge| {
-                ridge.side == side
-                    && ridge.source_chain_edges_present
-                    && ridge.lods[0].exact_edge_pairs > 0
-            })
-        })
-        && [LegSide::Left, LegSide::Right].into_iter().all(|side| {
-            source
-                .indices
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .zip(cap)
-                .any(|(face, &marked)| {
-                    marked && face.iter().all(|&i| bind_leg(&source.vertices[i as usize]) == Some(side))
+    for (&face, &marked) in source.indices.as_chunks::<3>().0.iter().zip(cap) {
+        if marked != face.iter().any(|&i| witness.sides[i as usize].is_some()) {
+            return false;
+        }
+    }
+    [
+        (ConstructorSide::PositiveX, LegSide::Left),
+        (ConstructorSide::NegativeX, LegSide::Right),
+    ]
+    .into_iter()
+    .all(|(side, leg)| {
+        let Some(ridge) = closure.ridges.iter().find(|ridge| ridge.side == side) else {
+            return false;
+        };
+        let lod = &ridge.lods[0];
+        if !ridge.source_chain_edges_present
+            || lod.points.len() != ridge.source_vertices.len()
+            || lod.points.len() < 3
+            || lod.exact_edge_pairs == 0
+            || lod.points.iter().zip(&ridge.source_vertices).any(|(point, &id)| {
+                point.source_vertex != id || point.exact_vertices.iter().any(|&i| {
+                    source.vertices.get(i as usize).and_then(bind_leg) != Some(leg)
                 })
-        })
+            })
+        {
+            return false;
+        }
+        let incident_edges: BTreeSet<_> = source.indices.as_chunks::<3>().0.iter()
+            .zip(cap)
+            .filter(|(face, marked)| **marked
+                && face.iter().any(|&i| witness.sides[i as usize] == Some(side))
+                && face.iter().all(|&i| bind_leg(&source.vertices[i as usize]) == Some(leg)))
+            .flat_map(|(&[a, b, c], _)| [super::edge(a, b), super::edge(b, c), super::edge(c, a)])
+            .collect();
+        // Ridge endpoints can be original cut-loop corners rather than new
+        // cap points. Prove at least one actual consecutive retained ridge
+        // pair on the same-side marked cap surface, not a detached counter.
+        lod.points.windows(2).any(|pair| pair[0].exact_vertices.iter().any(|&a| {
+            pair[1].exact_vertices.iter().any(|&b| a != b
+                && (witness.sides[a as usize] == Some(side) || witness.sides[b as usize] == Some(side))
+                && incident_edges.contains(&super::edge(a,b)))
+        }))
+    })
+}
+
+fn locked_render_vertices(plan: &LinearSubdivisionPlan, source: &GeneratedMesh,
+                          linear: &GeneratedMesh, fitted: &[bool]) -> Vec<bool> {
+    let mut locked = vec![false; linear.vertex_count()];
+    locked[..source.vertex_count()].fill(true);
+    for (&face, reference) in linear.indices.as_chunks::<3>().0.iter().zip(&plan.references) {
+        if !fitted[reference.source_triangle as usize] {
+            for i in face {
+                locked[i as usize] = true;
+            }
+        }
+    }
+    // At the explicit 4× level every added sample is a raw-edge midpoint.
+    // Lock split chart copies and open/non-manifold edges separately from
+    // the solver. A seam does not need exactly coincident positions to lock.
+    let mut incidence = BTreeMap::new();
+    for &[a, b, c] in source.indices.as_chunks::<3>().0 {
+        for key in [super::edge(a,b), super::edge(b,c), super::edge(c,a)] {
+            *incidence.entry(key).or_insert(0usize) += 1;
+        }
+    }
+    for (i, sample) in plan.samples.iter().enumerate() {
+        if incidence.get(&super::edge(sample.vertices[0], sample.vertices[1])) != Some(&2) {
+            locked[source.vertex_count() + i] = true;
+        }
+    }
+    locked
 }
 
 impl LinearSubdivisionPlan {
@@ -150,15 +208,7 @@ impl LinearSubdivisionPlan {
             *keep &= matches!(partition, MaterialPartition::Calf | MaterialPartition::Knee)
                 && face.iter().all(|&i| (0.28..0.58).contains(&source.vertices[i as usize].s_param));
         }
-        let mut locked = vec![false; linear.vertex_count()];
-        locked[..source.vertex_count()].fill(true);
-        for (&face, reference) in linear.indices.as_chunks::<3>().0.iter().zip(&self.references) {
-            if !fitted[reference.source_triangle as usize] {
-                for i in face {
-                    locked[i as usize] = true;
-                }
-            }
-        }
+        let locked = locked_render_vertices(self, source, &linear, &fitted);
         // Only the internal solver views can omit the already checked zero deltas.
         let mut private_source = source.clone();
         private_source.squish_morph_deltas.clear();
@@ -261,5 +311,77 @@ impl LinearSubdivisionPlan {
                 body_to_garment_curved,
             },
         })
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generate_stocking_assets_with_provenance;
+    use reachin_body::BodySource;
+    use reachin_core::{BuiltinMannequin, Recipe};
+    use bytemuck::Zeroable;
+
+    #[test]
+    fn contact_render_surface_rejects_relocated_cap_mask_and_foreign_source() {
+        let mut r = Recipe::default();
+        r.pose.mannequin = BuiltinMannequin::Cc0FemaleStandard;
+        r.silhouette.cut_type = CutType::Pantyhose;
+        r.silhouette.s_end = 0.90;
+        r.silhouette.thigh_squish = 0.0;
+        r.silhouette.open_toe = false;
+        let body = BodySource::Bundled(r.pose.mannequin).load().unwrap();
+        let (assets, original) = generate_stocking_assets_with_provenance(&r, body.as_ref());
+        let source = assets.lod0;
+        assert!(closed_cap_witness(&source, &original));
+
+        let mut wrong = original.clone();
+        wrong.lod0_toe_cap_faces.fill(false);
+        for side in [LegSide::Left, LegSide::Right] {
+            let face_id = source.indices.as_chunks::<3>().0.iter().position(|face| {
+                face.iter().all(|&i| {
+                    let v = &source.vertices[i as usize];
+                    (0.60..0.80).contains(&v.s_param) && bind_leg(v) == Some(side)
+                })
+            }).unwrap();
+            wrong.lod0_toe_cap_faces[face_id] = true;
+        }
+        assert_eq!(wrong.lod0_toe_cap_faces.len(), original.lod0_toe_cap_faces.len());
+        assert!(!closed_cap_witness(&source, &wrong));
+        let mut altered = source.clone();
+        altered.vertices[0].position[1] += 0.00001;
+        assert!(!closed_cap_witness(&altered, &original));
+        let mut altered_ridge = original.clone();
+        // Old implementation trusted exact_edge_pairs while ignoring the mapping.
+        for point in &mut altered_ridge.toe_closure.ridges[0].lods[0].points {
+            point.exact_vertices.clear();
+        }
+        assert!(!closed_cap_witness(&source, &altered_ridge));
+    }
+
+    #[test]
+    fn contact_render_surface_locks_submicrometre_split_chart_midpoints() {
+        let vertices = [
+            [0.0,0.0,0.0], [1.0,0.0,0.0], [0.0,1.0,0.0],
+            [0.0,0.0,0.0000005], [1.0,0.0,0.0000005], [1.0,-1.0,0.0],
+        ].into_iter().enumerate().map(|(i, position)| GarmentVertex {
+            position, normal: [0.0,0.0,1.0], uv: [position[0],position[1]],
+            joints: [i as u16,0,0,0], weights: [1.0,0.0,0.0,0.0], ..GarmentVertex::zeroed()
+        }).collect::<Vec<_>>();
+        let source = GeneratedMesh {
+            name: "split-chart".into(), vertices, quads: vec![], indices: vec![0,1,2,4,3,5],
+            squish_morph_deltas: vec![],
+        };
+        let plan = LinearSubdivisionPlan::new(&source.indices, source.vertex_count(), 1, Default::default()).unwrap();
+        let linear = plan.apply_pair(&source, None).unwrap().0;
+        let locked = locked_render_vertices(&plan, &source, &linear, &[true; 2]);
+        let midpoints: Vec<_> = plan.samples.iter().enumerate().filter_map(|(i, sample)| {
+            matches!(super::super::edge(sample.vertices[0],sample.vertices[1]),[0,1]|[3,4])
+                .then_some(source.vertex_count() + i)
+        }).collect();
+        assert_eq!(midpoints.len(), 2);
+        assert_ne!(linear.vertices[midpoints[0]].position, linear.vertices[midpoints[1]].position);
+        assert!(midpoints.into_iter().all(|i| locked[i]));
     }
 }

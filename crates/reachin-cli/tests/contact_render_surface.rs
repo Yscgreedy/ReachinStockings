@@ -4,6 +4,7 @@ use reachin_core::{
 };
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -87,22 +88,109 @@ impl Glb {
     }
 }
 
-fn obj_positions(path: &Path) -> Vec<[f32; 3]> {
-    let mut points = Vec::new();
+#[derive(Debug, PartialEq)]
+struct Corner {
+    position: [f32; 3],
+    uv: [f32; 2],
+    normal: [f32; 3],
+}
+
+fn obj_corners(path: &Path) -> Vec<Corner> {
+    let (mut points, mut uv, mut normals) = (Vec::new(), Vec::new(), Vec::new());
     let mut corners = Vec::new();
     for line in fs::read_to_string(path).unwrap().lines() {
         let mut fields = line.split_whitespace();
         match fields.next() {
-            Some("v") => points.push(std::array::from_fn(|_| fields.next().unwrap().parse().unwrap())),
+            Some("v") => points.push(std::array::from_fn(|_| fields.next().unwrap().parse::<f32>().unwrap())),
+            Some("vt") => uv.push(std::array::from_fn(|_| fields.next().unwrap().parse::<f32>().unwrap())),
+            Some("vn") => normals.push(std::array::from_fn(|_| fields.next().unwrap().parse::<f32>().unwrap())),
             Some("f") => {
-                let face: Vec<_> = fields.map(|v| v.split('/').next().unwrap().parse::<usize>().unwrap()).collect();
+                let face: Vec<_> = fields.map(|v| {
+                    let [p, u, n]: [usize; 3] = v.split('/').map(|i| i.parse().unwrap())
+                        .collect::<Vec<_>>().try_into().unwrap();
+                    let [u, v] = uv[u - 1];
+                    Corner { position: points[p - 1], uv: [u, 1.0 - v], normal: normals[n - 1] }
+                }).collect();
                 assert_eq!(face.len(), 3);
-                corners.extend(face.into_iter().map(|i| points[i - 1]));
+                corners.extend(face);
             }
             _ => (),
         }
     }
     corners
+}
+
+fn read_glb(glb: &Glb) -> Vec<Corner> {
+    glb.per_corner("POSITION", 5126, "VEC3", 12).into_iter().map(floats::<3>)
+        .zip(glb.per_corner("TEXCOORD_0", 5126, "VEC2", 8).into_iter().map(floats::<2>))
+        .zip(glb.per_corner("NORMAL", 5126, "VEC3", 12).into_iter().map(floats::<3>))
+        .map(|((position,uv),normal)| Corner { position, uv, normal }).collect()
+}
+
+fn area(tri: &[Corner]) -> [f64; 3] {
+    let delta = |k| std::array::from_fn::<_, 3, _>(|j| {
+        f64::from(tri[k].position[j]) - f64::from(tri[0].position[j])
+    });
+    let [a,b,c] = delta(1usize);
+    let [d,e,f] = delta(2usize);
+    [b*f-c*e, c*d-a*f, a*e-b*d]
+}
+
+fn verify_refinement_scope(recipe: &Recipe, linear: &[Corner], curved: &[Corner]) -> usize {
+    // Generate the trusted ordinary source from the request, not the curve
+    // receipt. Independently reconstruct the four ordered child triangles.
+    let source = reachin_geometry::generate_stocking_assets(recipe).lod0;
+    let faces = source.indices.as_chunks::<3>().0;
+    assert_eq!(faces.len() * 12, linear.len());
+    assert_eq!(linear.len(), curved.len());
+    let pair = |a: u32, b: u32| [a.min(b), a.max(b)];
+    let eligible = |f: &[u32;3]| f.iter().all(|&i| {
+        (0.28..0.58).contains(&source.vertices[i as usize].s_param)
+    });
+    let mut incident = BTreeMap::<[u32;2], (usize,bool)>::new();
+    for f in faces {
+        let [a,b,c] = *f;
+        for edge in [pair(a,b),pair(b,c),pair(c,a)] {
+            let status = incident.entry(edge).or_insert((0,true));
+            status.0 += 1;
+            status.1 &= eligible(f);
+        }
+    }
+    let bits = |v: [f32;3]| v.map(f32::to_bits);
+    let midpoint = |a: [f32;3], b: [f32;3]| std::array::from_fn(|i| {
+        ((f64::from(a[i]) + f64::from(b[i])) * 0.5) as f32
+    });
+    let (mut moved, mut protected) = (0,0);
+    let mut changed_faces = 0;
+    for ((f, old), new) in faces.iter().zip(linear.chunks_exact(12)).zip(curved.chunks_exact(12)) {
+        let [a,b,c] = *f;
+        let [p,q,r] = f.map(|i| source.vertices[i as usize].position);
+        let ab = (midpoint(p,q), Some(pair(a,b)));
+        let bc = (midpoint(q,r), Some(pair(b,c)));
+        let ca = (midpoint(r,p), Some(pair(c,a)));
+        let expected = [(p,None),ab,ca, ab,bc,ca, ca,bc,(r,None), ab,(q,None),bc];
+        for ((old,new),(expect,edge)) in old.iter().zip(new).zip(expected) {
+            assert_eq!(old.position, expect, "linear parent and dyadic child differ");
+            if edge.is_none_or(|e| incident[&e] != (2,true)) {
+                assert_eq!(bits(old.position), bits(new.position), "protected corner moved");
+                assert_eq!(bits(old.normal), bits(new.normal), "protected corner normal changed");
+                protected += 1;
+            } else if bits(old.position) != bits(new.position) {
+                moved += 1;
+            }
+        }
+        for (ta,tb) in old.chunks_exact(3).zip(new.chunks_exact(3)) {
+            if ta.iter().zip(tb).any(|(a,b)| bits(a.position) != bits(b.position)) {
+                let (a,b) = (area(ta),area(tb));
+                let p = a.iter().zip(b).map(|(&x,y)| x*y).sum::<f64>();
+                let n = a.into_iter().map(|x| x*x).sum::<f64>();
+                assert!(n > 0.0 && p >= 0.9*n, "changed face altered orientation/area");
+                changed_faces += 1;
+            }
+        }
+    }
+    assert!(moved > 0 && protected > 0);
+    changed_faces
 }
 
 #[test]
@@ -130,28 +218,26 @@ fn contact_render_surface_changes_actual_4x_glb_and_obj_without_changing_domains
     assert!(receipt["max_move_m"].as_f64().unwrap() <= 0.00049);
     let a = Glb::new(&linear.join("stocking_lod0.glb"));
     let b = Glb::new(&curved.join("stocking_lod0.glb"));
-    let before = a.per_corner("POSITION", 5126, "VEC3", 12);
-    let after = b.per_corner("POSITION", 5126, "VEC3", 12);
-    let changed_faces = before.chunks_exact(3).zip(after.chunks_exact(3)).filter(|(a,b)| a != b).count();
+    let before = read_glb(&a);
+    let after = read_glb(&b);
+    let changed_faces = verify_refinement_scope(&recipe, &before, &after);
     assert!(changed_faces > 0 && changed_faces < after.len()/3);
     assert_eq!(changed_faces, num(&receipt["changed_triangles"]));
     assert_eq!(after.len()/3, num(&c["lod_budgets"]["lod0_tris"]));
     for (key, comp, shape, width) in [("TEXCOORD_0",5126,"VEC2",8),("JOINTS_0",5123,"VEC4",8),("WEIGHTS_0",5126,"VEC4",16)] {
         assert!(a.per_corner(key, comp, shape, width) == b.per_corner(key, comp, shape, width), "{key}");
     }
-    let n = b.per_corner("NORMAL", 5126, "VEC3", 12);
-    let t = b.per_corner("TANGENT", 5126, "VEC4", 16);
-    assert!(a.per_corner("NORMAL", 5126, "VEC3", 12) != n);
-    for (n,t) in n.into_iter().map(floats::<3>).zip(t.into_iter().map(floats::<4>)) {
+    assert!(before.iter().zip(&after).any(|(a,b)| a.normal != b.normal));
+    for (v,t) in after.iter().zip(b.per_corner("TANGENT", 5126, "VEC4", 16).into_iter().map(floats::<4>)) {
+        let n = v.normal;
         assert!(n.into_iter().chain(t).all(f32::is_finite));
         assert!((n.iter().map(|x| x*x).sum::<f32>() - 1.0).abs() < 1e-4);
+        assert!((t[..3].iter().map(|x| x*x).sum::<f32>() - 1.0).abs() < 1e-4);
         assert!((n[0]*t[0] + n[1]*t[1] + n[2]*t[2]).abs() < 1e-4);
         assert_eq!(t[3].abs(), 1.0);
     }
-    for (package, triangles) in [(&linear, before), (&curved, after)] {
-        assert_eq!(obj_positions(&package.join("stocking_subd.obj")),
-            triangles.into_iter().map(floats::<3>).collect::<Vec<_>>());
-    }
+    assert_eq!(obj_corners(&linear.join("stocking_subd.obj")), before);
+    assert_eq!(obj_corners(&curved.join("stocking_subd.obj")), after);
     for filename in ["stocking_lod1.glb","stocking_lod2.glb","openpbr_material.json"] {
         assert!(fs::read(linear.join(filename)).unwrap() == fs::read(curved.join(filename)).unwrap(), "{filename}");
     }

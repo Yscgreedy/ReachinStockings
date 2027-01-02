@@ -335,6 +335,7 @@ pub struct AssetProvenance {
     /// Exact constructor provenance: true iff the LOD0 triangle touches a
     /// constructed closed-toe bridge/cap vertex (never a spatial heuristic).
     pub lod0_toe_cap_faces: Vec<bool>,
+    pub(crate) cap_source: Option<crate::toe_closure::CapSourceWitness>,
     pub toe_closure: ToeClosureDiagnostic,
 }
 
@@ -361,9 +362,13 @@ pub fn generate_stocking_assets_with_provenance(
         lod1: None,
         lod2: None,
         lod0_toe_cap_faces: vec![false; assets.lod0.tri_count()],
+        cap_source: None,
         toe_closure: diagnostic.clone(),
     });
     provenance.toe_closure = diagnostic;
+    if let Some(witness) = &mut provenance.cap_source {
+        witness.source_snapshot = crate::toe_closure::CapSourceWitness::snapshot(&assets.lod0);
+    }
     (assets, provenance)
 }
 
@@ -800,29 +805,27 @@ pub(crate) fn build_unsolved_with_provenance(
             lod1_fates,
             lod2_fates,
         ) {
-            let mut is_toe_cap_vert = vec![false; lod0.vertices.len()];
+            let mut cap_sides = vec![None; lod0.vertices.len()];
             for (vi, origin) in trace.clip_origins.iter().enumerate() {
                 if let crate::toe_closure::ClipOrigin::Original { source_vertex, .. } = *origin
-                    && trace
-                        .ridges
-                        .iter()
-                        .any(|r| r.cap_vertices.contains(&source_vertex))
-                    && let Some(slot) = is_toe_cap_vert.get_mut(vi)
+                    && let Some(ridge) = trace.ridges.iter().find(|r| r.cap_vertices.contains(&source_vertex))
+                    && let Some(slot) = cap_sides.get_mut(vi)
                 {
-                    *slot = true;
+                    *slot = Some(ridge.side);
                 }
             }
-            let lod0_toe_cap_faces: Vec<bool> = lod0
-                .indices
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|tri| tri.iter().any(|&v| is_toe_cap_vert.get(v as usize).copied().unwrap_or(false)))
+            let lod0_toe_cap_faces: Vec<bool> = lod0.indices.as_chunks::<3>().0.iter()
+                .map(|tri| tri.iter().any(|&v| cap_sides.get(v as usize).is_some_and(Option::is_some)))
                 .collect();
             *provenance_out = Some(AssetProvenance {
                 lod1: Some(build_simplification_map(d1, f1, lod1.tri_count())),
                 lod2: Some(build_simplification_map(d2, f2, lod2.tri_count())),
                 lod0_toe_cap_faces,
+                cap_source: Some(crate::toe_closure::CapSourceWitness {
+                    sides: cap_sides,
+                    // Filled after the ordinary static solve, in the actual exported source domain.
+                    source_snapshot: [0; 32],
+                }),
                 toe_closure: ToeClosureDiagnostic::default(),
             });
         }
@@ -911,6 +914,7 @@ pub(crate) fn build_unsolved_with_provenance(
             lod1: None,
             lod2: None,
             lod0_toe_cap_faces,
+            cap_source: None,
             toe_closure: ToeClosureDiagnostic::default(),
         });
     }
