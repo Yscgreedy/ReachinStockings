@@ -38,6 +38,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           filter: blob:none
+      - name: Verify Windows core candidate synthetic controls
+        run: python3 -m unittest discover -s tools -p test_ci_windows_core_candidate.py -v
       - name: Classify change tier and select Windows jobs
         id: classify
         shell: bash
@@ -62,14 +64,30 @@ jobs:
     if: needs.classify.outputs.win_core == 'true'
     runs-on: windows-latest
     timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: ${{ (github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.user.id == 85041364 && github.event.pull_request.head.repo.id == 1509435992 && vars.REACHIN_WINDOWS_CORE_DEDUPE == '1' && vars.REACHIN_WINDOWS_CORE_DEDUPE_ANCHOR != '') && '0' || '1' }}
+          persist-credentials: false
       - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: windows-checks-opt1-v2
       - name: Run 7-crate Windows core test suite
+        id: core_full
+        if: ${{ !(github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.user.id == 85041364 && github.event.pull_request.head.repo.id == 1509435992 && vars.REACHIN_WINDOWS_CORE_DEDUPE == '1' && vars.REACHIN_WINDOWS_CORE_DEDUPE_ANCHOR != '') }}
         run: cargo +stable-x86_64-pc-windows-msvc test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli
+      - name: Evaluate opt-in Windows core remaining partition or run full suite
+        id: core_candidate
+        if: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.user.id == 85041364 && github.event.pull_request.head.repo.id == 1509435992 && vars.REACHIN_WINDOWS_CORE_DEDUPE == '1' && vars.REACHIN_WINDOWS_CORE_DEDUPE_ANCHOR != '' }}
+        env:
+          REACHIN_WINDOWS_CORE_DEDUPE: ${{ vars.REACHIN_WINDOWS_CORE_DEDUPE }}
+          REACHIN_WINDOWS_CORE_DEDUPE_ANCHOR: ${{ vars.REACHIN_WINDOWS_CORE_DEDUPE_ANCHOR }}
+        run: python tools/ci_windows_core_candidate.py start
       - run: cargo +stable-x86_64-pc-windows-msvc build --locked -p reachin-cli -p reachin-ffi
       - run: python crates/reachin-ffi/clients/python_client.py --lib target\debug\reachin_ffi.dll
       - name: Execute additive multi-item Python client against the Windows DLL
@@ -92,6 +110,31 @@ jobs:
             if ($original -ne $replay) { throw 'Replayed GLB differs from the original' }
           } finally {
             Pop-Location
+          }
+      # Only the successfully executed candidate start can require late
+      # receipt resolution, even if an operator changes the opt-in variable.
+      - name: Complete opt-in Windows core partition after Linux receipt or exact complement
+        id: core_candidate_finish
+        if: steps.core_candidate.outcome == 'success'
+        env:
+          REACHIN_WINDOWS_CORE_DEDUPE: ${{ vars.REACHIN_WINDOWS_CORE_DEDUPE }}
+          REACHIN_WINDOWS_CORE_DEDUPE_ANCHOR: ${{ vars.REACHIN_WINDOWS_CORE_DEDUPE_ANCHOR }}
+          REACHIN_WINDOWS_CORE_COVERAGE: ${{ steps.core_candidate.outputs.coverage }}
+          REACHIN_CORE_RECEIPT_TOKEN: ${{ github.token }}
+        run: python tools/ci_windows_core_candidate.py finish
+      - name: Verify Windows core execution route finished
+        shell: pwsh
+        env:
+          CORE_FULL: ${{ steps.core_full.outcome }}
+          CORE_CANDIDATE: ${{ steps.core_candidate.outcome }}
+          CORE_FINISH: ${{ steps.core_candidate_finish.outcome }}
+        run: |
+          if ($env:CORE_FULL -ceq 'success' -and $env:CORE_CANDIDATE -ceq 'skipped' -and $env:CORE_FINISH -ceq 'skipped') {
+            Write-Host 'Windows core default full coverage finished.'
+          } elseif ($env:CORE_FULL -ceq 'skipped' -and $env:CORE_CANDIDATE -ceq 'success' -and $env:CORE_FINISH -ceq 'success') {
+            Write-Host 'Windows core candidate coverage finished after ABI/path checks.'
+          } else {
+            throw 'Windows core route did not finish exactly one complete coverage path.'
           }
 
   # Standalone Studio workspace tests, build, and launcher CLI check.

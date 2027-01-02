@@ -98,6 +98,11 @@ WORK_WITNESSES = {
 # The live profile adds new semantic receipts as well as new policy blobs.
 # Keep the historical fixed sample on its original step contract.
 LIVE_WITNESSES = {
+    "windows-core-and-existing-gates": {
+        "Verify Windows core execution route finished",
+        "Execute additive multi-item Python client against the Windows DLL",
+        "Export and replay from a Windows path with Unicode and spaces",
+    },
     "windows-studio-rust": {"Build standalone Studio native library", "Verify Launch-Studio.cmd CLI help"},
     "studio-ui-typecheck": {
         "Restore independent NSH Windows package runner cache",
@@ -133,6 +138,12 @@ TYPECHECK_MAIN_SAVES = {
 }
 FORK_CARRIER = "Install pinned official Blender 5.3 for preselected external fork PR"
 WEAR_UPLOAD = "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
+WINDOWS_WORKFLOW = ".github/workflows/windows-checks.yml"
+WINDOWS_CORE_LEGACY = "Run 7-crate Windows core test suite"
+WINDOWS_CORE_START = "Evaluate opt-in Windows core remaining partition or run full suite"
+WINDOWS_CORE_FINISH = "Complete opt-in Windows core partition after Linux receipt or exact complement"
+WINDOWS_CORE_ROUTE = "Verify Windows core execution route finished"
+WINDOWS_CORE_CLASSIFIER = "Verify Windows core candidate synthetic controls"
 
 
 def live_optional_steps(name, steps, route):
@@ -142,6 +153,17 @@ def live_optional_steps(name, steps, route):
         require(len(matches) == 1, "missing-or-duplicate-conditional-step")
         return matches[0]
 
+    if name == "windows-core-and-existing-gates":
+        # The current Windows PR workflow can choose an experimental partition.
+        # Only an actual original full run with both alternate steps skipped is
+        # reusable evidence. A successful candidate (including its full fallback)
+        # is not the legacy receipt. Never infer coverage from the aggregate alone.
+        require(conclusion(WINDOWS_CORE_LEGACY) == "success"
+                and conclusion(WINDOWS_CORE_START) == "skipped"
+                and conclusion(WINDOWS_CORE_FINISH) == "skipped"
+                and conclusion(WINDOWS_CORE_ROUTE) == "success",
+                "windows-core-nonlegacy-route-not-reusable")
+        return {WINDOWS_CORE_START, WINDOWS_CORE_FINISH}
     if name == "shard-native-rig":
         capture, retention = (conclusion(step_name) for step_name in FULL_LEG_STEPS)
         require(capture == retention and capture in ("success", "skipped"),
@@ -512,6 +534,8 @@ def validate_job(job, run, checks, enabled, merged_at, policy, route):
     if policy.get("profile") == LIVE_PROFILE:
         optional.update(live_optional_steps(name, steps, route))
         witnesses.update(LIVE_WITNESSES.get(name, set()))
+        if run.get("path") == WINDOWS_WORKFLOW and name == "classify":
+            witnesses.add(WINDOWS_CORE_CLASSIFIER)
     require(bool(steps) and len({s["number"] for s in steps}) == len(steps)
             and all(s["status"] == "completed" and
                     (s["conclusion"] == "success" or

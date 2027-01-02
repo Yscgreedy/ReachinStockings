@@ -474,6 +474,84 @@ class LiveRebaselineTest(unittest.TestCase):
     def check(self, job, names, statuses, studio_ui=False):
         return shadow.live_optional_steps(job, self.steps(names, statuses), {"studio_ui": studio_ui})
 
+    def windows_core_job(self, *, live=True):
+        _, _, data = fixture()
+        job = data[JOBS]["jobs"][1]
+        check = data[CHECKS]["check_runs"][1]
+        job["name"] = check["name"] = "windows-core-and-existing-gates"
+        job["labels"] = ["windows-latest"]
+        run = data[RUNS]["workflow_runs"][0]
+        run["path"] = shadow.WINDOWS_WORKFLOW
+        names = [shadow.CHECKOUT, shadow.WINDOWS_CORE_LEGACY]
+        if live:
+            names += [shadow.WINDOWS_CORE_START,
+                      "Execute additive multi-item Python client against the Windows DLL",
+                      "Export and replay from a Windows path with Unicode and spaces",
+                      shadow.WINDOWS_CORE_FINISH, shadow.WINDOWS_CORE_ROUTE]
+        optional = {shadow.WINDOWS_CORE_START, shadow.WINDOWS_CORE_FINISH}
+        job["steps"] = [step(1, "Set up job")] + [
+            step(i + 2, name, "skipped" if name in optional else "success")
+            for i, name in enumerate(names)]
+        return job, run, {job["id"]: check}
+
+    def test_windows_core_default_off_only_exact_alternate_skips(self):
+        names = [shadow.WINDOWS_CORE_LEGACY, shadow.WINDOWS_CORE_START,
+                 shadow.WINDOWS_CORE_FINISH, shadow.WINDOWS_CORE_ROUTE]
+        self.assertEqual(self.check("windows-core-and-existing-gates", names,
+                         ["success", "skipped", "skipped", "success"]), set(names[1:3]))
+        for statuses in (
+            ("skipped", "success", "success", "success"),  # active candidate
+            ("success", "success", "success", "success"),  # both run
+            ("success", "skipped", "success", "success"),  # unmatched finish
+            ("success", "skipped", "skipped", "skipped"),  # assertion absent
+        ):
+            with self.subTest(statuses=statuses):
+                with self.assertRaisesRegex(shadow.KeepFull, "windows-core-nonlegacy-route-not-reusable"):
+                    self.check("windows-core-and-existing-gates", names, statuses)
+        with self.assertRaisesRegex(shadow.KeepFull, "missing-or-duplicate-conditional-step"):
+            self.check("windows-core-and-existing-gates", names + [names[1]],
+                       ["success", "skipped", "skipped", "success", "skipped"])
+
+    def test_windows_core_exact_default_receipt_gate_and_actual_abi_path(self):
+        job, run, checks = self.windows_core_job()
+        args = (job, run, checks, True, shadow.timestamp(MERGED), {"profile": shadow.LIVE_PROFILE}, {})
+        self.assertIsNotNone(shadow.validate_job(*args))
+        original = list(job["steps"])
+        # The original named work and route assertion cannot be replaced by a
+        # successful aggregate or an alternate candidate's success.
+        for witness in (shadow.WINDOWS_CORE_LEGACY, shadow.WINDOWS_CORE_ROUTE,
+                        "Execute additive multi-item Python client against the Windows DLL",
+                        "Export and replay from a Windows path with Unicode and spaces"):
+            job["steps"] = [s for s in original if s["name"] != witness]
+            with self.subTest(witness=witness), self.assertRaises(shadow.KeepFull):
+                shadow.validate_job(*args)
+        job["steps"] = original + [step(99, "unreviewed conditional", "skipped")]
+        with self.assertRaisesRegex(shadow.KeepFull, "unexpected-skipped-or-incomplete-step"):
+            shadow.validate_job(*args)
+
+    def test_windows_core_historical_does_not_acquire_live_route(self):
+        job, run, checks = self.windows_core_job(live=False)
+        args = (job, run, checks, True, shadow.timestamp(MERGED), {}, {})
+        self.assertIsNotNone(shadow.validate_job(*args))
+        job["steps"].append(step(99, shadow.WINDOWS_CORE_START, "skipped"))
+        with self.assertRaisesRegex(shadow.KeepFull, "unexpected-skipped-or-incomplete-step"):
+            shadow.validate_job(*args)
+
+    def test_windows_classifier_candidate_controls_live_only(self):
+        _, _, data = fixture()
+        job = data[JOBS]["jobs"][1]
+        check = data[CHECKS]["check_runs"][1]
+        job["name"] = check["name"] = "classify"
+        run = data[RUNS]["workflow_runs"][0]
+        run["path"] = shadow.WINDOWS_WORKFLOW
+        job["steps"] = [step(1, "Set up job"), step(2, shadow.CHECKOUT)]
+        args = (job, run, {job["id"]: check}, True, shadow.timestamp(MERGED))
+        self.assertIsNotNone(shadow.validate_job(*args, {}, {}))
+        with self.assertRaisesRegex(shadow.KeepFull, "missing-job-work-witness"):
+            shadow.validate_job(*args, {"profile": shadow.LIVE_PROFILE}, {})
+        job["steps"].append(step(3, shadow.WINDOWS_CORE_CLASSIFIER))
+        self.assertIsNotNone(shadow.validate_job(*args, {"profile": shadow.LIVE_PROFILE}, {}))
+
     def test_new_main_only_cache_saves_must_not_run_in_pr(self):
         names = sorted(shadow.TYPECHECK_MAIN_SAVES)
         self.assertEqual(self.check("studio-ui-typecheck", names, ["skipped"] * len(names)), set(names))

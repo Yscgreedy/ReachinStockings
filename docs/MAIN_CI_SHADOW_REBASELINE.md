@@ -79,3 +79,16 @@ and retention success. Unit fixtures test both positive and refusal cases.
    evidence for unchanged merge-before-main coverage.
 
 This tranche provides no gate outputs, conditional skipping or savings claim.
+
+### Windows named-core candidate compatibility (#479)
+
+The live Windows workflow pin alone is updated to the independently reviewed
+late-binding candidate workflow. The original seven-crate work witness must
+succeed; both alternate candidate steps must be explicitly skipped, and the
+exclusive route assertion and original ABI/path witnesses must succeed. The
+Windows classifier must execute the new synthetic candidate controls. A
+successful opt-in candidate, including its internal fallback to the full suite,
+is deliberately not interchangeable with an actual legacy full-step receipt:
+Shadow keeps full work. The fixed historical #411 policy and step predicates,
+other live fingerprints and report-only behavior are unchanged. No actual
+activation or repository variable change is authorized by this compatibility.
