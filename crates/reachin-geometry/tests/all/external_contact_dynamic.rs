@@ -135,7 +135,11 @@ fn issue_141_simultaneous_motion_midstep_crossing_is_blocked_and_rolled_back() {
 #[test]
 fn open_thin_sheet_two_sided_crossing_both_orientations_blocked() {
     let (sheet_verts, sheet_tris) = thin_sheet_quad(0.0, 0.05, 0.05);
-    let sock_low = vec![[-0.01, -0.02, -0.01], [0.01, -0.02, -0.01], [0.0, -0.02, 0.01]];
+    let sock_low = vec![
+        [-0.01, -0.02, -0.01],
+        [0.01, -0.02, -0.01],
+        [0.0, -0.02, 0.01],
+    ];
     let sock_high = vec![[-0.01, 0.02, -0.01], [0.01, 0.02, -0.01], [0.0, 0.02, 0.01]];
     let sock_tris = vec![[0, 1, 2]];
 
@@ -206,20 +210,21 @@ fn fixed_2s_knee_ankle_flex_replay_with_midrun_removal_and_reset() {
     assert_eq!(report.total_rollbacks, 0);
     assert!(report.total_ccd_certificates > 0);
     assert!(report.total_target_removed_events >= 1);
-    assert!(report
-        .frames
-        .iter()
-        .any(|f| f.feasibility_status == FeasibilityStatus::ResetToBaseline));
+    assert!(
+        report
+            .frames
+            .iter()
+            .any(|f| f.feasibility_status == FeasibilityStatus::ResetToBaseline)
+    );
 
     let reset_frame = report
         .frames
         .iter()
         .find(|f| f.target_removed_events > 0)
         .expect("must emit a target removal event");
-    assert!(reset_frame
-        .outcomes
-        .iter()
-        .any(|o| matches!(o, StepOutcome::TargetRemoved { collider_id } if collider_id == "shoe_plate")));
+    assert!(reset_frame.outcomes.iter().any(
+        |o| matches!(o, StepOutcome::TargetRemoved { collider_id } if collider_id == "shoe_plate")
+    ));
 }
 
 #[test]
@@ -260,7 +265,10 @@ fn stale_target_topology_revision_reset_and_timestamp_regression_controls() {
         &ReplayConfig::default(),
     )
     .expect_err("timestamp regression must be rejected");
-    assert!(matches!(err, DynamicReplayError::InvalidTimestampSequence(_)));
+    assert!(matches!(
+        err,
+        DynamicReplayError::InvalidTimestampSequence(_)
+    ));
 
     let sock_frames = vec![
         SockMotionFrame {
@@ -590,6 +598,30 @@ fn target_removal_baseline_reset_blocked_by_remaining_active_obstacle() {
         FeasibilityStatus::RolledBackContact | FeasibilityStatus::RolledBackUnknown
     ));
     assert_eq!(rep.final_sock_vertices, sock_safe);
+
+    // Control: the requested pose crosses B, but the selected reset path
+    // does not. Only the trajectory that will be applied is relevant.
+    let mut lower_obstacles = obs_frames;
+    for p in &mut lower_obstacles[1].colliders[0].base_vertices {
+        p[1] = -0.015;
+    }
+    let mut irrelevant_target = sock_frames;
+    for p in &mut irrelevant_target[1].vertices {
+        p[1] = -0.04;
+    }
+    let good = run_external_contact_replay(
+        &sock_baseline,
+        &sock_tris,
+        &irrelevant_target,
+        &lower_obstacles,
+        &ReplayConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        good.frames[1].feasibility_status,
+        FeasibilityStatus::ResetToBaseline
+    );
+    assert_eq!(good.final_sock_vertices, sock_baseline);
 }
 
 #[test]
@@ -638,6 +670,7 @@ fn exact_triangle_triangle_replay_metrics_catch_non_centroid_piercing() {
     .expect("replay should report exact metrics");
     assert_eq!(rep.total_rollbacks, 1);
     assert_eq!(rep.frames[0].min_distance_m, 0.0);
+    assert!(rep.frames[0].uncertified_distance_pairs > 0);
     assert!((rep.frames[0].penetration_area_m2 - sock_area).abs() < 1e-12);
 }
 
@@ -680,4 +713,133 @@ fn simultaneous_motion_collision_free_piece_ids() {
     )
     .expect("duplicate piece_id should be reassigned cleanly");
     assert_eq!(check.verdict, Verdict::CertifiedClear);
+}
+
+#[test]
+fn obstacle_free_frames_still_check_degenerate_endpoints_and_self_contact() {
+    let (top, top_tris) = thin_sheet_quad(0.02, 0.02, 0.02);
+    let (bottom, _) = thin_sheet_quad(-0.02, 0.02, 0.02);
+    let mut triangles = top_tris.clone();
+    triangles.extend(top_tris.iter().map(|t| t.map(|i| i + top.len() as u32)));
+    let mut start = top.clone();
+    start.extend_from_slice(&bottom);
+    let mut target = bottom.clone();
+    target.extend_from_slice(&top);
+    let obstacles = [ObstacleSnapshotFrame {
+        timestamp_s: 0.0,
+        colliders: Vec::new(),
+    }];
+    let mut socks = [SockMotionFrame {
+        timestamp_s: 0.0,
+        vertices: target,
+        hard_radius_m: None,
+        activation_radius_m: None,
+    }];
+    let report = run_external_contact_replay(
+        &start,
+        &triangles,
+        &socks,
+        &obstacles,
+        &ReplayConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        report.frames[0].feasibility_status,
+        FeasibilityStatus::RolledBackContact
+    );
+    assert_eq!(report.final_sock_vertices, start);
+    socks[0].vertices[2] = socks[0].vertices[1];
+    assert!(matches!(
+        run_external_contact_replay(
+            &start,
+            &triangles,
+            &socks,
+            &obstacles,
+            &ReplayConfig::default()
+        ),
+        Err(DynamicReplayError::DegenerateTriangle { .. })
+    ));
+}
+
+#[test]
+fn replay_binds_revision_topology_and_reports_frame_relative_toi() {
+    let (start, tris) = thin_sheet_quad(0.04, 0.02, 0.02);
+    let (end, _) = thin_sheet_quad(-0.01, 0.02, 0.02);
+    let (obstacle, obs_tris) = thin_sheet_quad(0.0, 0.04, 0.04);
+    let sample = ObstacleMotionSample {
+        collider_id: "plate".into(),
+        topology_revision: 1,
+        active: true,
+        surface_kind: ObstacleSurfaceKind::OpenThinSheet,
+        base_vertices: obstacle,
+        triangles: obs_tris,
+        hard_radius_m: 0.0005,
+        activation_radius_m: 0.001,
+        motion: ObstacleMotion::Rigid(RigidTransform::identity()),
+    };
+    let socks = [start.clone(), end]
+        .into_iter()
+        .enumerate()
+        .map(|(i, vertices)| SockMotionFrame {
+            timestamp_s: i as f64,
+            vertices,
+            hard_radius_m: Some(0.0005),
+            activation_radius_m: Some(0.001),
+        })
+        .collect::<Vec<_>>();
+    let mut obstacles = [0., 1.].map(|t| ObstacleSnapshotFrame {
+        timestamp_s: t,
+        colliders: vec![sample.clone()],
+    });
+    let solve = |obs: &[ObstacleSnapshotFrame], max_substeps| {
+        run_external_contact_replay(
+            &start,
+            &tris,
+            &socks,
+            obs,
+            &ReplayConfig {
+                max_substeps,
+                ..ReplayConfig::default()
+            },
+        )
+    };
+    let toi = |rep: reachin_geometry::external_contact::dynamic_replay::ReplayReport| {
+        rep.frames[1]
+            .outcomes
+            .iter()
+            .find_map(|o| match o {
+                StepOutcome::BlockedContinuousContact { toi_lower } => Some(*toi_lower),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let a = toi(solve(&obstacles, 1).unwrap());
+    let b = toi(solve(&obstacles, 4).unwrap());
+    assert!(
+        (0.75..=0.80).contains(&a) && (a - b).abs() < 1e-3,
+        "whole-frame bounds {a} vs {b}"
+    );
+
+    obstacles[1].colliders[0].triangles.swap(0, 1);
+    assert!(matches!(
+        solve(&obstacles, 1),
+        Err(DynamicReplayError::InconsistentObstacleTopology { .. })
+    ));
+    obstacles[1].colliders[0].topology_revision += 1;
+    let revised = solve(&obstacles, 1).unwrap();
+    assert!(
+        revised.frames[1]
+            .outcomes
+            .iter()
+            .any(|o| matches!(o, StepOutcome::TopologyReset { .. }))
+    );
+    obstacles[1].colliders[0]
+        .triangles
+        .clone_from(&sample.triangles);
+    obstacles[1].colliders[0].topology_revision = 1;
+    obstacles[1].colliders[0].surface_kind = ObstacleSurfaceKind::Closed;
+    assert!(matches!(
+        solve(&obstacles, 1),
+        Err(DynamicReplayError::InconsistentObstacleTopology { .. })
+    ));
 }

@@ -51,12 +51,7 @@ fn explicit_offsets(inner_m: f64, outer_m: f64) -> Offsets {
 
 fn flat_sock_patch(x0: f64, x1: f64, z0: f64, z1: f64, y: f64) -> SockMesh {
     SockMesh {
-        vertices: vec![
-            [x0, y, z0],
-            [x1, y, z0],
-            [x1, y, z1],
-            [x0, y, z1],
-        ],
+        vertices: vec![[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]],
         triangles: vec![[0, 2, 1], [0, 3, 2]],
         normals: Some(vec![[0.0, 1.0, 0.0]; 4]),
         pinned: vec![false; 4],
@@ -241,7 +236,7 @@ fn opposing_planes_adequate_exact_and_under_thickness() {
         assert!((p[1] - offsets.inner_m).abs() <= 1e-6);
     }
 
-    // 1c. Under-thickness gap -> Infeasible without fallback, PreservedLastFeasible with fallback
+    // 1c. Under-thickness gap -> Infeasible, even with a formerly clear pose
     let tight_gap = 0.5 * hard_thickness;
     let tight_set = validate_collider_set(&collider_set(vec![plane_collider(
         "tight_plate",
@@ -277,9 +272,9 @@ fn opposing_planes_adequate_exact_and_under_thickness() {
     });
     assert!(matches!(
         preserved.feasibility,
-        Feasibility::PreservedLastFeasible { .. }
+        Feasibility::Infeasible { .. }
     ));
-    assert_eq!(preserved.positions, report.positions);
+    assert_eq!(preserved.positions, sock.vertices);
     assert!((preserved.local_thickness_m - hard_thickness).abs() < 1e-12);
 }
 
@@ -289,7 +284,11 @@ fn twelve_nominal_shoe_plates_and_high_heel_pose() {
         .join("../../tools/fixtures/shoe_contact_reference_v1.json");
     let raw = fs::read_to_string(&fixture_path).expect("read shoe fixture");
     let fixture: ShoeFixture = serde_json::from_str(&raw).expect("parse shoe fixture");
-    assert_eq!(fixture.cases.len(), 12, "expected all 12 nominal shoe plates");
+    assert_eq!(
+        fixture.cases.len(),
+        12,
+        "expected all 12 nominal shoe plates"
+    );
 
     let offsets = nominal_offsets(0); // silk ~0.15 mm nominal
     let hard_thickness = offsets.inner_m + offsets.outer_m;
@@ -317,12 +316,8 @@ fn twelve_nominal_shoe_plates_and_high_heel_pose() {
         };
 
         // 1. PR #476 contract: from_nominal_shoe_panel is OpenSingleSided -> DiagnosticOnly, refused.
-        let open_panel = from_nominal_shoe_panel(
-            name,
-            case.panel_bounds_m,
-            case.authored_interference_m,
-            0.0,
-        );
+        let open_panel =
+            from_nominal_shoe_panel(name, case.panel_bounds_m, case.authored_interference_m, 0.0);
         let open_set = validate_collider_set(&collider_set(vec![open_panel])).unwrap();
         assert_eq!(
             open_set.colliders[0].capability,
@@ -397,12 +392,7 @@ fn twelve_nominal_shoe_plates_and_high_heel_pose() {
         assert!(oob_report.sock_to_obstacle.unknown_fraction > 0.0);
 
         // 3. ThinSheet (ConstraintGrade) -> Feasible inside bounds.
-        let sheet_verts = vec![
-            [x0, 0.0, z0],
-            [x1, 0.0, z0],
-            [x1, 0.0, z1],
-            [x0, 0.0, z1],
-        ];
+        let sheet_verts = vec![[x0, 0.0, z0], [x1, 0.0, z0], [x1, 0.0, z1], [x0, 0.0, z1]];
         let sheet_tris = vec![[0, 2, 1], [0, 3, 2]];
         let sheet_set = validate_collider_set(&collider_set(vec![thin_sheet_collider(
             name,
@@ -570,11 +560,7 @@ fn face_and_mid_edge_piercing_negative_control() {
         normal: [0.0, 1.0, 0.0],
     });
     let sock = SockMesh {
-        vertices: vec![
-            [-0.10, 0.0, -0.10],
-            [0.10, 0.0, -0.10],
-            [0.0, 0.0, 0.10],
-        ],
+        vertices: vec![[-0.10, 0.0, -0.10], [0.10, 0.0, -0.10], [0.0, 0.0, 0.10]],
         triangles: vec![[0, 1, 2]],
         normals: Some(vec![[0.0, 1.0, 0.0]; 3]),
         pinned: vec![true; 3],
@@ -713,11 +699,8 @@ fn diagnostic_only_and_unknown_coverage_are_refused() {
             last_feasible_positions: Some(&last_feasible),
             settings: SolverSettings::default(),
         });
-        assert!(matches!(
-            pres.feasibility,
-            Feasibility::PreservedLastFeasible { .. }
-        ));
-        assert_eq!(pres.positions, last_feasible);
+        assert!(matches!(pres.feasibility, Feasibility::Infeasible { .. }));
+        assert_eq!(pres.positions, sock.vertices);
     }
 
     // Unknown coverage outside valid_domain_bounds.
@@ -758,19 +741,11 @@ fn flipped_or_collapsed_face_refuses_feasible_and_preserves_last_feasible() {
         None,
     )]))
     .unwrap();
-    let last_feasible = vec![
-        [-0.02, 0.005, 0.0],
-        [0.02, 0.005, 0.0],
-        [0.0, 0.008, 0.0],
-    ];
+    let last_feasible = vec![[-0.02, 0.005, 0.0], [0.02, 0.005, 0.0], [0.0, 0.008, 0.0]];
 
     // 1. Collapsed zero-area face: v0, v1 pinned on y=0.01, v2 pushed down to y=0.01.
     let collapsed_sock = SockMesh {
-        vertices: vec![
-            [-0.02, 0.01, 0.0],
-            [0.02, 0.01, 0.0],
-            [0.0, 0.025, 0.0],
-        ],
+        vertices: vec![[-0.02, 0.01, 0.0], [0.02, 0.01, 0.0], [0.0, 0.025, 0.0]],
         triangles: vec![[0, 1, 2]],
         normals: Some(vec![[0.0, 0.0, 1.0]; 3]),
         pinned: vec![true, true, false],
@@ -791,11 +766,7 @@ fn flipped_or_collapsed_face_refuses_feasible_and_preserves_last_feasible() {
 
     // 2. Inverted face (dot(ref_n, solved_n) == -1.0): v2 pushed past edge v0-v1 to y=0.005.
     let inverted_sock = SockMesh {
-        vertices: vec![
-            [-0.02, 0.01, 0.0],
-            [0.02, 0.01, 0.0],
-            [0.0, 0.011, 0.0],
-        ],
+        vertices: vec![[-0.02, 0.01, 0.0], [0.02, 0.01, 0.0], [0.0, 0.011, 0.0]],
         triangles: vec![[0, 1, 2]],
         normals: Some(vec![[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]),
         pinned: vec![true, true, false],
@@ -824,9 +795,9 @@ fn flipped_or_collapsed_face_refuses_feasible_and_preserves_last_feasible() {
     });
     assert!(matches!(
         inverted_pres.feasibility,
-        Feasibility::PreservedLastFeasible { .. }
+        Feasibility::Infeasible { .. }
     ));
-    assert_eq!(inverted_pres.positions, last_feasible);
+    assert_eq!(inverted_pres.positions, inverted_sock.vertices);
 }
 
 #[test]
@@ -836,11 +807,7 @@ fn exact_interior_piercing_without_sampling_blind_spot() {
         normal: [0.0, 1.0, 0.0],
     });
     let large_sock = SockMesh {
-        vertices: vec![
-            [-0.10, 0.0, -0.10],
-            [0.10, 0.0, -0.10],
-            [0.0, 0.0, 0.10],
-        ],
+        vertices: vec![[-0.10, 0.0, -0.10], [0.10, 0.0, -0.10], [0.0, 0.0, 0.10]],
         triangles: vec![[0, 1, 2]],
         normals: Some(vec![[0.0, 1.0, 0.0]; 3]),
         pinned: vec![true; 3],
@@ -880,7 +847,10 @@ fn exact_interior_piercing_without_sampling_blind_spot() {
         last_feasible_positions: None,
         settings: SolverSettings::default(),
     });
-    assert!(matches!(box_rep.feasibility, Feasibility::Infeasible { .. }));
+    assert!(matches!(
+        box_rep.feasibility,
+        Feasibility::Infeasible { .. }
+    ));
     assert!(box_rep.sock_to_obstacle.interior_piercing_count > 0);
     assert!(box_rep.sock_to_obstacle.penetration_area_m2 > 0.0);
 
@@ -906,7 +876,10 @@ fn exact_interior_piercing_without_sampling_blind_spot() {
         last_feasible_positions: None,
         settings: SolverSettings::default(),
     });
-    assert!(matches!(near_rep.feasibility, Feasibility::Infeasible { .. }));
+    assert!(matches!(
+        near_rep.feasibility,
+        Feasibility::Infeasible { .. }
+    ));
     assert!(near_rep.sock_to_obstacle.interior_piercing_count > 0);
 
     // 3. ThinSheet trapped strictly inside the [inner_m, outer_m] sock thickness slab.
@@ -938,7 +911,10 @@ fn exact_interior_piercing_without_sampling_blind_spot() {
         last_feasible_positions: None,
         settings: SolverSettings::default(),
     });
-    assert!(matches!(slab_rep.feasibility, Feasibility::Infeasible { .. }));
+    assert!(matches!(
+        slab_rep.feasibility,
+        Feasibility::Infeasible { .. }
+    ));
     assert!(slab_rep.sock_to_obstacle.interior_piercing_count > 0);
 
     // 4. AnalyticBox with interior_allowed = true (cavity liner).
@@ -996,7 +972,10 @@ fn exact_interior_piercing_without_sampling_blind_spot() {
         last_feasible_positions: None,
         settings: SolverSettings::default(),
     });
-    assert!(matches!(tight_rep.feasibility, Feasibility::Infeasible { .. }));
+    assert!(matches!(
+        tight_rep.feasibility,
+        Feasibility::Infeasible { .. }
+    ));
 }
 
 #[test]
@@ -1049,7 +1028,10 @@ fn body_mesh_closed_certified_vs_uncertified_refusal() {
         last_feasible_positions: None,
         settings: SolverSettings::default(),
     });
-    assert!(matches!(open_rep.feasibility, Feasibility::Infeasible { .. }));
+    assert!(matches!(
+        open_rep.feasibility,
+        Feasibility::Infeasible { .. }
+    ));
     assert_eq!(open_rep.max_displacement_m, 0.0);
 
     // Inverted cube -> uncertified, refused.
@@ -1066,14 +1048,21 @@ fn body_mesh_closed_certified_vs_uncertified_refusal() {
         last_feasible_positions: None,
         settings: SolverSettings::default(),
     });
-    assert!(matches!(inv_rep.feasibility, Feasibility::Infeasible { .. }));
+    assert!(matches!(
+        inv_rep.feasibility,
+        Feasibility::Infeasible { .. }
+    ));
 
     // Self-intersecting double cube -> uncertified, refused.
     let mut self_v = cube_v.clone();
     let base = self_v.len() as u32;
     self_v.extend(cube_v.iter().map(|p| [p[0] + 0.01, p[1], p[2]]));
     let mut self_t = cube_t.clone();
-    self_t.extend(cube_t.iter().map(|t| [t[0] + base, t[1] + base, t[2] + base]));
+    self_t.extend(
+        cube_t
+            .iter()
+            .map(|t| [t[0] + base, t[1] + base, t[2] + base]),
+    );
     let self_body = BodyObstacle::Mesh {
         vertices: self_v,
         triangles: self_t,
@@ -1086,7 +1075,10 @@ fn body_mesh_closed_certified_vs_uncertified_refusal() {
         last_feasible_positions: None,
         settings: SolverSettings::default(),
     });
-    assert!(matches!(self_rep.feasibility, Feasibility::Infeasible { .. }));
+    assert!(matches!(
+        self_rep.feasibility,
+        Feasibility::Infeasible { .. }
+    ));
 }
 
 #[test]
@@ -1125,4 +1117,141 @@ fn pinned_boundary_vertices_stay_fixed_and_violation_refuses() {
     assert!(matches!(rep.feasibility, Feasibility::Infeasible { .. }));
     assert_eq!(rep.positions[0], sock.vertices[0]);
     assert_eq!(rep.positions[1], sock.vertices[1]);
+}
+
+#[test]
+fn entire_offset_volume_is_checked_on_both_sides_with_tangency_control() {
+    let sock = SockMesh {
+        vertices: vec![[0., 0., 0.], [0., 0., 0.1], [0.1, 0., 0.]],
+        triangles: vec![[0, 1, 2]],
+        normals: Some(vec![[0., 1., 0.]; 3]),
+        pinned: vec![true; 3],
+    };
+    let body = BodyObstacle::Plane(AnalyticPlane {
+        origin: [0., -0.01, 0.],
+        normal: [0., 1., 0.],
+    });
+    let solve = |sock: &SockMesh, col| {
+        let set = validate_collider_set(&collider_set(vec![col])).unwrap();
+        solve_bilateral_static(&BilateralStaticRequest {
+            sock,
+            body: &body,
+            colliders: &set,
+            offsets: explicit_offsets(0.0004, 0.0001),
+            last_feasible_positions: None,
+            settings: SolverSettings::default(),
+        })
+    };
+    let plane = |y| {
+        plane_collider(
+            "plane",
+            ObstacleCategory::ExternalObstacle,
+            [0., y, 0.],
+            [0., 1., 0.],
+            None,
+        )
+    };
+    let box_at = |y| ExternalCollider {
+        surface: ColliderSurface::AnalyticBox {
+            min: [0.024, y, 0.024],
+            max: [0.026, y + 0.00005, 0.026],
+            interior_allowed: false,
+        },
+        ..plane(0.)
+    };
+    let sheet_at = |y| {
+        thin_sheet_collider(
+            "sheet",
+            vec![[0.024, y, 0.024], [0.024, y, 0.026], [0.026, y, 0.024]],
+            vec![[0, 1, 2]],
+            0.00001,
+            [[-0.2, -0.2, -0.2], [0.2, 0.2, 0.2]],
+        )
+    };
+    let container = ExternalCollider {
+        surface: ColliderSurface::AnalyticBox {
+            min: [-0.01, -0.0002, -0.01],
+            max: [0.11, 0.01, 0.11],
+            interior_allowed: true,
+        },
+        ..plane(0.)
+    };
+    for obstacle in [
+        plane(-0.0002),
+        box_at(-0.0002),
+        sheet_at(-0.00025),
+        container,
+    ] {
+        let report = solve(&sock, obstacle);
+        assert!(matches!(report.feasibility, Feasibility::Infeasible { .. }));
+        assert!(report.sock_to_obstacle.penetration_area_m2 > 0.);
+    }
+    for obstacle in [plane(-0.0004), box_at(-0.00045), sheet_at(-0.00041)] {
+        assert_eq!(solve(&sock, obstacle).feasibility, Feasibility::Feasible);
+    }
+    let tangential = SockMesh {
+        normals: Some(vec![[1., 0., 0.]; 3]),
+        ..sock.clone()
+    };
+    assert!(matches!(
+        solve(&tangential, plane(-0.00002)).feasibility,
+        Feasibility::Infeasible { .. }
+    ));
+    assert!(matches!(
+        solve(&sock, plane(-0.00002)).feasibility,
+        Feasibility::Infeasible { .. }
+    ));
+}
+
+#[test]
+fn fallback_is_certified_against_the_same_pins_and_obstacles() {
+    let mut sock = flat_sock_patch(0., 0.02, 0., 0.02, 0.005);
+    sock.pinned[0] = true;
+    let body = BodyObstacle::Plane(AnalyticPlane {
+        origin: [0., 0., 0.],
+        normal: [0., 1., 0.],
+    });
+    let set = validate_collider_set(&collider_set(vec![plane_collider(
+        "ceiling",
+        ObstacleCategory::ExternalObstacle,
+        [0., 0.007, 0.],
+        [0., -1., 0.],
+        None,
+    )]))
+    .unwrap();
+    // No projection iterations: first prove fallback can legitimately be certified
+    // when only the unpinned vertices were above the ceiling.
+    let clear = sock.vertices.clone();
+    for p in &mut sock.vertices[1..] {
+        p[1] = 0.009;
+    }
+    let settings = SolverSettings {
+        max_iterations: 0,
+        ..SolverSettings::default()
+    };
+    let solve = |last: &[[f64; 3]]| {
+        solve_bilateral_static(&BilateralStaticRequest {
+            sock: &sock,
+            body: &body,
+            colliders: &set,
+            offsets: explicit_offsets(0.0001, 0.0001),
+            last_feasible_positions: Some(last),
+            settings,
+        })
+    };
+    let ok = solve(&clear);
+    assert!(matches!(
+        ok.feasibility,
+        Feasibility::PreservedLastFeasible { .. }
+    ));
+    assert_eq!(ok.positions, clear);
+    assert_eq!(ok.sock_to_obstacle.penetration_area_m2, 0.0);
+    let mut moved_pin = clear;
+    moved_pin[0][1] += 0.0005;
+    let refusal = solve(&moved_pin);
+    assert!(matches!(
+        refusal.feasibility,
+        Feasibility::Infeasible { .. }
+    ));
+    assert_eq!(refusal.positions, sock.vertices);
 }

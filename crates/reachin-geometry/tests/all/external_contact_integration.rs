@@ -325,7 +325,10 @@ fn full_lifecycle_243_244_245_and_remove_restores_exact_baseline() {
         settings: SolverSettings::default(),
     });
     assert_eq!(restored.feasibility, Feasibility::Feasible);
-    assert_eq!(max_vertex_diff(&restored.positions, &baseline.positions), 0.0);
+    assert_eq!(
+        max_vertex_diff(&restored.positions, &baseline.positions),
+        0.0
+    );
 }
 
 #[test]
@@ -334,7 +337,11 @@ fn twelve_nominal_shoe_plates_with_full_terry_coupon_and_replay_check() {
         .join("../../tools/fixtures/shoe_contact_reference_v1.json");
     let raw = fs::read_to_string(&fixture_path).expect("read shoe_contact_reference_v1.json");
     let fixture: ShoeFixture = serde_json::from_str(&raw).expect("parse shoe fixture");
-    assert_eq!(fixture.cases.len(), 12, "expected all 12 nominal shoe plates");
+    assert_eq!(
+        fixture.cases.len(),
+        12,
+        "expected all 12 nominal shoe plates"
+    );
 
     let offsets = full_terry_offsets();
     let hard_thickness = offsets.inner_m + offsets.outer_m;
@@ -392,12 +399,7 @@ fn twelve_nominal_shoe_plates_with_full_terry_coupon_and_replay_check() {
         assert!(report.sock_to_obstacle.min_distance_m.unwrap() >= 0.0);
         assert_eq!(report.material_budget.flipped_faces, 0);
 
-        let plate_verts = vec![
-            [x0, 0.0, z0],
-            [x1, 0.0, z0],
-            [x1, 0.0, z1],
-            [x0, 0.0, z1],
-        ];
+        let plate_verts = vec![[x0, 0.0, z0], [x1, 0.0, z0], [x1, 0.0, z1], [x0, 0.0, z1]];
         let plate_tris = vec![[0, 2, 1], [0, 3, 2]];
         let check = check_simultaneous_motion(
             &report.positions,
@@ -625,7 +627,7 @@ fn diagnostic_only_sdf_and_open_mesh_are_rejected_and_never_certified() {
         });
         assert!(matches!(
             preserved.feasibility,
-            Feasibility::PreservedLastFeasible { .. }
+            Feasibility::Infeasible { .. }
         ));
         assert_eq!(max_vertex_diff(&preserved.positions, &sock.vertices), 0.0);
     }

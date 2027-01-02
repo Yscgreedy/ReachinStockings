@@ -197,9 +197,13 @@ impl Default for ReplayConfig {
 pub struct FrameMetrics {
     pub frame_index: usize,
     pub timestamp_s: f64,
+    /// Endpoint clearance diagnostic; zero is a lower bound for ambiguous pairs.
     pub min_distance_m: f64,
+    pub uncertified_distance_pairs: usize,
+    /// Whole potentially contacting sock-face area, not clipped penetration.
     pub penetration_area_m2: f64,
     pub thickness_bound_m: f64,
+    /// Maximum absolute sock displacement on potentially activated faces, not relative slip.
     pub slip_m: f64,
     pub max_displacement_m: f64,
     pub step_cost_us: u64,
@@ -249,6 +253,10 @@ pub enum DynamicReplayError {
         label: String,
         expected: usize,
         found: usize,
+    },
+    InconsistentObstacleTopology {
+        collider_id: String,
+        revision: u64,
     },
     InvalidTriangleIndex {
         label: String,
@@ -321,6 +329,13 @@ impl fmt::Display for DynamicReplayError {
                 f,
                 "{label}: vertex count mismatch (expected {expected}, found {found})"
             ),
+            Self::InconsistentObstacleTopology {
+                collider_id,
+                revision,
+            } => write!(
+                f,
+                "obstacle '{collider_id}' changes ordered topology or surface kind without a revision change ({revision})"
+            ),
             Self::InvalidTriangleIndex {
                 label,
                 triangle_index,
@@ -348,7 +363,10 @@ impl fmt::Display for DynamicReplayError {
             Self::NonFiniteVertex {
                 label,
                 vertex_index,
-            } => write!(f, "{label}: vertex {vertex_index} contains non-finite value"),
+            } => write!(
+                f,
+                "{label}: vertex {vertex_index} contains non-finite value"
+            ),
             Self::InvalidRigidTransform {
                 collider_id,
                 reason,
@@ -384,6 +402,7 @@ impl std::error::Error for DynamicReplayError {}
 #[derive(Clone, Debug)]
 struct CachedObstacle {
     revision: u64,
+    surface_kind: ObstacleSurfaceKind,
     vertices: Vec<[f64; 3]>,
     triangles: Vec<[u32; 3]>,
     hard_radius_m: f64,
@@ -406,12 +425,7 @@ fn validate_rigid_transform(
             reason: "rotation_quat contains non-finite value".into(),
         });
     }
-    let norm = xf
-        .rotation_quat
-        .iter()
-        .map(|v| v * v)
-        .sum::<f64>()
-        .sqrt();
+    let norm = xf.rotation_quat.iter().map(|v| v * v).sum::<f64>().sqrt();
     if !norm.is_finite() || (norm - 1.0).abs() > EPS_UNIT {
         return Err(DynamicReplayError::InvalidRigidTransform {
             collider_id: collider_id.to_string(),
@@ -615,11 +629,11 @@ pub fn check_simultaneous_motion(
             obs.piece_id
         } else {
             while !used_piece_ids.insert(next_piece_id) {
-                next_piece_id = next_piece_id
-                    .checked_add(1)
-                    .ok_or_else(|| DynamicReplayError::InvalidConfig {
+                next_piece_id = next_piece_id.checked_add(1).ok_or_else(|| {
+                    DynamicReplayError::InvalidConfig {
                         reason: "obstacle piece_id space exhausted".into(),
-                    })?;
+                    }
+                })?;
             }
             next_piece_id
         };
@@ -627,14 +641,7 @@ pub fn check_simultaneous_motion(
             ObstacleSurfaceKind::Closed => Surface::Body,
             ObstacleSurfaceKind::OpenThinSheet => Surface::Cloth,
         };
-        push_faces(
-            &mut faces,
-            surface,
-            ObstacleSweep {
-                piece_id,
-                ..*obs
-            },
-        );
+        push_faces(&mut faces, surface, ObstacleSweep { piece_id, ..*obs });
     }
 
     let report = continuous_contact::certify(&faces);
@@ -649,7 +656,13 @@ pub fn check_simultaneous_motion(
         ),
         Verdict::Unknown => {
             let msg = "continuous_contact returned Unknown (uncertified or ambiguous)".to_string();
-            (StepOutcome::Unknown { reason: msg.clone() }, None, Some(msg))
+            (
+                StepOutcome::Unknown {
+                    reason: msg.clone(),
+                },
+                None,
+                Some(msg),
+            )
         }
     };
 
@@ -727,6 +740,13 @@ fn certify_substepped_sweep(
                 sub_sock_start = sub_sock_end;
                 sub_obs_starts = sub_obs_ends;
             }
+            StepOutcome::BlockedContinuousContact { toi_lower } => {
+                let toi_lower = ((step - 1) as f64 + toi_lower) / substeps as f64;
+                return Ok((
+                    ccd_certificates,
+                    Some(StepOutcome::BlockedContinuousContact { toi_lower }),
+                ));
+            }
             blocked => return Ok((ccd_certificates, Some(blocked))),
         }
     }
@@ -789,6 +809,7 @@ pub fn run_external_contact_replay(
 
     let mut current_sock = baseline_sock_vertices.to_vec();
     let mut active_cache: BTreeMap<String, CachedObstacle> = BTreeMap::new();
+    let mut previous_sock_radii = None::<(f64, f64)>;
     let mut frames_out = Vec::with_capacity(sock_frames.len());
 
     let mut total_rollbacks = 0usize;
@@ -813,7 +834,11 @@ pub fn run_external_contact_replay(
                 found: sock_frame.vertices.len(),
             });
         }
-        validate_vertices(&format!("sock_frame[{frame_index}]"), &sock_frame.vertices)?;
+        validate_mesh(
+            &format!("sock_frame[{frame_index}]"),
+            &sock_frame.vertices,
+            sock_triangles,
+        )?;
 
         let sock_hard = sock_frame
             .hard_radius_m
@@ -826,8 +851,6 @@ pub fn run_external_contact_replay(
         let mut outcomes = Vec::new();
         let mut target_removed_events = 0usize;
         let mut topology_reset_events = 0usize;
-        let mut rollback_count = 0usize;
-        let mut ccd_certificates = 0usize;
         let mut target_removed_this_frame = false;
 
         let mut frame_ids = BTreeSet::new();
@@ -863,31 +886,42 @@ pub fn run_external_contact_replay(
             validate_radii(&label, sample.hard_radius_m, sample.activation_radius_m)?;
             seen_active.insert(sample.collider_id.clone());
 
-            let start_verts = match active_cache.get(&sample.collider_id) {
-                Some(prev) if prev.revision == sample.topology_revision => {
-                    if prev.vertices.len() == resolved_end.len() {
-                        prev.vertices.clone()
-                    } else {
-                        outcomes.push(StepOutcome::TopologyReset {
-                            collider_id: sample.collider_id.clone(),
-                            prev_revision: prev.revision,
-                            next_revision: sample.topology_revision,
-                        });
-                        topology_reset_events += 1;
-                        resolved_end.clone()
+            let (start_verts, sweep_hard, sweep_activation) =
+                match active_cache.get(&sample.collider_id) {
+                    Some(prev) if prev.revision == sample.topology_revision => {
+                        if prev.vertices.len() != resolved_end.len()
+                            || prev.triangles != sample.triangles
+                            || prev.surface_kind != sample.surface_kind
+                        {
+                            return Err(DynamicReplayError::InconsistentObstacleTopology {
+                                collider_id: sample.collider_id.clone(),
+                                revision: prev.revision,
+                            });
+                        }
+                        (
+                            prev.vertices.clone(),
+                            prev.hard_radius_m.max(sample.hard_radius_m),
+                            prev.activation_radius_m.max(sample.activation_radius_m),
+                        )
                     }
-                }
-                Some(prev) => {
-                    outcomes.push(StepOutcome::TopologyReset {
-                        collider_id: sample.collider_id.clone(),
-                        prev_revision: prev.revision,
-                        next_revision: sample.topology_revision,
-                    });
-                    topology_reset_events += 1;
-                    resolved_end.clone()
-                }
-                None => resolved_end.clone(),
-            };
+                    prev => {
+                        if let Some(prev) = prev {
+                            outcomes.push(StepOutcome::TopologyReset {
+                                collider_id: sample.collider_id.clone(),
+                                prev_revision: prev.revision,
+                                next_revision: sample.topology_revision,
+                            });
+                            topology_reset_events += 1;
+                        }
+                        // Birth/revision change is a discrete input event; certify
+                        // against the new snapshot held fixed, not unknown motion.
+                        (
+                            resolved_end.clone(),
+                            sample.hard_radius_m,
+                            sample.activation_radius_m,
+                        )
+                    }
+                };
 
             frame_sweeps_owned.push(OwnedSweep {
                 collider_id: sample.collider_id.clone(),
@@ -895,13 +929,14 @@ pub fn run_external_contact_replay(
                 triangles: sample.triangles.clone(),
                 start_vertices: start_verts,
                 end_vertices: resolved_end.clone(),
-                hard_radius_m: sample.hard_radius_m,
-                activation_radius_m: sample.activation_radius_m,
+                hard_radius_m: sweep_hard,
+                activation_radius_m: sweep_activation,
             });
             next_cache.insert(
                 sample.collider_id.clone(),
                 CachedObstacle {
                     revision: sample.topology_revision,
+                    surface_kind: sample.surface_kind,
                     vertices: resolved_end,
                     triangles: sample.triangles.clone(),
                     hard_radius_m: sample.hard_radius_m,
@@ -925,85 +960,68 @@ pub fn run_external_contact_replay(
         }
 
         let prev_sock = current_sock.clone();
-        let mut feasibility_status = FeasibilityStatus::CertifiedClear;
-        let mut accepted = true;
-
-        if !frame_sweeps_owned.is_empty() {
-            let (certs, blocked) = certify_substepped_sweep(
-                &prev_sock,
-                &sock_frame.vertices,
-                sock_triangles,
-                sock_hard,
-                sock_act,
-                &frame_sweeps_owned,
-                config.max_substeps,
-            )?;
-            ccd_certificates += certs;
-            if let Some(outcome) = blocked {
-                feasibility_status = match &outcome {
-                    StepOutcome::BlockedContinuousContact { .. } => {
-                        FeasibilityStatus::RolledBackContact
-                    }
-                    _ => FeasibilityStatus::RolledBackUnknown,
-                };
-                outcomes.push(outcome);
-                rollback_count += 1;
-                accepted = false;
-            }
-        }
-
-        if accepted {
-            if target_removed_this_frame && config.restore_baseline_on_target_removal {
-                if frame_sweeps_owned.is_empty() {
-                    current_sock = baseline_sock_vertices.to_vec();
-                    feasibility_status = FeasibilityStatus::ResetToBaseline;
-                } else {
-                    // Certify the baseline reset sweep against all remaining active obstacles.
-                    let (certs, blocked) = certify_substepped_sweep(
-                        &prev_sock,
-                        baseline_sock_vertices,
-                        sock_triangles,
-                        sock_hard,
-                        sock_act,
-                        &frame_sweeps_owned,
-                        config.max_substeps,
-                    )?;
-                    ccd_certificates += certs;
-                    if let Some(outcome) = blocked {
-                        feasibility_status = match &outcome {
-                            StepOutcome::BlockedContinuousContact { .. } => {
-                                FeasibilityStatus::RolledBackContact
-                            }
-                            _ => FeasibilityStatus::RolledBackUnknown,
-                        };
-                        outcomes.push(outcome);
-                        rollback_count += 1;
-                        current_sock = prev_sock.clone();
-                    } else {
-                        current_sock = baseline_sock_vertices.to_vec();
-                        feasibility_status = FeasibilityStatus::ResetToBaseline;
-                    }
-                }
-            } else {
-                current_sock = sock_frame.vertices.clone();
-                outcomes.push(StepOutcome::Accepted);
-            }
-            active_cache = next_cache;
+        let reset = target_removed_this_frame && config.restore_baseline_on_target_removal;
+        let requested = if reset {
+            baseline_sock_vertices
         } else {
-            // Roll back to last feasible sock state; still update active_cache
-            // so removed obstacles never expose stale transforms next frame.
-            current_sock = prev_sock.clone();
-            active_cache = next_cache;
-        }
+            &sock_frame.vertices
+        };
+        let (prev_hard, prev_activation) = previous_sock_radii.unwrap_or((sock_hard, sock_act));
+        let swept_hard = sock_hard.max(prev_hard);
+        let swept_activation = sock_act.max(prev_activation);
+        // Always certify the path that will actually be applied, including
+        // same-piece contact on obstacle-free frames and baseline reset.
+        let (ccd_certificates, blocked) = certify_substepped_sweep(
+            &prev_sock,
+            requested,
+            sock_triangles,
+            swept_hard,
+            swept_activation,
+            &frame_sweeps_owned,
+            config.max_substeps,
+        )?;
+        let mut rollback_count = 0;
+        let feasibility_status = if let Some(outcome) = blocked {
+            let status = match &outcome {
+                StepOutcome::BlockedContinuousContact { .. } => {
+                    FeasibilityStatus::RolledBackContact
+                }
+                _ => FeasibilityStatus::RolledBackUnknown,
+            };
+            outcomes.push(outcome);
+            rollback_count = 1;
+            status
+        } else {
+            current_sock = requested.to_vec();
+            if reset {
+                FeasibilityStatus::ResetToBaseline
+            } else {
+                outcomes.push(StepOutcome::Accepted);
+                FeasibilityStatus::CertifiedClear
+            }
+        };
+        previous_sock_radii = Some(if rollback_count == 0 {
+            (sock_hard, sock_act)
+        } else {
+            // Do not forget the last accepted envelope on a rejected frame.
+            (swept_hard, swept_activation)
+        });
+        active_cache = next_cache;
 
-        let (min_distance_m, penetration_area_m2, thickness_bound_m, slip_m, max_displacement_m) =
-            compute_geometric_metrics(
-                &prev_sock,
-                &current_sock,
-                sock_triangles,
-                sock_hard,
-                &active_cache,
-            );
+        let (
+            min_distance_m,
+            penetration_area_m2,
+            thickness_bound_m,
+            slip_m,
+            max_displacement_m,
+            uncertified_distance_pairs,
+        ) = compute_geometric_metrics(
+            &prev_sock,
+            &current_sock,
+            sock_triangles,
+            previous_sock_radii.unwrap().0,
+            &active_cache,
+        );
         let step_cost_us = start_clock.elapsed().as_micros() as u64;
 
         total_rollbacks += rollback_count;
@@ -1023,6 +1041,7 @@ pub fn run_external_contact_replay(
             frame_index,
             timestamp_s: sock_frame.timestamp_s,
             min_distance_m,
+            uncertified_distance_pairs,
             penetration_area_m2,
             thickness_bound_m,
             slip_m,

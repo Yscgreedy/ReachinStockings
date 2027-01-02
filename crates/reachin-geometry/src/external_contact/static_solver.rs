@@ -9,10 +9,8 @@
 //! textile calibration.
 //!
 //! **Certification boundary:** feasibility certification uses exact analytic
-//! checks (planes, interior-allowed boxes), 13-axis SAT + slab checks (exterior
-//! boxes), exact `continuous_contact::closest_triangles` (thin sheets and
-//! certified closed body meshes), and `continuous_contact::certify` for
-//! `BodyObstacle::Mesh`. Finite barycentric sampling is never used as a safety
+//! checks and conservative separation of the complete offset-face hull from
+//! boxes, thick sheets and certified body meshes. Finite barycentric sampling is never used as a safety
 //! certificate. `DiagnosticOnly` colliders (`OpenSingleSided`, `ClosedSolid`,
 //! and SDF-bearing inputs) are refused for certification while still emitting
 //! diagnostic channel reports. Solved flipped or collapsed faces always refuse
@@ -32,10 +30,10 @@ use serde::{Deserialize, Serialize};
 use crate::envelope::{Offsets, Policy};
 
 use self::queries::{
-    EPS_AREA_SQ, EPS_SURFACE, add3, certify_body_mesh, closest_mesh_point,
+    EPS_AREA_SQ, EPS_SURFACE, ThicknessHull, add3, certify_body_mesh, closest_mesh_point,
     compute_vertex_normals, dist3, dot3, eval_collider_point, exact_triangle_body_mesh_check,
-    exact_triangle_collider_check, is_finite3, normalize3, point_solid_angle_outside, scale3,
-    sub3, triangle_area, triangle_area_sq, triangle_normal_raw,
+    exact_triangle_collider_check, is_finite3, normalize3, point_solid_angle_outside, scale3, sub3,
+    triangle_area, triangle_area_sq, triangle_normal_raw,
 };
 
 /// Default maximum projection iterations for `solve_bilateral_static`.
@@ -147,6 +145,8 @@ impl SignCounts {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ContactChannelReport {
     pub min_distance_m: Option<f64>,
+    /// Sum of whole faces failing clearance, not clipped intersection area.
+    /// Unmeasured in the point-only bare-skin diagnostic.
     pub penetration_area_m2: f64,
     pub unknown_fraction: f64,
     pub sign_counts: SignCounts,
@@ -401,6 +401,7 @@ fn validate_request(req: &BilateralStaticRequest<'_>) -> Result<(), String> {
         || !req.offsets.outer_m.is_finite()
         || req.offsets.inner_m < 0.0
         || req.offsets.outer_m < 0.0
+        || !(req.offsets.inner_m + req.offsets.outer_m).is_finite()
     {
         return Err("thickness offsets inner_m and outer_m must be finite and >= 0".into());
     }
@@ -483,29 +484,76 @@ fn max_vertex_displacement(reference: &[[f64; 3]], solved: &[[f64; 3]]) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// Refuse tangential, cancelling, or collapsed thickness offsets. Testing
+/// the three Bernstein coefficients of projected area also ensures that
+/// intermediate offset layers cannot collapse or invert between the caps.
+fn valid_thickness_mapping(
+    sock: &SockMesh,
+    positions: &[[f64; 3]],
+    normals: &[[f64; 3]],
+    offsets: Offsets,
+) -> bool {
+    if offsets.inner_m + offsets.outer_m == 0.0 {
+        return true;
+    }
+    sock.triangles.iter().all(|&indices| {
+        let mid = indices.map(|i| positions[i as usize]);
+        let Some(axis) = normalize3(triangle_normal_raw(mid[0], mid[1], mid[2])) else {
+            return false;
+        };
+        let n = indices.map(|i| normals[i as usize]);
+        let dot = n.map(|n| dot3(n, axis));
+        if !(dot.iter().all(|d| *d > 1e-6) || dot.iter().all(|d| *d < -1e-6)) {
+            return false;
+        }
+        let inner: [_; 3] = std::array::from_fn(|i| sub3(mid[i], scale3(n[i], offsets.inner_m)));
+        let outer: [_; 3] = std::array::from_fn(|i| add3(mid[i], scale3(n[i], offsets.outer_m)));
+        if !inner.iter().chain(&outer).all(|&p| is_finite3(p)) {
+            return false;
+        }
+        let e0 = [sub3(inner[1], inner[0]), sub3(inner[2], inner[0])];
+        let e1 = [sub3(outer[1], outer[0]), sub3(outer[2], outer[0])];
+        [
+            dot3(queries::cross3(e0[0], e0[1]), axis),
+            0.5 * (dot3(queries::cross3(e0[0], e1[1]), axis)
+                + dot3(queries::cross3(e1[0], e0[1]), axis)),
+            dot3(queries::cross3(e1[0], e1[1]), axis),
+        ]
+        .into_iter()
+        .all(|area| area.is_finite() && area > 2.0 * EPS_AREA_SQ.sqrt())
+    })
+}
+
 fn evaluate_sock_to_skin(
     sock: &SockMesh,
     positions: &[[f64; 3]],
     normals: &[[f64; 3]],
     body: &BodyObstacle,
     body_certified: bool,
-    inner_m: f64,
+    offsets: Offsets,
     tol: f64,
 ) -> ContactChannelReport {
     let inner_pts: Vec<[f64; 3]> = positions
         .iter()
         .zip(normals)
-        .map(|(&p, &n)| sub3(p, scale3(n, inner_m)))
+        .map(|(&p, &n)| sub3(p, scale3(n, offsets.inner_m)))
+        .collect();
+    let outer_pts: Vec<_> = positions
+        .iter()
+        .zip(normals)
+        .map(|(&p, &n)| add3(p, scale3(n, offsets.outer_m)))
         .collect();
 
     let mut report = ContactChannelReport::default();
     let mut min_dist = f64::INFINITY;
     let mut provenance = BTreeSet::new();
 
-    for &pt in &inner_pts {
+    for &pt in inner_pts.iter().chain(&outer_pts) {
         let q = query_body(body, body_certified, pt);
         report.sign_counts.record(q.sign);
-        if q.sign != SignedStatus::Unknown && q.signed_dist_m.is_finite() && q.signed_dist_m < min_dist
+        if q.sign != SignedStatus::Unknown
+            && q.signed_dist_m.is_finite()
+            && q.signed_dist_m < min_dist
         {
             min_dist = q.signed_dist_m;
         }
@@ -523,10 +571,11 @@ fn evaluate_sock_to_skin(
             inner_pts[b as usize],
             inner_pts[c as usize],
         ];
+        let outer = [a, b, c].map(|i| outer_pts[i as usize]);
         let mut pierced = false;
         let mut interior_pierced = false;
 
-        let vert_inside = tri.iter().any(|&p| {
+        let vert_inside = tri.iter().chain(&outer).any(|&p| {
             let q = query_body(body, body_certified, p);
             q.sign == SignedStatus::Inside && q.signed_dist_m < -tol
         });
@@ -539,7 +588,14 @@ fn evaluate_sock_to_skin(
             triangles,
         } = body
         {
-            let hit = exact_triangle_body_mesh_check(tri, vertices, triangles);
+            let hit = exact_triangle_body_mesh_check(
+                &ThicknessHull::new(tri, outer),
+                vertices,
+                triangles,
+            );
+            if let Some(d) = hit.min_distance_m {
+                min_dist = min_dist.min(d);
+            }
             if hit.pierced {
                 pierced = true;
                 if !vert_inside {
@@ -555,7 +611,11 @@ fn evaluate_sock_to_skin(
         }
 
         if pierced {
-            report.penetration_area_m2 += triangle_area(tri[0], tri[1], tri[2]);
+            report.penetration_area_m2 += triangle_area(
+                positions[a as usize],
+                positions[b as usize],
+                positions[c as usize],
+            );
         }
         if interior_pierced {
             report.interior_piercing_count += 1;
@@ -606,7 +666,7 @@ fn evaluate_sock_to_obstacle(
     let mut provenance = BTreeSet::new();
     let mut unknown_colliders = BTreeSet::new();
 
-    for &pt in &outer_pts {
+    for &pt in inner_pts.iter().chain(&outer_pts) {
         for collider in &colliders.colliders {
             let ev = eval_collider_point(collider, pt);
             report.sign_counts.record(ev.sign);
@@ -643,7 +703,7 @@ fn evaluate_sock_to_obstacle(
         let mut tri_interior_pierced = false;
 
         for collider in &colliders.colliders {
-            let vert_inside = outer_tri.iter().any(|&p| {
+            let vert_inside = inner_tri.iter().chain(&outer_tri).any(|&p| {
                 let ev = eval_collider_point(collider, p);
                 ev.sign == SignedStatus::Inside && ev.clearance_m < -tol
             });
@@ -651,9 +711,7 @@ fn evaluate_sock_to_obstacle(
                 tri_pierced = true;
             }
 
-            let hit = exact_triangle_collider_check(
-                collider, mid_tri, inner_tri, outer_tri, inner_m, outer_m, tol,
-            );
+            let hit = exact_triangle_collider_check(collider, inner_tri, outer_tri, tol);
             if let Some(d) = hit.min_distance_m
                 && d.is_finite()
                 && d < min_dist
@@ -675,7 +733,7 @@ fn evaluate_sock_to_obstacle(
         }
 
         if tri_pierced {
-            report.penetration_area_m2 += triangle_area(outer_tri[0], outer_tri[1], outer_tri[2]);
+            report.penetration_area_m2 += triangle_area(mid_tri[0], mid_tri[1], mid_tri[2]);
         }
         if tri_interior_pierced {
             report.interior_piercing_count += 1;
@@ -762,16 +820,6 @@ fn evaluate_bare_skin_to_obstacle(
     report
 }
 
-fn fallback_positions<'a>(req: &'a BilateralStaticRequest<'a>) -> (Vec<[f64; 3]>, bool) {
-    if let Some(last) = req.last_feasible_positions
-        && last.len() == req.sock.vertices.len()
-        && last.iter().all(|&p| is_finite3(p))
-    {
-        return (last.to_vec(), true);
-    }
-    (req.sock.vertices.clone(), false)
-}
-
 fn make_infeasible_report(
     req: &BilateralStaticRequest<'_>,
     body_certified: bool,
@@ -780,29 +828,75 @@ fn make_infeasible_report(
     residual_m: f64,
     mut diagnostics: Vec<String>,
 ) -> BilateralStaticReport {
-    let (positions, preserved) = fallback_positions(req);
-    let normals = effective_normals(req.sock, &positions);
     let tol = req.settings.tolerance_m;
-    let sock_to_skin = evaluate_sock_to_skin(
-        req.sock,
-        &positions,
-        &normals,
-        req.body,
-        body_certified,
-        req.offsets.inner_m,
-        tol,
-    );
-    let (sock_to_obstacle, unknown_notes) = evaluate_sock_to_obstacle(
-        req.sock,
-        &positions,
-        &normals,
-        req.colliders,
-        req.offsets.inner_m,
-        req.offsets.outer_m,
-        tol,
-    );
-    let bare_skin_to_obstacle =
-        evaluate_bare_skin_to_obstacle(req.body, &positions, req.colliders);
+    let evaluate = |positions: &[[f64; 3]]| {
+        let normals = effective_normals(req.sock, positions);
+        let skin = evaluate_sock_to_skin(
+            req.sock,
+            positions,
+            &normals,
+            req.body,
+            body_certified,
+            req.offsets,
+            tol,
+        );
+        let (obstacle, notes) = evaluate_sock_to_obstacle(
+            req.sock,
+            positions,
+            &normals,
+            req.colliders,
+            req.offsets.inner_m,
+            req.offsets.outer_m,
+            tol,
+        );
+        (skin, obstacle, notes)
+    };
+    let verified_candidate = req.last_feasible_positions.and_then(|last| {
+        if !body_certified
+            || req
+                .colliders
+                .colliders
+                .iter()
+                .any(|c| c.capability == ColliderCapability::DiagnosticOnly)
+            || last.len() != req.sock.vertices.len()
+            || last
+                .iter()
+                .zip(&req.sock.vertices)
+                .zip(&req.sock.pinned)
+                .any(|((&candidate, &reference), &pinned)| {
+                    !is_finite3(candidate) || (pinned && candidate != reference)
+                })
+            || compute_material_budget(&req.sock.vertices, last, &req.sock.triangles).flipped_faces
+                > 0
+            || !valid_thickness_mapping(
+                req.sock,
+                last,
+                &effective_normals(req.sock, last),
+                req.offsets,
+            )
+        {
+            return None;
+        }
+        let (skin, obstacle, notes) = evaluate(last);
+        let clear = [&skin, &obstacle].into_iter().all(|channel| {
+            channel.unknown_fraction == 0.0
+                && channel.penetration_area_m2 == 0.0
+                && channel.interior_piercing_count == 0
+                && channel.min_distance_m.is_none_or(|d| d >= -tol)
+        });
+        clear.then_some((last.to_vec(), skin, obstacle, notes))
+    });
+    let preserved = verified_candidate.is_some();
+    let (positions, sock_to_skin, sock_to_obstacle, unknown_notes) = verified_candidate
+        .unwrap_or_else(|| {
+            let positions = req.sock.vertices.clone();
+            let (skin, obstacle, notes) = evaluate(&positions);
+            (positions, skin, obstacle, notes)
+        });
+    if req.last_feasible_positions.is_some() && !preserved {
+        diagnostics.push("last_feasible_positions failed certification in the current scene; reporting unchanged baseline".into());
+    }
+    let bare_skin_to_obstacle = evaluate_bare_skin_to_obstacle(req.body, &positions, req.colliders);
     diagnostics.extend(unknown_notes);
     diagnostics.push(reason.clone());
     let feasibility = if preserved {
@@ -876,58 +970,14 @@ pub fn solve_bilateral_static(req: &BilateralStaticRequest<'_>) -> BilateralStat
 
     // 1. Refuse uncertified body meshes fail-closed.
     if !body_certified {
-        let positions = req.sock.vertices.clone();
-        let normals = effective_normals(req.sock, &positions);
-        let sock_to_skin = evaluate_sock_to_skin(
-            req.sock,
-            &positions,
-            &normals,
-            req.body,
+        return make_infeasible_report(
+            req,
             false,
-            req.offsets.inner_m,
-            tol,
+            "body mesh failed closed outward non-self-intersecting shell certification".into(),
+            0,
+            f64::INFINITY,
+            Vec::new(),
         );
-        let (sock_to_obstacle, unknown_notes) = evaluate_sock_to_obstacle(
-            req.sock,
-            &positions,
-            &normals,
-            req.colliders,
-            req.offsets.inner_m,
-            req.offsets.outer_m,
-            tol,
-        );
-        let bare_skin_to_obstacle =
-            evaluate_bare_skin_to_obstacle(req.body, &positions, req.colliders);
-        let reason =
-            "body mesh failed closed outward non-self-intersecting shell certification".to_string();
-        let mut diagnostics = unknown_notes;
-        diagnostics.push(reason.clone());
-        let (out_positions, preserved) = if req.colliders.is_empty() {
-            (positions, false)
-        } else {
-            fallback_positions(req)
-        };
-        let feasibility = if preserved {
-            Feasibility::PreservedLastFeasible { reason }
-        } else {
-            Feasibility::Infeasible { reason }
-        };
-        let material_budget =
-            compute_material_budget(&req.sock.vertices, &out_positions, &req.sock.triangles);
-        let max_displacement_m = max_vertex_displacement(&req.sock.vertices, &out_positions);
-        return BilateralStaticReport {
-            positions: out_positions,
-            sock_to_skin,
-            sock_to_obstacle,
-            bare_skin_to_obstacle,
-            local_thickness_m,
-            max_displacement_m,
-            material_budget,
-            residual_m: f64::INFINITY,
-            iterations: 0,
-            feasibility,
-            diagnostics,
-        };
     }
 
     // 2. Empty collider set: exact byte-for-byte parity with baseline input.
@@ -940,7 +990,7 @@ pub fn solve_bilateral_static(req: &BilateralStaticRequest<'_>) -> BilateralStat
             &normals,
             req.body,
             true,
-            req.offsets.inner_m,
+            req.offsets,
             tol,
         );
         let material_budget =
@@ -949,6 +999,7 @@ pub fn solve_bilateral_static(req: &BilateralStaticRequest<'_>) -> BilateralStat
             || sock_to_skin.penetration_area_m2 > 0.0
             || sock_to_skin.interior_piercing_count > 0
             || material_budget.flipped_faces > 0
+            || !valid_thickness_mapping(req.sock, &positions, &normals, req.offsets)
         {
             let reason = format!(
                 "no external colliders active; baseline preserved unchanged but sock-to-skin baseline is not clear (unknown={:.1}%, pen_area={:.6e} m2, interior_piercing={}, flipped={})",
@@ -957,7 +1008,13 @@ pub fn solve_bilateral_static(req: &BilateralStaticRequest<'_>) -> BilateralStat
                 sock_to_skin.interior_piercing_count,
                 material_budget.flipped_faces
             );
-            (Feasibility::Infeasible { reason: reason.clone() }, f64::INFINITY, reason)
+            (
+                Feasibility::Infeasible {
+                    reason: reason.clone(),
+                },
+                f64::INFINITY,
+                reason,
+            )
         } else {
             (
                 Feasibility::Feasible,
@@ -1080,7 +1137,7 @@ pub fn solve_bilateral_static(req: &BilateralStaticRequest<'_>) -> BilateralStat
         &normals,
         req.body,
         true,
-        req.offsets.inner_m,
+        req.offsets,
         tol,
     );
     let (sock_to_obstacle, unknown_notes) = evaluate_sock_to_obstacle(
@@ -1092,8 +1149,7 @@ pub fn solve_bilateral_static(req: &BilateralStaticRequest<'_>) -> BilateralStat
         req.offsets.outer_m,
         tol,
     );
-    let bare_skin_to_obstacle =
-        evaluate_bare_skin_to_obstacle(req.body, &positions, req.colliders);
+    let bare_skin_to_obstacle = evaluate_bare_skin_to_obstacle(req.body, &positions, req.colliders);
     let diagnostics = unknown_notes;
 
     // 5. Explicit fail-closed feasibility classification — never hide violations,
@@ -1139,6 +1195,17 @@ pub fn solve_bilateral_static(req: &BilateralStaticRequest<'_>) -> BilateralStat
             material_budget.flipped_faces
         );
         return make_infeasible_report(req, true, reason, iterations, residual_m, diagnostics);
+    }
+
+    if !valid_thickness_mapping(req.sock, &positions, &normals, req.offsets) {
+        return make_infeasible_report(
+            req,
+            true,
+            "solved mesh has a tangential, cancelling or degenerate thickness mapping".into(),
+            iterations,
+            residual_m,
+            diagnostics,
+        );
     }
 
     let max_displacement_m = max_vertex_displacement(&req.sock.vertices, &positions);

@@ -1,7 +1,8 @@
-//! Exact triangle-triangle geometric metrics for offline external-contact replay (#245).
+//! Triangle-pair geometric diagnostics for offline external-contact replay (#245).
 //!
 //! Uses `continuous_contact::closest_triangles` over every `(sock_tri, obs_tri)`
-//! pair so non-vertex, non-centroid face/edge piercing is never missed.
+//! pair. No separating witness is treated as possible contact, not an
+//! exact signed distance or a clipped penetration area.
 
 use std::collections::BTreeMap;
 
@@ -16,14 +17,15 @@ pub(super) fn to_dvec3(p: [f64; 3]) -> DVec3 {
     DVec3::new(p[0], p[1], p[2])
 }
 
-/// Computes `(min_distance_m, penetration_area_m2, thickness_bound_m, slip_m, max_displacement_m)`.
+/// Returns clearance lower bound, potential-contact face area, hard bound,
+/// active-face displacement, maximum displacement, and ambiguous pair count.
 pub(super) fn compute_geometric_metrics(
     prev_sock: &[[f64; 3]],
     sock_verts: &[[f64; 3]],
     sock_tris: &[[u32; 3]],
     sock_hard_m: f64,
     active_obstacles: &BTreeMap<String, CachedObstacle>,
-) -> (f64, f64, f64, f64, f64) {
+) -> (f64, f64, f64, f64, f64, usize) {
     let max_displacement_m = prev_sock
         .iter()
         .zip(sock_verts.iter())
@@ -31,13 +33,14 @@ pub(super) fn compute_geometric_metrics(
         .fold(0.0_f64, f64::max);
 
     if active_obstacles.is_empty() {
-        return (f64::INFINITY, 0.0, 0.0, 0.0, max_displacement_m);
+        return (f64::INFINITY, 0.0, 0.0, 0.0, max_displacement_m, 0);
     }
 
     let mut min_distance_m = f64::INFINITY;
     let mut thickness_bound_m = 0.0_f64;
     let mut slip_m = 0.0_f64;
     let mut penetration_area_m2 = 0.0_f64;
+    let mut uncertified_distance_pairs = 0usize;
 
     for obs in active_obstacles.values() {
         thickness_bound_m = thickness_bound_m.max(sock_hard_m + obs.hard_radius_m);
@@ -63,7 +66,8 @@ pub(super) fn compute_geometric_metrics(
                     to_dvec3(obs.vertices[ot[2] as usize]),
                 ];
                 let w = continuous_contact::closest_triangles(sock_d, obs_d);
-                if w.normal.is_none() {
+                if w.normal.is_none() || !w.distance_m.is_finite() {
+                    uncertified_distance_pairs += 1;
                     min_distance_m = 0.0;
                     penetrating = true;
                     activated = true;
@@ -86,7 +90,8 @@ pub(super) fn compute_geometric_metrics(
         }
         if activated {
             for &vi in sock_tri {
-                let disp = to_dvec3(prev_sock[vi as usize]).distance(to_dvec3(sock_verts[vi as usize]));
+                let disp =
+                    to_dvec3(prev_sock[vi as usize]).distance(to_dvec3(sock_verts[vi as usize]));
                 if disp > slip_m {
                     slip_m = disp;
                 }
@@ -100,5 +105,6 @@ pub(super) fn compute_geometric_metrics(
         thickness_bound_m,
         slip_m,
         max_displacement_m,
+        uncertified_distance_pairs,
     )
 }

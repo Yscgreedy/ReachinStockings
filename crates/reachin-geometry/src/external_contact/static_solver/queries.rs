@@ -15,7 +15,6 @@ use crate::continuous_contact::{self, Face, Id, Surface, Verdict};
 pub(super) const EPS_GEOM: f64 = 1e-12;
 pub(super) const EPS_SURFACE: f64 = 1e-9;
 pub(super) const EPS_AREA_SQ: f64 = 1e-18;
-pub(super) const EPS_INTERSECT: f64 = 1e-12;
 const SOLID_ANGLE_EPS: f64 = 1e-6;
 
 #[inline]
@@ -384,9 +383,7 @@ pub(super) fn eval_collider_point(
     }
 
     let (clearance_m, sign, n_local) = match &collider.surface {
-        ValidatedSurface::AnalyticPlane { normal, .. } => {
-            (q.min_distance_m, q.sign, Some(*normal))
-        }
+        ValidatedSurface::AnalyticPlane { normal, .. } => (q.min_distance_m, q.sign, Some(*normal)),
         ValidatedSurface::AnalyticBox {
             min,
             max,
@@ -426,9 +423,7 @@ pub(super) fn eval_collider_point(
             ..
         } => {
             let res = closest_mesh_point(p_local, vertices, triangles);
-            let n = res
-                .pseudo_normal
-                .map(|pn| scale3(pn, *contact_normal_sign));
+            let n = res.pseudo_normal.map(|pn| scale3(pn, *contact_normal_sign));
             (q.min_distance_m, q.sign, n)
         }
         ValidatedSurface::ThinSheet {
@@ -479,138 +474,94 @@ fn box_outward_normal(p: [f64; 3], min: [f64; 3], max: [f64; 3]) -> [f64; 3] {
         .unwrap_or([0.0, 1.0, 0.0])
 }
 
-/// Möller–Trumbore closed segment `[p0, p1]` vs triangle `[a, b, c]` intersection.
-pub(super) fn segment_intersects_triangle(
-    p0: [f64; 3],
-    p1: [f64; 3],
-    a: [f64; 3],
-    b: [f64; 3],
-    c: [f64; 3],
-) -> bool {
-    let dir = sub3(p1, p0);
-    let e1 = sub3(b, a);
-    let e2 = sub3(c, a);
-    let h = cross3(dir, e2);
-    let det = dot3(e1, h);
-    if det.abs() <= EPS_INTERSECT {
-        return false;
-    }
-    let inv_det = 1.0 / det;
-    let s = sub3(p0, a);
-    let u = inv_det * dot3(s, h);
-    if !(-EPS_INTERSECT..=1.0 + EPS_INTERSECT).contains(&u) {
-        return false;
-    }
-    let q = cross3(s, e1);
-    let v = inv_det * dot3(dir, q);
-    if v < -EPS_INTERSECT || u + v > 1.0 + EPS_INTERSECT {
-        return false;
-    }
-    let t = inv_det * dot3(e2, q);
-    (-EPS_INTERSECT..=1.0 + EPS_INTERSECT).contains(&t)
+/// The interpolated offset shell lies inside the convex hull of its six
+/// endpoints. Witness axes below separate this entire hull, not just the two
+/// caps or the three offset segments. Extra candidate axes are safe: only a
+/// strictly tested projection separation can certify clearance.
+#[derive(Clone, Copy)]
+pub(super) struct ThicknessHull {
+    points: [DVec3; 6],
 }
 
-fn shrunk_box_half_and_center(min: [f64; 3], max: [f64; 3], eps: f64) -> ([f64; 3], [f64; 3]) {
-    let center = [
-        0.5 * min[0] + 0.5 * max[0],
-        0.5 * min[1] + 0.5 * max[1],
-        0.5 * min[2] + 0.5 * max[2],
-    ];
-    let half = std::array::from_fn(|k| {
-        let extent = max[k] - min[k];
-        let shrink = if extent > 2.0 * eps { eps } else { 0.0 };
-        (0.5 * extent - shrink).max(0.0)
-    });
-    (center, half)
+impl ThicknessHull {
+    pub(super) fn new(inner: [[f64; 3]; 3], outer: [[f64; 3]; 3]) -> Self {
+        Self {
+            points: [inner[0], inner[1], inner[2], outer[0], outer[1], outer[2]].map(to_dvec3),
+        }
+    }
+
+    fn edges(&self) -> impl Iterator<Item = DVec3> + '_ {
+        (0..6).flat_map(move |i| (i + 1..6).map(move |j| self.points[j] - self.points[i]))
+    }
+
+    fn face_axes(&self) -> impl Iterator<Item = DVec3> + '_ {
+        (0..6).flat_map(move |i| {
+            (i + 1..6).flat_map(move |j| {
+                (j + 1..6).map(move |k| {
+                    (self.points[j] - self.points[i]).cross(self.points[k] - self.points[i])
+                })
+            })
+        })
+    }
+
+    /// A conservative positive lower bound on clearance; zero means no
+    /// separating witness, not proof of physical penetration.
+    fn triangle_gap(&self, other: [DVec3; 3]) -> f64 {
+        let other_edges = [
+            other[1] - other[0],
+            other[2] - other[1],
+            other[0] - other[2],
+        ];
+        self.face_axes()
+            .chain([other_edges[0].cross(other_edges[1])])
+            .chain(self.edges().flat_map(|e| other_edges.map(|o| e.cross(o))))
+            .filter_map(|axis| {
+                let axis = axis.try_normalize()?;
+                let origin = self.points[0];
+                let (amin, amax) = project(&self.points, origin, axis)?;
+                let (bmin, bmax) = project(&other, origin, axis)?;
+                Some((bmin - amax).max(amin - bmax))
+            })
+            .fold(0.0, f64::max)
+    }
+
+    fn intersects_box_interior(&self, min: [f64; 3], max: [f64; 3], tol: f64) -> bool {
+        let min = to_dvec3(min);
+        let max = to_dvec3(max);
+        let center = min * 0.5 + max * 0.5;
+        let half = max * 0.5 - min * 0.5;
+        // Allow the numerical tolerance, without shrinking a tiny box away.
+        let half = half - DVec3::splat(tol).min(half * 0.5);
+        let basis = [DVec3::X, DVec3::Y, DVec3::Z];
+        !basis
+            .into_iter()
+            .chain(self.face_axes())
+            .chain(self.edges().flat_map(|e| basis.map(|b| e.cross(b))))
+            .any(|axis| {
+                let Some(axis) = axis.try_normalize() else {
+                    return false;
+                };
+                let Some((lo, hi)) = project(&self.points, center, axis) else {
+                    return false;
+                };
+                let pulse = half.dot(axis.abs());
+                pulse.is_finite() && (lo >= pulse || hi <= -pulse)
+            })
+    }
 }
 
-/// Exact 13-axis Akenine–Möller Separating Axis Theorem test for triangle vs
-/// axis-aligned box interior (shrunk by `eps` on axes wider than `2 * eps` so
-/// tangent resting contacts are permitted while any interior piercing is caught).
-pub(super) fn triangle_intersects_box_interior(
-    tri: [[f64; 3]; 3],
-    min: [f64; 3],
-    max: [f64; 3],
-    eps: f64,
-) -> bool {
-    let (center, half) = shrunk_box_half_and_center(min, max, eps);
-    let v = tri.map(|p| sub3(p, center));
-    let e = [sub3(v[1], v[0]), sub3(v[2], v[1]), sub3(v[0], v[2])];
-
-    // 3 box face axes.
-    for k in 0..3 {
-        let pmin = v[0][k].min(v[1][k]).min(v[2][k]);
-        let pmax = v[0][k].max(v[1][k]).max(v[2][k]);
-        if pmin >= half[k] || pmax <= -half[k] {
-            return false;
+fn project(points: &[DVec3], origin: DVec3, axis: DVec3) -> Option<(f64, f64)> {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for p in points {
+        let d = (*p - origin).dot(axis);
+        if !d.is_finite() {
+            return None;
         }
+        lo = lo.min(d);
+        hi = hi.max(d);
     }
-
-    // 1 triangle normal axis.
-    let n = cross3(e[0], e[1]);
-    if norm3(n) > EPS_GEOM {
-        let r = half[0] * n[0].abs() + half[1] * n[1].abs() + half[2] * n[2].abs();
-        let d = dot3(n, v[0]);
-        if d >= r || d <= -r {
-            return false;
-        }
-    }
-
-    // 9 edge x basis-axis cross products.
-    let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    for edge in e {
-        for basis in axes {
-            let axis = cross3(basis, edge);
-            if norm3(axis) <= EPS_GEOM {
-                continue;
-            }
-            let p0 = dot3(axis, v[0]);
-            let p1 = dot3(axis, v[1]);
-            let p2 = dot3(axis, v[2]);
-            let pmin = p0.min(p1).min(p2);
-            let pmax = p0.max(p1).max(p2);
-            let r = half[0] * axis[0].abs() + half[1] * axis[1].abs() + half[2] * axis[2].abs();
-            if pmin >= r || pmax <= -r {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-/// Exact slab test for segment `[p0, p1]` intersecting the shrunk box interior.
-pub(super) fn segment_intersects_box_interior(
-    p0: [f64; 3],
-    p1: [f64; 3],
-    min: [f64; 3],
-    max: [f64; 3],
-    eps: f64,
-) -> bool {
-    let (center, half) = shrunk_box_half_and_center(min, max, eps);
-    let a = sub3(p0, center);
-    let d = sub3(p1, p0);
-    let mut t_min = 0.0_f64;
-    let mut t_max = 1.0_f64;
-    for k in 0..3 {
-        if d[k].abs() <= EPS_GEOM {
-            if a[k] <= -half[k] || a[k] >= half[k] {
-                return false;
-            }
-        } else {
-            let inv = 1.0 / d[k];
-            let mut t0 = (-half[k] - a[k]) * inv;
-            let mut t1 = (half[k] - a[k]) * inv;
-            if t0 > t1 {
-                std::mem::swap(&mut t0, &mut t1);
-            }
-            t_min = t_min.max(t0);
-            t_max = t_max.min(t1);
-            if t_min >= t_max {
-                return false;
-            }
-        }
-    }
-    t_max > t_min
+    Some((lo, hi))
 }
 
 pub(super) struct ExactTriangleHit {
@@ -619,129 +570,69 @@ pub(super) struct ExactTriangleHit {
     pub source_triangle: Option<u32>,
 }
 
-/// Exact triangle-vs-body-mesh clearance/intersection check using
-/// `continuous_contact::closest_triangles` (zero finite sampling).
 pub(super) fn exact_triangle_body_mesh_check(
-    inner_tri: [[f64; 3]; 3],
+    hull: &ThicknessHull,
     body_verts: &[[f64; 3]],
     body_tris: &[[u32; 3]],
 ) -> ExactTriangleHit {
-    let a = inner_tri.map(to_dvec3);
     let mut hit = ExactTriangleHit {
         pierced: false,
         min_distance_m: None,
         source_triangle: None,
     };
-    for (ti, &bt) in body_tris.iter().enumerate() {
-        let b = bt.map(|idx| to_dvec3(body_verts[idx as usize]));
-        let w = continuous_contact::closest_triangles(a, b);
-        if w.normal.is_none() {
-            hit.pierced = true;
-            hit.min_distance_m = Some(0.0);
+    for (ti, bt) in body_tris.iter().enumerate() {
+        let gap = hull.triangle_gap(bt.map(|idx| to_dvec3(body_verts[idx as usize])));
+        if hit.min_distance_m.is_none_or(|d| gap < d) {
+            hit.min_distance_m = Some(gap);
             hit.source_triangle = Some(ti as u32);
-            return hit;
         }
-        if hit.min_distance_m.is_none_or(|d| w.distance_m < d) {
-            hit.min_distance_m = Some(w.distance_m);
-            hit.source_triangle = Some(ti as u32);
+        if gap <= EPS_GEOM {
+            hit.pierced = true;
+            return hit;
         }
     }
     hit
 }
 
-/// Exact triangle-vs-collider clearance/piercing check without finite barycentric
-/// sampling. Analytic planes and interior-allowed boxes are exact at vertices;
-/// exterior boxes use 13-axis SAT + slab checks; thin sheets and meshes use
-/// exact `continuous_contact::closest_triangles` + prism-edge checks.
+/// Conservative whole-hull clearance for free space outside a box or a
+/// thin-sheet triangle dilated by its half thickness. Analytic half-spaces,
+/// convex box containers and convex validity bounds are checked at all six
+/// hull endpoints by the caller.
 pub(super) fn exact_triangle_collider_check(
     collider: &ValidatedCollider,
-    mid_tri_world: [[f64; 3]; 3],
     inner_tri_world: [[f64; 3]; 3],
     outer_tri_world: [[f64; 3]; 3],
-    inner_m: f64,
-    outer_m: f64,
     tol: f64,
 ) -> ExactTriangleHit {
-    let mid_local = mid_tri_world.map(|p| collider.transform.inverse_transform_point(p));
-    let inner_local = inner_tri_world.map(|p| collider.transform.inverse_transform_point(p));
-    let outer_local = outer_tri_world.map(|p| collider.transform.inverse_transform_point(p));
     let mut hit = ExactTriangleHit {
         pierced: false,
         min_distance_m: None,
         source_triangle: None,
     };
-
     match &collider.surface {
-        ValidatedSurface::AnalyticPlane { .. } => hit,
-        ValidatedSurface::AnalyticBox {
+        ValidatedSurface::AnalyticPlane { .. }
+        | ValidatedSurface::AnalyticBox {
             interior_allowed: true,
             ..
-        } => hit,
+        } => {}
         ValidatedSurface::AnalyticBox {
             min,
             max,
             interior_allowed: false,
         } => {
-            if triangle_intersects_box_interior(outer_local, *min, *max, tol)
-                || triangle_intersects_box_interior(mid_local, *min, *max, tol)
-                || (0..3).any(|k| {
-                    segment_intersects_box_interior(inner_local[k], outer_local[k], *min, *max, tol)
-                })
-            {
+            let local = |p| collider.transform.inverse_transform_point(p);
+            let hull = ThicknessHull::new(inner_tri_world.map(local), outer_tri_world.map(local));
+            if hull.intersects_box_interior(*min, *max, tol) {
                 hit.pierced = true;
                 hit.min_distance_m = Some(0.0);
             }
-            hit
         }
         ValidatedSurface::ThinSheet {
             vertices,
             triangles,
-            half_thickness_m,
             ..
-        } => {
-            let outer_d = outer_local.map(to_dvec3);
-            let mid_d = mid_local.map(to_dvec3);
-            let min_mid_clearance = inner_m.min(outer_m) + *half_thickness_m;
-            for (ti, &ot) in triangles.iter().enumerate() {
-                let obs_arr = ot.map(|idx| vertices[idx as usize]);
-                let obs_d = obs_arr.map(to_dvec3);
-
-                let wo = continuous_contact::closest_triangles(outer_d, obs_d);
-                let signed_o = if wo.normal.is_none() {
-                    -*half_thickness_m
-                } else {
-                    wo.distance_m - *half_thickness_m
-                };
-                if hit.min_distance_m.is_none_or(|d| signed_o < d) {
-                    hit.min_distance_m = Some(signed_o);
-                }
-                let outer_violated = wo.normal.is_none() || wo.distance_m < *half_thickness_m - tol;
-
-                let wm = continuous_contact::closest_triangles(mid_d, obs_d);
-                let mid_violated = wm.normal.is_none() || wm.distance_m < min_mid_clearance - tol;
-
-                let prism_violated = (0..3).any(|k| {
-                    segment_intersects_triangle(
-                        inner_local[k],
-                        outer_local[k],
-                        obs_arr[0],
-                        obs_arr[1],
-                        obs_arr[2],
-                    )
-                });
-
-                if outer_violated || mid_violated || prism_violated {
-                    hit.pierced = true;
-                    hit.source_triangle = Some(ti as u32);
-                    if signed_o > 0.0 && (mid_violated || prism_violated) {
-                        hit.min_distance_m = Some(0.0);
-                    }
-                    return hit;
-                }
-            }
-            hit
         }
-        ValidatedSurface::ClosedSolid {
+        | ValidatedSurface::ClosedSolid {
             vertices,
             triangles,
             ..
@@ -751,29 +642,27 @@ pub(super) fn exact_triangle_collider_check(
             triangles,
             ..
         } => {
-            // Diagnostic-only geometry; still report exact triangle intersections.
-            let outer_d = outer_local.map(to_dvec3);
-            for (ti, &ot) in triangles.iter().enumerate() {
-                let obs_arr = ot.map(|idx| vertices[idx as usize]);
-                let obs_d = obs_arr.map(to_dvec3);
-                let w = continuous_contact::closest_triangles(outer_d, obs_d);
-                let prism_hit = (0..3).any(|k| {
-                    segment_intersects_triangle(
-                        inner_local[k],
-                        outer_local[k],
-                        obs_arr[0],
-                        obs_arr[1],
-                        obs_arr[2],
-                    )
-                });
-                if w.normal.is_none() || prism_hit {
-                    hit.pierced = true;
-                    hit.min_distance_m = Some(0.0);
+            let local = |p| collider.transform.inverse_transform_point(p);
+            let hull = ThicknessHull::new(inner_tri_world.map(local), outer_tri_world.map(local));
+            let radius = match &collider.surface {
+                ValidatedSurface::ThinSheet {
+                    half_thickness_m, ..
+                } => *half_thickness_m,
+                _ => 0.0,
+            };
+            for (ti, ot) in triangles.iter().enumerate() {
+                let gap = hull.triangle_gap(ot.map(|idx| to_dvec3(vertices[idx as usize])));
+                let signed_bound = gap - radius;
+                if hit.min_distance_m.is_none_or(|d| signed_bound < d) {
+                    hit.min_distance_m = Some(signed_bound);
                     hit.source_triangle = Some(ti as u32);
+                }
+                if gap <= EPS_GEOM || signed_bound < -tol {
+                    hit.pierced = true;
                     return hit;
                 }
             }
-            hit
         }
     }
+    hit
 }
