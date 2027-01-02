@@ -161,6 +161,8 @@ pub fn build_accessories_obj(parts: &[reachin_geometry::AccessoryPartMesh]) -> O
 }
 
 #[cfg(test)]
+mod control_roundtrip_tests;
+#[cfg(test)]
 mod mixed_fixture;
 
 #[cfg(test)]

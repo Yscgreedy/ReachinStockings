@@ -64,7 +64,7 @@ fn oriented([a, b, c]: [u32; 3], target: [u32; 3]) -> bool {
 // At the four corners the bilinear Jacobian is given by adjacent edges.
 // Its signed projection is affine over the square, so strictly positive
 // corner values exclude a fold in that projection throughout the cell.
-fn regular(mesh: &GeneratedMesh, corners: [u32; 4]) -> bool {
+pub(crate) fn regular(mesh: &GeneratedMesh, corners: [u32; 4]) -> bool {
     let verts = corners.map(|i| &mesh.vertices[i as usize]);
     let p = verts.map(|v| DVec3::from(v.position.map(f64::from)));
     let uv = verts.map(|v| DVec2::from(v.uv.map(f64::from)));
@@ -252,161 +252,21 @@ pub fn extract(mesh: &GeneratedMesh, domains: &[FaceDomain]) -> Result<ControlMe
     })
 }
 
+mod audit;
+mod builder;
+mod eval;
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::GarmentVertex;
-    use bytemuck::Zeroable;
-    use reachin_body::LegSide;
+mod tests;
 
-    const LEFT: FaceDomain = FaceDomain {
-        chart: 3,
-        side: LegSide::Left,
-    };
-
-    fn cell() -> GeneratedMesh {
-        let vertices = [[0., 0.], [1., 0.], [1., 1.], [0., 1.], [0.5, -1.]]
-            .map(|[x, y]| GarmentVertex {
-                position: [x, y, 0.],
-                uv: [x, y],
-                ..GarmentVertex::zeroed()
-            })
-            .to_vec();
-        GeneratedMesh {
-            name: "cell".into(),
-            vertices,
-            quads: vec![[0, 1, 2, 3]],
-            indices: vec![2, 3, 0, 1, 0, 4, 1, 2, 0],
-            squish_morph_deltas: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn preserve_cap_and_exact_face_order_for_both_splits() {
-        let mut mesh = cell();
-        let ac = extract(&mesh, &[LEFT; 3]).unwrap();
-        assert_eq!(
-            ac.quads,
-            vec![ControlQuad {
-                authored_quad: 0,
-                corners: [0, 1, 2, 3],
-                source_triangles: [2, 0],
-                diagonal: Diagonal::Ac,
-                domain: LEFT
-            }]
-        );
-        assert_eq!(ac.remaining_triangles, [1]);
-        mesh.indices = vec![1, 2, 3, 1, 0, 4, 3, 0, 1];
-        let bd = extract(&mesh, &[LEFT; 3]).unwrap();
-        assert_eq!(
-            bd.quads[0],
-            ControlQuad {
-                diagonal: Diagonal::Bd,
-                ..ac.quads[0]
-            }
-        );
-        assert_eq!(bd.remaining_triangles, [1]);
-        mesh.quads.clear();
-        let plain = extract(&mesh, &[LEFT; 3]).unwrap();
-        assert!(plain.quads.is_empty());
-        assert_eq!(plain.remaining_triangles, [0, 1, 2]);
-    }
-
-    #[test]
-    fn mirrored_winding_works_but_single_reversal_does_not() {
-        let mut mesh = cell();
-        mesh.quads[0] = [0, 3, 2, 1];
-        mesh.indices.swap(0, 1);
-        assert_eq!(
-            extract(&mesh, &[LEFT; 3]).unwrap().rejected,
-            [(0, Rejection::UnmatchedSplit)]
-        );
-        mesh.indices.swap(6, 7);
-        let right = FaceDomain {
-            side: LegSide::Right,
-            ..LEFT
-        };
-        let view = extract(&mesh, &[right; 3]).unwrap();
-        assert_eq!(view.quads[0].domain, right);
-        assert_eq!(view.quads[0].source_triangles, [0, 2]);
-    }
-
-    #[test]
-    fn never_join_seam_copies_or_distinct_domains() {
-        let mut mesh = cell();
-        for other in [
-            FaceDomain { chart: 4, ..LEFT },
-            FaceDomain {
-                side: LegSide::Right,
-                ..LEFT
-            },
-        ] {
-            let view = extract(&mesh, &[LEFT, LEFT, other]).unwrap();
-            assert_eq!(view.rejected, [(0, Rejection::DomainBoundary)]);
-            assert_eq!(view.remaining_triangles, [0, 1, 2]);
-        }
-        mesh.vertices.push(mesh.vertices[0]);
-        mesh.indices[2] = 5;
-        assert_eq!(
-            extract(&mesh, &[LEFT; 3]).unwrap().rejected,
-            [(0, Rejection::UnmatchedSplit)]
-        );
-    }
-
-    #[test]
-    fn overlapping_and_nonmanifold_cells_stay_triangular() {
-        let mut mesh = cell();
-        mesh.quads.push(mesh.quads[0]);
-        let view = extract(&mesh, &[LEFT; 3]).unwrap();
-        assert_eq!(
-            view.rejected,
-            [(0, Rejection::Overlap), (1, Rejection::Overlap)]
-        );
-        assert_eq!(view.remaining_triangles, [0, 1, 2]);
-        mesh.quads.pop();
-        mesh.indices.extend([0, 2, 4]);
-        let view = extract(&mesh, &[LEFT; 4]).unwrap();
-        assert_eq!(view.rejected, [(0, Rejection::UnmatchedSplit)]);
-        assert_eq!(view.remaining_triangles, [0, 1, 2, 3]);
-    }
-
-    #[test]
-    fn reject_folded_charts_and_collapsed_geometry() {
-        let mut mesh = cell();
-        mesh.vertices[2].uv = [0.1, 0.1];
-        assert_eq!(
-            extract(&mesh, &[LEFT; 3]).unwrap().rejected,
-            [(0, Rejection::IrregularPatch)]
-        );
-        mesh.vertices[2].uv = [1., 1.];
-        mesh.vertices[2].position = mesh.vertices[1].position;
-        assert_eq!(
-            extract(&mesh, &[LEFT; 3]).unwrap().rejected,
-            [(0, Rejection::IrregularPatch)]
-        );
-    }
-
-    #[test]
-    fn invalid_metadata_falls_back_but_broken_source_is_an_error() {
-        let mut mesh = cell();
-        mesh.quads[0][3] = 99;
-        assert_eq!(
-            extract(&mesh, &[LEFT; 3]).unwrap().rejected,
-            [(0, Rejection::InvalidCorners)]
-        );
-        assert_eq!(extract(&mesh, &[]), Err(ControlError::DomainCount));
-        mesh.indices[0] = 99;
-        assert_eq!(
-            extract(&mesh, &[LEFT; 3]),
-            Err(ControlError::InvalidSourceVertex {
-                triangle: 0,
-                vertex: 99
-            })
-        );
-        mesh.indices.pop();
-        assert_eq!(
-            extract(&mesh, &[LEFT; 3]),
-            Err(ControlError::IncompleteTriangle)
-        );
-    }
-}
+pub use audit::{ControlMeshAudit, SeamViolation, audit_control_mesh};
+pub use builder::{
+    BuiltControlMesh, CHART_ANKLE, CHART_CALF, CHART_CUFF, CHART_FOOT, CHART_KNEE, CHART_SHAFT,
+    CHART_WAIST, ControlBuildReport, ControlMeshConfig, ControlZone, FallbackEvent,
+    FallbackReason, QuadQualityLimits, SeamPair, build_control_mesh,
+    build_control_mesh_for_body, demote_anomalous_quads, validate_quad_quality,
+};
+pub use eval::{
+    ControlStrainComparison, EvalError, QuadSample, ZoneStrainStats,
+    compare_quad_vs_triangle_splits, control_vertex_metrics, eval_quad_q1,
+    eval_quad_q1_at_uv, eval_triangle_strain, invert_quad_uv,
+};

@@ -62,7 +62,7 @@
 
 - [中立人体语义](../validation/body-semantic-v1/README.md) · [跨 LOD 骨架与形态目标传递](RIG_TRANSFER.md) · [参考坐标诊断](REFERENCE_CHART.md)
 - [显式松弛参考面](REFERENCE_SURFACE.md) · [静态接触约束下的渲染面重建](CONTACT_SURFACE.md) · [自适应渲染细分与固定预算对比](ADAPTIVE_REFINEMENT.md) · [接头足印 LOD 诊断](JOINT_LOD.md)
-- [版本化外部碰撞物输入与诊断 API](EXTERNAL_CONTACT_INPUT.md)
+- [版本化外部碰撞物输入与诊断 API](EXTERNAL_CONTACT_INPUT.md) · [四边形控制面与稀疏材料探针诊断](QUAD_CONTROL_DIAGNOSTIC.md)
 - [渲染网格与物理网格绑定实验](RENDER_BINDING_EXPERIMENT.md) · [解析曲面重建实验](ANALYTIC_CURVATURE_EXPERIMENT.md) · [局部曲率拟合的失败案例](LOCAL_CURVATURE_FEASIBILITY.md)
 
 ### 足部与袜尖
