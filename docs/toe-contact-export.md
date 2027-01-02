@@ -17,8 +17,20 @@ reproduction input in addition to the recipe snapshot.
 
 Supported scope: bundled Standard/Athletic, relaxed neutral pose, closed
 pantyhose, zero generation thigh squish (target-neutral fit is accepted).
-Accessories, display scene, render subdivision, external/Generic mannequins,
+Accessories, display scene, custom triangle targets, external/Generic mannequins,
 other cuts, and combined managed Blender knit-axis exports are refused.
 A failed guard returns an error, not an apparently successful fallback asset.
 This is nominal static cap geometry with the solver's existing bounded guards,
 not calibration for textile pressure, every animation or arbitrary external feet.
+
+### Optional LOD0 render density
+
+In the recipe, set `export.render_triangle_budget` to `{"mode":"original"}`,
+`{"mode":"4x"}` or `{"mode":"16x"}`, then run the same CLI command. The fit
+runs once. A 4× or 16× request linearly partitions every already-fitted LOD0
+triangle; it does not project toward the foot again or smooth the silhouette.
+Both the GLB and the OBJ carry this render surface. LOD1/2, bake inputs, and
+the coarse fit receipt are not refined. The budget receipt names the source
+`toe_contact_fitted_lod0` and reports actual triangle count. Existing
+subdivision and topology guards still apply. This does not establish new
+whole-foot clearance, animated pose safety, or measured contact pressure.

@@ -98,3 +98,6 @@ fn toe_contact_cli_delivers_changed_glb_and_obj_and_refuses_unsupported_recipe()
     assert!(!result.status.success());
     assert!(!refused.exists());
 }
+
+#[path = "toe_contact_export/linear_budget.rs"]
+mod linear_budget;
