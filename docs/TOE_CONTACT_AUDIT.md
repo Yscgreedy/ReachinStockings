@@ -12,7 +12,7 @@
 
 - `toe_contact_audit.rs`：结构化审计报告（`ToeContactAuditReport`）、参数来源（`ToeSolverParameters`）、目标面契约（`ToeTargetSurfaceContract`）、多姿势 × 多 LOD 指标（`Vec<ToePoseLodAudit>`）及可选入口 `generate_with_toe_contact_audited(recipe, body)`。
 - `toe_contact_audit/validator.rs`：面向 `#121` 的可复用公共位移校验器 `validate_toe_surface_displacement` 与结构化结果 `ToeDisplacementCheck`。
-- `toe_contact_audit/geometry.rs`：三维线段-三角形精确最小距离、网格面积/法向畸变追踪与分位数统计。
+- `toe_contact_audit/geometry.rs`：三维线段-三角形端点最小距离数值估计、网格面积/法向畸变追踪与分位数统计。
 - `toe_contact.rs`：仅暴露 `pub(crate)` 常量与可选内部跟踪钩子（`FitTrace` / `run_toe_contact_observed`）；`generate_with_toe_contact` 执行路径保持未变且输出逐字节一致。
 
 ---
@@ -142,7 +142,7 @@ CARGO_BUILD_JOBS=2 cargo test --release --locked -p reachin-geometry --test all 
 
 ### 4.4 `Cc0FemaleStandard`：6 姿势 × 3 LOD 审计矩阵
 
-| 姿势 | LOD | 核心数 | 核心均值 (mm) | 核心 P50 (mm) | 核心 P95 (mm) | 跨距均值 / 最大内移 (mm) | 最小弦距 (mm) | 最小皮肤距 (mm) | 改动面体交 / 自交 / 翻转 | 未改动帽面体交 / 自交 | 面积比 `[min, max]` | `solve` / `audit` (ms) |
+| 姿势 | LOD | 核心数 | 核心均值 (mm) | 核心 P50 (mm) | 核心 P95 (mm) | 跨距均值 / 最大内移 (mm) | 最小弦距 (mm) | 变动面端点采样最小皮肤距 (mm) | 改动面体交 / 自交 / 翻转 | 未改动帽面体交 / 自交 | 面积比 `[min, max]` | `solve` / `audit` (ms) |
 | --- | :---: | ---: | --- | --- | --- | --- | --- | --- | :---: | :---: | --- | --- |
 | `neutral` | 0 | 619 | `5.350 → 4.723` | `4.800 → 4.519` | `9.608 → 8.531` | `0.736 / 1.600` | `2.864 → 2.595` | `0.421 → 0.316` | `0→0 / 0→0 / 0` | `0 / 0` | `[0.845, 1.193]` | `138.24 / 53.24` |
 | `neutral` | 1 | 274 | `4.656 → 4.276` | `4.400 → 4.360` | `7.780 → 7.212` | `0.458 / 1.600` | `2.854 → 2.575` | `0.255 → 0.255` | `0→0 / 0→0 / 0` | `0 / 5` | `[0.834, 1.193]` | `88.69 / 23.15` |
@@ -165,7 +165,7 @@ CARGO_BUILD_JOBS=2 cargo test --release --locked -p reachin-geometry --test all 
 
 ### 4.5 `Cc0FemaleAthletic`：6 姿势 × 3 LOD 审计矩阵
 
-| 姿势 | LOD | 核心数 | 核心均值 (mm) | 核心 P50 (mm) | 核心 P95 (mm) | 跨距均值 / 最大内移 (mm) | 最小弦距 (mm) | 最小皮肤距 (mm) | 改动面体交 / 自交 / 翻转 | 未改动帽面体交 / 自交 | 面积比 `[min, max]` | `solve` / `audit` (ms) |
+| 姿势 | LOD | 核心数 | 核心均值 (mm) | 核心 P50 (mm) | 核心 P95 (mm) | 跨距均值 / 最大内移 (mm) | 最小弦距 (mm) | 变动面端点采样最小皮肤距 (mm) | 改动面体交 / 自交 / 翻转 | 未改动帽面体交 / 自交 | 面积比 `[min, max]` | `solve` / `audit` (ms) |
 | --- | :---: | ---: | --- | --- | --- | --- | --- | --- | :---: | :---: | --- | --- |
 | `neutral` | 0 | 623 | `5.351 → 4.689` | `4.842 → 4.493` | `9.606 → 8.427` | `0.769 / 1.600` | `2.854 → 2.595` | `0.450 → 0.343` | `0→0 / 0→0 / 0` | `0 / 0` | `[0.841, 1.194]` | `149.46 / 60.79` |
 | `neutral` | 1 | 277 | `4.678 → 4.294` | `4.402 → 4.354` | `8.023 → 7.279` | `0.551 / 1.600` | `2.848 → 2.586` | `0.276 → 0.276` | `0→0 / 3→0 / 0` | `0 / 0` | `[0.814, 1.192]` | `96.50 / 26.02` |
@@ -195,7 +195,7 @@ CARGO_BUILD_JOBS=2 cargo test --release --locked -p reachin-geometry --test all 
 
 ## 5. 负对照与集成测试覆盖
 
-集成测试位于 [`crates/reachin-geometry/tests/all/toe_contact_audit.rs`](../crates/reachin-geometry/tests/all/toe_contact_audit.rs)（共 10 项测试）：
+集成测试位于 [`crates/reachin-geometry/tests/all/toe_contact_audit.rs`](../crates/reachin-geometry/tests/all/toe_contact_audit.rs)（共 12 项集成测试，另在 `toe_contact_audit/geometry.rs` 中新增 1 项弦距数值回归单元测试）：
 
 - 三具内置人台 `generate_with_toe_contact_audited` 与 `generate_with_toe_contact` 逐字节网格一致性及 JSON 序列化校验。
 - `Standard` 与 `Athletic` 6 姿势 × 3 LOD 全量指标、角色计数对账、峰值弦祖先验证、非对称轮廓保留及 `#121` 校验器回检。
