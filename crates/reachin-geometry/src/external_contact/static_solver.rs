@@ -511,6 +511,17 @@ fn valid_thickness_mapping(
         if !inner.iter().chain(&outer).all(|&p| is_finite3(p)) {
             return false;
         }
+        // Finite world coordinates alone do not guarantee a representable
+        // offset: far from the origin submillimetre displacements can round
+        // back to the mid-surface (or change the requested offset length).
+        let offset_matches =
+            |actual: f64, expected: f64| (actual - expected).abs() <= (expected * 1e-6).max(1e-12);
+        if (0..3).any(|i| {
+            !offset_matches(dot3(sub3(mid[i], inner[i]), n[i]), offsets.inner_m)
+                || !offset_matches(dot3(sub3(outer[i], mid[i]), n[i]), offsets.outer_m)
+        }) {
+            return false;
+        }
         let e0 = [sub3(inner[1], inner[0]), sub3(inner[2], inner[0])];
         let e1 = [sub3(outer[1], outer[0]), sub3(outer[2], outer[0])];
         [
@@ -577,7 +588,7 @@ fn evaluate_sock_to_skin(
 
         let vert_inside = tri.iter().chain(&outer).any(|&p| {
             let q = query_body(body, body_certified, p);
-            q.sign == SignedStatus::Inside && q.signed_dist_m < -tol
+            q.sign != SignedStatus::Unknown && q.signed_dist_m < -tol
         });
         if vert_inside {
             pierced = true;
@@ -705,7 +716,7 @@ fn evaluate_sock_to_obstacle(
         for collider in &colliders.colliders {
             let vert_inside = inner_tri.iter().chain(&outer_tri).any(|&p| {
                 let ev = eval_collider_point(collider, p);
-                ev.sign == SignedStatus::Inside && ev.clearance_m < -tol
+                ev.sign != SignedStatus::Unknown && ev.clearance_m < -tol
             });
             if vert_inside {
                 tri_pierced = true;

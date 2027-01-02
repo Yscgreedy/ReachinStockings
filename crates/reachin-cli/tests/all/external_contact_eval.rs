@@ -158,7 +158,11 @@ fn static_cli_emits_deterministic_receipts_and_refuses_diagnostic_or_flipped_fac
     let raw = serde_json::to_vec(&static_plane_request()).unwrap();
     let input = Input::new(&raw);
     let first = input.invoke("external-contact-static");
-    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
     let second = input.invoke("external-contact-static");
     assert!(second.status.success());
     assert_eq!(first.stdout, second.stdout);
@@ -205,7 +209,11 @@ fn replay_cli_emits_deterministic_receipts_and_blocks_141_crossing() {
     let clear_raw = serde_json::to_vec(&replay_crossing_request(false)).unwrap();
     let clear_input = Input::new(&clear_raw);
     let r1 = clear_input.invoke("external-contact-replay");
-    assert!(r1.status.success(), "{}", String::from_utf8_lossy(&r1.stderr));
+    assert!(
+        r1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&r1.stderr)
+    );
     let r2 = clear_input.invoke("external-contact-replay");
     assert!(r2.status.success());
     assert_eq!(r1.stdout, r2.stdout);
@@ -231,7 +239,8 @@ fn static_and_replay_cli_reject_invalid_requests_without_stdout() {
     bad_static_coupon["thickness"] = json!({"mode": "coupon", "coupon_index": 99});
 
     for invalid in [bad_static_ver, bad_static_extra, bad_static_coupon] {
-        let out = Input::new(&serde_json::to_vec(&invalid).unwrap()).invoke("external-contact-static");
+        let out =
+            Input::new(&serde_json::to_vec(&invalid).unwrap()).invoke("external-contact-static");
         assert!(!out.status.success());
         assert!(out.stdout.is_empty());
         assert!(!out.stderr.is_empty());
@@ -247,9 +256,76 @@ fn static_and_replay_cli_reject_invalid_requests_without_stdout() {
     bad_extra["extra"] = json!(1);
 
     for invalid in [bad_ts, bad_quat, bad_extra] {
-        let out = Input::new(&serde_json::to_vec(&invalid).unwrap()).invoke("external-contact-replay");
+        let out =
+            Input::new(&serde_json::to_vec(&invalid).unwrap()).invoke("external-contact-replay");
         assert!(!out.status.success());
         assert!(out.stdout.is_empty());
         assert!(!out.stderr.is_empty());
     }
+}
+
+#[test]
+fn cli_refuses_obstacle_free_degeneracy_and_dense_same_piece_work() {
+    let mut request = replay_crossing_request(false);
+    for frame in request["obstacle_frames"].as_array_mut().unwrap() {
+        frame["colliders"] = json!([]);
+    }
+    let mut invalid = request.clone();
+    invalid["sock_frames"][1]["vertices"][2] = invalid["sock_frames"][1]["vertices"][1].clone();
+    let failure =
+        Input::new(&serde_json::to_vec(&invalid).unwrap()).invoke("external-contact-replay");
+    assert!(!failure.status.success() && failure.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("degenerate"));
+    request["sock_triangles"] = json!(vec![[0, 1, 2]; 1500]);
+    let failure =
+        Input::new(&serde_json::to_vec(&request).unwrap()).invoke("external-contact-replay");
+    assert!(!failure.status.success() && failure.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("per-sweep budget"));
+}
+
+#[test]
+fn cli_reports_whole_thickness_interference_and_unmeasured_bare_skin_area() {
+    let mut request = static_plane_request();
+    request["collider_set"]["colliders"][0]["surface"] = json!({
+        "kind": "analytic_box", "min": [0.006, 0.00078, 0.003],
+        "max": [0.008, 0.00082, 0.005], "interior_allowed": false,
+    });
+    let bytes = serde_json::to_vec(&request).unwrap();
+    let input = Input::new(&bytes);
+    let result = input.invoke("external-contact-static");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read(&input.0).unwrap(), bytes);
+    let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(receipt["feasibility"]["status"], "infeasible");
+    assert!(
+        receipt["sock_to_obstacle"]["interior_piercing_count"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert!(receipt["bare_skin_to_obstacle"]["penetration_area_m2"].is_null());
+    assert_eq!(
+        result.stdout,
+        input.invoke("external-contact-static").stdout
+    );
+}
+
+#[test]
+fn cli_rejects_static_projection_budget_for_many_primitive_queries() {
+    let mut request = static_plane_request();
+    let mut vertices = request["sock"]["vertices"].as_array().unwrap().clone();
+    vertices.resize(10_000, json!([0.0, 0.001, 0.0]));
+    request["sock"]["vertices"] = json!(vertices);
+    request["sock"]["pinned"] = json!(vec![false; 10_000]);
+    request["settings"] = json!({
+        "max_iterations":512,"tolerance_m":1e-6,"face_sample_steps":4,"relaxation":0.5,
+    });
+    let failure =
+        Input::new(&serde_json::to_vec(&request).unwrap()).invoke("external-contact-static");
+    assert!(!failure.status.success() && failure.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("geometry query work"));
 }

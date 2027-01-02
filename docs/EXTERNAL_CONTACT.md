@@ -13,7 +13,7 @@
 | 阶段 | 核心文件 | 职责 |
 | --- | --- | --- |
 | `#244` 静态双边求解 | `crates/reachin-geometry/src/external_contact/static_solver.rs`、`crates/reachin-geometry/src/external_contact/static_solver/queries.rs` | 双侧硬厚度约束、精确几何检查、闭合人体网格认证、翻转/坍塌面拒绝、三通道报告 |
-| `#245` 动态快照与重放 | `crates/reachin-geometry/src/external_contact/dynamic_replay.rs`、`metrics.rs`、`scenarios.rs` | 宿主快照序列、刚体变换与重复 ID 校验、复用 `continuous_contact::certify` 的 `#141` 连续接触门禁、精确三角-三角指标、认证后的移除重置 |
+| `#245` 动态快照与重放 | `crates/reachin-geometry/src/external_contact/dynamic_replay.rs`、`metrics.rs`、`scenarios.rs` | 宿主快照序列、刚体变换与重复 ID 校验、复用 `continuous_contact::certify` 的 `#141` 连续接触门禁、候选接触诊断、认证后的移除重置 |
 | CLI 门面与子命令 | `crates/reachin-export/src/external_contact.rs`、`crates/reachin-cli/src/external_contact_eval.rs` | 严格输入/工作量预算、`external-contact-static` 与 `external-contact-replay` 确定性 JSON 收据 |
 
 ## 相比原 `#393` 草稿的缺陷修复与认证边界
@@ -21,12 +21,8 @@
 ### `#244` 双边静态求解（`solve_bilateral_static`）
 
 - **翻转/坍塌面严格拒绝**：求解后同时检查反向面（参考与求解法线点积 `<= 0`）与坍塌/退化/非有限面积面；若 `material_budget.flipped_faces > 0`，绝不返回 `Feasibility::Feasible`，而是 fail-closed 返回 `Infeasible` 或 `PreservedLastFeasible`。
-- **零有限采样安全认证**：不再将有限重心采样点作为安全证书。
-  - `AnalyticPlane`：平面距离在三角形上仿射线性，顶点处精确。
-  - `AnalyticBox { interior_allowed: true }`：凸盒内部，顶点全在盒内即精确；投影方向正确指向盒内。
-  - `AnalyticBox { interior_allowed: false }`：使用 13 轴 Akenine–Möller SAT 与厚度棱边 slab 测试，捕获仅切入边/面中段或厚度层的盒穿透。
-  - `ThinSheet`：使用 `continuous_contact::closest_triangles` 计算精确三角-三角距离（对照 `half_thickness_m` 与 `min(inner_m, outer_m) + half_thickness_m`）并检查 `[inner, outer]` 厚度棱边穿透。
-  - `BodyObstacle::Mesh`：先经 `continuous_contact::certify` 认证为连通、闭合、朝外、单扇且无自交的流形壳体，再用定向立体角判定内外、用 `closest_triangles` 检查内面穿插；开放、反向或自交人体网格直接拒绝且保持零位移。
+- **整片占用厚度的保守证书**：将每个面的内、外端点组成保守凸包，不用有限重心采样或只看中面/外面。平面、凸盒容量以及有效范围检查全部六个端点；禁入盒用投影分离轴排除整个凸包，厚薄片须找到足以证明半厚度间隙的分离下界；无法证明即拒绝，可能保守地产生误拒。闭合人体先做壳体认证与点内外检查，再排除凸包与壳体相交。
+- **拒绝不可信的厚度映射与回退**：拒绝切向或相消法线、翻转或退化的层。调用方给出的上次位置只有通过当前场景的厚度、固定点、面朝向与碰撞检查，才报告 `PreservedLastFeasible`；否则原样返回输入基线与 `Infeasible`。通道诊断对应返回几何，不把尝试失败的位移变成输出。
 - **`DiagnosticOnly` 拒绝与兼容**：对齐 `#476` 契约，`OpenSingleSided`（含 `from_nominal_shoe_panel`）、`ClosedSolid` 及任意携带 `SdfGrid` 的碰撞物均拒绝认证为 `Feasible`，同时继续输出三通道诊断数据。
 - **保留硬厚度与空集基线**：空 `ExternalColliderSet` 返回零位移且逐字节不变的输入顶点；空间过紧时绝不减薄织物或缩脚。
 
@@ -34,8 +30,9 @@
 
 - **输入严格校验**：校验 `ObstacleMotion::Rigid` 变换的有限性、单位四元数及右手正交旋转矩阵；拒绝空/空白及同帧重复 `collider_id`、重复顶点索引和退化三角形。
 - **`piece_id` 无冲突分配**：`check_simultaneous_motion` 顺延分配唯一 `piece_id`，消除原草稿中回退分支可能碰撞的问题。
-- **精确三角-三角重放指标**：`metrics.rs` 对所有 `(sock_tri, obs_tri)` 调用 `continuous_contact::closest_triangles`，消除仅靠顶点最小距离和单重心面积统计的盲区。
-- **目标移除基线重置认证**：移除某一障碍物且 `restore_baseline_on_target_removal == true` 时，若仍有其他活跃障碍物，必须先通过 `check_simultaneous_motion` 认证 `prev_sock -> baseline_sock_vertices` 扫掠轨迹无碰撞，否则 fail-closed 回滚至 `prev_sock`。
+- **连续轨迹及版本边界**：同一版本的障碍必须保持顶点数量、三角面顺序/连接和表面类别；新增、改版、移除均为离散事件，新快照按静态端点处理，不推断未观测运动。同一段使用相邻端点中较大的厚度半径，接触时间下界按整段帧间进度归一化，不是子步局部时间。
+- **认证实际应用的路径**：启用移除重置时只认证 `prev_sock -> baseline_sock_vertices`，否则认证请求目标。即使没有外部障碍，也做袜体自身的连续接触检查；未获证书时回滚。
+- **指标是诊断而非精确穿透或滑移**：无分离证据的三角对将下界记为零并单独计数；穿透面积字段是可能接触的整片面面积，不是裁剪后的真实交叠面积；`slip_m` 是激活袜片的绝对位移，不是相对切向滑移。裸肤至障碍只有点样本，CLI 将未测面积写为 `null`。
 - **连续接触负控**：保留 `#141` 同时运动中段穿越阻断、双侧开放薄面穿越阻断、拓扑版本变更重置与时间戳倒退拒绝。
 
 ## 实际 CLI 入口
@@ -52,7 +49,7 @@ cargo run --locked -p reachin-cli -- external-contact-static --input request.jso
 cargo run --locked -p reachin-cli -- external-contact-replay --input request.json
 ```
 
-两个入口均实施严格 JSON 字段检查（`deny_unknown_fields`）、`schema_version == 1`、8 MiB 输入限制及网格/帧/子步/三角对预算，不修改输入文件，出错时非零退出且**不输出任何 stdout**。重放 JSON 收据省略墙钟耗时（`step_cost_us`），保证重复执行字节级确定性。
+两个入口均实施严格 JSON 字段检查（`deny_unknown_fields`）、`schema_version == 1`、8 MiB 输入限制及网格、帧、子步、全候选对与几何查询预算（保守最坏情形上限，超限稀疏网格也会拒绝。重放单子步最多 100 万候选对，累计最多 2000 万组配额；不是运行时长保证），不修改输入文件，出错时非零退出且**不输出任何 stdout**。重放 JSON 收据省略墙钟耗时（`step_cost_us`），保证重复执行字节级确定性。
 
 ## 复跑验证命令
 
@@ -72,5 +69,6 @@ python3 tools/check_openpbr_mapping_catalog.py
 
 - **仅名义/合成夹具**：测试仅使用 `tools/fixtures/shoe_contact_reference_v1.json` 12 块名义鞋板及合成几何体，不包含实测鞋楦扫描或人体压力分布。
 - **不声明物理鞋内压力、舒适度或真实材料标定（`#19`）**。
+- **静态证书拒绝不是无解证明**：投影求解不是全局优化；保守凸包或厚度数值检查不能证明间隙时，可拒绝一个实际可行的目标。
 - **仅离线重放，不声明实时通用 CCD**，仅覆盖端点线性轨迹。
 - **纯 CPU 范围**：未运行 GPU 渲染、Windows MSVC 构建或 Blender 5.3 宿主验收。

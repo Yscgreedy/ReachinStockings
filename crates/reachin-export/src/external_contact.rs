@@ -6,9 +6,7 @@
 //! All outputs represent purely geometric clearance — never physical pressure,
 //! comfort, or real-time generic CCD.
 
-use reachin_core::external_contact::{
-    ColliderSurface, ExternalColliderSet, validate_collider_set,
-};
+use reachin_core::external_contact::{ColliderSurface, ExternalColliderSet, validate_collider_set};
 use reachin_core::thickness::{Receipt, ThicknessProfile};
 use reachin_geometry::envelope::{Offsets, Policy};
 use reachin_geometry::external_contact::dynamic_replay::{
@@ -32,6 +30,20 @@ const MAX_ITERATIONS: usize = 512;
 const MAX_FRAMES: usize = 512;
 const MAX_SUBSTEPS: usize = 16;
 const MAX_PAIR_WORK: usize = 20_000_000;
+// CCD materializes broad-phase pair/candidate buffers. A total replay-work
+// cap alone cannot bound the peak size of either buffer.
+const MAX_CCD_PAIRS_PER_SWEEP: usize = 1_000_000;
+
+fn unordered_pairs(n: usize) -> usize {
+    n.saturating_mul(n.saturating_sub(1)) / 2
+}
+
+fn check_input_bytes(raw: &[u8]) -> Result<(), String> {
+    if raw.len() as u64 > MAX_INPUT_BYTES {
+        return Err("external-contact input exceeds 8 MiB byte budget".into());
+    }
+    Ok(())
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
@@ -163,6 +175,7 @@ fn build_offsets(input: &ThicknessInput) -> Result<Offsets, String> {
 
 /// Validates and evaluates a JSON request for the `#244` bilateral static solver.
 pub fn eval_static_json(raw: &[u8]) -> Result<Value, String> {
+    check_input_bytes(raw)?;
     let req: StaticRequest = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
     if req.schema_version != 1 {
         return Err("unsupported external-contact-static schema version".into());
@@ -170,36 +183,64 @@ pub fn eval_static_json(raw: &[u8]) -> Result<Value, String> {
     if req.collider_set.colliders.len() > MAX_COLLIDERS {
         return Err("external-contact-static collider count exceeds budget".into());
     }
-    if req.sock.vertices.len() > MAX_SOCK_VERTICES
-        || req.sock.triangles.len() > MAX_SOCK_TRIANGLES
+    if req.sock.vertices.len() > MAX_SOCK_VERTICES || req.sock.triangles.len() > MAX_SOCK_TRIANGLES
     {
         return Err("external-contact-static sock mesh exceeds budget".into());
     }
-    let body_tris = match &req.body {
-        BodyObstacle::Plane(_) => 0,
-        BodyObstacle::Mesh { triangles, .. } => triangles.len(),
+    let (body_verts, body_tris) = match &req.body {
+        BodyObstacle::Plane(_) => (req.sock.vertices.len(), 0),
+        BodyObstacle::Mesh {
+            vertices,
+            triangles,
+        } => (vertices.len(), triangles.len()),
     };
-    if body_tris > MAX_OBS_TRIANGLES {
+    if body_tris > MAX_OBS_TRIANGLES || body_verts > MAX_OBS_TRIANGLES.saturating_mul(3) {
         return Err("external-contact-static body mesh exceeds budget".into());
     }
     let mut obs_tris = body_tris;
+    let mut collider_features = 0usize;
     for c in &req.collider_set.colliders {
         if c.collider_id.len() > 128 {
             return Err("collider ID exceeds 128 UTF-8 bytes".into());
         }
-        obs_tris = obs_tris.saturating_add(collider_tri_count(&c.surface));
+        let triangles = collider_tri_count(&c.surface);
+        obs_tris = obs_tris.saturating_add(triangles);
+        collider_features = collider_features.saturating_add(triangles.max(1));
     }
     if obs_tris > MAX_OBS_TRIANGLES {
         return Err("external-contact-static obstacle triangle count exceeds budget".into());
     }
-    let pair_work = req.sock.triangles.len().saturating_mul(obs_tris.max(1));
-    if pair_work > MAX_PAIR_WORK {
-        return Err("external-contact-static triangle-pair work exceeds budget".into());
-    }
-
     let settings = req.settings.unwrap_or_default();
     if settings.max_iterations > MAX_ITERATIONS {
         return Err("external-contact-static max_iterations exceeds budget".into());
+    }
+    // Each projection iteration runs a push and a residual pass over
+    // vertices. Reports can be computed on the final solve, a caller
+    // fallback, and the unchanged baseline, each with all endpoint and
+    // whole-face queries. Charge analytic colliders as one feature each.
+    let features = body_tris.max(1).saturating_add(collider_features);
+    let verts = req.sock.vertices.len();
+    let tris = req.sock.triangles.len();
+    let projection = 2usize
+        .saturating_mul(settings.max_iterations)
+        .saturating_mul(verts)
+        .saturating_mul(features);
+    let report = verts
+        .saturating_mul(2)
+        .saturating_add(tris.saturating_mul(7))
+        .saturating_mul(features)
+        .saturating_add(body_verts.saturating_mul(collider_features));
+    let work = unordered_pairs(body_tris)
+        .saturating_add(projection)
+        .saturating_add(
+            report.saturating_mul(if req.last_feasible_positions.is_some() {
+                3
+            } else {
+                2
+            }),
+        );
+    if work > MAX_PAIR_WORK {
+        return Err("external-contact-static geometry query work exceeds budget".into());
     }
     let offsets = build_offsets(&req.thickness)?;
     let validated = validate_collider_set(&req.collider_set).map_err(|e| e.to_string())?;
@@ -213,6 +254,9 @@ pub fn eval_static_json(raw: &[u8]) -> Result<Value, String> {
         settings,
     });
 
+    let mut bare_skin =
+        serde_json::to_value(&report.bare_skin_to_obstacle).map_err(|e| e.to_string())?;
+    bare_skin["penetration_area_m2"] = Value::Null;
     Ok(json!({
         "schema_version": 1,
         "input_sha256": sha256_hex(raw),
@@ -222,7 +266,11 @@ pub fn eval_static_json(raw: &[u8]) -> Result<Value, String> {
         "positions": report.positions,
         "sock_to_skin": report.sock_to_skin,
         "sock_to_obstacle": report.sock_to_obstacle,
-        "bare_skin_to_obstacle": report.bare_skin_to_obstacle,
+        "bare_skin_to_obstacle": bare_skin,
+        "metric_definitions": {
+            "penetration_area_m2": "whole_sock_face_area_failing_clearance_not_clipped; bare_skin_area_unmeasured",
+            "min_distance_m": "geometric_endpoint_diagnostic_or_conservative_separation_bound_not_global_exact_distance"
+        },
         "local_thickness_m": report.local_thickness_m,
         "max_displacement_m": finite_opt(report.max_displacement_m),
         "material_budget": {
@@ -242,6 +290,7 @@ pub fn eval_static_json(raw: &[u8]) -> Result<Value, String> {
 /// Wall-clock timings (`step_cost_us` / `total_step_cost_us`) are omitted so
 /// repeated runs emit byte-identical JSON receipts.
 pub fn eval_replay_json(raw: &[u8]) -> Result<Value, String> {
+    check_input_bytes(raw)?;
     let req: ReplayRequest = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
     if req.schema_version != 1 {
         return Err("unsupported external-contact-replay schema version".into());
@@ -276,11 +325,19 @@ pub fn eval_replay_json(raw: &[u8]) -> Result<Value, String> {
         if frame_obs_tris > MAX_OBS_TRIANGLES {
             return Err("external-contact-replay obstacle triangle count exceeds budget".into());
         }
-        let frame_work = req
-            .sock_triangles
-            .len()
-            .saturating_mul(frame_obs_tris.max(1))
-            .saturating_mul(config.max_substeps.max(1));
+        let sock_tris = req.sock_triangles.len();
+        let all_pairs = unordered_pairs(sock_tris.saturating_add(frame_obs_tris));
+        if all_pairs > MAX_CCD_PAIRS_PER_SWEEP {
+            return Err(
+                "external-contact-replay candidate pair count exceeds per-sweep budget".into(),
+            );
+        }
+        // Always one actual selected path, including baseline reset. CCD
+        // visits same-mesh and obstacle/obstacle pairs as well; charge all
+        // pairs for each substep plus endpoint sock/obstacle diagnostics.
+        let frame_work = all_pairs
+            .saturating_mul(config.max_substeps.max(1))
+            .saturating_add(sock_tris.saturating_mul(frame_obs_tris));
         total_pair_work = total_pair_work.saturating_add(frame_work);
     }
     if total_pair_work > MAX_PAIR_WORK {
@@ -304,6 +361,7 @@ pub fn eval_replay_json(raw: &[u8]) -> Result<Value, String> {
                 "frame_index": f.frame_index,
                 "timestamp_s": f.timestamp_s,
                 "min_distance_m": finite_opt(f.min_distance_m),
+                "uncertified_distance_pairs": f.uncertified_distance_pairs,
                 "penetration_area_m2": finite_opt(f.penetration_area_m2),
                 "thickness_bound_m": finite_opt(f.thickness_bound_m),
                 "slip_m": finite_opt(f.slip_m),
@@ -322,6 +380,11 @@ pub fn eval_replay_json(raw: &[u8]) -> Result<Value, String> {
         "schema_version": 1,
         "input_sha256": sha256_hex(raw),
         "scope": "offline_continuous_contact_replay_not_realtime_ccd_or_pressure",
+        "metric_definitions": {
+            "min_distance_m": "endpoint_clearance_lower_bound_zero_for_unverified_separation",
+            "penetration_area_m2": "whole_sock_face_area_possible_contact_not_clipped",
+            "slip_m": "active_sock_face_absolute_displacement_not_relative_slip"
+        },
         "total_rollbacks": report.total_rollbacks,
         "total_ccd_certificates": report.total_ccd_certificates,
         "total_target_removed_events": report.total_target_removed_events,

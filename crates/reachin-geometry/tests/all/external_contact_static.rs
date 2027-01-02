@@ -1255,3 +1255,36 @@ fn fallback_is_certified_against_the_same_pins_and_obstacles() {
     ));
     assert_eq!(refusal.positions, sock.vertices);
 }
+
+#[test]
+fn finite_coordinates_that_erase_hard_thickness_fail_closed() {
+    let y = 1e15;
+    let sock = flat_sock_patch(0.0, 0.01, 0.0, 0.01, y);
+    let body = BodyObstacle::Plane(AnalyticPlane {
+        origin: [0.0, y, 0.0],
+        normal: [0.0, 1.0, 0.0],
+    });
+    let colliders = validate_collider_set(&collider_set(vec![plane_collider(
+        "ceiling",
+        ObstacleCategory::ShoeLiner,
+        [0.0, y, 0.0],
+        [0.0, -1.0, 0.0],
+        None,
+    )]))
+    .unwrap();
+    let report = solve_bilateral_static(&BilateralStaticRequest {
+        sock: &sock,
+        body: &body,
+        colliders: &colliders,
+        offsets: explicit_offsets(0.0001, 0.0001),
+        last_feasible_positions: None,
+        settings: SolverSettings::default(),
+    });
+    assert!(matches!(report.feasibility, Feasibility::Infeasible { .. }));
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|note| note.contains("thickness mapping"))
+    );
+}
