@@ -12,6 +12,7 @@ pub mod attribute_audit;
 pub mod charted_pair;
 mod blender_knit_axis;
 pub mod dynamics;
+pub mod external_contact;
 pub mod glb;
 pub mod glb_material;
 pub mod materialx;

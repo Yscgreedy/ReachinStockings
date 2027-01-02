@@ -74,7 +74,7 @@
 
 - [厚度压缩与包络](THICKNESS.md) · [连续接触与子步检查](CONTINUOUS_CONTACT.md) · [连续接触实验索引（#292）](CONTINUOUS_CONTACT_EXPERIMENTS.md)
   - [物理边缘重采样与目标交接](continuous-contact/rim-and-handoff.md) · [惯性薄壳实验（C2 / C2.2）](continuous-contact/inertial-shell-c2.md) · [接触屏障与隐式实验（C3a / C3b）](continuous-contact/contact-barrier-c3.md)
-- [静态叠穿与偏移对照](STATIC_LAYERS.md) · [袜口接触区域交接](CUFF_HANDOFF.md) · [局部动力学与摩擦回复](DYNAMICS.md) · [局部动力学历史实验与内鞋可行性](DYNAMICS_EXPERIMENTS.md)
+- [静态叠穿与偏移对照](STATIC_LAYERS.md) · [外部接触双边静态求解与动态重放](EXTERNAL_CONTACT.md) · [袜口接触区域交接](CUFF_HANDOFF.md) · [局部动力学与摩擦回复](DYNAMICS.md) · [局部动力学历史实验与内鞋可行性](DYNAMICS_EXPERIMENTS.md)
 - [膝后褶皱驱动诊断](WRINKLE_DRIVE_V1.md) · [膝后单折截面试算与踝前张力对照](KNEE_SECTION.md) · [固定参考坐标的薄壳样片](REFERENCE_SHELL.md)
 - [周期条带起皱稳定性](PERIODIC_WRINKLE.md) · [局部单折压缩求解样片](COMPRESSION_COUPON.md) · [纱线压缩样片](YARN_COMPRESSION.md)
 
