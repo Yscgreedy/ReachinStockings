@@ -22,6 +22,7 @@ use crate::{
 use reachin_core::{Recipe, dynamics::DynamicConfig};
 
 mod audit;
+pub mod shell;
 #[cfg(test)]
 mod tests;
 
