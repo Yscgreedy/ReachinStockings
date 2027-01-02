@@ -199,8 +199,19 @@ def validate_case_config(config, body_id, pose_id, expected_schema, expected_mod
         if not isinstance(frames, dict) or set(frames) != set(SIDES):
             raise ValueError(f"{prefix}: expected exactly two named side frames")
         for side in SIDES:
-            if not isinstance(frames[side], dict) or frames[side].get("side") != side:
+            frame = frames[side]
+            if not isinstance(frame, dict) or frame.get("side") != side:
                 raise ValueError(f"{prefix}: mismatched {side} frame")
+            fallback = "UnsupportedDistalTransition" if body_id == "generic" else None
+            if "unsupported_fallback" not in frame or frame["unsupported_fallback"] != fallback:
+                raise ValueError(f"{prefix}: unexpected {side} frame fallback, expected {fallback}")
+            confidence = frame.get("confidence")
+            # Bounded comparisons reject NaN/inf without converting arbitrary
+            # JSON integers to float; bool is explicitly not an evidence score.
+            if type(confidence) not in (int, float) or (
+                confidence != 0 if body_id == "generic" else not 0 < confidence <= 1
+            ):
+                raise ValueError(f"{prefix}: invalid {side} frame confidence")
         for row in regions:
             side, suffix = row["name"].split("_", 1)
             subregion, role = EXPECTED_SUBREGIONS[suffix]

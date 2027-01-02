@@ -14,7 +14,7 @@ use reachin_body::{BodyProfile, evaluate_pose};
 use reachin_core::{PoseParams, PosePreset, Recipe};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct ToeFit {
     pub contacts: usize,
     pub spans: usize,
@@ -34,24 +34,47 @@ pub struct ToeFit {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Site {
-    p: DVec3,
-    n: DVec3,
-    gap: f64,
-    limit: f64,
-    contact: bool,
-    side: usize,
+pub(crate) struct Site {
+    pub(crate) p: DVec3,
+    pub(crate) n: DVec3,
+    pub(crate) gap: f64,
+    pub(crate) limit: f64,
+    pub(crate) contact: bool,
+    pub(crate) side: usize,
 }
 
-const TARGET: f64 = 0.0014;
-const PROBE: f64 = 0.010;
-const MAX_SPAN: f64 = 0.0016;
-const MIN_CLEARANCE: f64 = 0.0001;
+pub(crate) const TARGET: f64 = 0.0014;
+pub(crate) const PROBE: f64 = 0.010;
+pub(crate) const MAX_SPAN: f64 = 0.0016;
+pub(crate) const MAX_CORE: f64 = 0.003;
+pub(crate) const MIN_CLEARANCE: f64 = 0.0001;
+pub(crate) const CHORD_CLEARANCE: f64 = 0.0006;
+pub(crate) const NORMAL_ALIGNMENT_MIN: f64 = 0.8;
+pub(crate) const WITNESS_DRIFT_MAX: f64 = 0.004;
+pub(crate) const TRANSITION_TAPER: f64 = 0.015;
+pub(crate) const NORMAL_SMOOTH_RADIUS: f64 = 0.012;
+pub(crate) const FIELD_SMOOTH_SIGMA: f64 = 0.006;
+pub(crate) const FIELD_SMOOTH_CUTOFF: f64 = 0.024;
+pub(crate) const SPATIAL_ENVELOPE_SLOPE: f64 = 0.15;
+pub(crate) const WEIGHT_CONTACT: f64 = 1.;
+pub(crate) const WEIGHT_EDGE_EXTENSION: f64 = 0.5;
+pub(crate) const EDGE_REST_TARGET_RATIO: f64 = -0.02;
+pub(crate) const EDGE_REST_SCALE: f64 = 1.0 + EDGE_REST_TARGET_RATIO;
+pub(crate) const WEIGHT_TRAVEL_DIFF: f64 = 0.45;
+pub(crate) const WEIGHT_LAPLACIAN: f64 = 0.8;
+pub(crate) const CONVERGENCE_EPS_M: f64 = 1e-8;
+pub(crate) const MAX_INNER_ITERATIONS: usize = 1000;
+pub(crate) const MAX_ACTIVE_PASSES: usize = 20;
+pub(crate) const PIN_PASS_THRESHOLD: usize = 12;
+pub(crate) const PIN_TRAVEL_THRESHOLD_M: f64 = 0.00015;
+pub(crate) const MIN_PROJECTED_AREA_RATIO: f64 = 0.8;
+pub(crate) const MAX_AREA_RATIO: f64 = 1.2;
+pub(crate) const MIN_NORMAL_COS: f64 = 0.96;
 
-fn point(mesh: &GeneratedMesh, i: u32) -> DVec3 {
+pub(crate) fn point(mesh: &GeneratedMesh, i: u32) -> DVec3 {
     Vec3::from(mesh.vertices[i as usize].position).as_dvec3()
 }
-fn area([a, b, c]: [DVec3; 3]) -> DVec3 {
+pub(crate) fn area([a, b, c]: [DVec3; 3]) -> DVec3 {
     (b - a).cross(c - a)
 }
 
@@ -60,6 +83,7 @@ struct Domain {
     ids: BTreeMap<u32, usize>,
     neighbors: Vec<BTreeSet<usize>>,
     bridges: Vec<[DVec3; 2]>,
+    bridge_sides: Vec<usize>,
 }
 
 fn domain(
@@ -72,7 +96,8 @@ fn domain(
     let mut ids = BTreeMap::new();
     let mut unique = BTreeMap::new();
     let mut bridges = vec![];
-    for foot in feet {
+    let mut bridge_sides = vec![];
+    for (side, foot) in feet.into_iter().enumerate() {
         if foot.fallback.is_some()
             || foot.confidence <= 0.
             || foot.frame.is_none()
@@ -88,7 +113,9 @@ fn domain(
             .collect();
         let lat = DVec3::from(foot.frame.as_ref().unwrap().lateral);
         peaks.sort_by(|a, b| a.dot(lat).total_cmp(&b.dot(lat)));
+        let count = peaks.len().saturating_sub(1);
         bridges.extend(peaks.windows(2).map(|w| [w[0], w[1]]));
+        bridge_sides.extend(std::iter::repeat_n(side, count));
     }
     for (&v, &(id, side)) in &map.levels[0] {
         let i = *unique.entry(id).or_insert_with(|| {
@@ -133,7 +160,7 @@ fn domain(
         }
         let mut sum = DVec3::ZERO;
         for t in &raw {
-            let w = (1. - s.p.distance_squared(t.p) / 0.012f64.powi(2)).max(0.);
+            let w = (1. - s.p.distance_squared(t.p) / NORMAL_SMOOTH_RADIUS.powi(2)).max(0.);
             if t.side == s.side && w > 0. {
                 sum += w * w * t.n;
             }
@@ -151,9 +178,10 @@ fn domain(
         // cannot pull a bridge into a cleft. Only elastic coupling acts there.
         let center = s.p + PROBE * s.n;
         let (witness, _) = body.closest(center);
-        s.contact = (s.p - q).dot(s.n) > 0.8 * s.gap && q.distance(witness) < 0.004;
-        let taper = ((forward - section) / 0.015).clamp(0., 1.);
-        s.limit = (s.gap - TARGET).min(if s.contact { 0.003 } else { MAX_SPAN }) * taper;
+        s.contact = (s.p - q).dot(s.n) > NORMAL_ALIGNMENT_MIN * s.gap
+            && q.distance(witness) < WITNESS_DRIFT_MAX;
+        let taper = ((forward - section) / TRANSITION_TAPER).clamp(0., 1.);
+        s.limit = (s.gap - TARGET).min(if s.contact { MAX_CORE } else { MAX_SPAN }) * taper;
     }
     for side in [0, 1] {
         if !sites
@@ -168,6 +196,7 @@ fn domain(
         ids,
         neighbors,
         bridges,
+        bridge_sides,
     })
 }
 
@@ -188,7 +217,7 @@ fn relax(d: &Domain, report: &mut ToeFit) -> Result<Vec<f64>, &'static str> {
             terms.push(Term {
                 coeff: vec![(i, 1.)],
                 target: s.gap - TARGET,
-                weight: 1.,
+                weight: WEIGHT_CONTACT,
             });
         } else {
             report.spans += 1;
@@ -209,19 +238,19 @@ fn relax(d: &Domain, report: &mut ToeFit) -> Result<Vec<f64>, &'static str> {
             // Linearized extension relative to a 2% shorter rest edge.
             terms.push(Term {
                 coeff: vec![(i, dir.dot(s.n)), (j, -dir.dot(t.n))],
-                target: -0.02 * edge.length(),
-                weight: 0.5,
+                target: EDGE_REST_TARGET_RATIO * edge.length(),
+                weight: WEIGHT_EDGE_EXTENSION,
             });
             terms.push(Term {
                 coeff: vec![(i, 1.), (j, -1.)],
                 target: 0.,
-                weight: 0.45,
+                weight: WEIGHT_TRAVEL_DIFF,
             });
         }
         terms.push(Term {
             coeff: bending,
             target: 0.,
-            weight: 0.8,
+            weight: WEIGHT_LAPLACIAN,
         });
     }
     let mut bound = vec![0.; d.sites.len()];
@@ -234,7 +263,7 @@ fn relax(d: &Domain, report: &mut ToeFit) -> Result<Vec<f64>, &'static str> {
     let scale = bound.into_iter().fold(0., f64::max).recip();
     let mut u = vec![0.; d.sites.len()];
     let mut g = u.clone();
-    for iter in 1..=1000 {
+    for iter in 1..=MAX_INNER_ITERATIONS {
         g.fill(0.);
         for term in &terms {
             let e = term.coeff.iter().map(|&(i, a)| a * u[i]).sum::<f64>() - term.target;
@@ -250,16 +279,16 @@ fn relax(d: &Domain, report: &mut ToeFit) -> Result<Vec<f64>, &'static str> {
         }
         report.iterations = iter;
         report.residual_m = residual;
-        if residual < 1e-8 {
+        if residual < CONVERGENCE_EPS_M {
             return Ok(u);
         }
     }
     Err("projected solve did not converge")
 }
 
-type Palette = [glam::Mat4; 16];
+pub(crate) type Palette = [glam::Mat4; 16];
 
-fn posed(src: &GeneratedMesh, pal: Option<&Palette>) -> GeneratedMesh {
+pub(crate) fn posed(src: &GeneratedMesh, pal: Option<&Palette>) -> GeneratedMesh {
     let mut m = src.clone();
     if let Some(pal) = pal {
         for v in &mut m.vertices {
@@ -270,7 +299,7 @@ fn posed(src: &GeneratedMesh, pal: Option<&Palette>) -> GeneratedMesh {
 }
 
 // Merge exact copies for adjacency tests only. Output keeps every chart split.
-fn canonical(mesh: &mut GeneratedMesh) {
+pub(crate) fn canonical(mesh: &mut GeneratedMesh) {
     let mut ids = BTreeMap::new();
     for i in &mut mesh.indices {
         let key = mesh.vertices[*i as usize].position.map(f32::to_bits);
@@ -280,7 +309,7 @@ fn canonical(mesh: &mut GeneratedMesh) {
 
 // #117 publishes a point witness, not source ancestry. Retain every
 // eligible original edge rather than silently selecting a coincident one.
-const WITNESS_EPSILON_M: f64 = 1e-8;
+pub(crate) const WITNESS_EPSILON_M: f64 = 1e-8;
 
 struct PeakBinding {
     candidates: Vec<(u32, u32, f64)>,
@@ -363,9 +392,9 @@ fn check(
         let n = area(tri);
         let new_n = area(end);
         if !keeps_orientation(tri, end)
-            || new_n.dot(n) < 0.8 * n.length_squared()
-            || new_n.length() > 1.2 * n.length()
-            || new_n.dot(n) < 0.96 * new_n.length() * n.length()
+            || new_n.dot(n) < MIN_PROJECTED_AREA_RATIO * n.length_squared()
+            || new_n.length() > MAX_AREA_RATIO * n.length()
+            || new_n.dot(n) < MIN_NORMAL_COS * new_n.length() * n.length()
         {
             blocked.extend(ids);
             continue 'triangle;
@@ -373,7 +402,7 @@ fn check(
         if body.blocks_triangle_motion(tri, end, MIN_CLEARANCE)
             || bridges
                 .iter()
-                .any(|&[p, q]| motion_may_hit(tri, end, &[p, q, q], 0.0006))
+                .any(|&[p, q]| motion_may_hit(tri, end, &[p, q, q], CHORD_CLEARANCE))
         {
             blocked.extend(ids);
             continue 'triangle;
@@ -384,7 +413,7 @@ fn check(
     if blocked.is_empty()
         && bridges
             .iter()
-            .any(|&[p, q]| shell.blocks_step([p, q, p, q], 0.0006))
+            .any(|&[p, q]| shell.blocks_step([p, q, p, q], CHORD_CLEARANCE))
     {
         return Err("unverified bridge");
     }
@@ -413,17 +442,47 @@ fn smooth_field(sites: &[Site], u: &[f64]) -> Vec<DVec3> {
                     continue;
                 }
                 let r = s.p.distance(t.p);
-                if r > 0.024 {
+                if r > FIELD_SMOOTH_CUTOFF {
                     continue;
                 }
-                let w = (-0.5 * (r / 0.006).powi(2)).exp();
+                let w = (-0.5 * (r / FIELD_SMOOTH_SIGMA).powi(2)).exp();
                 sum += t.n * a * w;
                 weight += w;
-                limit = limit.min(t.limit + 0.15 * r);
+                limit = limit.min(t.limit + SPATIAL_ENVELOPE_SLOPE * r);
             }
             (sum / weight).clamp_length_max(limit)
         })
         .collect()
+}
+
+pub(crate) struct PosedFitContext {
+    pub(crate) preset: PosePreset,
+    pub(crate) palette: Palette,
+    pub(crate) surface: BodySurface,
+    pub(crate) bridges: Vec<[DVec3; 2]>,
+}
+
+pub(crate) struct FitTrace {
+    pub(crate) observation: crate::foot_frame::FeetObservation,
+    pub(crate) neutral_surface: BodySurface,
+    pub(crate) neutral_bridges: Vec<[DVec3; 2]>,
+    pub(crate) bridge_sides: Vec<usize>,
+    pub(crate) bridge_ancestry_counts: Vec<[usize; 2]>,
+    pub(crate) posed_contexts: Vec<PosedFitContext>,
+    pub(crate) initial_sites: Vec<Site>,
+    pub(crate) final_sites: Vec<Site>,
+    pub(crate) lookup: BTreeMap<u32, usize>,
+    pub(crate) pose_lod_solve_ms: [[f64; 3]; 6],
+}
+
+pub(crate) struct ObservedToeRun {
+    pub(crate) assets: StockingAssetSet,
+    pub(crate) baseline_lods: [GeneratedMesh; 3],
+    pub(crate) map: CapMap,
+    pub(crate) fit: ToeFit,
+    pub(crate) trace: Option<FitTrace>,
+    pub(crate) generation_ms: f64,
+    pub(crate) solve_ms: f64,
 }
 
 fn fit(
@@ -431,6 +490,7 @@ fn fit(
     assets: &mut StockingAssetSet,
     map: &CapMap,
     report: &mut ToeFit,
+    mut trace: Option<&mut Option<FitTrace>>,
 ) -> Result<(), &'static str> {
     let skin = &assets.body_preview;
     let positions: Vec<_> = skin
@@ -475,7 +535,7 @@ fn fit(
         for [a, b] in &bound_bridges {
             bridges.push([transport(a, &target)?, transport(b, &target)?]);
         }
-        poses.push((p, BodySurface::new(&target), bridges));
+        poses.push((preset, p, BodySurface::new(&target), bridges));
     }
     let old = [&assets.lod0, &assets.lod1, &assets.lod2];
     let lookup: BTreeMap<_, _> = map.levels[0]
@@ -483,7 +543,8 @@ fn fit(
         .map(|(v, (id, _))| (*id, d.ids[v]))
         .collect();
     let initial = d.sites.clone();
-    for pass in 1..=20 {
+    let mut pose_lod_solve_ms = [[0.0f64; 3]; 6];
+    for pass in 1..=MAX_ACTIVE_PASSES {
         report.active_passes = pass;
         let mut iteration = ToeFit::default();
         let u = relax(&d, &mut iteration)?;
@@ -507,11 +568,16 @@ fn fit(
                         (point(old[k], i) - delta).as_vec3().to_array();
                 }
             }
-            for (pal, tree, bridges) in std::iter::once((None, &collider, &d.bridges))
-                .chain(poses.iter().map(|(p, t, b)| (Some(p), t, b)))
+            for (pose_idx, (pal, tree, bridges)) in std::iter::once((None, &collider, &d.bridges))
+                .chain(poses.iter().map(|(_, p, t, b)| (Some(p), t, b)))
+                .enumerate()
             {
                 let mut blocked = BTreeSet::new();
+                let check_start = trace.as_ref().map(|_| std::time::Instant::now());
                 check(old[k], m, pal, tree, bridges, &mut blocked)?;
+                if let Some(t0) = check_start {
+                    pose_lod_solve_ms[pose_idx][k] += t0.elapsed().as_secs_f64() * 1000.0;
+                }
                 any_blocked |= !blocked.is_empty();
                 for v in blocked {
                     if let Some((id, _)) = map.levels[k].get(&v) {
@@ -525,7 +591,7 @@ fn fit(
                 if d.sites[i].limit > 0. {
                     // Restrict the offending fan locally, then re-equilibrate
                     // tension. Keep the original contact set for reporting.
-                    if shifts[i].length() < 0.00015 || pass >= 12 {
+                    if shifts[i].length() < PIN_TRAVEL_THRESHOLD_M || pass >= PIN_PASS_THRESHOLD {
                         report.pinned += 1;
                         d.sites[i].limit = 0.;
                     } else {
@@ -582,9 +648,67 @@ fn fit(
         report.contact_mean_after_m = after.iter().sum::<f64>() / report.contacts as f64;
         report.max_span_move_m = span;
         [assets.lod0, assets.lod1, assets.lod2] = trial;
+        if let Some(slot) = trace.as_deref_mut() {
+            let bridge_ancestry_counts = bound_bridges
+                .iter()
+                .map(|[a, b]| [a.candidates.len(), b.candidates.len()])
+                .collect();
+            let posed_contexts = poses
+                .into_iter()
+                .map(|(preset, palette, surface, bridges)| PosedFitContext {
+                    preset,
+                    palette,
+                    surface,
+                    bridges,
+                })
+                .collect();
+            *slot = Some(FitTrace {
+                observation: obs,
+                neutral_surface: collider,
+                neutral_bridges: d.bridges,
+                bridge_sides: d.bridge_sides,
+                bridge_ancestry_counts,
+                posed_contexts,
+                initial_sites: initial,
+                final_sites: d.sites,
+                lookup,
+                pose_lod_solve_ms,
+            });
+        }
         return Ok(());
     }
     Err("active set did not stabilize")
+}
+
+pub(crate) fn run_toe_contact_observed(
+    recipe: &Recipe,
+    body: &dyn BodyProfile,
+) -> ObservedToeRun {
+    let gen_start = std::time::Instant::now();
+    let mut map = CapMap::default();
+    let mut diagnostic = ToeClosureDiagnostic::default();
+    let mut assets = build_unsolved_observed(recipe, body, Some(&mut diagnostic), Some(&mut map));
+    solve_assets_contact(recipe, &mut assets);
+    let generation_ms = gen_start.elapsed().as_secs_f64() * 1000.0;
+    let baseline_lods = [assets.lod0.clone(), assets.lod1.clone(), assets.lod2.clone()];
+    let mut report = ToeFit::default();
+    let mut trace = None;
+    let solve_start = std::time::Instant::now();
+    report.fallback = if recipe.silhouette.open_toe || diagnostic.ridges.len() != 2 {
+        Some("no bilateral closed cap")
+    } else {
+        fit(body, &mut assets, &map, &mut report, Some(&mut trace)).err()
+    };
+    let solve_ms = solve_start.elapsed().as_secs_f64() * 1000.0;
+    ObservedToeRun {
+        assets,
+        baseline_lods,
+        map,
+        fit: report,
+        trace,
+        generation_ms,
+        solve_ms,
+    }
 }
 
 /// Generate all three static LODs with a shared, bounded toe displacement.
@@ -601,7 +725,7 @@ pub fn generate_with_toe_contact(
     report.fallback = if recipe.silhouette.open_toe || diagnostic.ridges.len() != 2 {
         Some("no bilateral closed cap")
     } else {
-        fit(body, &mut assets, &map, &mut report).err()
+        fit(body, &mut assets, &map, &mut report, None).err()
     };
     (assets, report)
 }

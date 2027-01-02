@@ -23,7 +23,7 @@ from toe_gap_diagnostic import (
     sha,
     write_contour_svgs,
 )
-from toe_gap_suite import discover_plan, run_suite
+from toe_gap_suite import discover_plan, run_suite, validate_case_config
 
 
 def box(lo, hi):
@@ -811,9 +811,8 @@ class ToeGapSchemaV2AndSuiteTests(unittest.TestCase):
 
             fb_tree = d / "fb_tree"
             build_tree(fb_tree, {("standard", "neutral", "fallback"): "UnresolvedDistalPeaks"})
-            fb_rep = run_suite(fb_tree, "standard", "neutral", "0", samples=32)
-            self.assertFalse(fb_rep["summary"]["gate_passed"])
-            self.assertTrue(any("unexpected unsupported_reason" in f for f in fb_rep["summary"]["hard_failures"]))
+            with self.assertRaisesRegex(ValueError, "unexpected left frame fallback"):
+                run_suite(fb_tree, "standard", "neutral", "0", samples=32)
 
 
     def test_shared_vector_helpers_preserve_six_term_quadratic_features(self):
@@ -918,6 +917,34 @@ class ToeGapSchemaV2AndSuiteTests(unittest.TestCase):
             closed = run_suite(d, samples=32)
             self.assertFalse(closed["summary"]["gate_passed"])
             self.assertGreater(closed["summary"]["total_penetration_inside_samples"], 0)
+
+    def test_suite_requires_both_frame_fallback_and_confidence_witnesses(self):
+        missing = object()
+        for body_id in ("standard", "athletic", "generic"):
+            fallback = "UnsupportedDistalTransition" if body_id == "generic" else None
+            cfg = bilateral_config(body_id, fallback=fallback)
+            self.assertEqual(validate_case_config(cfg, body_id, "neutral", 2, "baseline"),
+                             (2, "baseline"))
+
+            fallback_controls = (missing, None, "MissingSide") if body_id == "generic" else (
+                missing, "UnsupportedDistalTransition", "UnresolvedDistalPeaks"
+            )
+            confidence_controls = (missing, False, True, "0", None, float("nan"),
+                                   float("inf"), float("-inf"), -0.01, 1.01)
+            confidence_controls += (0.5, 1) if body_id == "generic" else (0, 0.0)
+            for side in ("left", "right"):
+                for field, controls in (("unsupported_fallback", fallback_controls),
+                                        ("confidence", confidence_controls)):
+                    for bad in controls:
+                        with self.subTest(body=body_id, side=side, field=field, bad=bad):
+                            cfg = bilateral_config(body_id, fallback=fallback)
+                            if bad is missing:
+                                cfg["frames"][side].pop(field)
+                            else:
+                                cfg["frames"][side][field] = bad
+                            match = "frame fallback" if field == "unsupported_fallback" else "frame confidence"
+                            with self.assertRaisesRegex(ValueError, match):
+                                validate_case_config(cfg, body_id, "neutral", 2, "baseline")
 
     def test_suite_preserves_flat_legacy_bilateral_schema_one(self):
         with tempfile.TemporaryDirectory() as tmp:
