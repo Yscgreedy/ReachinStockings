@@ -37,6 +37,7 @@ PR_DETAIL_VERSION = "2022-11-28"
 REPLAY_BEFORE = "861d6962f5239d23cfa3ce21d21ada27d35331eb"
 REPLAY_AFTER = "b0392390772a9182d22aa3cbaf86dd90232a8efa"
 REPLAY_LABEL = "historical-pr-411"
+LIVE_PROFILE = "2027-01-02-ed1ba30e"
 
 # Only these job classes are considered. The rule/CI scaffolding, smoke,
 # device, specialized audits and Blender artifact chain are never candidates.
@@ -93,6 +94,92 @@ WORK_WITNESSES = {
         "Replay both actual 400 mm CLI packages in the Studio controller",
     },
 }
+
+# The live profile adds new semantic receipts as well as new policy blobs.
+# Keep the historical fixed sample on its original step contract.
+LIVE_WITNESSES = {
+    "windows-studio-rust": {"Build standalone Studio native library", "Verify Launch-Studio.cmd CLI help"},
+    "studio-ui-typecheck": {
+        "Restore independent NSH Windows package runner cache",
+        "Test deterministic package validation and build real Windows Studio package",
+    },
+    "studio-ui-checks": {
+        "Run actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+        "Verify exact same-attempt mounted fixture inputs",
+        "Verify mounted TSX exports against the original CLI reports",
+    },
+    "windows-required-device-bundle": {
+        "Verify renderer-local resource receipts on a required device",
+        "Verify optical diagnostics on a required device",
+    },
+    "native-knee-drive": {
+        "Pull exact private GHCR carrier (data only)",
+        "Verify carrier archive, provenance and actual Blender 5.3 on host",
+        "Require exactly the preselected verified Blender installation",
+    },
+    "shard-native-rig": {"Check full-leg capture and replay handoff guards"},
+    "shard-optics-legacy": {"Verify native mixed OBJ corners and oriented tessellation"},
+}
+FULL_LEG_STEPS = (
+    "Capture and independently replay full-leg v2 with source-face reporting",
+    "Retain full-leg evidence and both process logs",
+)
+PACKAGE_CACHE_SAVE = "Save independent package runner cache from successful main checks"
+RUST_CACHE_SAVE = "Save NSH Rust build cache from successful main checks"
+TYPECHECK_MAIN_SAVES = {
+    PACKAGE_CACHE_SAVE, RUST_CACHE_SAVE,
+    "Save pinned NSH CLI from successful main type checks",
+    "Save NSH Go TypeScript compiler from successful main type checks",
+}
+FORK_CARRIER = "Install pinned official Blender 5.3 for preselected external fork PR"
+WEAR_UPLOAD = "Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
+
+
+def live_optional_steps(name, steps, route):
+    """Accept only the exact conditional PR steps introduced by the new profile."""
+    def conclusion(step_name):
+        matches = [step["conclusion"] for step in steps if step["name"] == step_name]
+        require(len(matches) == 1, "missing-or-duplicate-conditional-step")
+        return matches[0]
+
+    if name == "shard-native-rig":
+        capture, retention = (conclusion(step_name) for step_name in FULL_LEG_STEPS)
+        require(capture == retention and capture in ("success", "skipped"),
+                "full-leg-capture-retention-mismatch")
+        return set(FULL_LEG_STEPS)
+    if name in ("studio-ui-typecheck", "studio-ui-checks"):
+        saves = TYPECHECK_MAIN_SAVES if name == "studio-ui-typecheck" else {RUST_CACHE_SAVE}
+        require(all(conclusion(step_name) == "skipped" for step_name in sorted(saves)),
+                "unexpected-pr-main-cache-publication")
+        return saves
+    if name == "native-knee-drive":
+        require(conclusion(FORK_CARRIER) == "skipped", "unexpected-owner-pr-fork-carrier")
+        return {FORK_CARRIER}
+    if name == "windows-static-wear-replay":
+        expected = "success" if route["studio_ui"] is True else "skipped"
+        require(conclusion(WEAR_UPLOAD) == expected, "wear-artifact-route-mismatch")
+        return {WEAR_UPLOAD}
+    return set()
+
+
+def activation_constraints(candidates):
+    """Expose blockers for any future activation; this never authorizes a skip."""
+    names = {row["job"] for row in candidates}
+    producer, consumer = "windows-static-wear-replay", "studio-ui-checks"
+    blocked = []
+    if producer in names and consumer not in names:
+        # Main currently runs the consumer even on PR routes that omitted it.
+        blocked.append({"job": producer, "reason": "main-consumer-not-proven-in-pr"})
+    if consumer in names and producer not in names:
+        blocked.append({"job": consumer, "reason": "same-attempt-producer-not-proven-in-pr"})
+    return {
+        "report_only": True,
+        "main_cache_scope_not_proven": sorted(names),
+        "same_attempt_artifact_group": [producer, consumer],
+        "blocked_split_reuse": blocked,
+        "note": "Do not skip a producer while its consumer runs. Verified PR jobs do not prove main-scoped cache readiness or authorize any reuse.",
+    }
+
 
 JOB_SWITCH = {
     "python-qa": "cpu_python_qa",
@@ -301,6 +388,27 @@ def matches_pattern(path, pattern):
     return re.fullmatch(regex, path) is not None
 
 
+def workflow_paths_match(paths, patterns):
+    # GitHub path lists use ordered positive/negative entries. A later positive
+    # can re-include a path. Validate every pattern before any path short circuit.
+    rules = []
+    for pattern in patterns:
+        exclude = pattern.startswith("!")
+        value = pattern[1:] if exclude else pattern
+        require(bool(value), "unsupported-workflow-path-pattern")
+        matches_pattern("", value)
+        rules.append((exclude, value))
+    require(any(not exclude for exclude, _ in rules), "missing-workflow-path-inclusion")
+    for path in paths:
+        included = False
+        for exclude, value in rules:
+            if matches_pattern(path, value):
+                included = not exclude
+        if included:
+            return True
+    return False
+
+
 def compare_paths(comp, before, after, pr):
     require(comp["status"] == "ahead" and comp["ahead_by"] == comp["total_commits"] == 1
             and comp["base_commit"]["sha"] == comp["merge_base_commit"]["sha"] == before
@@ -377,7 +485,7 @@ def policy_diagnostic(actual, expected, entries, inputs):
             "truncated": len(differences) > len(changes), "changes": changes}
 
 
-def validate_job(job, run, checks, enabled, merged_at):
+def validate_job(job, run, checks, enabled, merged_at, policy, route):
     job_id, name = positive(job["id"]), job["name"]
     require(job["run_id"] == run["id"] and job["run_attempt"] == 1
             and job["head_sha"] == run["head_sha"] and job["status"] == "completed",
@@ -399,13 +507,18 @@ def validate_job(job, run, checks, enabled, merged_at):
     require(timestamp(run["created_at"]) <= started < ended <= merged_at
             and timestamp(check["completed_at"]) <= merged_at, "job-not-tested-before-merge")
     steps = job["steps"]
+    optional = set(OPTIONAL_PR_STEPS.get(name, set()))
+    witnesses = set(WORK_WITNESSES.get(name, set()))
+    if policy.get("profile") == LIVE_PROFILE:
+        optional.update(live_optional_steps(name, steps, route))
+        witnesses.update(LIVE_WITNESSES.get(name, set()))
     require(bool(steps) and len({s["number"] for s in steps}) == len(steps)
             and all(s["status"] == "completed" and
                     (s["conclusion"] == "success" or
-                     s["conclusion"] == "skipped" and s["name"] in OPTIONAL_PR_STEPS.get(name, set()))
+                     s["conclusion"] == "skipped" and s["name"] in optional)
                     for s in steps), "unexpected-skipped-or-incomplete-step")
     passed = {s["name"] for s in steps if s["conclusion"] == "success"}
-    require(WORK_WITNESSES.get(name, set()) <= passed, "missing-job-work-witness")
+    require(witnesses <= passed, "missing-job-work-witness")
     checkout = [s for s in steps if s["name"] == CHECKOUT and s["conclusion"] == "success"]
     if name in GATES:
         require(not checkout, "unexpected-aggregate-checkout")
@@ -453,11 +566,10 @@ def observe(api, event_name, event, expected_head, policy):
     with evidence_stage("policy-tree"):
         verify_policy_entries(api.read(f"git/trees/{tree}?recursive=1"), policy)
 
+        require(policy.get("profile") in (None, LIVE_PROFILE), "unknown-policy-profile")
         expected = {
             path: spec for path, spec in policy["workflows"].items()
-            if "pr_paths" in spec and (not spec["pr_paths"] or any(
-                matches_pattern(p, rule) for p in paths for rule in spec["pr_paths"]
-            ))
+            if "pr_paths" in spec and (not spec["pr_paths"] or workflow_paths_match(paths, spec["pr_paths"]))
         }
     with evidence_stage("workflow-runs"):
         runs = payload_list(api.read(f"actions/runs?head_sha={head}&event=pull_request&per_page=100"),
@@ -491,12 +603,16 @@ def observe(api, event_name, event, expected_head, policy):
             for job in jobs:
                 name = job["name"]
                 enabled = route[JOB_SWITCH[name]] if name in JOB_SWITCH else True
-                evidence = validate_job(job, run, checks, enabled, merged_at)
+                evidence = validate_job(job, run, checks, enabled, merged_at, policy, route)
                 if evidence:
                     jid, step, seconds = evidence
                     proofs.append((jid, step))
                     if name in CANDIDATES:
                         lane, preserve_cache = CANDIDATES[name]
+                        if policy.get("profile") == LIVE_PROFILE:
+                            # Even the Python lane uses a scoped Actions cache.
+                            # A PR cache hit does NOT establish main-scope readiness.
+                            preserve_cache = True
                         candidates.append({"job": name, "lane": lane, "pr_job_seconds": seconds,
                                            "preserve_trusted_cache_build_if_needed": preserve_cache})
                 elif not enabled:
@@ -511,7 +627,7 @@ def observe(api, event_name, event, expected_head, policy):
     with evidence_stage("tested-merge-commit"):
         require(validate_commit(api.read(f"git/commits/{tested}"), tested, [before, head]) == tree,
                 "tested-tree-does-not-match-squash")
-    return {
+    report = {
         "mode": "shadow-only", "assessment": "exact-pr-test-receipts",
         "pr": number, "base": before, "main": after, "test_merge": tested, "tree": tree,
         "bypass_list": bypass_visibility, "workflows": verified_runs, "not_executed": sorted(not_executed),
@@ -520,6 +636,10 @@ def observe(api, event_name, event, expected_head, policy):
         "note": "PR job time is a rough duplicate-work proxy, not actual main wall-clock or savings. "
                 "Keep smoke, protected checks, trusted caches, releases and scheduled full CI.",
     }
+    if policy.get("profile") == LIVE_PROFILE:
+        report["policy_profile"] = LIVE_PROFILE
+        report["activation_constraints"] = activation_constraints(candidates)
+    return report
 
 
 def assess(api, event_name, event, expected_head, policy):
@@ -559,12 +679,22 @@ def assess_event(api, event_name, event, ref, expected_head, policy):
     return report
 
 
+def policy_for_event(policy, event_name):
+    if event_name == "workflow_dispatch":
+        # The fixed historical sample must retain its original reviewed policy.
+        # Never rebaseline history using the live profile or trust a blob merely
+        # because it was supplied by the replayed PR.
+        return policy["historical_pr_411"]
+    return policy
+
+
 def main():
     try:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-        policy = json.loads(POLICY.read_text(encoding="utf-8"))
+        event_name = os.environ["GITHUB_EVENT_NAME"]
+        policy = policy_for_event(json.loads(POLICY.read_text(encoding="utf-8")), event_name)
         api = GitHub(os.environ["GH_TOKEN"])
-        report = assess_event(api, os.environ["GITHUB_EVENT_NAME"], event,
+        report = assess_event(api, event_name, event,
                               os.environ["GITHUB_REF"], os.environ["GITHUB_SHA"], policy)
     except (OSError, ValueError, KeyError):
         report = {"mode": "shadow-only", "assessment": "keep-full", "reason": "observer-input-unavailable"}
