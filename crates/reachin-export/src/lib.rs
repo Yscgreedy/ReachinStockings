@@ -805,6 +805,12 @@ fn export_loaded_package(
     }
     if let Some(report) = render_triangle_budget {
         manifest["render_triangle_budget"] = serde_json::json!(report);
+        if !manifest["toe_contact"].is_null() {
+            // Fit diagnostics measure the fitted coarse cap, not a second fit
+            // or a new collision measurement on the higher-density copy.
+            manifest["render_triangle_budget"]["geometry_basis"] =
+                serde_json::json!("toe_contact_fitted_lod0");
+        }
         if is_refined {
             manifest["style_topology"]["lod0_weld_basis"] =
                 serde_json::json!("inherited_original_dyadic");

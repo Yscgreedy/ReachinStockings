@@ -238,10 +238,14 @@ pub(crate) fn compile_toe_contact(
         || recipe.pose.heel_arch != 0.0
         || recipe.pose.animate_walk
         || recipe.export.display_scene
-        || recipe.export.render_triangle_budget.is_some()
         || !recipe.accessories.is_empty()
     {
-        return Err("Toe-contact export supports neutral bundled Standard/Athletic closed pantyhose without accessories, display scenes or render subdivision".into());
+        return Err("Toe-contact export supports neutral bundled Standard/Athletic closed pantyhose without accessories or display scenes".into());
+    }
+    // For this bounded opt-in, expose only exact uniform levels. The normal
+    // exporter keeps its broader custom target/shortfall semantics unchanged.
+    if matches!(recipe.export.render_triangle_budget, Some(reachin_core::render_budget::RenderTriangleBudget::Custom { .. })) {
+        return Err("Toe-contact export supports only original, 4x and 16x render budgets; custom targets are not supported".into());
     }
     let mut fit_recipe = recipe.clone();
     if recipe.export.fit_basis == ExportFitBasis::TargetNeutral {

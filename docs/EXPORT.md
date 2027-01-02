@@ -51,7 +51,7 @@ GLB 导出在最终三角面上使用 MikkTSpace（纯 Rust 的 `bevy_mikktspace
 
 ### 可选袜尖接触导出
 
-闭趾中立连裤袜可用 `export --recipe ... --fit-basis target-neutral --toe-contact --out NEW_DIR` 输出带有界静态袜尖贴合的普通 GLB/OBJ/PBR 包；仅支持明确的内置人台和配方范围。它不是默认流程、不承诺任意足部/姿态防穿透，也不能与 `--blender-knit-axis` 组合。查看[复现入口、拒绝条件和清单字段](toe-contact-export.md)。
+闭趾中立连裤袜可用 `export --recipe ... --fit-basis target-neutral --toe-contact --out NEW_DIR` 输出带有界静态袜尖贴合的普通 GLB/OBJ/PBR 包；仅支持明确的内置人台和配方范围。可在配方中为这条入口选原始、4× 或 16× 渲染预算，仅对已贴合的 LOD0 做线性分割，不重新拟合。它不是默认流程、不承诺任意足部/姿态防穿透，也不能与 `--blender-knit-axis` 组合。查看[复现入口、拒绝条件和清单字段](toe-contact-export.md)。
 
 ### 角度透射与 Blender 导入
 
