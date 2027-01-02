@@ -1,6 +1,6 @@
 # `tools/` Script Index
 
-Covers all 127 top-level scripts (`.py`/`.cjs`/`.rs`, including 39 `test_*.py` modules) plus `ci_main_shadow_policy.json`, 4 helper modules in `compare_blender_studio_lib/`, and 8 scripts in `reference_studio/` (2 test modules); fixtures are listed separately. A role in this index does not imply the script runs on every PR or that a synthetic fixture constitutes measured textile calibration.
+Covers all 130 top-level scripts (`.py`/`.cjs`/`.rs`, including 40 `test_*.py` modules) plus `ci_main_shadow_policy.json`, 4 helper modules in `compare_blender_studio_lib/`, and 8 scripts in `reference_studio/` (2 test modules); fixtures are listed separately. A role in this index does not imply the script runs on every PR or that a synthetic fixture constitutes measured textile calibration.
 
 ## CI Gates & Packaging
 
@@ -24,7 +24,7 @@ Covers all 127 top-level scripts (`.py`/`.cjs`/`.rs`, including 39 `test_*.py` m
 
 ## Unit Tests
 
-39 top-level test modules:
+40 top-level test modules:
 
 - Core, contract & calibration: `test_analytic_curvature.py`, `test_asset_contract.py`, `test_calibrate.py`, `test_check_product_export.py`, `test_check_hosiery_samples.py`, `test_check_image_observations.py`, `test_observation_handoff.py`, `test_check_yarn_compression_cycle.py`, `test_ci_change_classifier.py`, `test_ci_main_shadow.py`, `test_compare_blender_studio.py`, `test_contact_surface_audit.py`
 - Blender & optical checks: `test_blender_import_fit.py`, `test_blender_micro_normal.py`, `test_blender_single_leg.py`, `test_check_blender53_exchange.py`, `test_grazing.py`, `test_highlight_sweep_pairs.py`, `test_measure_dual_reference.py`, `test_measure_optical_coupon.py`, `test_render_binding_experiment.py`, `test_run_hosiery_blender.py`, `test_run_hosiery_samples.py`, `test_skin_metrics.py`, `test_verify_blender53_seam.py`
@@ -33,14 +33,14 @@ Covers all 127 top-level scripts (`.py`/`.cjs`/`.rs`, including 39 `test_*.py` m
 
 ## Runners/Workers
 
-- Batch drivers: `run_hosiery_blender.py`, `run_hosiery_samples.py`
+- Batch drivers: `run_hosiery_blender.py`, `run_hosiery_samples.py`, `toe_gap_suite.py` (see [multi-pose/multi-LOD toe gap benchmark](../docs/TOE_GAP_BENCHMARK.md))
 - Blender workers & renderers: `blender_compare_worker.py`, `hosiery_blender_worker.py`, `render_grazing_blender.py`, `render_optical_coupon_blender.py`, `render_skin_coupling.py`
 - Controlled appearance capture: `blender_bonn_nylon_coupons.py`, `blender_highlight_profiles.py`, `capture_material_repeat.py`, `render_curved_optics_blender.py`, `render_skin_lit_response.py`
 
 ## One-off Diagnostics
 
 - Curvature, grazing & skin: `analytic_curvature.py`, `grazing_fixture.py`, `local_curvature_feasibility.py`, `measure_dual_reference.py`, `measure_grazing.py`, `render_binding_experiment.py`, `shoe_contact_diagnostic.py`, `skin_metrics.py`
-- Toe diagnostics: `toe_contact_experiment.py`, `toe_front_fixture.py`, `toe_front_overlap.py`, `toe_gap_diagnostic.py`
+- Toe diagnostics: `toe_contact_experiment.py`, `toe_front_fixture.py`, `toe_front_overlap.py`, `toe_gap_diagnostic.py`, `toe_gap_suite.py`
 - Archived #135 reproduction: [toe-front frame fixture helper](archive/toe_front_frames.rs), a standalone Rust input generator for the three bundled CC0 bodies only. See the [recorded experiment and commands](../docs/TOE_FRONT_OVERLAP_QA.md); it is not in Cargo or a CI/production entry point.
 - Offline backing, optical and strain readers: `backing_path_metrics.py`, `curved_optics_exr.py`, `curved_optics_fixture.py`, `highlight_profiles.py`, `material_repeat_proof.py`, `measure_bonn_nylon_lobe.py`, `measure_certified_stack.py`, `measure_reference_studio_highlights.py`, `skin_lit_response_metrics.py`, `strain_gradient_metrics.py`. Some depend on separately supplied, authorized research data or captures; no download or public rights are implied.
 - Fixture identity and packed craft contract: `native_craft_fixture.py`, `stack253_fixture.py`.
