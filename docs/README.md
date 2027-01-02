@@ -69,7 +69,7 @@
 
 ### 足部与袜尖
 
-- [足部局部坐标诊断](FOOT_FRAME_DIAGNOSTIC.md) · [足部局部分区与包覆起点切环](FOOT_SUBREGIONS.md) · [前足间隙基线](TOE_GAP_QA.md) · [真实人台趾前投影重叠检查](TOE_FRONT_OVERLAP_QA.md)
+- [足部局部坐标诊断](FOOT_FRAME_DIAGNOSTIC.md) · [足部局部分区与包覆起点切环](FOOT_SUBREGIONS.md) · [前足间隙基线](TOE_GAP_QA.md) · [多姿态多 LOD 足尖分区基准](TOE_GAP_BENCHMARK.md) · [真实人台趾前投影重叠检查](TOE_FRONT_OVERLAP_QA.md)
 - [袜尖闭合线来源追踪](TOE_CLOSURE_LINEAGE.md) · [袜尖接触与跨趾桥接实验](TOE_CONTACT_BRIDGE_EXPERIMENT.md) · [闭趾袜尖三维接触](TOE_CONTACT_3D.md) · [闭趾袜尖多姿势审计与目标面契约](TOE_CONTACT_AUDIT.md) · [可选袜尖接触导出](toe-contact-export.md)
 
 ### 力学与接触
