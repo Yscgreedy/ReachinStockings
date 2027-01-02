@@ -190,6 +190,7 @@ fn eval_vertex(in: VertexIn) -> VertexOut {
     out.metric = in.metric;
     out.gap = in.gap;
     out.posed_area = in.posed_area;
+    out.knit = in.knit;
     out.normal = posed_n;
     out.tangent = vec4<f32>(posed_t, in.tangent.w);
     out.uv = in.uv;
@@ -439,6 +440,19 @@ fn eval_eyelet_lace(
     return vec3<f32>(coverage, nx, ny);
 }
 
+fn facet_response(id: vec2<f32>, n: vec3<f32>, fiber_t: vec3<f32>, fiber_b: vec3<f32>,
+                  h: vec3<f32>, sigma: f32) -> f32 {
+    let h1 = hash11(id.x * 127.1 + id.y * 311.7);
+    let h2 = hash11(id.x * 269.5 + id.y * 183.3);
+    let h3 = hash11(id.x * 419.2 + id.y * 371.9);
+    let spark = smoothstep(0.55, 0.88, h3);
+    let facet_n = normalize(n + fiber_t * (h1 - 0.5) * 1.15 + fiber_b * (h2 - 0.5) * 0.85);
+    let ndoth = max(dot(facet_n, h), 0.0);
+    let ang = acos(clamp(ndoth, 0.0, 1.0));
+    let lobe = exp(-0.5 * sqr(ang / sigma)) * sqr(0.065 / sigma);
+    return spark * lobe;
+}
+
 fn eval_filament_glint(
     cell: vec2<f32>,
     n: vec3<f32>,
@@ -451,24 +465,35 @@ fn eval_filament_glint(
     sheen: f32,
     oiliness: f32,
     dpf_softness: f32,
+    stabilized: bool,
 ) -> f32 {
     let fade = macro_w * (1.0 - smoothstep(0.09, 0.32, footprint));
     if (fade <= 0.001) {
         return 0.0;
     }
-    let id = floor(cell * 1.5);
-    let h1 = hash11(id.x * 127.1 + id.y * 311.7);
-    let h2 = hash11(id.x * 269.5 + id.y * 183.3);
-    let h3 = hash11(id.x * 419.2 + id.y * 371.9);
-    let spark = smoothstep(0.55, 0.88, h3);
-    let facet_n = normalize(n + fiber_t * (h1 - 0.5) * 1.15 + fiber_b * (h2 - 0.5) * 0.85);
     let h = normalize(l_dir + v_dir);
-    let ndoth = max(dot(facet_n, h), 0.0);
     let sigma = sqrt(0.065 * 0.065 + 0.55 * footprint * footprint);
-    let ang = acos(clamp(ndoth, 0.0, 1.0));
-    let lobe = exp(-0.5 * sqr(ang / sigma)) * sqr(0.065 / sigma);
+    var response = 0.0;
+    if (!stabilized) {
+        response = facet_response(floor(cell * 1.5), n, fiber_t, fiber_b, h, sigma);
+    } else {
+        // Integrate radiance across the nearest facet boundaries. Blending
+        // random normals instead would create spurious intermediate glints.
+        let grid = cell * 1.5 - 0.5;
+        let base = floor(grid);
+        let half_width = clamp(0.75 * footprint, 0.04, 0.5);
+        let w = smoothstep(vec2<f32>(0.5 - half_width), vec2<f32>(0.5 + half_width), fract(grid));
+        for (var i = 0; i < 4; i++) {
+            let offset = vec2<f32>(f32(i & 1), f32(i >> 1u));
+            let weight = mix(1.0 - w, w, offset);
+            let k = weight.x * weight.y;
+            if (k > 0.0) {
+                response += k * facet_response(base + offset, n, fiber_t, fiber_b, h, sigma);
+            }
+        }
+    }
     let crispness = 1.15 - 0.55 * saturate(dpf_softness / 100.0);
-    return fade * spark * lobe * (0.35 + 0.65 * sheen + 0.45 * oiliness) * crispness;
+    return fade * response * (0.35 + 0.65 * sheen + 0.45 * oiliness) * crispness;
 }
 
 fn yarn_grain(uv: vec2<f32>, fw: vec2<f32>) -> f32 {

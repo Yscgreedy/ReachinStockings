@@ -70,15 +70,18 @@ events. Attach events log the first 30 per session and every 30th thereafter.
   batch; repeated identical keys within that prepare do not write again.
   These counters do not prove GPU completion, validation, or physical transfer.
 - `mesh_attempts` records the existing mesh build branch; `mesh_failures`
-  records failed asset construction. A paired upload counts body and LOD0
+  records failed asset construction. A paired upload counts body and selected shell
   buffer creation returns after a successful asset build; accepted uploads
   are the subset accepted by the guarded mesh publication. Stale outcomes
   can still have done GPU work and are counted separately. Accessory batch
   creates count actual pushed nonempty draw batches; accessory rebuilds
   include completed empty clear with resource prerequisites present.
-  Dynamic restoration is separately counted, not ordinary per-frame vertex
-  updates. Current body/stocking/accessory counts reflect owned draw mesh
-  indices (not device-wide allocations). `input_recipe_revision` is the
+  Dynamic restoration counts the shell upload on leaving simulation, including
+  restoration during a paired rebuild. Regular vertex updates and LOD-only
+  switches do not count as paired rebuilds. During an HDR crossfade,
+  `stocking_tris` counts the destination shell only. The viewport snapshot
+  reports `shell_lod` and `shell_transition`. Current mesh counts reflect
+  draw indices, excluding device-wide allocations. `input_recipe_revision` is the
   actual render-input revision from the locked recipe capture; the existing
   `encoded_recipe_revision` is the draw witness; `requested_recipe_revision`
   is sampled only after the callback and can race with an edit.

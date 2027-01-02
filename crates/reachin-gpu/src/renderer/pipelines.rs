@@ -95,6 +95,11 @@ impl StockingRenderer {
                     format: wgpu::VertexFormat::Float32,
                 },
                 wgpu::VertexAttribute {
+                    offset: std::mem::offset_of!(GpuVertex, knit) as u64,
+                    shader_location: 11,
+                    format: wgpu::VertexFormat::Float32x4,
+                },
+                wgpu::VertexAttribute {
                     offset: 108,
                     shader_location: 10,
                     format: wgpu::VertexFormat::Float32,

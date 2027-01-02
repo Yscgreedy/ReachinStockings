@@ -70,8 +70,18 @@ impl NshStockingAdapter {
         waker: ViewportWaker,
         bundle: SharedBundlePreview,
     ) -> Self {
+        use reachin_gpu::renderer::ShellLevel;
+        let mut inner = StockingRenderer::new(state.clone());
+        match std::env::var("REACHIN_SHELL_LOD").as_deref() {
+            Ok("auto") => inner.set_auto_shell_level(),
+            Ok("1") => inner.set_shell_level(ShellLevel::Medium),
+            Ok("2") => inner.set_shell_level(ShellLevel::Coarse),
+            _ => inner.set_shell_level(ShellLevel::Base),
+        }
+        inner.set_material_knit(std::env::var("REACHIN_MATERIAL_KNIT").as_deref() == Ok("1"));
+        inner.set_knit_stabilization(std::env::var("REACHIN_KNIT_STABILIZE").as_deref() != Ok("0"));
         Self {
-            inner: StockingRenderer::new(state.clone()),
+            inner,
             bundle,
             state,
             waker,
@@ -110,6 +120,8 @@ impl NshStockingAdapter {
             "encoded_recipe_revision": drawn,
             "requested_recipe_revision": state.recipe_revision,
             "sampled_camera_revision": state.camera_revision,
+            "shell_lod": self.inner.drawn_shell_level().map(|level| level as usize),
+            "shell_transition": self.inner.shell_transition_active(),
             "sampled_mesh": {
                 "lod0_tris": state.stats.lod0_tris,
                 "lod0_quads": state.stats.lod0_quads,
@@ -163,6 +175,7 @@ impl GpuRenderer for NshStockingAdapter {
 
     fn animating(&self) -> bool {
         self.retry_draw
+            || self.inner.shell_transition_active()
             || self
                 .state
                 .lock()
