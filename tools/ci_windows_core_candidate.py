@@ -17,7 +17,7 @@ import sys
 import time
 
 from ci_main_shadow import (
-    REPOSITORY, REPO_ID, OWNER_ID,
+    REPOSITORY, REPO_ID, OWNER_ID, LIVE_PROFILE,
     GitHub, KeepFull, checkout_head, oid, payload_list, positive,
     require, validate_commit, validate_job,
 )
@@ -192,7 +192,11 @@ def linux_receipt(api, *, number, base, head, branch, merge, tree, now):
         candidates = [j for j in jobs if j["name"] == name]
         require(len(candidates) == 1, "missing-or-ambiguous-linux-job")
         job = candidates[0]
-        proof = validate_job(job, run, check_map, True, now)
+        # Match the current live-profile receipt predicates; CPU core and
+        # aggregate have no optional Windows route. Historical profile is not
+        # a substitute for the reviewed current Linux workflow.
+        proof = validate_job(job, run, check_map, True, now,
+                             {"profile": LIVE_PROFILE}, {})
         if name == "asset-tests":
             continue
         require(set(job["labels"]) in ({"ubuntu-latest"}, {"ubuntu-24.04"}),

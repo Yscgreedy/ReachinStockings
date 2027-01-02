@@ -465,3 +465,190 @@ class ShadowTest(unittest.TestCase):
             self.assertEqual(api.checkout_log(456, 2), log())
             request.assert_called_once_with("actions/jobs/456/steps/2/logs")
             follow.assert_called_once_with(headers["Location"], auth=False)
+
+
+class LiveRebaselineTest(unittest.TestCase):
+    def steps(self, names, statuses):
+        return [step(i + 2, name, status) for i, (name, status) in enumerate(zip(names, statuses))]
+
+    def check(self, job, names, statuses, studio_ui=False):
+        return shadow.live_optional_steps(job, self.steps(names, statuses), {"studio_ui": studio_ui})
+
+    def windows_core_job(self, *, live=True):
+        _, _, data = fixture()
+        job = data[JOBS]["jobs"][1]
+        check = data[CHECKS]["check_runs"][1]
+        job["name"] = check["name"] = "windows-core-and-existing-gates"
+        job["labels"] = ["windows-latest"]
+        run = data[RUNS]["workflow_runs"][0]
+        run["path"] = shadow.WINDOWS_WORKFLOW
+        names = [shadow.CHECKOUT, shadow.WINDOWS_CORE_LEGACY]
+        if live:
+            names += [shadow.WINDOWS_CORE_START,
+                      "Execute additive multi-item Python client against the Windows DLL",
+                      "Export and replay from a Windows path with Unicode and spaces",
+                      shadow.WINDOWS_CORE_FINISH, shadow.WINDOWS_CORE_ROUTE]
+        optional = {shadow.WINDOWS_CORE_START, shadow.WINDOWS_CORE_FINISH}
+        job["steps"] = [step(1, "Set up job")] + [
+            step(i + 2, name, "skipped" if name in optional else "success")
+            for i, name in enumerate(names)]
+        return job, run, {job["id"]: check}
+
+    def test_windows_core_default_off_only_exact_alternate_skips(self):
+        names = [shadow.WINDOWS_CORE_LEGACY, shadow.WINDOWS_CORE_START,
+                 shadow.WINDOWS_CORE_FINISH, shadow.WINDOWS_CORE_ROUTE]
+        self.assertEqual(self.check("windows-core-and-existing-gates", names,
+                         ["success", "skipped", "skipped", "success"]), set(names[1:3]))
+        for statuses in (
+            ("skipped", "success", "success", "success"),  # active candidate
+            ("success", "success", "success", "success"),  # both run
+            ("success", "skipped", "success", "success"),  # unmatched finish
+            ("success", "skipped", "skipped", "skipped"),  # assertion absent
+        ):
+            with self.subTest(statuses=statuses):
+                with self.assertRaisesRegex(shadow.KeepFull, "windows-core-nonlegacy-route-not-reusable"):
+                    self.check("windows-core-and-existing-gates", names, statuses)
+        with self.assertRaisesRegex(shadow.KeepFull, "missing-or-duplicate-conditional-step"):
+            self.check("windows-core-and-existing-gates", names + [names[1]],
+                       ["success", "skipped", "skipped", "success", "skipped"])
+
+    def test_windows_core_exact_default_receipt_gate_and_actual_abi_path(self):
+        job, run, checks = self.windows_core_job()
+        args = (job, run, checks, True, shadow.timestamp(MERGED), {"profile": shadow.LIVE_PROFILE}, {})
+        self.assertIsNotNone(shadow.validate_job(*args))
+        original = list(job["steps"])
+        # The original named work and route assertion cannot be replaced by a
+        # successful aggregate or an alternate candidate's success.
+        for witness in (shadow.WINDOWS_CORE_LEGACY, shadow.WINDOWS_CORE_ROUTE,
+                        "Execute additive multi-item Python client against the Windows DLL",
+                        "Export and replay from a Windows path with Unicode and spaces"):
+            job["steps"] = [s for s in original if s["name"] != witness]
+            with self.subTest(witness=witness), self.assertRaises(shadow.KeepFull):
+                shadow.validate_job(*args)
+        job["steps"] = original + [step(99, "unreviewed conditional", "skipped")]
+        with self.assertRaisesRegex(shadow.KeepFull, "unexpected-skipped-or-incomplete-step"):
+            shadow.validate_job(*args)
+
+    def test_windows_core_historical_does_not_acquire_live_route(self):
+        job, run, checks = self.windows_core_job(live=False)
+        args = (job, run, checks, True, shadow.timestamp(MERGED), {}, {})
+        self.assertIsNotNone(shadow.validate_job(*args))
+        job["steps"].append(step(99, shadow.WINDOWS_CORE_START, "skipped"))
+        with self.assertRaisesRegex(shadow.KeepFull, "unexpected-skipped-or-incomplete-step"):
+            shadow.validate_job(*args)
+
+    def test_windows_classifier_candidate_controls_live_only(self):
+        _, _, data = fixture()
+        job = data[JOBS]["jobs"][1]
+        check = data[CHECKS]["check_runs"][1]
+        job["name"] = check["name"] = "classify"
+        run = data[RUNS]["workflow_runs"][0]
+        run["path"] = shadow.WINDOWS_WORKFLOW
+        job["steps"] = [step(1, "Set up job"), step(2, shadow.CHECKOUT)]
+        args = (job, run, {job["id"]: check}, True, shadow.timestamp(MERGED))
+        self.assertIsNotNone(shadow.validate_job(*args, {}, {}))
+        with self.assertRaisesRegex(shadow.KeepFull, "missing-job-work-witness"):
+            shadow.validate_job(*args, {"profile": shadow.LIVE_PROFILE}, {})
+        job["steps"].append(step(3, shadow.WINDOWS_CORE_CLASSIFIER))
+        self.assertIsNotNone(shadow.validate_job(*args, {"profile": shadow.LIVE_PROFILE}, {}))
+
+    def test_new_main_only_cache_saves_must_not_run_in_pr(self):
+        names = sorted(shadow.TYPECHECK_MAIN_SAVES)
+        self.assertEqual(self.check("studio-ui-typecheck", names, ["skipped"] * len(names)), set(names))
+        with self.assertRaisesRegex(shadow.KeepFull, "unexpected-pr-main-cache-publication"):
+            self.check("studio-ui-typecheck", names, ["success"] + ["skipped"] * (len(names) - 1))
+        with self.assertRaisesRegex(shadow.KeepFull, "missing-or-duplicate-conditional-step"):
+            self.check("studio-ui-typecheck", names[:-1], ["skipped"] * (len(names) - 1))
+        self.assertEqual(self.check("studio-ui-checks", [shadow.RUST_CACHE_SAVE], ["skipped"]),
+                         {shadow.RUST_CACHE_SAVE})
+
+    def test_full_leg_capture_and_retention_paired_receipts(self):
+        for status in ("success", "skipped"):
+            self.assertEqual(self.check("shard-native-rig", shadow.FULL_LEG_STEPS, [status] * 2),
+                             set(shadow.FULL_LEG_STEPS))
+        for statuses in (("success", "skipped"), ("skipped", "success"), ("failed", "failed")):
+            with self.assertRaisesRegex(shadow.KeepFull, "full-leg-capture-retention-mismatch"):
+                self.check("shard-native-rig", shadow.FULL_LEG_STEPS, statuses)
+        with self.assertRaisesRegex(shadow.KeepFull, "missing-or-duplicate-conditional-step"):
+            self.check("shard-native-rig", [shadow.FULL_LEG_STEPS[0]], ["success"])
+
+    def test_wear_upload_requires_matching_route_and_unique_receipt(self):
+        for ui, status in ((True, "success"), (False, "skipped")):
+            self.assertEqual(self.check("windows-static-wear-replay", [shadow.WEAR_UPLOAD], [status], ui),
+                             {shadow.WEAR_UPLOAD})
+            with self.assertRaisesRegex(shadow.KeepFull, "wear-artifact-route-mismatch"):
+                self.check("windows-static-wear-replay", [shadow.WEAR_UPLOAD],
+                           ["skipped" if ui else "success"], ui)
+        with self.assertRaisesRegex(shadow.KeepFull, "missing-or-duplicate-conditional-step"):
+            self.check("windows-static-wear-replay", [shadow.WEAR_UPLOAD] * 2, ["success"] * 2, True)
+
+    def test_owner_pr_cannot_substitute_fork_carrier(self):
+        self.assertEqual(self.check("native-knee-drive", [shadow.FORK_CARRIER], ["skipped"]),
+                         {shadow.FORK_CARRIER})
+        with self.assertRaisesRegex(shadow.KeepFull, "unexpected-owner-pr-fork-carrier"):
+            self.check("native-knee-drive", [shadow.FORK_CARRIER], ["success"])
+
+    def test_ordered_path_exclusion_and_later_reinclusion(self):
+        patterns = ["ci/blender/**", "!ci/blender/carrier.lock.json",
+                    ".github/workflows/publish-blender-carrier.yml"]
+        self.assertFalse(shadow.workflow_paths_match(["ci/blender/carrier.lock.json"], patterns))
+        self.assertTrue(shadow.workflow_paths_match(["ci/blender/carrier.lock.json", "ci/blender/pull-carrier.sh"], patterns))
+        self.assertTrue(shadow.workflow_paths_match(["ci/blender/carrier.lock.json"], patterns + ["ci/blender/carrier.lock.json"]))
+        with self.assertRaisesRegex(shadow.KeepFull, "unsupported-workflow-path-pattern"):
+            shadow.workflow_paths_match(["ci/blender/pull-carrier.sh"], patterns + ["[bad]"])
+        with self.assertRaisesRegex(shadow.KeepFull, "missing-workflow-path-inclusion"):
+            shadow.workflow_paths_match(["ignored"], ["!ignored"])
+
+    def test_replay_has_original_policy_and_cannot_use_live_profile(self):
+        old = {"inputs": {}, "workflows": {}}
+        live = {"profile": shadow.LIVE_PROFILE, "historical_pr_411": old}
+        self.assertIs(shadow.policy_for_event(live, "push"), live)
+        self.assertIs(shadow.policy_for_event(live, "workflow_dispatch"), old)
+        with self.assertRaises(KeyError):
+            shadow.policy_for_event({"profile": shadow.LIVE_PROFILE}, "workflow_dispatch")
+
+    def test_current_policy_requirements_do_not_become_activation(self):
+        producer, consumer = "windows-static-wear-replay", "studio-ui-checks"
+        report = shadow.activation_constraints([{"job": producer}, {"job": "python-qa"}])
+        self.assertTrue(report["report_only"])
+        self.assertEqual(report["main_cache_scope_not_proven"], ["python-qa", producer])
+        self.assertEqual(report["blocked_split_reuse"], [
+            {"job": producer, "reason": "main-consumer-not-proven-in-pr"}
+        ])
+        self.assertEqual(shadow.activation_constraints([{"job": producer}, {"job": consumer}])[
+            "blocked_split_reuse"], [])
+        self.assertEqual(shadow.activation_constraints([{"job": consumer}])["blocked_split_reuse"], [
+            {"job": consumer, "reason": "same-attempt-producer-not-proven-in-pr"}
+        ])
+        self.assertNotIn("github_output", report)
+
+    def test_live_profile_validates_new_policy_and_cache_blocker_end_to_end(self):
+        policy, event, data = fixture()
+        policy["profile"] = shadow.LIVE_PROFILE
+        report = shadow.assess(FakeGitHub(data), "push", event, AFTER, policy)
+        self.assertEqual(report["assessment"], "exact-pr-test-receipts")
+        self.assertEqual(report["policy_profile"], shadow.LIVE_PROFILE)
+        self.assertTrue(report["candidates"][0]["preserve_trusted_cache_build_if_needed"])
+        self.assertEqual(report["activation_constraints"]["main_cache_scope_not_proven"], ["python-qa"])
+        policy["profile"] = "unreviewed"
+        self.assertEqual(shadow.assess(FakeGitHub(data), "push", event, AFTER, policy)["reason"],
+                         "unknown-policy-profile")
+
+    def test_live_mounted_witnesses_are_required_not_optional(self):
+        _, _, data = fixture()
+        job = data[JOBS]["jobs"][1]
+        check = data[CHECKS]["check_runs"][1]
+        job["name"] = check["name"] = "studio-ui-checks"
+        run = data[RUNS]["workflow_runs"][0]
+        names = [shadow.CHECKOUT] + sorted(shadow.WORK_WITNESSES["studio-ui-checks"]) + sorted(
+            shadow.LIVE_WITNESSES["studio-ui-checks"]) + [shadow.RUST_CACHE_SAVE]
+        job["steps"] = [step(1, "Set up job")] + [
+            step(i + 2, name, "skipped" if name == shadow.RUST_CACHE_SAVE else "success")
+            for i, name in enumerate(names)]
+        policy = {"profile": shadow.LIVE_PROFILE}
+        route = {"studio_ui": True}
+        checks = {job["id"]: check}
+        self.assertIsNotNone(shadow.validate_job(job, run, checks, True, shadow.timestamp(MERGED), policy, route))
+        job["steps"] = [s for s in job["steps"] if s["name"] != "Verify exact same-attempt mounted fixture inputs"]
+        with self.assertRaisesRegex(shadow.KeepFull, "missing-job-work-witness"):
+            shadow.validate_job(job, run, checks, True, shadow.timestamp(MERGED), policy, route)

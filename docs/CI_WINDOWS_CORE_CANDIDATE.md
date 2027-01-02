@@ -28,3 +28,7 @@
 - 窄 CLI #458：[Windows core job](https://github.com/Yscgreedy/ReachinStockings/actions/runs/53067687751/job/164327735545) prebuild 01:18:58.663；[CPU aggregate](https://github.com/Yscgreedy/ReachinStockings/actions/runs/53067687711/job/164329775060) 约 01:20:51.399 完成，晚约 112.74s；[Windows aggregate](https://github.com/Yscgreedy/ReachinStockings/actions/runs/53067687751/job/164330167746) 01:21:39.959，[Blender aggregate](https://github.com/Yscgreedy/ReachinStockings/actions/runs/53067687797/job/164329955857) 01:21:05.359，当前整轮约 34.60s 的其他 lane 上限。早绑定在两个历史样本均会回退，因此改为所有正常 Windows 工作后 late binding。以上仅为历史控制，不是候选实际加速。
 - 候选理论收益上界仅为实际省略 50 个测试在关键路径上的真实执行时间（绝不超过原 geometry lib 65.55s）；代价包含完整原 prebuild、新增三次短列表调用及 late API。无 receipt 时新增一次短名单和一次精确 complement，仅补 50 个，不重跑已证明其余测试；无法断言这种分割执行比原全量更快。必须测量候选真实运行、原模式、critical-path、总 runner-active 与任何 fallback 成本。
 - 此 PR 改工作流和工具，本身全量；没有候选专门验收前，保持变量关闭。不为制造 gate/夸大提速重复 PR。另行审计后，仅当自然、真实且符合条件的叶源 PR 出现时，在获批准精确锚点下做一次受控验收。如收益小于新增开销或无自然符合范围，保留默认全量。
+
+## 与主线 Shadow 的分离
+
+#478 合入后的当前 live receipt validator 由候选复用其实际 Linux core/aggregate API 证明契约。Windows workflow 本次只更新一条受信 blob；Shadow 当前 live profile 只接受真实默认原七 crate 步骤成功、两个候选步骤明确跳过、独占路线断言和原 ABI/path 步骤成功的 Windows 收据。即使活动候选内部实际上回退到完整 Windows，仍明确 keep-full，不算可复用的 legacy 收据；历史 #411 保持原 policy/step 合同。两套候选均未激活。

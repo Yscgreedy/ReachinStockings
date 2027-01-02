@@ -6,17 +6,17 @@
     ],
     "tools/ci_change_classifier.py": [
       "100644",
-      "36a588a27d18425f81aed38dd0ef60fe0a00d294"
+      "74ee817ec7d13a1cf578164b17f0b50667eeb6b0"
     ],
     "tools/test_ci_change_classifier.py": [
       "100644",
-      "302dd5023e8c8e25e51dfd4c893aa3f52acf2aa2"
+      "4a9efa15961815b2959da1556ded1e19cd473b6e"
     ]
   },
   "workflows": {
     ".github/workflows/blender-native.yml": {
       "id": 468245117,
-      "blob": "e48f773a838e290d46ecaca8d799973939fe5b8c",
+      "blob": "1488257a33a3a90e6a151bf99161d956b60d4648",
       "jobs": [
         "classify",
         "build-blender-artifacts",
@@ -58,7 +58,7 @@
     },
     ".github/workflows/cpu-asset-checks.yml": {
       "id": 466239239,
-      "blob": "ab1c624c3a1942e86ec4c4907aacfe2f1239db41",
+      "blob": "ac30bbd031648978e556337869888ef7e4d65774",
       "jobs": [
         "docs-and-samples",
         "python-qa",
@@ -177,12 +177,13 @@
       ],
       "pr_paths": [
         "ci/blender/**",
+        "!ci/blender/carrier.lock.json",
         ".github/workflows/publish-blender-carrier.yml"
       ]
     },
     ".github/workflows/windows-checks.yml": {
       "id": 466382498,
-      "blob": "73e8dfee4865d1458d44ae7efe9795a4a5c3c55e",
+      "blob": "30b9a81802ac112d9faf96bae224472c3beb9cb3",
       "jobs": [
         "classify",
         "windows-core-and-existing-gates",
@@ -218,6 +219,230 @@
         "ci/blender/pull-carrier.sh",
         "ci/blender/test_consume.py"
       ]
+    }
+  },
+  "profile": "2027-01-02-ed1ba30e",
+  "historical_pr_411": {
+    "inputs": {
+      ".github/actions": [
+        "040000",
+        "109544aec934deb59acf0a3aa0b2e73bf010152f"
+      ],
+      "tools/ci_change_classifier.py": [
+        "100644",
+        "36a588a27d18425f81aed38dd0ef60fe0a00d294"
+      ],
+      "tools/test_ci_change_classifier.py": [
+        "100644",
+        "302dd5023e8c8e25e51dfd4c893aa3f52acf2aa2"
+      ]
+    },
+    "workflows": {
+      ".github/workflows/blender-native.yml": {
+        "id": 468245117,
+        "blob": "e48f773a838e290d46ecaca8d799973939fe5b8c",
+        "jobs": [
+          "classify",
+          "build-blender-artifacts",
+          "rust-release-controls",
+          "shard-native-rig",
+          "shard-optics-legacy",
+          "shard-single-leg-seams",
+          "shard-certified-stack-craft",
+          "addon"
+        ],
+        "pr_paths": []
+      },
+      ".github/workflows/calibration-design.yml": {
+        "id": 468709712,
+        "blob": "5d959d2883a74761e639c7f3573dc099416e989a",
+        "jobs": [
+          "synthetic-calibration"
+        ],
+        "pr_paths": [
+          ".github/workflows/calibration-design.yml",
+          "tools/calibrate.py",
+          "tools/identifiability.py",
+          "tools/filament_reference.py",
+          "tools/test_calibrate.py",
+          "tools/check_inverse_coupon.py",
+          "crates/reachin-core/**",
+          "crates/reachin-textile/**",
+          "Cargo.toml",
+          "Cargo.lock",
+          "validation/asset-v1/**"
+        ]
+      },
+      ".github/workflows/check-blender-source-availability.yml": {
+        "id": 469353599,
+        "blob": "f7d994d88d75570ba35d6cb2f4ac01d7adedc428",
+        "jobs": [
+          "availability"
+        ]
+      },
+      ".github/workflows/cpu-asset-checks.yml": {
+        "id": 466239239,
+        "blob": "ab1c624c3a1942e86ec4c4907aacfe2f1239db41",
+        "jobs": [
+          "docs-and-samples",
+          "python-qa",
+          "rust-core-and-export",
+          "rust-release-receipts",
+          "gpu-cpu-controls",
+          "asset-tests"
+        ],
+        "pr_paths": []
+      },
+      ".github/workflows/craft-regions.yml": {
+        "id": 468250872,
+        "blob": "ba1e41fc18e438ca04c0d61b1f4330e7e78fa568",
+        "jobs": [
+          "diagnostic"
+        ],
+        "pr_paths": [
+          ".github/workflows/craft-regions.yml",
+          "crates/reachin-export/examples/craft_region_map.rs",
+          "crates/reachin-textile/src/**",
+          "validation/asset-v1/black.rsk.json"
+        ]
+      },
+      ".github/workflows/decoupled-dynamics.yml": {
+        "id": 469813561,
+        "blob": "8f739ead84f29a43ac0be88e44275ee7af7fd07a",
+        "jobs": [
+          "release-transfer"
+        ],
+        "pr_paths": [
+          ".github/workflows/decoupled-dynamics.yml",
+          "Cargo.lock",
+          "crates/reachin-body/**",
+          "crates/reachin-core/src/dynamics.rs",
+          "crates/reachin-geometry/**",
+          "docs/tension-v1.json",
+          "docs/REFERENCE_SHELL.md",
+          "docs/PERIODIC_WRINKLE.md",
+          "docs/COMPRESSION_COUPON.md"
+        ]
+      },
+      ".github/workflows/dynamic-offline-audit.yml": {
+        "id": 468680658,
+        "blob": "3b9812b41be4306729d5b0987fc5cfd783f85319",
+        "jobs": [
+          "recovery-and-mesh"
+        ],
+        "pr_paths": [
+          ".github/workflows/dynamic-offline-audit.yml",
+          "crates/reachin-geometry/src/dynamics/audit.rs"
+        ]
+      },
+      ".github/workflows/guarded-dynamics.yml": {
+        "id": 469839625,
+        "blob": "c5980f1616394420b7157af93e9456a019017c58",
+        "jobs": [
+          "guarded-dynamics"
+        ],
+        "pr_paths": [
+          ".github/workflows/guarded-dynamics.yml",
+          "Cargo.toml",
+          "Cargo.lock",
+          "crates/reachin-body/**",
+          "crates/reachin-core/**",
+          "crates/reachin-geometry/**",
+          "crates/reachin-textile/**"
+        ]
+      },
+      ".github/workflows/joint-lod.yml": {
+        "id": 470981280,
+        "blob": "6298a8b7b679536c40e5a2f7a0c8bad55a4ef3c7",
+        "jobs": [
+          "joint-lod-release"
+        ],
+        "pr_paths": [
+          ".github/workflows/joint-lod.yml",
+          "tools/check_joint_lod.py",
+          "docs/JOINT_LOD.md",
+          "crates/reachin-textile/examples/joint_lod.rs",
+          "crates/reachin-textile/src/lib.rs",
+          "crates/reachin-textile/src/optics.rs",
+          "crates/reachin-textile/src/optics/ordered_wear.rs",
+          "crates/reachin-textile/src/optics/ordered_wear/**",
+          "crates/reachin-textile/Cargo.toml",
+          "Cargo.toml",
+          "Cargo.lock"
+        ]
+      },
+      ".github/workflows/local-runner-probe.yml": {
+        "id": 473963648,
+        "blob": "6f57e0924d65af209138c25112b9f8a1d496b3bf",
+        "jobs": [
+          "probe"
+        ]
+      },
+      ".github/workflows/local-runner-tests.yml": {
+        "id": 473929976,
+        "blob": "1a6927d9aff1c4af5e2e329b0d22c0523a8fa34a",
+        "jobs": [
+          "local-runner-tests"
+        ],
+        "pr_paths": [
+          "ci/local-runner/**",
+          "ci/blender/pull-carrier.sh",
+          ".github/workflows/local-runner-tests.yml",
+          ".github/workflows/local-runner-probe.yml"
+        ]
+      },
+      ".github/workflows/publish-blender-carrier.yml": {
+        "id": 469320310,
+        "blob": "ae45c708df423fdf86519bda8a229bef9f7e02e7",
+        "jobs": [
+          "verify",
+          "verify-main",
+          "publish"
+        ],
+        "pr_paths": [
+          "ci/blender/**",
+          ".github/workflows/publish-blender-carrier.yml"
+        ]
+      },
+      ".github/workflows/windows-checks.yml": {
+        "id": 466382498,
+        "blob": "73e8dfee4865d1458d44ae7efe9795a4a5c3c55e",
+        "jobs": [
+          "classify",
+          "windows-core-and-existing-gates",
+          "windows-studio-rust",
+          "studio-ui-typecheck",
+          "studio-ui-checks",
+          "windows-static-wear-replay",
+          "windows-required-device-bundle",
+          "windows-studio-and-exports"
+        ],
+        "pr_paths": []
+      },
+      ".github/workflows/wrinkle-handoff.yml": {
+        "id": 468623395,
+        "blob": "ea360825b2b27607ac704e2b4ecb5699249d3313",
+        "jobs": [
+          "native-knee-drive"
+        ],
+        "pr_paths": [
+          ".github/workflows/wrinkle-handoff.yml",
+          "Cargo.*",
+          "crates/reachin-body/**",
+          "crates/reachin-core/**",
+          "crates/reachin-export/**",
+          "crates/reachin-geometry/**",
+          "docs/WRINKLE_DRIVE_V1.md",
+          "tools/check_blender_wrinkle_drive.py",
+          "validation/asset-v1/**",
+          "ci/blender/carrier.lock.json",
+          "ci/blender/release-5.3.0-linux-x64.json",
+          "ci/blender/carrier.py",
+          "ci/blender/consume.py",
+          "ci/blender/pull-carrier.sh",
+          "ci/blender/test_consume.py"
+        ]
+      }
     }
   }
 }
