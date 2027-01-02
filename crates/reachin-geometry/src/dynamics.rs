@@ -49,7 +49,7 @@ use crate::{GeneratedMesh, conformal_clearance::BodySurface};
 pub const SEQUENCE_DURATION_SEC: f32 = 2.0;
 
 /// Garment collision envelope offset above the posed body surface (metres).
-const SKIN_OFFSET_M: f32 = 0.0014;
+pub(crate) const SKIN_OFFSET_M: f32 = 0.0014;
 
 /// Reference areal density used to normalize bending stiffness scaling (kg / m²).
 const REF_AREAL_DENSITY_KG_M2: f32 = 0.0288;

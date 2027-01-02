@@ -203,24 +203,6 @@ fn eval_micro_weave(
     }
 }
 
-/// Evaluates scalloped lace alpha mask and floral relief inside the top welt band (matches stocking.wgsl).
-fn eval_lace_mask(u: f32, v: f32, s_end: f32, welt_height: f32) -> (f32, f32) {
-    let dist_from_top = s_end - v;
-    if dist_from_top < 0.0 || dist_from_top > welt_height {
-        return (0.0, 0.0);
-    }
-    let t = dist_from_top / welt_height.max(0.001); // 0 = top edge, 1 = bottom of welt
-    let scallops = (u * 14.0 * TAU).sin().abs();
-    let floral = ((u * 28.0 * TAU).sin() * (t * 6.0 * TAU).cos()).abs();
-    let picot = (u * 56.0 * TAU).sin().abs() * (1.0 - smoothstep(0.0, 0.14, t));
-    let eyelet = smoothstep(0.28, 0.48, floral);
-    let edge_cut = 1.0 - smoothstep(0.82 - 0.12 * scallops, 0.96 - 0.08 * scallops, t);
-    let solid_band = 1.0 - smoothstep(0.22, 0.34, t);
-    let alpha = (solid_band + edge_cut * (0.45 + 0.55 * eyelet)).clamp(0.0, 1.0);
-    let relief = (floral * 0.72 + picot * 0.28) * alpha;
-    (alpha, relief)
-}
-
 #[inline]
 fn hash11(p: f32) -> f32 {
     let s = (p * 127.1).sin() * 43_758.547;
@@ -735,15 +717,20 @@ fn bake_textile_maps_inner<const OPTICS_V1: bool>(
             if has_welt && v > (s_end - sil.welt_height) && v <= s_end + 0.002 {
                 static_optics = true;
                 if sil.lace_welt {
-                    let (lace_a, lace_relief) = eval_lace_mask(u, v, s_end, sil.welt_height);
-                    alpha = lace_a.max(alpha * 0.25);
-                    denier = denier.max(125.0 * lace_a);
-                    ny += lace_relief * 0.35;
+                    let sample = crate::welt::lace_sample(u, v, s_end, sil.welt_height, [1.0 / size as f32; 2]);
+                    let [lace_a, lace_relief, _silicone] = sample;
+                    let [coverage, local_denier, normal_y] = crate::welt::lace_material(alpha, denier, sample);
+                    alpha = coverage;
+                    denier = local_denier;
+                    ny += normal_y;
                     ao -= 0.12 * lace_relief;
                     height += 0.20 * lace_relief - 0.06 * (1.0 - lace_a);
                 } else {
-                    denier = (denier * 2.3).min(180.0);
-                    alpha = alpha.max(0.95);
+                    let t_top = (s_end - v) / sil.welt_height.max(0.001);
+                    let [coverage, local_denier, normal_y] = crate::welt::solid_material(alpha, denier, t_top);
+                    alpha = coverage;
+                    denier = local_denier;
+                    ny += normal_y;
                     height += 0.12;
                 }
             }

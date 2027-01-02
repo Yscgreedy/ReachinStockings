@@ -36,6 +36,7 @@ fn sheets(device: &wgpu::Device, faces: &[(f32, bool)], s_param: f32) -> MeshBuf
                 metric: [0.0; 4],
                 gap: -1.0,
                 posed_area: 0.0,
+                knit: super::knit::DISABLED,
             });
         }
         let faces = if rear {
