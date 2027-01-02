@@ -15,7 +15,7 @@
 | 问题 / 任务 | 建议查阅顺序 |
 | --- | --- |
 | 第一次生成袜子与调整材质 | [启动 Studio](../README.md#预览) → [调整材质](STUDIO.md) → [导出并回烘](../README.md#导出) |
-| Studio 开发与混合 TSX 壳层 | [Studio 材质与预览](STUDIO.md) → [ADR-001：UI 架构决策](adr/ADR-001-studio-ui-architecture.md) → [实际窗口 QA](STUDIO_HOST_QA.md) / [构建与测试性能](BUILD_PERF.md) |
+| Studio 开发与原生 TSX 界面 | [Studio 材质与预览](STUDIO.md) → [ADR-001：UI 架构决策](adr/ADR-001-studio-ui-architecture.md) → [实际窗口 QA](STUDIO_HOST_QA.md) / [构建与测试性能](BUILD_PERF.md) |
 | CLI 导出、配方与产品库 | [CLI 命令索引](CLI_REFERENCE.md) → [静态资产导出](EXPORT.md) → [本地 ProductLibrary](PRODUCT_LIBRARY.md) → [单文件 GLB](GLB_MATERIAL_V1.md) |
 | Blender / UE 原生插件接入 | [Blender 插件总览](../plugins/blender/README.md) → [导入与打包](../plugins/blender/docs/IMPORT_AND_PACKAGING.md) / [绑定、染色与光学](../plugins/blender/docs/RIG_DYE_AND_OPTICS.md) · [UE 5.9 插件](../plugins/unreal/README.md) |
 | 人台错位、袜口闭合或趾尖接触 | [轴向与单位](METAHUMAN_IMPORT.md) → [边界环](EXPORT.md#版型拓扑校验) → [袜口接触](CUFF_HANDOFF.md) → [闭趾袜尖三维接触](TOE_CONTACT_3D.md) |
