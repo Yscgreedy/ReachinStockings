@@ -28,7 +28,7 @@ pub(super) fn dot(a: &[f64], b: &[f64]) -> f64 {
 }
 
 pub(super) fn max_force(g: &[f64]) -> f64 {
-    g.chunks_exact(3)
+    g.as_chunks::<3>().0.iter()
         .map(|v| dot(v, v).sqrt())
         .fold(0., f64::max)
 }
@@ -216,15 +216,14 @@ pub(super) fn minimize_guarded(
             for _ in 0..MAX_LINE_TRIALS {
                 line_trials += 1;
                 let t: Vec<_> = q.iter().zip(&d).map(|(x, d)| x + alpha * d).collect();
-                if let Ok(next) = evaluate(&t) {
-                    if next.value_j <= current.value_j + ARMIJO * alpha * slope
+                if let Ok(next) = evaluate(&t)
+                    && next.value_j <= current.value_j + ARMIJO * alpha * slope
                         && t != q
                         && accept_trial(&q, &t).is_ok()
                     {
                         accepted = Some((t, next));
                         break;
                     }
-                }
                 alpha *= 0.5;
             }
             if accepted.is_some() {

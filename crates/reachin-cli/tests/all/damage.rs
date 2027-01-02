@@ -49,8 +49,8 @@ fn legacy_and_json_replay() {
             .0
             .base_color
             .pixels
-            .chunks_exact(4)
-            .zip(damaged.0.base_color.pixels.chunks_exact(4))
+            .as_chunks::<4>().0.iter()
+            .zip(damaged.0.base_color.pixels.as_chunks::<4>().0)
             .enumerate()
         {
             if b[3] < a[3] {

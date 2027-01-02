@@ -264,6 +264,7 @@ fn audit_original_at_motion_start(
 // Independent reconstruction of the complete original-body proxy and every
 // frozen physical face of the last accepted real sweep, including each
 // body's conservative per-face error bound at both endpoints.
+#[allow(clippy::too_many_arguments)]
 fn audit_full_sweep(
     s: &FrozenRimReplay,
     r: &Recipe,

@@ -527,7 +527,7 @@ fn versioned_ids_follow_product_and_stitch_chart_contracts() {
     for invalid in invalid_refs {
         let p = shared("sheer");
         let mut library = programs();
-        assert!(compile(&invalid, &[p.clone()], &library, |_, _| None).is_err());
+        assert!(compile(&invalid, std::slice::from_ref(&p), &library, |_, _| None).is_err());
         let mut bad = p.clone();
         bad.base.program = invalid.clone();
         assert_eq!(

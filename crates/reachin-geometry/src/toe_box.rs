@@ -340,6 +340,7 @@ fn detect_foot_plan(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_single_foot(
     vertices: &mut Vec<GarmentVertex>,
     ref_positions: &mut Vec<Vec3>,
@@ -590,11 +591,11 @@ fn process_single_foot(
     let mut ring_ids: Vec<Vec<u32>> = Vec::with_capacity(r_count + 1);
     ring_ids.push(ring);
     let cap_start = vertices.len() as u32;
-    for r in 0..r_count {
+    for (r, row) in grid_pts.iter().enumerate().take(r_count) {
         let frac = (r + 1) as f32 / (r_count + 1) as f32;
         let mut ids = Vec::with_capacity(m);
-        for i in 0..m {
-            let pos = grid_pts[r][i];
+        for &pos in row.iter().take(m) {
+            let i = ids.len();
             let s_hi = base_s[i].max(0.0035);
             let s_param = (s_hi * (1.0 - frac * 0.88)).clamp(0.0004, 1.0);
             let n = (pos - origin).normalize_or(u_tip);
@@ -753,6 +754,7 @@ fn process_single_foot(
 
 /// Replace individual five-toe forefoot geometry with a smooth watertight toe-box envelope.
 /// Automatically skips meshes without forward-projecting feet (e.g. synthetic cylinders).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn wrap_forefoot_toe_box_in_domain(
     vertices: &[GarmentVertex],
     ref_positions: &[Vec3],

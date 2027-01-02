@@ -150,7 +150,7 @@ pub fn attach_or_create(session_key: &str) -> SessionHandle {
         .attach_or_create(session_key);
     if enabled() {
         let count = handle.attach_count();
-        if count <= 30 || count % 30 == 0 {
+        if count <= 30 || count.is_multiple_of(30) {
             let state = handle.shared.lock().unwrap_or_else(|e| e.into_inner());
             emit("attach", None, Some(handle.id), json!({
                 "attach_count": count,

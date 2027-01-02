@@ -14,6 +14,7 @@ use crate::mesh_types::{FaceRetention, GarmentVertex, GeneratedMesh, recompute_s
 use crate::toe_closure::{BuildTrace, LodDestination};
 
 /// Offset an imported body surface and clip it at the requested longitudinal bounds.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_conformal_stocking_from_override(
     name: &str,
     body_preview: &GeneratedMesh,
@@ -28,6 +29,7 @@ pub(super) fn build_conformal_stocking_from_override(
         normal_offset, squish_s_end, trace, None, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_conformal_stocking_selected(
     name: &str,
     body_preview: &GeneratedMesh,

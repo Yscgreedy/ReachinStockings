@@ -84,7 +84,7 @@ fn compare_glb(old: &Path, dyed: &Path, side: LegSide, cut: [f64;2]) -> usize {
     let (old, new) = base_view_compare(old, dyed);
     let mut dyed_texels = 0;
     let mut saturated = 0;
-    for (i,(old, new)) in old.chunks_exact(4).zip(new.chunks_exact(4)).enumerate() {
+    for (i,(old, new)) in old.as_chunks::<4>().0.iter().zip(new.as_chunks::<4>().0).enumerate() {
         assert_eq!(old[3],new[3], "opacity changed at texel {i}");
         let [u, v] = [i%256,i/256].map(|x| (x as f64+0.5)/256.0);
         let a = if (cut[0]..=cut[1]).contains(&(1.0-v)) {
@@ -372,8 +372,8 @@ fn authored_mixed_mask_layout_survives_cold_reopen_and_production_dye() {
         let (before, after) = base_view_compare(&before_glbs.join(&name), &after_glbs.join(&name));
         assert_eq!(before.len(), 256 * 256 * 4);
         assert_eq!(after.len(), before.len());
-        assert!(before.chunks_exact(4).zip(after.chunks_exact(4)).any(|(a, b)| a[..3] != b[..3]));
-        assert!(before.chunks_exact(4).zip(after.chunks_exact(4)).all(|(a, b)| a[3] == b[3]));
+        assert!(before.as_chunks::<4>().0.iter().zip(after.as_chunks::<4>().0).any(|(a, b)| a[..3] != b[..3]));
+        assert!(before.as_chunks::<4>().0.iter().zip(after.as_chunks::<4>().0).all(|(a, b)| a[3] == b[3]));
     }
     fs::remove_dir_all(dir).unwrap();
 }
@@ -419,7 +419,7 @@ fn area_dye_composes_before_filtering_exact_phase_and_order() {
         ] {
             let (a,b) = base_view_compare(&baseline.join(&name), &path.join(&name));
             let mut count = 0;
-            for (i,(old,new)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
+            for (i,(old,new)) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).enumerate() {
                 assert_eq!(old[3],new[3]);
                 let garment_v = 1.0 - ((i/256) as f32+0.5)/256.0;
                 if !(cut[0]..=cut[1]).contains(&garment_v) {

@@ -108,11 +108,10 @@ fn solve(positions: [[f64; 3]; 3], point: [f64; 3]) -> Option<Weights> {
     // Any nonzero exact minor proves uniqueness. A projection alone cannot
     // establish incidence, so also verify all three equations exactly.
     for (i, j) in [(0, 1), (1, 2), (2, 0)] {
-        if let Some(w) = Weights::solve(axes[i], axes[j]) {
-            if axes.iter().all(|&axis| w.proves(axis) == Some(true)) {
+        if let Some(w) = Weights::solve(axes[i], axes[j])
+            && axes.iter().all(|&axis| w.proves(axis) == Some(true)) {
                 return Some(w);
             }
-        }
     }
     None
 }

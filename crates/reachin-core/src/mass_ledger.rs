@@ -409,7 +409,7 @@ fn strand_receipt(
     };
     if boundary == MassBoundary::Retained && derived_from_singles {
         match plying {
-            Some(value) if value == 0. => {}
+            Some(0.) => {}
             Some(_) => {
                 return Err(format!(
                     "{path}.count: lossless single-based ply density cannot be a retained count with plying loss; supply finished count or supplied boundary"

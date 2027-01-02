@@ -90,7 +90,10 @@ impl CoverLayer {
     /// not recover distance already rounded away before the call.
     /// Non-helical layers and nonfinite inputs return None.
     pub fn helical_phase_at(&self, origin_mm: f64, local_mm: f64) -> Option<f64> {
-        if self.is_air_covered() || self.sign.abs() != 1. || !(self.turns_per_m > 0.) {
+        if self.is_air_covered()
+            || self.sign.abs() != 1.
+            || !matches!(self.turns_per_m.partial_cmp(&0.), Some(std::cmp::Ordering::Greater))
+        {
             return None;
         }
         helical_phase_from_parts(self.sign * self.pitch(1.), origin_mm, local_mm)

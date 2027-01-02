@@ -33,7 +33,7 @@ fn locate(mesh: &GeneratedMesh, free: &[f32], p: DVec2) -> Option<Source> {
     if !p.is_finite() {
         return None;
     }
-    let mut hits = mesh.indices.chunks_exact(3).filter_map(|t| {
+    let mut hits = mesh.indices.as_chunks::<3>().0.iter().filter_map(|t| {
         let ids = [t[0], t[1], t[2]].map(|i| i as usize);
         if !ids
             .iter()
@@ -368,7 +368,7 @@ fn solve(shell: &ReferenceShell, base: &[DVec3], relaxed: f64) -> [f64; 3] {
         let e = eval.energy.total_j();
         let forces: Vec<_> = eval
             .gradient_n
-            .chunks_exact(COLS)
+            .as_chunks::<COLS>().0.iter()
             .map(|row| row.iter().sum::<DVec3>().dot(normal))
             .collect();
         let mut da = vec![0.; n];

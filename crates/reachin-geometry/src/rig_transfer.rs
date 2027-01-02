@@ -253,6 +253,14 @@ fn unavailable_vertex(side: SemanticSide, reason: UnavailableReason, seam: Optio
     }
 }
 
+type QuantizedInfluences = (
+    Vec<JointInfluence>,
+    usize,
+    f64,
+    f64,
+    Option<QuantizationDiagnostics>,
+);
+
 fn finalize_influences(
     rig: &HostRigV1,
     side: SemanticSide,
@@ -260,7 +268,7 @@ fn finalize_influences(
     bind_position: [f64; 3],
     policy: &TransferPolicy,
     verification_poses: &[HostPose],
-) -> Result<(Vec<JointInfluence>, usize, f64, f64, Option<QuantizationDiagnostics>), UnavailableReason> {
+) -> Result<QuantizedInfluences, UnavailableReason> {
     if bind_position.iter().any(|component| !component.is_finite()) {
         return Err(UnavailableReason::InvalidBindPosition);
     }
@@ -870,8 +878,8 @@ pub fn transfer_rig_to_lod0(
 
     let vertices: Vec<TransferredVertexRig> = results
         .into_iter()
-        .enumerate()
-        .map(|(_i, v)| v.unwrap_or_else(|| unavailable_vertex(SemanticSide::Left, UnavailableReason::MissingBinding, None)))
+        
+        .map(|v| v.unwrap_or_else(|| unavailable_vertex(SemanticSide::Left, UnavailableReason::MissingBinding, None)))
         .collect();
     Ok(tally_mesh(0, rig, source_rig_sha256, vertices, max_norm_err))
 }

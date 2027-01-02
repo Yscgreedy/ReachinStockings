@@ -12,7 +12,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     if !args.len().is_multiple_of(2) {
         return Err("charted pair expects flag/value pairs".into());
     }
-    for pair in args.chunks_exact(2) {
+    for pair in args.as_chunks::<2>().0 {
         let flag = pair[0].as_str();
         let value = &pair[1];
         match flag {

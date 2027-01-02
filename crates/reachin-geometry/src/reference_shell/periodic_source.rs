@@ -474,12 +474,14 @@ fn validate_tube(
     Ok(())
 }
 
+type StencilWeights = Vec<(usize, [f64; FIT_TERMS])>;
+
 fn local_stencil(
     center: usize,
     graph: &NeighborGraph,
     masses: &[NominalNodeMass],
     tol: f64,
-) -> Result<Option<Vec<(usize, [f64; FIT_TERMS])>>, PeriodicShellError> {
+) -> Result<Option<StencilWeights>, PeriodicShellError> {
     let mut offsets = BTreeMap::from([(center, DVec2::ZERO)]);
     let mut frontier = vec![center];
     for radius in 1..=STENCIL_RADIUS_RINGS {
@@ -504,11 +506,10 @@ fn local_stencil(
         // attempting any fit. A local loop cannot carry global holonomy.
         for (&node, &offset) in &offsets {
             for &(neighbor, delta) in &graph[node] {
-                if let Some(other) = offsets.get(&neighbor) {
-                    if (*other - offset - delta).abs().max_element() > tol {
+                if let Some(other) = offsets.get(&neighbor)
+                    && (*other - offset - delta).abs().max_element() > tol {
                         return Err(PeriodicShellError::LocalLiftConflict(center));
                     }
-                }
             }
         }
         if offsets.len() >= 9 || next.is_empty() || radius == STENCIL_RADIUS_RINGS {

@@ -564,11 +564,8 @@ mod tests {
         close(f64::from(out.layers[1].through[0]), f64::from(c) * 0.15);
         assert_eq!(out.layers[2].through, [0.; 3]);
         assert_eq!(out.layers[2].reflected, [0.; 3]);
-        for k in 0..3 {
-            close(
-                f64::from(out.layers[2].residual[k]),
-                f64::from(c) * support[2],
-            );
+        for &residual in &out.layers[2].residual {
+            close(f64::from(residual), f64::from(c) * support[2]);
         }
         // Zero escape is not zero view support. Keep allocated residuals.
         let blocked = sample(

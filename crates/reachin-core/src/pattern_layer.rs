@@ -428,10 +428,10 @@ impl Transform2d {
         // Exactly represent authored quadrant turns to avoid introducing
         // a spurious outside-zero seam from trig roundoff at cardinal angles.
         let (sin, cos) = match self.rotation_deg.rem_euclid(360.0) {
-            a if a == 0.0 => (0.0, 1.0),
-            a if a == 90.0 => (1.0, 0.0),
-            a if a == 180.0 => (0.0, -1.0),
-            a if a == 270.0 => (-1.0, 0.0),
+            0.0 => (0.0, 1.0),
+            90.0 => (1.0, 0.0),
+            180.0 => (0.0, -1.0),
+            270.0 => (-1.0, 0.0),
             _ => self.rotation_deg.to_radians().sin_cos(),
         };
         let mut q = [
@@ -602,11 +602,10 @@ impl PatternLayers {
             {
                 return Err(format!("layer {:?}: invalid independent mask/dye/craft value", layer.id));
             }
-            if let PatternSource::Asset { key } = &layer.source {
-                if !assets.get(key.id.as_str()).is_some_and(|a| a.key == *key) {
+            if let PatternSource::Asset { key } = &layer.source
+                && !assets.get(key.id.as_str()).is_some_and(|a| a.key == *key) {
                     return Err(format!("layer {:?}: unresolved exact asset reference {key:?}", layer.id));
                 }
-            }
         }
         Ok(Self(doc))
     }
@@ -945,8 +944,10 @@ mod tests {
 
     #[test]
     fn transform_quadrants_mirror_and_address_bounds() {
-        let mut transform = Transform2d::default();
-        transform.rotation_deg = 90.0;
+        let mut transform = Transform2d {
+            rotation_deg: 90.0,
+            ..Transform2d::default()
+        };
         assert_eq!(transform.source_uv([1.0,0.5]),Some([0.5,0.0]));
         transform.mirror_v = true;
         assert_eq!(transform.source_uv([1.0,0.5]),Some([0.5,1.0]));

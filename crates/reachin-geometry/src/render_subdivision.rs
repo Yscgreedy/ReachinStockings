@@ -360,8 +360,8 @@ impl LinearSubdivisionPlan {
             }
         }
         refs.into_iter()
-            .enumerate()
-            .map(|(_v, entry)| {
+            
+            .map(|entry| {
                 entry.unwrap_or(VertexSourceRef {
                     source_triangle: 0,
                     barycentric_num: [self.denominator, 0, 0],

@@ -260,8 +260,8 @@ fn coordinate_declarations_require_affine_unit_scale_positive_up_and_handedness(
     let mut projective = valid;
     projective.canonical_from_source[3] = 1e-7;
     let mut negative_up = valid;
-    for i in 4..12 {
-        negative_up.host_from_canonical[i] *= -1.0;
+    for value in &mut negative_up.host_from_canonical[4..12] {
+        *value *= -1.0;
     }
     let mut shear = valid;
     shear.host_from_canonical[4] = 17.0;

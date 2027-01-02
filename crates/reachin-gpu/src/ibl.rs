@@ -224,7 +224,7 @@ fn eval_studio_env(dir: Vec3, spec: StudioEnvSpec) -> [f32; 3] {
 
 #[inline]
 fn radical_inverse_vdc(mut bits: u32) -> f32 {
-    bits = (bits << 16) | (bits >> 16);
+    bits = bits.rotate_right(16);
     bits = ((bits & 0x5555_5555) << 1) | ((bits & 0xAAAA_AAAA) >> 1);
     bits = ((bits & 0x3333_3333) << 2) | ((bits & 0xCCCC_CCCC) >> 2);
     bits = ((bits & 0x0F0F_0F0F) << 4) | ((bits & 0xF0F0_F0F0) >> 4);
@@ -563,9 +563,8 @@ fn decode_radiance_hdr(bytes: &[u8]) -> Result<(usize, usize, Vec<[f32; 3]>), St
     for sy in 0..h {
         decode_radiance_scanline(bytes, &mut cursor, w, &mut scanline)?;
         let dy = if flip_y { h - 1 - sy } else { sy };
-        for sx in 0..w {
+        for (sx, &[r, g, b, e]) in scanline.iter().enumerate().take(w) {
             let dx = if flip_x { w - 1 - sx } else { sx };
-            let [r, g, b, e] = scanline[sx];
             let rgb = if e == 0 {
                 [0.0, 0.0, 0.0]
             } else {
@@ -904,7 +903,7 @@ mod tests {
                 let h = (ENV_HEIGHT >> mip).max(1) as usize;
                 assert_eq!(bytes.len(), w * h * 8, "{preset:?} mip {mip}");
                 let mut max_l = 0.0f32;
-                for px in bytes.chunks_exact(8) {
+                for px in bytes.as_chunks::<8>().0 {
                     let r = f16_to_f32(u16::from_le_bytes([px[0], px[1]]));
                     let g = f16_to_f32(u16::from_le_bytes([px[2], px[3]]));
                     let b = f16_to_f32(u16::from_le_bytes([px[4], px[5]]));
@@ -935,14 +934,14 @@ mod tests {
                 let rgb = if x < w / 2 { [2.0, 1.0, 0.5] } else { [0.2, 0.4, 1.5] };
                 let p = encode_rgbe(rgb);
                 raw.extend_from_slice(&p);
-                for c in 0..4 {
-                    ch[c][x] = p[c];
+                for (channel, &value) in ch.iter_mut().zip(&p) {
+                    channel[x] = value;
                 }
                 let _ = y;
             }
             rle.extend_from_slice(&[2, 2, (w >> 8) as u8, (w & 0xff) as u8]);
-            for c in 0..4 {
-                write_rle_channel(&mut rle, &ch[c]);
+            for channel in &ch {
+                write_rle_channel(&mut rle, channel);
             }
         }
         let (rw, rh, rp) = decode_radiance_hdr(&raw).unwrap();
@@ -1014,7 +1013,7 @@ mod tests {
     }
 
     fn unpack_base(mips: &[Vec<u8>]) -> Vec<[f32; 3]> {
-        mips[0].chunks_exact(8).map(|px| {
+        mips[0].as_chunks::<8>().0.iter().map(|px| {
             std::array::from_fn(|i| f16_to_f32(u16::from_le_bytes([px[2*i], px[2*i+1]])))
         }).collect()
     }
@@ -1037,7 +1036,7 @@ mod tests {
         assert_energy_close(energy(&filtered, dw, dh), original, 1e-6);
         assert!(filtered.iter().flatten().all(|v| v.is_finite() && *v >= 0.0));
 
-        let small = vec![[4., 1., 0.], [0.; 3], [0.; 3], [0.; 3]].repeat(2);
+        let small = [[4., 1., 0.], [0.; 3], [0.; 3], [0.; 3]].repeat(2);
         let (sw, sh, retained) = downsample_equirect(4, 2, small.clone());
         assert_eq!((sw, sh, retained.clone()), (4, 2, small));
         let image = ExternalHdri { width: sw, height: sh, pixels: retained };
@@ -1062,11 +1061,11 @@ mod tests {
         let (_, _, original) = decode_radiance_hdr(&file).unwrap();
         let (dw, dh) = (ENV_WIDTH as usize, ENV_HEIGHT as usize);
         let old_peak = (0..dh).flat_map(|y| (0..dw).map(move |x| (x,y)))
-            .map(|(x,y)| {
+            .flat_map(|(x,y)| {
                 let dir = dir_from_uv((x as f32 + 0.5)/dw as f32, (y as f32 + 0.5)/dh as f32);
                 sample_equirect_bilinear(&original, w, h, dir)
             })
-            .flatten().fold(0.0f32, f32::max);
+            .fold(0.0f32, f32::max);
         assert_eq!(old_peak, 0.0, "former point sampling misses every light");
 
         let path = std::env::temp_dir().join(format!("reachin_tiny_valid_hdr_{}.hdr", std::process::id()));

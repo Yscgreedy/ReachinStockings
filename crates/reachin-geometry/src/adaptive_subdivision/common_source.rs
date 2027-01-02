@@ -161,13 +161,12 @@ impl ProbeSums {
         self.area += weight;
         self.distance_sq += weight * delta.length_squared();
         self.displacement_sq += weight * displacement.length_squared();
-        if let Some(n) = body_normal {
-            if output_normal != DVec3::ZERO {
+        if let Some(n) = body_normal
+            && output_normal != DVec3::ZERO {
                 self.normal_count += 1;
                 self.normal_area += weight;
                 self.normal_degrees += weight * output_normal.dot(n).clamp(-1.0, 1.0).acos().to_degrees();
             }
-        }
         if let Some(is_negative) = negative_local_side {
             self.side_count += 1;
             self.side_area += weight;

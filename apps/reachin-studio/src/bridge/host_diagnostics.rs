@@ -140,7 +140,7 @@ impl Frames {
         self.target_token_changes += u64::from(self.last_target.is_some_and(|previous| previous != target));
         self.last_size = Some(size);
         self.last_target = Some(target);
-        self.attempts == 1 || self.attempts % SAMPLE_INTERVAL == 0
+        self.attempts == 1 || self.attempts.is_multiple_of(SAMPLE_INTERVAL)
             || resized || device_same != Some(true) || queue_same != Some(true)
     }
 

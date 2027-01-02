@@ -256,7 +256,7 @@ fn summarize(inputs: &[Input], rows: &[Row]) -> Result<(serde_json::Value, f64),
     for (i, band) in BANDS.iter().enumerate() {
         let base = i * CELLS * ANGLES;
         let curves = &rows[base..base + CELLS * ANGLES];
-        let hashes: Vec<_> = curves.chunks_exact(ANGLES)
+        let hashes: Vec<_> = curves.as_chunks::<ANGLES>().0.iter()
             .map(|curve| [curve[0][0][0], curve[0][0][1], curve[0][0][2]]).collect();
         validate_hashes(&hashes)?;
         if let Some(previous) = &previous_hashes && previous != &hashes {
@@ -269,7 +269,7 @@ fn summarize(inputs: &[Input], rows: &[Row]) -> Result<(serde_json::Value, f64),
         let mut max_boundary_delta = 0.0_f32;
         let mut max_adjacent_active_delta = 0.0_f32;
         let mut nonzero = 0;
-        for (cell, curve) in curves.chunks_exact(ANGLES).enumerate() {
+        for (cell, curve) in curves.as_chunks::<ANGLES>().0.iter().enumerate() {
             for (j, row) in curve.iter().enumerate() {
                 if [row[0][0], row[0][1], row[0][2]] != hashes[cell] {
                     return Err("Fixed cell hash changed with view angle".into());

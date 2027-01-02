@@ -230,9 +230,9 @@ fn support(f: &Face, weights: [f64; 3]) -> Support {
         .filter_map(|(id, w)| (w > 0.).then_some(id))
         .collect();
     active.sort_unstable();
-    let feature = match active.as_slice() {
-        &[a] => PhysicalFeature::Vertex(a),
-        &[a, b] => PhysicalFeature::Edge([a, b]),
+    let feature = match *active.as_slice() {
+        [a] => PhysicalFeature::Vertex(a),
+        [a, b] => PhysicalFeature::Edge([a, b]),
         _ => PhysicalFeature::Face(f.id),
     };
     Support {

@@ -88,7 +88,7 @@ fn bundle_fragment_coverage_once() {
         let mut rejected = 0;
         let mut counts = [0; 4];
         let mut lit = [0; 4];
-        for pixel in pixels.chunks_exact(8) {
+        for pixel in pixels.as_chunks::<8>().0 {
             // Exact binary16 tags -1, -2, -3, -4 distinguish probe fragments.
             let tag = u16::from_le_bytes([pixel[4], pixel[5]]);
             if tag == 0xc500 && pixel[0..2] == [0, 0] {

@@ -680,9 +680,7 @@ fn batch_copy_refuses_invalid_later_row_and_preserves_all_paths() {
         format!(r#"{{"version":2,"variants":[{row}]}}"#),
         format!(r#"{{"version":1,"variants":[{row}],"extra":true}}"#),
         format!(r#"{{"version":1,"version":1,"variants":[{row}]}}"#),
-        format!(
-            r#"{{"version":1,"variants":[{{"product":"first/product@1","instance":"first/instance@1","source":"a","s\u006furce":"b","license":"unknown"}}]}}"#
-        ),
+        r#"{"version":1,"variants":[{"product":"first/product@1","instance":"first/instance@1","source":"a","s\u006furce":"b","license":"unknown"}]}"#.to_string(),
         batch_plan(vec![serde_json::json!({
             "instance": "first/instance@1", "product": "first/product@1",
             "source": "fixture", "license": "unknown", "extra": true,

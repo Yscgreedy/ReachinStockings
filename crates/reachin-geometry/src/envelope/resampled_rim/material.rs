@@ -67,11 +67,10 @@ impl<'a> MaterialChart<'a> {
                 if p != expected {
                     return Err("unresolved periodic seam in material patch");
                 }
-                if let Some(old) = result.insert(id, p) {
-                    if old != p {
+                if let Some(old) = result.insert(id, p)
+                    && old != p {
                         return Err("unresolved periodic seam in material patch");
                     }
-                }
             }
         }
         let span = result
@@ -228,22 +227,21 @@ fn arc_receipt(
     Ok((receipt, params))
 }
 
+type RingReplacement = (
+    Vec<RimArc>,
+    Vec<RetiredPoint>,
+    Vec<f64>,
+    Vec<f64>,
+    Vec<Edge>,
+);
+
 pub(super) fn ring_replacement(
     loops: &[Vec<u32>],
     retire: &BTreeSet<u32>,
     chart: &MaterialChart<'_>,
     layers: &[&[DVec3]; 4],
     hard: f64,
-) -> Result<
-    (
-        Vec<RimArc>,
-        Vec<RetiredPoint>,
-        Vec<f64>,
-        Vec<f64>,
-        Vec<Edge>,
-    ),
-    &'static str,
-> {
+) -> Result<RingReplacement, &'static str> {
     let mut arcs = Vec::new();
     let mut retired = Vec::new();
     let mut old_ref = Vec::new();
@@ -272,10 +270,10 @@ pub(super) fn ring_replacement(
         if rel(from, to) > REL_LEDGER_LIMIT {
             return Err("whole reference ring length changed");
         }
-        for k in 0..4 {
+        for layer in layers {
             let measure = |l: &[u32]| {
                 edges(l)
-                    .map(|[a, b]| layers[k][a as usize].distance(layers[k][b as usize]))
+                    .map(|[a, b]| layer[a as usize].distance(layer[b as usize]))
                     .sum::<f64>()
             };
             if rel(measure(&sorted), measure(&kept)) > RING_REL_LIMIT {

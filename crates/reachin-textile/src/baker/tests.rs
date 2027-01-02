@@ -524,7 +524,7 @@ fn highlight_maps_preserve_optics_and_unrelated_channels() {
         assert_eq!(m.displacement_u16, base.displacement_u16);
         if mode == "rotation" {
             assert_ne!(axis(&m), axis(&base));
-            for (a, b) in axis(&m).chunks_exact(4).zip(axis(&base).chunks_exact(4)) {
+            for (a, b) in axis(&m).as_chunks::<4>().0.iter().zip(axis(&base).as_chunks::<4>().0) {
                 assert_eq!(a[2..], b[2..]);
                 for c in 0..2 {
                     assert!((a[c] as i32 + b[c] as i32 - 256).abs() <= 1);
@@ -537,8 +537,10 @@ fn highlight_maps_preserve_optics_and_unrelated_channels() {
             assert!(
                 m.micro_detail_normal
                     .pixels
-                    .chunks_exact(4)
-                    .all(|p| p == [128, 128, 255, 255])
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|&p| p == [128, 128, 255, 255])
             );
             assert_ne!(
                 m.micro_detail_normal.pixels,
@@ -555,10 +557,12 @@ fn highlight_maps_preserve_optics_and_unrelated_channels() {
             for (a, b) in m
                 .orm
                 .pixels
-                .chunks_exact(4)
-                .zip(base.orm.pixels.chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(base.orm.pixels.as_chunks::<4>().0)
             {
-                assert_eq!(a, [b[0], 102, b[2], b[3]]);
+                assert_eq!(*a, [b[0], 102, b[2], b[3]]);
             }
         } else {
             assert_eq!(m.orm.pixels, base.orm.pixels);
@@ -584,7 +588,7 @@ fn bake_produces_expected_sizes_and_normal_flip() {
     let axis = &b_dx.micro_knit_axis.as_ref().unwrap().pixels;
     assert_eq!(axis, &b_gl.micro_knit_axis.as_ref().unwrap().pixels);
     assert_eq!(axis.len(), 64 * 64 * 4);
-    assert!(axis.chunks_exact(4).any(|p| p[1].abs_diff(128) > 32));
+    assert!(axis.as_chunks::<4>().0.iter().any(|p| p[1].abs_diff(128) > 32));
     assert_eq!(b_dx.body_occlusion_mask.width, 256);
     assert_eq!(b_dx.displacement_width, 256);
     assert_eq!(b_dx.displacement_height, 256);

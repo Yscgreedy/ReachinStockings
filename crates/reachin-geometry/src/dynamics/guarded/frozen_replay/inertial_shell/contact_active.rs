@@ -97,6 +97,7 @@ pub struct ContactActiveReceipt {
 }
 
 #[derive(Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum ContactStepReceipt {
     Disabled(InertialReceipt),
     Active(ContactActiveReceipt),
@@ -193,11 +194,10 @@ impl<'r> FixedBodyShell<'r> {
         if !(0. ..=MAX_INITIAL_INWARD_SPEED_M_S).contains(&inward_speed_m_s) {
             return Err(InertialError::Invalid("contact initial speed"));
         }
-        if let ContactMode::Nominal { kappa_n_m } = mode {
-            if !kappa_n_m.is_finite() || kappa_n_m <= 0. {
+        if let ContactMode::Nominal { kappa_n_m } = mode
+            && (!kappa_n_m.is_finite() || kappa_n_m <= 0.) {
                 return Err(InertialError::Invalid("contact kappa"));
             }
-        }
         let mut state = seed_inner(self)?;
         if inward_speed_m_s != 0. {
             for &i in &self.free {

@@ -32,6 +32,7 @@ fn verify_deferred_guard(ctrl: &StudioController, expected: &DeferredDraftGuard)
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[allow(clippy::large_enum_variant)]
 pub enum MaterialCommand {
     // Look · Presets & Weave
     SetWeave { weave: WeaveType },

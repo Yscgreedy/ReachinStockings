@@ -207,6 +207,7 @@ fn scene_faces(
     faces
 }
 
+#[allow(clippy::too_many_arguments)]
 fn certified_segment(
     replay: &FrozenRimReplay,
     map: &KinematicTargetMap,

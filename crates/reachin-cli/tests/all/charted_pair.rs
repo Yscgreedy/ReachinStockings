@@ -390,7 +390,7 @@ fn full_generic_pair_preserves_legacy_corner_domain_and_isolates_both_optical_co
                         pixels
                     };
                     let mut changed = 0;
-                    for (a, b) in decode(a).chunks_exact(4).zip(decode(b).chunks_exact(4)) {
+                    for (a, b) in decode(a).as_chunks::<4>().0.iter().zip(decode(b).as_chunks::<4>().0) {
                         assert_eq!([a[0], a[2], a[3]], [b[0], b[2], b[3]]);
                         changed += usize::from(a[1] != b[1]);
                     }

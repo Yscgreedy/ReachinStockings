@@ -88,10 +88,12 @@ fn assert_same_mesh_bytes(a: &GeneratedMesh, b: &GeneratedMesh) {
 fn analytic_cylinder_adaptive_contact_beats_uniform_linear() {
     let body = make_cylinder(0.050, 0.40, 64, 16);
     let source = make_cylinder(0.052, 0.40, 12, 6);
-    let mut silhouette = StockingSilhouette::default();
-    silhouette.cut_type = CutType::KneeHigh;
-    silhouette.s_end = 0.6;
-    silhouette.open_toe = true;
+    let silhouette = StockingSilhouette {
+        cut_type: CutType::KneeHigh,
+        s_end: 0.6,
+        open_toe: true,
+        ..StockingSilhouette::default()
+    };
 
     let target = source.tri_count() * 4;
     let config = default_config(target, 2, true);

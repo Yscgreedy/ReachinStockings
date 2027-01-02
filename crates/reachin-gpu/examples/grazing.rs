@@ -168,7 +168,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     rx.recv()??;
     let mapped = slice.get_mapped_range()?;
     let mut rows = serde_json::Map::new();
-    for (case, row) in sweep.rows.iter().zip(mapped.chunks_exact(256)) {
+    for (case, row) in sweep.rows.iter().zip(mapped.as_chunks::<256>().0) {
         let read_rgb = |col: usize| -> [f32; 3] {
             let i = 8 * (col + if case.v_axis { 5 } else { 0 });
             std::array::from_fn(|ch| {

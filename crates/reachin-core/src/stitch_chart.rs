@@ -867,7 +867,7 @@ mod tests {
         let mut bad=t.clone(); bad.corners[1].address.needle_count=9; variants.push((bad,ChartError::CountMismatch));
         let mut bad=t.clone(); bad.corners[1].address.course_count=15; variants.push((bad,ChartError::CountMismatch));
         let mut bad=t.clone(); bad.corners[0].address.needle=coord(8,0.0); variants.push((bad,ChartError::InvalidCoordinate));
-        let mut bad=t.clone(); bad.corners[0].address.needle.fraction=-0.0; variants.push((bad,ChartError::InvalidCoordinate));
+        let mut bad=t.clone(); bad.corners[0].address.needle.fraction = -0.0; variants.push((bad,ChartError::InvalidCoordinate));
         let mut bad=t.clone(); bad.corners[0].address.course=coord(17,0.0); variants.push((bad,ChartError::InvalidCoordinate));
         for (bad,reason) in variants {
             assert_eq!(c.lookup(&bad,b,UParity::Native),Err(reason));
@@ -933,7 +933,7 @@ mod tests {
         assert_eq!(new(c.identity.clone(),rest),Err(ChartError::InvalidChart));
         let mut rest=c.rest(); rest.needles=NonZeroU32::new(MAX_COUNT+1).unwrap();
         assert_eq!(new(c.identity.clone(),rest),Err(ChartError::InvalidChart));
-        let mut rest=c.rest(); rest.dimensions.start_mm=-1.0;
+        let mut rest=c.rest(); rest.dimensions.start_mm = -1.0;
         assert_eq!(new(c.identity.clone(),rest),Err(ChartError::InvalidChart));
         let mut rest=c.rest(); rest.dimensions.length_mm=f64::NAN;
         assert_eq!(new(c.identity.clone(),rest),Err(ChartError::InvalidChart));

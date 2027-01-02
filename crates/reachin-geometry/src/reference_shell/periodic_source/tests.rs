@@ -304,7 +304,7 @@ fn actual_gradient_across_seam_and_away() {
         }
     }
     let far = *distances.iter().max().unwrap();
-    assert!(far >= STENCIL_RADIUS_RINGS && far < usize::MAX);
+    assert!((STENCIL_RADIUS_RINGS..usize::MAX).contains(&far));
     let cross = *seam
         .iter()
         .max_by(|&&i, &&j| {
