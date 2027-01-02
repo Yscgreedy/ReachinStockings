@@ -9,7 +9,7 @@ use reachin_core::{
 };
 use reachin_geometry::{
     GeneratedMesh, StockingAssetSet, generate_stocking_assets_for_body,
-    render_subdivision::{LinearSubdivisionPlan, SubdivisionLimits},
+    render_subdivision::{CurvedRenderReport, LinearSubdivisionPlan, SubdivisionLimits},
     style_topology::{StyleTopology, inspect_style_topology, inspect_subdivision_style_topology},
 };
 use reachin_textile::{BakedOpticsV1, BakedTextureSet, baker::{DyeRaster, bake_with_field_and_dye}};
@@ -170,12 +170,7 @@ const SUBDIVISION_LIMITS: SubdivisionLimits = SubdivisionLimits {
 };
 const MAX_TANGENT_SPLIT_VERTICES: usize = 480_000;
 
-fn refine_lod0(
-    budget: RenderBudgetPlan,
-    basis: &GeneratedMesh,
-    released: Option<&GeneratedMesh>,
-    silhouette: &StockingSilhouette,
-) -> Result<(GeneratedMesh, Option<GeneratedMesh>, StyleTopology), String> {
+fn lod0_plan(budget: RenderBudgetPlan, basis: &GeneratedMesh) -> Result<LinearSubdivisionPlan, String> {
     let plan = LinearSubdivisionPlan::new(
         &basis.indices,
         basis.vertices.len(),
@@ -197,6 +192,16 @@ fn refine_lod0(
             "static render subdivision: tangent-split vertex bound exceeds {MAX_TANGENT_SPLIT_VERTICES}"
         ));
     }
+    Ok(plan)
+}
+
+fn refine_lod0(
+    budget: RenderBudgetPlan,
+    basis: &GeneratedMesh,
+    released: Option<&GeneratedMesh>,
+    silhouette: &StockingSilhouette,
+) -> Result<(GeneratedMesh, Option<GeneratedMesh>, StyleTopology), String> {
+    let plan = lod0_plan(budget, basis)?;
     let (refined, refined_released) = plan.apply_pair(basis, released)
         .map_err(|err| format!("static render subdivision: {err}"))?;
     let refined_topology = inspect_subdivision_style_topology(basis, &refined, &plan, silhouette)
@@ -260,6 +265,47 @@ pub(crate) fn compile_toe_contact(
     }
     let compiled = compile_assets(recipe, &fit_recipe, body, false, assets, false)?;
     Ok((compiled, fit))
+}
+
+pub(crate) fn validate_contact_render_recipe(recipe: &Recipe) -> Result<(), String> {
+    use reachin_core::{BuiltinMannequin, CutType, PosePreset, render_budget::RenderTriangleBudget};
+    if !recipe.uses_bundled_cc0()
+        || recipe.pose.mannequin != BuiltinMannequin::Cc0FemaleStandard
+        || recipe.pose.preset != PosePreset::Relaxed
+        || recipe.pose.knee_bend != 0.0
+        || recipe.pose.hip_shift != 0.0
+        || recipe.pose.heel_arch != 0.0
+        || recipe.pose.animate_walk
+        || recipe.silhouette.cut_type != CutType::Pantyhose
+        || recipe.silhouette.open_toe
+        || recipe.export.fit_basis != ExportFitBasis::TargetNeutral
+        || recipe.export.render_triangle_budget != Some(RenderTriangleBudget::Fourfold {})
+        || recipe.export.display_scene
+        || recipe.export.export_body_squish_morph
+        || !recipe.accessories.is_empty()
+    {
+        return Err("Contact render surface requires bundled Standard Relaxed closed pantyhose, target-neutral fit, 4x render budget, and no display, accessories or morph delivery".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn compile_contact_render_surface(
+    recipe: &Recipe,
+    body: &dyn BodyProfile,
+) -> Result<(StaticAssets, CurvedRenderReport), String> {
+    validate_contact_render_recipe(recipe)?;
+    let mut fit = recipe.clone();
+    fit.silhouette.thigh_squish = 0.0;
+    let (assets, provenance) = reachin_geometry::generate_stocking_assets_with_provenance(&fit, body);
+    let (assets, curved) = compile_assets_inner(
+        recipe, &fit, body, false, assets, false, CompileOptions { dye: None, curved: Some(&provenance) },
+    )?;
+    Ok((assets, curved.ok_or("Missing curved render receipt")?))
+}
+
+struct CompileOptions<'a> {
+    dye: Option<&'a DyeRaster>,
+    curved: Option<&'a reachin_geometry::mesher::AssetProvenance>,
 }
 
 type SingleLegCompilation = (
@@ -332,6 +378,19 @@ pub(crate) fn compile_assets_with_dye(
     single_leg: bool,
     dye: Option<&DyeRaster>,
 ) -> Result<StaticAssets, String> {
+    compile_assets_inner(recipe, fit_recipe, body, external, assets, single_leg,
+        CompileOptions { dye, curved: None }).map(|(assets, _)| assets)
+}
+
+fn compile_assets_inner(
+    recipe: &Recipe,
+    fit_recipe: &Recipe,
+    body: &dyn BodyProfile,
+    external: bool,
+    assets: StockingAssetSet,
+    single_leg: bool,
+    options: CompileOptions<'_>,
+) -> Result<(StaticAssets, Option<CurvedRenderReport>), String> {
     if assets.lod0.indices.is_empty()
         || (recipe.export.export_lods
             && (assets.lod1.indices.is_empty() || assets.lod2.indices.is_empty()))
@@ -389,13 +448,24 @@ pub(crate) fn compile_assets_with_dye(
 
     let mut tangent_warnings = Vec::new();
     let mut prepared_lods = Vec::with_capacity(lod_count);
+    let mut curved_report = None;
     for (i, ((filename, topology), (_, basis))) in topology.into_iter().zip(lods).enumerate() {
         let released = release_lods.map(|meshes| meshes[i]);
         let (prepared, topology, proximity_diagnostic) = if let Some(plan) =
             render_plan.filter(|plan| i == 0 && plan.subdivision_levels() > 0)
         {
-            let (refined, refined_released, refined_topology) =
-                refine_lod0(plan, basis, released, &fit_recipe.silhouette)?;
+            let (refined, refined_released, refined_topology) = if let Some(provenance) = options.curved {
+                if released.is_some() {
+                    return Err("Contact render surface does not accept a released endpoint".into());
+                }
+                let result = lod0_plan(plan, basis)?.reconstruct_closed_calf_knee(
+                    basis, &assets.body_preview, &fit_recipe.silhouette, provenance,
+                )?;
+                curved_report = Some(result.report);
+                (result.mesh, None, result.topology)
+            } else {
+                refine_lod0(plan, basis, released, &fit_recipe.silhouette)?
+            };
             let proximity = inspect_style_topology(&refined, &fit_recipe.silhouette);
             let prepared = PreparedGlb::new(&refined, refined_released.as_ref(), false)
                 .map_err(|err| format!("static render subdivision tangent rebuild: {err}"))?;
@@ -440,7 +510,7 @@ pub(crate) fn compile_assets_with_dye(
             }
         },
         recipe.export.optics_v1,
-        dye,
+        options.dye,
     )?;
     let pbr = OpenPbrSurface::from_recipe(fit_recipe);
 
@@ -457,7 +527,7 @@ pub(crate) fn compile_assets_with_dye(
             })
             .collect()
     });
-    Ok(StaticAssets {
+    Ok((StaticAssets {
         assets,
         lods: prepared_lods,
         render_triangle_budget,
@@ -470,5 +540,5 @@ pub(crate) fn compile_assets_with_dye(
         optical_footprint,
         topology_warnings,
         tangent_warnings,
-    })
+    }, curved_report))
 }

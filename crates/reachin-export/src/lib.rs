@@ -312,7 +312,7 @@ fn export_package_with_managed_blender_axis(
     static_assets::validate_recipe(recipe)?;
     let body_source = BodySource::from_recipe(recipe)?;
     let body = body_source.load()?;
-    export_loaded_package(recipe, out_dir, camera, &body_source, body.as_ref(), knit_axis, false)
+    export_loaded_package(recipe, out_dir, camera, &body_source, body.as_ref(), knit_axis, PackageSurface::Ordinary)
 }
 
 /// Export the existing guarded static toe-contact fit as a real asset package.
@@ -332,7 +332,29 @@ pub fn export_package_with_toe_contact(
         return Err("Toe-contact export requires a supported bundled body".into());
     }
     let body = source.load()?;
-    export_loaded_package(recipe, out_dir, camera, &source, body.as_ref(), false, true)
+    export_loaded_package(recipe, out_dir, camera, &source, body.as_ref(), false, PackageSurface::ToeContact)
+}
+
+/// Explicitly export a bounded curved static render copy at the existing 4x budget.
+pub fn export_package_with_contact_render_surface(
+    recipe: &Recipe,
+    out_dir: &Path,
+) -> Result<ExportReport, String> {
+    static_assets::validate_recipe(recipe)?;
+    static_assets::validate_contact_render_recipe(recipe)?;
+    if out_dir.symlink_metadata().is_ok() {
+        return Err("Contact render surface requires a new output directory".into());
+    }
+    let source = BodySource::from_recipe(recipe)?;
+    let body = source.load()?;
+    export_loaded_package(recipe, out_dir, DisplayCamera::default(), &source, body.as_ref(), false,
+        PackageSurface::ContactRenderSurface)
+}
+
+enum PackageSurface {
+    Ordinary,
+    ToeContact,
+    ContactRenderSurface,
 }
 
 /// Parse and fingerprint the same external mesh snapshot before reserving a new
@@ -369,7 +391,7 @@ pub fn export_new_external_package(
     fs::create_dir(out_dir).map_err(|e| {
         format!("Cannot reserve new output directory {}: {e}", out_dir.display())
     })?;
-    let report = export_loaded_package(recipe, out_dir, camera, &source, &body, false, false)
+    let report = export_loaded_package(recipe, out_dir, camera, &source, &body, false, PackageSurface::Ordinary)
         .map_err(|e| format!("Export failed in newly reserved {}: {e}", out_dir.display()))?;
     Ok((report, digest))
 }
@@ -381,7 +403,7 @@ fn export_loaded_package(
     body_source: &BodySource,
     body: &dyn reachin_body::BodyProfile,
     knit_axis: bool,
-    toe_contact: bool,
+    surface: PackageSurface,
 ) -> Result<ExportReport, String> {
     let skeleton = body.skeleton();
     let display_scene = recipe
@@ -389,11 +411,18 @@ fn export_loaded_package(
         .display_scene
         .then(|| display_scene::DisplayScene::new(recipe, skeleton, camera))
         .transpose()?;
-    let (compiled, toe_fit) = if toe_contact {
-        let (compiled, fit) = static_assets::compile_toe_contact(recipe, body)?;
-        (compiled, Some(fit))
-    } else {
-        (static_assets::compile(recipe, body, body_source.is_external())?, None)
+    let (compiled, toe_fit, curved) = match surface {
+        PackageSurface::ToeContact => {
+            let (assets, fit) = static_assets::compile_toe_contact(recipe, body)?;
+            (assets, Some(fit), None)
+        }
+        PackageSurface::ContactRenderSurface => {
+            let (assets, receipt) = static_assets::compile_contact_render_surface(recipe, body)?;
+            (assets, None, Some(receipt))
+        }
+        PackageSurface::Ordinary => {
+            (static_assets::compile(recipe, body, body_source.is_external())?, None, None)
+        }
     };
     let StaticAssets {
         assets,
@@ -423,6 +452,10 @@ fn export_loaded_package(
     } else if toe_fit.is_some() {
         fs::create_dir(out_dir).map_err(|e| {
             format!("Toe-contact export requires a new output directory: {e}")
+        })?;
+    } else if curved.is_some() {
+        fs::create_dir(out_dir).map_err(|e| {
+            format!("Contact render surface requires a new output directory: {e}")
         })?;
     }
     let tex_dir = out_dir.join("textures");
@@ -803,6 +836,13 @@ fn export_loaded_package(
             "changed_area_m2": fit.changed_area_m2,
         });
     }
+    if let Some(receipt) = curved {
+        manifest["contact_render_surface"] = serde_json::json!({
+            "version": 1,
+            "scope": "static_bundled_standard_neutral_calf_knee",
+            "geometry": receipt,
+        });
+    }
     if let Some(report) = render_triangle_budget {
         manifest["render_triangle_budget"] = serde_json::json!(report);
         if !manifest["toe_contact"].is_null() {
@@ -810,6 +850,9 @@ fn export_loaded_package(
             // or a new collision measurement on the higher-density copy.
             manifest["render_triangle_budget"]["geometry_basis"] =
                 serde_json::json!("toe_contact_fitted_lod0");
+        } else if !manifest["contact_render_surface"].is_null() {
+            manifest["render_triangle_budget"]["geometry_basis"] =
+                serde_json::json!("bounded_curved_lod0");
         }
         if is_refined {
             manifest["style_topology"]["lod0_weld_basis"] =

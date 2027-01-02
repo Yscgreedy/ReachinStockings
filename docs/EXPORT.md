@@ -53,6 +53,13 @@ GLB 导出在最终三角面上使用 MikkTSpace（纯 Rust 的 `bevy_mikktspace
 
 闭趾中立连裤袜可用 `export --recipe ... --fit-basis target-neutral --toe-contact --out NEW_DIR` 输出带有界静态袜尖贴合的普通 GLB/OBJ/PBR 包；仅支持明确的内置人台和配方范围。可在配方中为这条入口选原始、4× 或 16× 渲染预算，仅对已贴合的 LOD0 做线性分割，不重新拟合。它不是默认流程、不承诺任意足部/姿态防穿透，也不能与 `--blender-knit-axis` 组合。查看[复现入口、拒绝条件和清单字段](toe-contact-export.md)。
 
+### 曲面重建对照
+
+`export --recipe INPUT.rsk.json --contact-render-surface --out NEW_DIR` 只支持内置 Standard、中立 `relaxed`、双腿闭趾连裤袜。配方必须设置 `export.fit_basis: "target_neutral"`、`export.render_triangle_budget: {"mode":"4x"}`、`export.export_body_squish_morph: false`。不支持姿态偏移、外部人台、配饰或展示包，不可与 `--toe-contact`、`--blender-knit-axis` 合用。去掉新参数就是同面数的线性对照，不改默认调用。
+
+曲面路径只移动小腿/膝部的合格新顶点，原顶点及足踝、足尖、腰袜口和交界处保持线性对照位置。它先校验线性细分的来源拓扑，再单独校验移动后的属性、朝向、表面扫掠与终点自交；未获得有效位移或目标误差未下降时拒绝输出，不悄悄退回线性包。GLB 和 OBJ 均使用实际重建 LOD0；LOD1/2 与粗网格烘焙的纹理不变。清单 `contact_render_surface` 报告位移、目标间隙 RMS、同源三角形中心到人体的单向距离和冻结人体锚点的反向距离；这些采样统计不等于整面最小间隙、物理压力、动态防穿透或肉眼改善。
+
+
 ### 角度透射与 Blender 导入
 
 需要在 Blender 或 UE 中试验随视角变化的织物遮挡时，可在 CLI 导出时加 `--optics-v1`（贴图边长不超过 1024）。标准材质保留静态透明度，光学贴图同时写入[单文件 GLB](GLB_MATERIAL_V1.md)；导出包自带的 Blender 导入脚本会在清单和贴图有效时自动接入该遮挡计算，否则保留原来的静态透明度。详见[Optics V1 材质接线](OPTICS_V1.md)。
