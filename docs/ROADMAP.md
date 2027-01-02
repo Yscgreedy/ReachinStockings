@@ -1,6 +1,14 @@
 # 三端交付路线图
 
-[#59](https://github.com/Yscgreedy/ReachinStockings/issues/59) 跟踪进度与关闭证据。[架构](ARCHITECTURE.md)定义边界，此处维护交付顺序与验收规则。Studio 与 CLI 目前可用，[Blender 原生插件](../plugins/blender/README.md)和 [UE 编辑器插件](../plugins/unreal/README.md)均已具备可本地构建安装的静态生成初版，原生材质、宿主交付与三端视觉对照仍需持续验收。下列阶段既记录既有基础，也约定未完成工作；不代表规划品类、动态及运行时能力已交付。
+以[三端联合验收](https://github.com/Yscgreedy/ReachinStockings/issues/59)为交付目标：共享 Rust 核心，Studio/CLI 用来生成和验证；Blender、UE 在宿主内直接生成、编辑与渲染。[架构](ARCHITECTURE.md)说明各端职责。**能生成、在特定宿主验收过、达到实物精度，是三种不同结论。**
+
+**主线快照：2027-01-02，[检出 `07e2068b`](https://github.com/Yscgreedy/ReachinStockings/commit/07e2068ba6942d73971d376714d8738e7dff1527)。** 此表是新贡献者的起点，不是发布承诺。下一次更新应在功能进入默认入口、增加一类实际验收或原有结论被推翻时，替换对应行并链接证据；只开 PR 不算交付。
+
+| 交付端 | 现在可用 | 不应据此推断 |
+| --- | --- | --- |
+| 独立版：Studio / CLI | [Windows Studio](STUDIO.md) 默认验证正式包并启动；`--dev` 是 NSH TSX 热重载。CLI 可独立导出静态资产；支持范围内可显式选择[闭趾贴合](TOE_CONTACT_3D.md)或导出[短纤直纱样片](../validation/staple-v1/README.md)。 | 实验选项未改变默认生成；短纤 OBJ 不是整袜逐纱建模。[#400](https://github.com/Yscgreedy/ReachinStockings/issues/400) 的 UI 迁移与[剩余状态/接口差异](https://github.com/Yscgreedy/ReachinStockings/issues/470)分别跟踪。 |
+| [Blender 5.3 原生插件](../plugins/blender/README.md) | 选人体生成、重建、保存重开和 Cycles 材质；有界的[原生绑定/染色](../plugins/blender/docs/RIG_DYE_AND_OPTICS.md)与[姿态应变到成片的回放](BLENDER_FULL_LEG_STRAIN.md)已有独立验证。 | 单个内置人体、指定侧/LOD 或固定姿态通过，不代表任意人体、叠穿、实时动画或真实透射率通过。 |
+| [UE 5.9 编辑器插件](../plugins/unreal/README.md) | 静态网格与原生材质实例可生成、保存、重开；[阴影/透明排序对照](../plugins/unreal/qa/shadow_sort/README.md)用于区分场景与材质误差。 | 不等于运行时求解，也不等于三端在相同曝光、背景及角度下视觉一致；[#59](https://github.com/Yscgreedy/ReachinStockings/issues/59) 和 [#101](https://github.com/Yscgreedy/ReachinStockings/issues/101) 保持独立验收。 |
 
 ## 针织袜类产品范围
 
@@ -15,7 +23,7 @@
 | 白色罗纹棉袜 | 毛羽、罗纹、袜口和踝部堆积 |
 | 厚毛圈运动袜 | 足底压缩、卸载回弹和鞋内接触 |
 
-**当前执行范围**　CLI 已覆盖黑薄丝和厚丝在标准、运动两种体态上的中立贴合 LOD0 导出与诊断，尚无新的回归阈值。白罗纹和毛圈运动袜在该流程中均为 `unsupported`。旧 Asset V1 黑薄丝保留预览压缩，单独按原阈值比较。
+**当前执行范围**　CLI 已覆盖黑薄丝和厚丝在标准、运动两种体态上的中立贴合 LOD0 导出与诊断，尚无新的回归阈值。Blender 5.3 中立姿态采集另行执行，输出线性 EXR 和显示 PNG，结果为观测而非图像精度门禁；这个执行器不覆盖 Studio 或 UE。白罗纹和毛圈运动袜在该流程中均为 `unsupported`。旧 Asset V1 黑薄丝保留预览压缩，单独按原阈值比较。
 
 **规划中的穿着验证**　首条端到端路径采用同一双白色罗纹长袜。固定产品尺寸 [#170](https://github.com/Yscgreedy/ReachinStockings/issues/170)，逐步降低穿着高度 [#171](https://github.com/Yscgreedy/ReachinStockings/issues/171)，用厚度 [#172](https://github.com/Yscgreedy/ReachinStockings/issues/172)、弯曲 [#173](https://github.com/Yscgreedy/ReachinStockings/issues/173) 与自接触 [#179](https://github.com/Yscgreedy/ReachinStockings/issues/179) 检查材料守恒和轮廓，再恢复原状态。第二条路径用毛圈运动袜验证鞋内接触 [#182](https://github.com/Yscgreedy/ReachinStockings/issues/182)。
 
@@ -23,14 +31,22 @@
 
 ## 开放任务与验收边界
 
-| 方向 | 已有基础（已关闭） | 仍需验证（开放） |
+**建议顺序：先把现有能力传到真实入口和成片，再扩大输入范围，最后做实物标定。** 下表按“读者能用什么”和“接下来怎么验收”排列，不按 Issue 开关状态代替证据。
+
+| 工作线 | 当前交付与证据 | 下一段缺口 |
 | --- | --- | --- |
-| 产品与材料 | [#194](https://github.com/Yscgreedy/ReachinStockings/issues/194) 单件产品与旧配方迁移、[#197](https://github.com/Yscgreedy/ReachinStockings/issues/197) 纱支与合股、[#201](https://github.com/Yscgreedy/ReachinStockings/issues/201) 材料层次 | [#205](https://github.com/Yscgreedy/ReachinStockings/issues/205) 编译诊断与旧求解器适配、[#202](https://github.com/Yscgreedy/ReachinStockings/issues/202) 分用纱质量与高克重诊断 |
-| 针织结构 | [#192](https://github.com/Yscgreedy/ReachinStockings/issues/192) 松弛态针织坐标、[#198](https://github.com/Yscgreedy/ReachinStockings/issues/198) 组织图、[#200](https://github.com/Yscgreedy/ReachinStockings/issues/200) 添纱与毛圈样片、[#203](https://github.com/Yscgreedy/ReachinStockings/issues/203) 和 [#206](https://github.com/Yscgreedy/ReachinStockings/issues/206) 分区制袜 | [#193](https://github.com/Yscgreedy/ReachinStockings/issues/193) 跨端材料点追踪、[#208](https://github.com/Yscgreedy/ReachinStockings/issues/208) 短纤毛羽几何与 [#211](https://github.com/Yscgreedy/ReachinStockings/issues/211) 短纤光学 |
-| 尺码与穿法 | [#199](https://github.com/Yscgreedy/ReachinStockings/issues/199) 分区尺寸、[#223](https://github.com/Yscgreedy/ReachinStockings/issues/223) 和 [#224](https://github.com/Yscgreedy/ReachinStockings/issues/224) [静态穿着目标与回放](STATIC_WEAR_TARGETS.md) | [#218](https://github.com/Yscgreedy/ReachinStockings/issues/218) [分区应变与材料余量](REGIONAL_STRAIN_LEDGER.md)、[#254](https://github.com/Yscgreedy/ReachinStockings/issues/254) 弯曲样片与 [#255](https://github.com/Yscgreedy/ReachinStockings/issues/255) 单折轮廓。目标回放本身不移动网格 |
-| 厚度与接触 | [#249](https://github.com/Yscgreedy/ReachinStockings/issues/249) [厚度压缩样片](THICKNESS.md)、[#251](https://github.com/Yscgreedy/ReachinStockings/issues/251) [连续接触检查](CONTINUOUS_CONTACT.md) | [#250](https://github.com/Yscgreedy/ReachinStockings/issues/250) 中面与安全厚度交接、[#292](https://github.com/Yscgreedy/ReachinStockings/issues/292) 真实袜体自接触和子步回滚、[#258](https://github.com/Yscgreedy/ReachinStockings/issues/258) 多折袜筒与 [#259](https://github.com/Yscgreedy/ReachinStockings/issues/259) 摩擦回复 |
-| 多件叠穿 | [#207](https://github.com/Yscgreedy/ReachinStockings/issues/207) 穿戴组合、[#252](https://github.com/Yscgreedy/ReachinStockings/issues/252) [逐侧解析分层](STATIC_LAYERS.md) | [#253](https://github.com/Yscgreedy/ReachinStockings/issues/253) 人台双件接触约束、[#256](https://github.com/Yscgreedy/ReachinStockings/issues/256) 和 [#257](https://github.com/Yscgreedy/ReachinStockings/issues/257) 动态滑移。人台偏移对照只能检验偏移方案的局限 |
-| 宿主光学 | [#98](https://github.com/Yscgreedy/ReachinStockings/issues/98) UE 微法线与方向场，另见下方静态基线 | [#99](https://github.com/Yscgreedy/ReachinStockings/issues/99) 参数映射、[#100](https://github.com/Yscgreedy/ReachinStockings/issues/100) 反射与透射样片、[#101](https://github.com/Yscgreedy/ReachinStockings/issues/101) 透明排序、[#102](https://github.com/Yscgreedy/ReachinStockings/issues/102) 双参考与 [#232](https://github.com/Yscgreedy/ReachinStockings/issues/232) [皮肤直接光对照](SKIN_COUPLING.md) |
+| 产品、纱线与针织工艺 | [Product V1](../validation/product-v1/README.md)、[本地产品库](PRODUCT_LIBRARY.md)、[分区材料账目](YARN_MASS_LEDGER.md)和[组织样片](KNIT_STRUCTURE.md)已可复用；`yarn-sample --staple` 交付有来源和质量报告的独立 OBJ。 | [#205](https://github.com/Yscgreedy/ReachinStockings/issues/205) 编译诊断及旧求解器适配、[#202](https://github.com/Yscgreedy/ReachinStockings/issues/202) 分用纱质量与高克重、[#208](https://github.com/Yscgreedy/ReachinStockings/issues/208) / [#211](https://github.com/Yscgreedy/ReachinStockings/issues/211) 从短纤几何样片到有证据的光学。不能用直纱样片证明棉袜或毛圈整袜已交付。 |
+| 尺码、穿着与材料点 | [静态穿着目标及回放](STATIC_WEAR_TARGETS.md)、[分区应变账本](REGIONAL_STRAIN_LEDGER.md)和[真实 LOD0 指定路径读回](REGIONAL_FIT_REPLAY.md)可区分参考材料、当前表面与人体投影；目标回放本身不移动网格。 | [#218](https://github.com/Yscgreedy/ReachinStockings/issues/218) 跨体型与尺码的未消化材料、[#193](https://github.com/Yscgreedy/ReachinStockings/issues/193) 跨端材料点相位；只在有来源的区域下结论，不从近点推断织物身份。 |
+| 厚度、自接触与褶皱 | [压缩样片](THICKNESS.md)、[连续接触核](CONTINUOUS_CONTACT.md)、[固定参考薄壳](REFERENCE_SHELL.md)与[单折截面](KNEE_SECTION.md)有独立回归；[双件静态分层](STATIC_LAYERS.md)与单件折层是两种问题。 | [#250](https://github.com/Yscgreedy/ReachinStockings/issues/250) / [#292](https://github.com/Yscgreedy/ReachinStockings/issues/292) 真实袜体安全厚度与子步回滚；[#254](https://github.com/Yscgreedy/ReachinStockings/issues/254) / [#255](https://github.com/Yscgreedy/ReachinStockings/issues/255) 弯曲与单折轮廓、[#258](https://github.com/Yscgreedy/ReachinStockings/issues/258) / [#259](https://github.com/Yscgreedy/ReachinStockings/issues/259) 多折与摩擦回复；[#253](https://github.com/Yscgreedy/ReachinStockings/issues/253)、[#256](https://github.com/Yscgreedy/ReachinStockings/issues/256) / [#257](https://github.com/Yscgreedy/ReachinStockings/issues/257) 多件接触与动态滑移。不能把样片收敛当成完整袜筒堆积或实测压力。 |
+| 外部几何与足部 | [闭趾贴合导出](https://github.com/Yscgreedy/ReachinStockings/pull/471)已走实际 CLI 资产路径；[外部几何输入与查询](EXTERNAL_CONTACT_INPUT.md)可回读作者给定边界。未验证闭合网格/SDF 的结果仅作诊断。 | [#182](https://github.com/Yscgreedy/ReachinStockings/issues/182) 的双边静态与轨迹回放分别见 [#244](https://github.com/Yscgreedy/ReachinStockings/issues/244)、[#245](https://github.com/Yscgreedy/ReachinStockings/issues/245)；[实现与验收记录](https://github.com/Yscgreedy/ReachinStockings/pull/480)单列，不能把输入查询算成求解验收。鞋履/座椅由宿主提供，不把距离代理换算为身体压力。 |
+| 人体、拓扑与动态预览 | [#422](https://github.com/Yscgreedy/ReachinStockings/issues/422) 的可选材料地址、CPU 渲染壳绑定、三档针织预览与显式四角插值已分批合入；[原草稿](https://github.com/Yscgreedy/ReachinStockings/pull/425)已关闭而非整包合入。见[四边控制探针](QUAD_CONTROL_DIAGNOSTIC.md)、[动态壳验收](DYNAMICS.md)与[Studio 实验开关](STUDIO.md)。 | C5 共享区域的材料漂移、D3 重建面穿透/面积差、过渡成本与最终宿主成片仍待验，不能宣称默认四边化。[#433](https://github.com/Yscgreedy/ReachinStockings/issues/433) 人台屈膝轮廓单验，不能用袜体避让代替人体修正。 |
+| 宿主外观与视觉复刻 | [固定摄影棚](BLENDER_REFERENCE_STUDIO.md)、[高光剖面](HIGHLIGHTS.md)、[Blender 全腿应变诊断](BLENDER_FULL_LEG_STRAIN.md)与[透明胶片 Alpha 角度测试](https://github.com/Yscgreedy/ReachinStockings/pull/452)可分项复跑。[CPU/GPU 袜口图案对齐](https://github.com/Yscgreedy/ReachinStockings/pull/475)校验设计平面，不校验完整着色结果。 | [#95](https://github.com/Yscgreedy/ReachinStockings/issues/95) 高光连续性、[#99](https://github.com/Yscgreedy/ReachinStockings/issues/99) / [#100](https://github.com/Yscgreedy/ReachinStockings/issues/100) 实际宿主反射/透射、[#232](https://github.com/Yscgreedy/ReachinStockings/issues/232) 皮肤与纤维分量，以及 [#102](https://github.com/Yscgreedy/ReachinStockings/issues/102) MIST/CHARCOAL 双参考三端联合验收。Alpha 或显示图亮度比不能代表 RGB 透射率；实物对照归 [#19](https://github.com/Yscgreedy/ReachinStockings/issues/19)。 |
+
+**眼下从哪件事开始？**
+
+1. 做视觉：在[双参考基线](DUAL_REFERENCE_BASELINE.md)固定同一人体、配方和灯光，只切换一个材质控制，比较亮带宽度、连续性和全腿各部位，而不是换场景看主观前后图。
+2. 做物理：先在白罗纹下拉、毛圈鞋内这两条路径中选一条，给出从材料来源到实际生成/回放的输入、失败对照和未支持项。人体、袜体、外部物体分开报告；不能证明时显式拒绝。
+3. 做生产接线：沿 [#470](https://github.com/Yscgreedy/ReachinStockings/issues/470) 逐项将已验证的 CPU/GPU/宿主功能接入真实入口，再消除重复公式、状态与 ABI 差异。[#397](https://github.com/Yscgreedy/ReachinStockings/issues/397) 单独追踪 CI：按路径分级已经生效；Windows 具名去重默认关闭，main Shadow 只报告、不跳测。CI 全绿不替代宿主或实物验收。
 
 <a id="下一步从哪里开始"></a>
 
@@ -38,7 +54,7 @@
 
 [#60 静态资产契约与复跑命令](../validation/asset-v1/README.md)提供冻结配方、报告 Schema、期望值和 CPU 比较器。后续接口及宿主回归使用冻结配方。下方命令用于观察当前预设。
 
-首例使用 `sheer_20d_black`、`cc0_female_standard`、绑定姿势、LOD0 和 512 贴图。黑色薄袜同时暴露透肤、轮廓和高光差异。后续扩展至浅色柔雾和窄高光。
+首例使用 `sheer_20d_black`、`cc0_female_standard`、绑定姿势、LOD0 和 512 贴图。黑色薄袜同时暴露透肤、轮廓和高光差异。浅色柔雾与窄高光另用 MIST/CHARCOAL 固定摄影棚验证，不把它们混入冻结静态基线。
 
 ```sh
 cargo run --locked --release -p reachin-cli -- export --preset sheer_20d_black --resolution 512 --optics-v1 --display-scene --out exports/baseline-black
