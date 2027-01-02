@@ -23,6 +23,7 @@ from toe_gap_diagnostic import (
     sha,
     write_contour_svgs,
 )
+from toe_gap_paired import compare_support, run_paired
 from toe_gap_suite import discover_plan, run_suite, validate_case_config
 
 
@@ -989,6 +990,128 @@ class ToeGapSchemaV2AndSuiteTests(unittest.TestCase):
                 write_contour_svgs(body, sock, {"schema": 2, "frames": {"Left": {}, "left": {}}},
                                    {}, d / "new-svg")
             self.assertEqual(list(d.iterdir()), [])
+
+
+
+class ToeGapPairedDiagnosticTests(unittest.TestCase):
+    @staticmethod
+    def panels(z0, z1):
+        return Surface(Mesh(
+            ((-.03, -.03, z0), (-.01, -.03, z0), (-.03, -.01, z0),
+             (.01, .01, z1), (.03, .01, z1), (.01, .03, z1)),
+            ((0, 1, 2), (3, 4, 5)),
+        ))
+
+    def test_paired_quantiles_do_not_confuse_selection_with_actual_displacement(self):
+        body = Surface(box((-.1, -.1, -.1), (.1, .1, 0)))
+        baseline = self.panels(.003, .04)
+        contact = self.panels(.002, .04)
+        before_ids, after_ids = [0], [0, 1]
+        baseline_distances = [body.distance(x) for x in area_samples(baseline, before_ids, 32)]
+        independent_after = [body.distance(x) for x in area_samples(contact, after_ids, 32)]
+        self.assertAlmostEqual(max(baseline_distances), .003)
+        self.assertAlmostEqual(sorted(independent_after)[30], .04)
+        report = compare_support(body, baseline, contact, before_ids, after_ids, 32)
+        self.assertEqual(report["added_face_indices"], [1])
+        self.assertEqual(report["removed_face_indices"], [])
+        self.assertEqual(report["common_fraction_of_baseline_area"], 1)
+        for cohort in ("fixed_baseline", "fixed_common"):
+            self.assertAlmostEqual(report[cohort]["change_of_quantile_mm"]["p95"], -1)
+            self.assertEqual(
+                report[cohort]["pair_counts"], {"closer": 32, "unchanged": 0, "farther": 0}
+            )
+
+    def test_paired_true_farther_and_empty_or_degenerate_support(self):
+        body = Surface(box((-.1, -.1, -.1), (.1, .1, 0)))
+        baseline = self.panels(.003, .04)
+        worse = self.panels(.004, .04)
+        report = compare_support(body, baseline, worse, [0], [0], 32)
+        self.assertAlmostEqual(report["fixed_common"]["paired_point_delta_mm"]["p50"], 1)
+        self.assertEqual(report["fixed_common"]["pair_counts"]["farther"], 32)
+        with self.assertRaisesRegex(ValueError, "empty common"):
+            compare_support(body, baseline, worse, [0], [1], 32)
+        with self.assertRaisesRegex(ValueError, "becomes degenerate"):
+            mesh = worse.mesh
+            folded = Surface(Mesh((mesh.vertices[0],) * 3 + mesh.vertices[3:], mesh.faces))
+            compare_support(body, baseline, folded, [0], [0], 32)
+
+    def make_pair(self, root):
+        paths = []
+        for mode in ("baseline", "toe_contact"):
+            src = root / mode
+            case = src / "standard" / "neutral"
+            case.mkdir(parents=True)
+            manifest = nested_manifest()
+            manifest["contact_mode"] = mode
+            cfg = bilateral_config()
+            cfg["contact_mode"] = mode
+            (src / "suite-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (case / "regions.json").write_text(json.dumps(cfg), encoding="utf-8")
+            (case / "recipe.rsk.json").write_text('{"paired_test":true}', encoding="utf-8")
+            (case / "body.obj").write_bytes(serialize(bilateral_mesh(two_toe_body())))
+            (case / "stocking-lod0.obj").write_bytes(serialize(bilateral_mesh(bridging_envelope())))
+            receipt = root / f"{mode}.json"
+            receipt.write_text(json.dumps(run_suite(src, samples=32)), encoding="utf-8")
+            paths.append((src, case, receipt))
+        return paths
+
+    def test_paired_nested_receipt_accepts_identical_and_rejects_source_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (b_src, _, b_receipt), (c_src, c_case, c_receipt) = self.make_pair(root)
+            opts = (b_src, c_src, b_receipt, c_receipt, "standard", "neutral", "0", "right_toe_peak", 32)
+            report = run_paired(*opts)
+            self.assertEqual(report["schema"], "reachin.toe-gap-paired-diagnostic.v1")
+            self.assertEqual(report["cases"][0]["regions"][0]["fixed_baseline"]["pair_counts"]["unchanged"], 32)
+            self.assertIn("do not certify", report["scope"])
+            for file, message in (
+                ("recipe.rsk.json", "recipe bytes differ"),
+                ("body.obj", "body OBJ"),
+                ("stocking-lod0.obj", "input SHA mismatch"),
+            ):
+                with self.subTest(file=file):
+                    path = c_case / file
+                    original = path.read_bytes()
+                    path.write_bytes(original + b"\n")
+                    try:
+                        with self.assertRaisesRegex(ValueError, message):
+                            run_paired(*opts)
+                    finally:
+                        path.write_bytes(original)
+            # A new matching digest cannot make reordered topology a valid pair.
+            stock = c_case / "stocking-lod0.obj"
+            mesh = obj(stock.read_bytes())
+            changed = serialize(Mesh(mesh.vertices, tuple(reversed(mesh.faces))))
+            stock.write_bytes(changed)
+            modified = json.loads(c_receipt.read_bytes())
+            modified["cases"][0]["input_lineage"]["stocking_obj_sha256"] = sha(changed)
+            c_receipt.write_text(json.dumps(modified), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "face index array"):
+                run_paired(*opts)
+
+    def test_paired_cli_refuses_bad_receipt_without_creating_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (b_src, _, b_receipt), (c_src, _, c_receipt) = self.make_pair(root)
+            modified = json.loads(c_receipt.read_bytes())
+            modified["cases"][0]["input_lineage"]["body_obj_sha256"] = "0" * 64
+            c_receipt.write_text(json.dumps(modified), encoding="utf-8")
+            target = root / "paired.json"
+            invoke = [
+                sys.executable, str(Path(__file__).with_name("toe_gap_paired.py")),
+                "--baseline-dir", str(b_src), "--contact-dir", str(c_src),
+                "--baseline-receipt", str(b_receipt), "--contact-receipt", str(c_receipt),
+                "--bodies", "standard", "--samples", "32", "--output", str(target),
+            ]
+            failed = subprocess.run(invoke, capture_output=True, text=True, check=False)
+            self.assertEqual(failed.returncode, 2, failed.stderr)
+            self.assertIn("input SHA mismatch", failed.stderr)
+            self.assertFalse(target.exists())
+            target.write_bytes(b"original")
+            blocked = subprocess.run(invoke, capture_output=True, text=True, check=False)
+            self.assertEqual(blocked.returncode, 2, blocked.stderr)
+            self.assertIn("already exists", blocked.stderr)
+            self.assertEqual(target.read_bytes(), b"original")
 
 
 if __name__ == "__main__":
