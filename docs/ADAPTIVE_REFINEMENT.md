@@ -69,6 +69,20 @@ cargo build --locked --release -p reachin-cli
 - `<out>/comparison_report.json`（`FixedBudgetComparisonReport`）
 - `<out>/error_map.json`（`AdaptiveErrorMap`）
 
+## 可选：输出线性对照 OBJ
+
+```sh
+./target/release/reachin-cli adaptive-refinement \
+  --preset sheer_20d_black --geometry-only --budget 4x --max-level 2 \
+  --write-linear-objs --out /path/to/new-linear-comparison
+```
+
+默认仍只写两份 JSON。新增开关限制为内置 Standard、人台 Relaxed 且无附加姿势控制、闭趾长筒袜、沿用现有 preview-shape 基准、无配饰/展示场景/生产导出预算覆盖、最多两级；不能与`--contact-reconstruct` 同用。保留已有基准的静态源网格（包括原配方已烘入的贴合与压缩），不重算曲率、不移动源表面。
+
+输出 `coarse_source.obj`、`uniform_linear.obj` 和 `adaptive_linear.obj`（右手系 Y-up，米，静态 LOD0）。对每个 OBJ 按实际三角面顺序提供 `linear_obj_receipt.json`，其二进制可精确表示的重心分子与公共分母绑定到同一粗面，面编号为从零开始的 OBJ 面序。回执记录各 OBJ、规范化配方和两份报告的 SHA-256，以及请求预算和真实面数是否相同；**同一上限不等于同一实际面数**。发布前要求通过已有拓扑、退化、焊缝和静态属性审计，并检查各粗面覆盖、内部边配对、有向边界以及实际位置与 UV 的来源；不能证明则不创建目标目录。输出使用与现有报告一致的无覆盖保留和失败清理规则。
+
+OBJ 仅含位置、UV、顶点法线和三角索引；未输出切线、骨架/权重、应变、物理网格或材质。该入口用于实际资产的几何分配、渲染负控和区域级比较；不证明体表接触安全、曲率恢复或宿主视觉改善。
+
 ## 报告指标的口径
 
 - 间隙 RMS/P95 使用有效袜体三角面质心到最近身体表面的**绝对距离**，每面一票；它不是对拟合目标、物理厚度或轮廓的误差。穿透列统计与身体表面发生三角形相交的面，不是连续碰撞认证。

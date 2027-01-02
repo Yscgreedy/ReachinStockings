@@ -7,6 +7,7 @@ use reachin_core::{
 };
 use reachin_export::adaptive_refinement::{
     AdaptiveBenchmarkRequest, AdaptiveBudgetSpec, run_adaptive_refinement_benchmark,
+    run_adaptive_refinement_with_linear_objs,
 };
 
 use crate::{ExportOverrides, parse_body_axes, parse_body_units};
@@ -71,6 +72,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let mut strain_weight: Option<f32> = None;
     let mut geometry_only = false;
     let mut contact_reconstruct = false;
+    let mut write_linear_objs = false;
     let mut body_overrides = ExportOverrides::default();
 
     let mut i = 0;
@@ -112,6 +114,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             }
             "--geometry-only" => {
                 geometry_only = true;
+            }
+            "--write-linear-objs" => {
+                if write_linear_objs {
+                    return Err("Duplicate --write-linear-objs flag".into());
+                }
+                write_linear_objs = true;
             }
             "--contact-reconstruct" => {
                 contact_reconstruct = true;
@@ -182,7 +190,11 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         contact_reconstruct,
     };
 
-    let output = run_adaptive_refinement_benchmark(&recipe, &request, &out_dir)?;
+    let output = if write_linear_objs {
+        run_adaptive_refinement_with_linear_objs(&recipe, &request, &out_dir)?
+    } else {
+        run_adaptive_refinement_benchmark(&recipe, &request, &out_dir)?
+    };
 
     println!(
         "coarse_triangles={} target_triangles={} uniform_level={} used_contact_input={} used_strain_input={} green_transition_faces={} level_face_counts={:?}",
@@ -213,5 +225,8 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         output.comparison_report_path.display(),
         output.error_map_path.display()
     );
+    if write_linear_objs {
+        println!("linear_obj_receipt={}", out_dir.join("linear_obj_receipt.json").display());
+    }
     Ok(())
 }
