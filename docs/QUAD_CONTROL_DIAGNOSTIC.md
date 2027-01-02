@@ -64,3 +64,98 @@ triangles outside the authored-diagonal correspondence scope; it does not
 invent pairings. This subset is neither a raster/texel (overlap averaging,
 coverage or fallback), image/pixel, cross-resolution, nor posed comparison.
 No production algorithm or default is changed; A2 remains partial.
+
+### Posed and cross-resolution A2 probes
+
+Additional test-only probes in `mesher::quad_probe` extend the same parametric
+ring builder and whole-mesh AC/BD `strain::vertex_metrics` pipeline without
+changing any production algorithm or default:
+
+- **`posed_parametric_ring_vertex_aggregate_report`**: deforms the fixed 24×32
+  dual-leg ring via `reachin_body::evaluate_pose` and linear-blend skinning
+  (`skin_palette::{palette_mat4s, skin_point}`) using the generated vertices'
+  joints and weights, while keeping UVs, seam copies, connectivity, and the
+  reference scale fixed. Checks all 6,144 interior material addresses for
+  `APose` (near-identity bind-pose control, `max_disp < 1e-4 m`), `WalkStride`
+  (`max_disp ≈ 0.272 m`), and `Seated` (`max_disp ≈ 0.354 m`), reporting finite
+  face AC–BD, vertex AC–BD, vertex–face, and vertex–Q1 four-channel mean
+  absolute differences plus non-zero Q1 deformation deltas relative to rest for
+  the bent poses.
+- **`cross_resolution_parametric_ring_vertex_aggregate_report`**: evaluates the
+  same body range (`s ∈ [0.25, 0.65]`) at 12×16 (1,536 points), 24×32 (6,144
+  points), and 48×64 (24,576 points) dual-leg cells with 4 fixed interior
+  points per cell. All declared points pass with finite metrics. On this
+  fixture, hoop and shear face AC–BD spreads decrease with refinement while
+  axial vertex–face and vertex–Q1 spreads grow sharply at 48×64 (no global
+  diagonal winner is claimed).
+- **`posed_degenerate_triangle_is_rejected`**: confirms that collapsing posed
+  triangle vertices (or zeroing all posed positions) is explicitly rejected by
+  both `split_vertex_fields` and `probe` rather than emitting NaN/Inf.
+
+**Honest scope limits**: these probes remain CPU geometric/aggregate
+diagnostics on the explicit parametric ring fixture. They do **not** simulate
+rasterization, texel overlap/coverage, mip/shader filtering, pixel differences,
+or authored-diagonal correspondence on the default bundled triangle-only crop.
+A2 remains partial.
+
+## B2–B7: Opt-in regular shaft/cuff control mesh, transitions, Q1 evaluation, fallback, OBJ roundtrip, and audit
+
+The sibling modules under `crates/reachin-geometry/src/quad_control/` extend
+B1 without changing any default production mesh generation, LODs, GLB/OBJ
+export defaults, C ABI, Studio runtime, `Cargo.lock`, or frozen `validation/`
+baselines:
+
+- **B2 (`builder.rs`)**: `build_control_mesh` / `build_control_mesh_for_body`
+  generates an opt-in regular quadrilateral control mesh prioritizing `Shaft`
+  (`CHART_CALF`, `CHART_KNEE`, `CHART_SHAFT`) and `Cuff` (`CHART_CUFF`) zones.
+  `ToeCap`, `Foot`, `Heel`, `Ankle`, pantyhose `Waist`, `CutBoundary`, and
+  `Transition` strips remain triangular. Corner order, backing source triangles,
+  `FaceDomain`, and distinct UV `SeamPair` records are preserved explicitly
+  without spatial welding. Every build is certified through B1
+  `quad_control::extract`.
+- **B3 (`builder.rs`)**: When `lower_segments`, `shaft_segments`, and
+  `cuff_segments` differ, an exact 2-pointer integer monotone strip
+  triangulation connects adjacent rings on both Left and Right legs without
+  T-junctions or cross-seam pairing (`lower + shaft` and `shaft + cuff`
+  triangles per leg).
+- **B4 (`eval.rs`)**: `eval_quad_q1`, `invert_quad_uv` (exact affine fast path
+  plus damped Newton-Raphson for curved/trapezoidal UVs), `eval_quad_q1_at_uv`,
+  and `eval_triangle_strain` evaluate position, normal, material derivatives,
+  and 4-channel strain directly in double precision. `control_vertex_metrics`
+  aggregates area-weighted corner Q1 unit-UV strain on control quads and
+  triangle strain on remaining faces, invariant to backing AC/BD triangulation
+  flips. `compare_quad_vs_triangle_splits` reports per-zone interior sample
+  differences across rest and posed buffers.
+- **B5 (`builder.rs`)**: `validate_quad_quality` checks finiteness, UV-seam
+  non-crossing, B1 3D/UV regularity, edge aspect ratio, corner interior sine,
+  and backing-triangle planarity dihedral cosine. `demote_anomalous_quads`
+  demotes any failing cell back to its original triangles while recording an
+  explicit `FallbackReason` and `FallbackEvent`.
+- **B6 (`crates/reachin-export/src/obj/control_roundtrip_tests.rs`)**:
+  Roundtrip tests export generated mixed-resolution shaft+cuff control meshes
+  through both legacy 6-decimal `build_obj` and exact-f32 `build_refined_obj`,
+  verify polygon counts, stream accuracy, seam separation, winding/normal
+  agreement, and B1 re-extraction, and validate demoted fallback cells stay
+  triangular.
+- **B7 (`audit.rs` + `tangent_domains::corner_tangents`)**:
+  `audit_control_mesh` checks finiteness, unit/orthogonal frames, handedness,
+  normalized skin weights, outward quad/triangle winding, quad corner
+  regularity, UV derivative alignment, polygon manifoldness, unpaired interior
+  edges, and seam-closed opposite half-edge pairing. Export tests also validate
+  MikkTSpace `corner_tangents` across all bundled CC0 mannequins and cuts.
+
+Run locally on CPU:
+
+```sh
+cargo test --locked -p reachin-geometry --lib quad_control::tests
+cargo test --locked -p reachin-export --lib obj::
+cargo test --locked -p reachin-core -p reachin-body -p reachin-geometry -p reachin-textile -p reachin-export -p reachin-ffi -p reachin-cli
+cargo clippy --locked -p reachin-geometry -p reachin-export --all-targets -- -D warnings
+```
+
+**Honest scope limits**: B2–B7 evidence here is CPU-only on the opt-in
+`build_control_mesh` API. Default production generation, GLB/OBJ export
+defaults, ABI, and Studio preview remain unchanged. Blender 5.3 re-export of
+the generated mixed control mesh, Unreal Engine import, GPU visual/performance
+comparisons, and #422 adoption decisions remain open.
+
