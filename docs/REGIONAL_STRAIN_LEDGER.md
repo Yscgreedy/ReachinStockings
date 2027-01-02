@@ -10,8 +10,12 @@
 revision），以及六个有序区：脚、踝、小腿、膝、筒、袜口。每区的
 `RestRegion`（针/横列数、松弛长度/周长、全域起点）不随身体变化。
 `BodyTable` 尺寸只作为选人台及名义对照记录，不能自动代替真实表面路径。
-此阶段不连接 #20 实际几何/光学计算或 #117 足部观测，也不改旧
-`strain::Reference::from_recipe` 全局 UV 参考、材料默认或生成器。
+本页的独立账本不改旧 `strain::Reference::from_recipe` 全局 UV 参考、
+材料默认或生成器，也不替代 #20 的光学或 #117 的实际足部观测。
+后续的 [`regional-fit` 生成网格回执](REGIONAL_FIT_REPLAY.md)使用明确的单腿
+LOD0 源角点；[Blender 全腿局部应变诊断](BLENDER_FULL_LEG_STRAIN.md)另用
+保留面及 Cycles 响应。两者都不把实际表面／渲染量反推为松弛材料分配、
+实测纱长、压力或物理标定。
 
 ## 参考材料与当前表面分开
 
@@ -112,8 +116,9 @@ python3 tools/check_regional_strain.py
 袜口无参考分配。独立声明加强纱及地纱的非均匀份额，不用几何面积代替质量。
 每个尺码复用同一份 150 m/4 g 合成源回执，九个名义案例均预期已分配
 87.5 m/2.375 g、未分配 62.5 m/1.625 g；另九个未知材料份额案例与
-36 个重叠、覆盖矛盾及过期资源 ID 拒绝对照。此新增回归尚待实际 Rust CI，
-只检验账本契约，不是实际人台表面路径或压力验证。
-独立 Python/Decimal 算术测试实际通过，最大相对误差
-1.96e−16，新增14个独立面积恒等/数量正负对照通过；Rust 工具链当前本地
-不可用，须通过正常 hosted CI 执行本模块及旧门禁后才可称真实测试通过。
+36 个重叠、覆盖矛盾及过期资源 ID 拒绝对照。主线 `07e2068b` 的
+[Linux](https://github.com/Yscgreedy/ReachinStockings/actions/runs/53242618010/job/164881252216)
+和 [Windows](https://github.com/Yscgreedy/ReachinStockings/actions/runs/53242618194/job/164881244792)
+各实际通过 12 项 `regional_strain::` 集成用例，包括该 3×3 回归和后续等投影对照。
+独立 Python/Decimal 算术对照的历史最大相对误差为 1.96e−16；这些是
+账本契约及合成量验证，不是实际人台表面路径、用纱或压力验证。

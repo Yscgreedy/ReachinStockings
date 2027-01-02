@@ -15,7 +15,7 @@ ReachinStockings 以现有薄丝袜的 Rust 版型、织物和材料响应为基
 
 ## 当前代码边界
 
-已有 Studio、CLI、[Rust 静态资产内存接口](STATIC_ASSETS.md)、[版本化 C ABI](C_ABI.md)、导出包内的 Blender 导入脚本和引擎材质模板。[Blender 原生插件](../plugins/blender/README.md)与 [UE 编辑器插件](../plugins/unreal/README.md)已有可本地构建安装的静态生成初版，另有原生材质适配；完整宿主交付、动态能力、视觉对照和各规划品类仍需分别验证。旧版设计中的技术选型、扩品类设想和阶段目标见[历史版本](https://github.com/Yscgreedy/ReachinStockings/blob/7cc2fd17c3f6e933d9024992ee9c4f006c6126fd/docs/ARCHITECTURE.md)。
+已有 Studio、[CLI](CLI_REFERENCE.md)、[Rust 静态资产内存接口](STATIC_ASSETS.md)、[版本化 C ABI](C_ABI.md)、导出包内的 Blender 导入脚本和引擎材质模板。两个插件均可通过共享核心在宿主内生成静态资产，但能力并不对称：[Blender 5.3](../plugins/blender/README.md) 另有显式的 LOD0 原生绑定、会话重开、保留染色与单侧姿态光学快照；[UE 5.9](../plugins/unreal/README.md) 交付 Win64 编辑器静态网格及可选原生材质，不进入运行时。支持的资产与宿主变换以各入口的拒绝条件和已执行门禁为准，不从静态/合成测试推断通用动态、视觉或实物标定完成。旧版设计中的技术选型、扩品类设想和阶段目标见[历史版本](https://github.com/Yscgreedy/ReachinStockings/blob/7cc2fd17c3f6e933d9024992ee9c4f006c6126fd/docs/ARCHITECTURE.md)。
 
 | 现有模块 | 真实职责与复用点 |
 | --- | --- |
@@ -28,7 +28,7 @@ ReachinStockings 以现有薄丝袜的 Rust 版型、织物和材料响应为基
 | [reachin-gpu](../crates/reachin-gpu/src) | 零 NSH 依赖的 wgpu 实时渲染（`renderer.rs` 及 `renderer/{passes,pipelines,prepare,resources,types}.rs`）与光学诊断；WGSL 内仍混有材料计算和影棚补偿。 |
 | [Studio](../apps/reachin-studio) 与 [CLI](../crates/reachin-cli) | Studio 为独立 `[lib]`-only Cargo 工作区（隔离 `nsh-*` 依赖），包含纯 Rust 控制器（`src/controller/`）、薄桥接（`src/bridge/`），以及 NSH 0.11.1 混合 TSX 五标签界面（工作区根目录的 `App.tsx`、`App.test.tsx`，界面与测试位于 `ui/src/`）；CLI 直接使用 core、geometry 与 export。两者继续支持现有工程流。 |
 
-## 目标数据流
+## 共享静态资产数据流
 
 ```mermaid
 flowchart TD
@@ -82,6 +82,6 @@ Studio 保留现有写实预览。新增功能优先支持复现、隔离变量�
 
 ## 兼容性与验证
 
-- [当前下游交接](METAHUMAN_IMPORT.md)仍使用 14 骨参考骨架、每顶点最多 4 个权重。首轮插件只验收静态资产，角色重绑定、Chaos 和运行时各自需要宿主证据。
+- [GLB 下游交接](METAHUMAN_IMPORT.md)使用 14 骨参考骨架、每顶点最多 4 个权重，不继承外部角色的原骨架。Blender 的[显式原生绑定/同侧姿态光学](../plugins/blender/docs/RIG_DYE_AND_OPTICS.md)是另一条有界宿主路径；任意重绑定、Chaos、真实服装动力学和运行时交付各自需要宿主证据。
 - [Optics V1](OPTICS_V1.md) 是可选角度遮挡近似。[展示场景](DISPLAY_SCENE.md)携带静态姿态和镜头，人体和棚灯需另行对齐。两个协议继续保留。
 - [工业规格](INDUSTRIAL.md)、[参考面](REFERENCE_SURFACE.md)、[动态实验](DYNAMICS.md)与[标定](CALIBRATION.md)记录模型前提。跨端一致性只能证明实现吻合，材料真实性仍依赖独立测量。

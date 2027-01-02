@@ -1,9 +1,20 @@
 # Quadrilateral control extraction and sparse material probes (#422 T1)
 
-This is the isolated, opt-in CPU diagnostic subset of the existing Draft #425
-at `a6c2a59e04af5f5cd6e7a7379a0976d4bf055506`. It does **not** change the
-default mesh, UVs, LODs, rig, solver, rendered image, exports or ABI. The
-production garment material-address generator is deliberately absent.
+This page starts with the isolated T1 CPU diagnostic extracted from historical
+[#425](https://github.com/Yscgreedy/ReachinStockings/pull/425) at
+`a6c2a59e04af5f5cd6e7a7379a0976d4bf055506`. That original PR was closed after
+bounded pieces landed separately. T1 does **not** change the default mesh, UVs,
+LODs, rig, solver, rendered image, exports or ABI.
+
+The opt-in C1–C4 garment material atlas and toe pins are now separate from T1
+([#466](https://github.com/Yscgreedy/ReachinStockings/pull/466)); the bounded
+C5 caller-patch verifier ([#457](https://github.com/Yscgreedy/ReachinStockings/pull/457))
+is not an automatic garment-wide locator and does not resolve shared-region
+drift. The D1/D2 CPU binding/audit and E1–E5 Studio/GPU preview slices also
+landed ([#467](https://github.com/Yscgreedy/ReachinStockings/pull/467),
+[#468](https://github.com/Yscgreedy/ReachinStockings/pull/468)), without
+changing defaults or certifying complete contact and cross-host rendering.
+See [#422](https://github.com/Yscgreedy/ReachinStockings/issues/422) for the remaining scope.
 
 - **A1**: `mesher::quad_probe` compares the two triangle diagonals and the
   independent Q1 bilinear derivative reference at fixed, interior material
@@ -36,11 +47,11 @@ cargo test --locked -p reachin-geometry
 ```
 
 These four A1, six B1, five original sparse tests and two stale-source regressions are diagnostic controls, not a
-claim of an improved appearance or a chosen production diagonal. A2 still
-needs production crop/pose/vertex and pixel comparisons; B2–B7 still need
-actual control topology, transitions, mixed OBJ roundtrip, winding and
-normal/tangent verification. C–E garment-wide mapping, dynamic contact and
-cross-LOD rendering/export/host acceptance remain outside T1.
+claim of an improved appearance or a chosen production diagonal. Later A2
+and B2–B7 CPU probes are described below. Real bundled crop authored-diagonal
+correspondence, raster/texel and pixel response remain outside the A2 proof;
+C–E garment-wide mapping, physical contact and host acceptance are not proven
+by T1.
 
 
 ## A2 subset: production vertex aggregate vs face gradient

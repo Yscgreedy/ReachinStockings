@@ -20,8 +20,9 @@ try {
 ```
 
 Only exact `1` enables the `STUDIO_HOST_QA` JSON-line stream. Normal use leaves
-it unset. Existing `--build-only` and ordinary Release Rust launch are
-unchanged. For this acceptance use the verbose native-host command above, not
+it unset. `Launch-Studio.cmd` normally packages and launches the Native TSX
+app; `--build-only` packages and validates without launching. See [Studio
+launch modes](STUDIO.md). For this acceptance use the verbose native-host command above, not
 headless: NSH's quiet successful child path may suppress raw stderr receipts.
 `--trace` logs commit timings; it is not adapter identity. Preserve the
 isolated checkout SHA, pinned NSH version, host logs,
