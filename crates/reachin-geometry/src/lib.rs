@@ -17,6 +17,7 @@ pub mod toe_contact;
 pub mod contact;
 pub mod continuous_contact;
 pub mod dynamics;
+pub mod external_contact;
 pub mod foot_frame;
 pub mod material_field;
 pub mod quad_control;

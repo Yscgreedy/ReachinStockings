@@ -215,6 +215,12 @@ pub fn certify(input: &[Face]) -> Report {
     certify_scene(input, false)
 }
 
+/// Exact closest-point witness between two non-degenerate triangles.
+/// `Witness::normal` is `Some` only when a verified separating hyperplane exists.
+pub(crate) fn closest_triangles(a: [DVec3; 3], b: [DVec3; 3]) -> Witness {
+    witness::closest(a, b)
+}
+
 /// A repaired collider carries a displacement bound for cloth queries only.
 /// The proxy itself still has to pass all shell and self-intersection tests.
 pub(crate) fn certify_scene(input: &[Face], body_padding: bool) -> Report {
