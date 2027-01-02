@@ -112,7 +112,7 @@ pub fn eval_quad_q1(
     let axial = axial_vec.length();
     let area = hoop_vec.cross(axial_vec).length();
     let shear = (hoop_vec.dot(axial_vec) / (hoop * axial)).clamp(-1.0, 1.0);
-    if ![hoop, axial, area, shear].iter().all(|x| x.is_finite())
+    if ![hoop, axial, area, shear].iter().all(|x| (*x as f32).is_finite())
         || hoop.min(axial) < 1e-5
         || area <= 1e-5 * hoop * axial
     {
@@ -251,7 +251,7 @@ pub fn eval_triangle_strain(
     let axial = v.length();
     let area = u.cross(v).length();
     let shear = (u.dot(v) / (hoop * axial)).clamp(-1.0, 1.0);
-    if ![hoop, axial, area, shear].iter().all(|n| n.is_finite())
+    if ![hoop, axial, area, shear].iter().all(|n| (*n as f32).is_finite())
         || hoop.min(axial) < 1e-5
         || area <= 1e-5 * hoop * axial
     {
@@ -398,6 +398,18 @@ fn strain_array(s: Strain) -> [f64; 4] {
     ]
 }
 
+// Compare signs on each diagonal, using actual material coordinates.
+pub(super) fn split_triangles_at_uv(uvs: [DVec2; 4], target: DVec2) -> ([usize; 3], [usize; 3]) {
+    let same_side = |a: usize, b: usize, c: usize| {
+        let edge = uvs[b] - uvs[a];
+        edge.perp_dot(target - uvs[a]).signum()
+            == edge.perp_dot(uvs[c] - uvs[a]).signum()
+    };
+    let ac = if same_side(0, 2, 1) { [0, 1, 2] } else { [0, 2, 3] };
+    let bd = if same_side(1, 3, 0) { [0, 1, 3] } else { [1, 2, 3] };
+    (ac, bd)
+}
+
 /// Compare native Q1 strain against AC-split and BD-split triangle strain at
 /// the four canonical interior material points of every control quad.
 pub fn compare_quad_vs_triangle_splits(
@@ -420,6 +432,9 @@ pub fn compare_quad_vs_triangle_splits(
     let mut rejected_samples = 0usize;
 
     for (qi, q) in built.control.quads.iter().enumerate() {
+        if q.corners.iter().any(|&i| i as usize >= source_verts.len()) {
+            return Err(EvalError::InvalidIndex);
+        }
         let positions = q
             .corners
             .map(|i| DVec3::from(source_verts[i as usize].position.map(f64::from)));
@@ -430,8 +445,11 @@ pub fn compare_quad_vs_triangle_splits(
 
         for [xi, eta] in POINTS {
             let q_sample = eval_quad_q1(positions, uvs, reference, xi, eta)?;
-            let ac_ids = if eta < xi { [0, 1, 2] } else { [0, 2, 3] };
-            let bd_ids = if xi + eta < 1.0 { [0, 1, 3] } else { [1, 2, 3] };
+            if !uv_is_strictly_convex(uvs) {
+                return Err(EvalError::DegenerateChart);
+            }
+            let (target, _, _) = eval_q1_uv(uvs, xi, eta);
+            let (ac_ids, bd_ids) = split_triangles_at_uv(uvs, target);
             let (Ok(ac), Ok(bd)) = (
                 eval_triangle_strain(ac_ids.map(|i| positions[i]), ac_ids.map(|i| uvs[i]), reference),
                 eval_triangle_strain(bd_ids.map(|i| positions[i]), bd_ids.map(|i| uvs[i]), reference),

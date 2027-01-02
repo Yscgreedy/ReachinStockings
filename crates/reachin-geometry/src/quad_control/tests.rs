@@ -607,3 +607,123 @@ fn anomalous_cells_fall_back_to_triangles_with_explicit_reasons() {
     domains_bad[q0.source_triangles[1]].chart = 999;
     check_case(&built.mesh, &domains_bad, FallbackReason::DomainMismatch, "domain_mismatch");
 }
+
+#[test]
+fn rejected_authored_cells_never_invent_provenance() {
+    for nonmanifold in [false, true] {
+        let mut mesh = cell();
+        if nonmanifold {
+            mesh.indices.extend([0, 2, 4]);
+        } else {
+            mesh.quads[0][3] = 99;
+        }
+        let domains = vec![LEFT; mesh.indices.len() / 3];
+        let (out, control, events) =
+            demote_anomalous_quads(&mesh, &domains, &QuadQualityLimits::default()).unwrap();
+        assert_eq!(out.indices, mesh.indices);
+        assert!(control.quads.is_empty());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].triangles, None);
+        assert_eq!(events[0].domain, None);
+    }
+
+    let mesh = cell();
+    let mut domains = [LEFT; 3];
+    domains[2].chart += 1;
+    let (_, _, events) =
+        demote_anomalous_quads(&mesh, &domains, &QuadQualityLimits::default()).unwrap();
+    assert_eq!(events[0].reason, FallbackReason::DomainMismatch);
+    assert_eq!(events[0].triangles, None);
+    assert_eq!(events[0].domain, None);
+}
+
+#[test]
+fn nonfinite_quality_limits_cannot_accept_quad() {
+    let mut mesh = cell();
+    for vertex in &mut mesh.vertices {
+        vertex.uv[0] *= 0.1;
+        vertex.position[0] *= 20.0;
+    }
+    let corners = mesh.quads[0];
+    assert_eq!(
+        validate_quad_quality(&mesh, corners, &QuadQualityLimits::default()),
+        Err(FallbackReason::ExtremeAspectOrSkew)
+    );
+    let limits = QuadQualityLimits {
+        max_aspect_ratio: f64::NAN,
+        ..QuadQualityLimits::default()
+    };
+    assert_eq!(
+        validate_quad_quality(&mesh, corners, &limits),
+        Err(FallbackReason::InvalidQualityLimits)
+    );
+    let (_, control, events) = demote_anomalous_quads(&mesh, &[LEFT; 3], &limits).unwrap();
+    assert!(control.quads.is_empty());
+    assert_eq!(events[0].triangles, Some([2, 0]));
+    assert_eq!(events[0].domain, Some(LEFT));
+}
+
+#[test]
+fn no_welt_upper_ring_stays_at_shaft_resolution() {
+    let mut recipe = Recipe::default();
+    recipe.silhouette.cut_type = CutType::ThighHigh;
+    recipe.silhouette.welt_height = 0.0;
+    let cfg = ControlMeshConfig {
+        lower_segments: 12,
+        shaft_segments: 24,
+        ..ControlMeshConfig::default()
+    };
+    let built = build_control_mesh(&recipe, &cfg).unwrap();
+    for side in [LegSide::Left, LegSide::Right] {
+        let last = built.seam_pairs.iter().rev().find(|p| p.side == side).unwrap();
+        assert_eq!(last.upper_u_vertex - last.lower_u_vertex, 24);
+    }
+    assert_eq!(built.report.transition_triangles, 2 * (12 + 24));
+    assert_eq!(built.report.cut_boundary_triangles, 2 * 24 * 2);
+}
+
+#[test]
+fn strain_refuses_f32_overflow_and_selects_actual_uv_diagonal() {
+    use glam::{DVec2, DVec3};
+    let reference = Reference { metres: [1.0; 2], frequency: [1.0; 2] };
+    let uv = [DVec2::ZERO, DVec2::X, DVec2::ONE, DVec2::Y];
+    let p = uv.map(|v| DVec3::new(v.x * 1e20, v.y * 1e20, 0.0));
+    assert_eq!(
+        eval_quad_q1(p, uv, reference, 0.5, 0.5),
+        Err(EvalError::DegenerateSurface)
+    );
+    assert_eq!(
+        eval_triangle_strain([p[0], p[1], p[2]], [uv[0], uv[1], uv[2]], reference),
+        Err(EvalError::DegenerateSurface)
+    );
+    let trap = [DVec2::ZERO, DVec2::X, DVec2::new(4.0, 1.0), DVec2::Y];
+    let target = trap[0].lerp(trap[1], 0.5).lerp(trap[3].lerp(trap[2], 0.5), 0.25);
+    assert_eq!(target, DVec2::new(0.875, 0.25));
+    assert_eq!(super::eval::split_triangles_at_uv(trap, target).0, [0, 2, 3]);
+}
+
+#[test]
+fn audit_refuses_corrupt_source_partition_and_indices() {
+    let mut built = build_control_mesh(&Recipe::default(), &ControlMeshConfig::default()).unwrap();
+    assert!(audit_control_mesh(&built).is_clean());
+
+    let last = built.control.remaining_triangles.pop().unwrap();
+    assert!(!audit_control_mesh(&built).is_clean());
+    built.control.remaining_triangles.push(last);
+    built.control.remaining_triangles.push(last);
+    assert!(!audit_control_mesh(&built).is_clean());
+    built.control.remaining_triangles.pop();
+
+    built.mesh.indices.push(0);
+    assert!(!audit_control_mesh(&built).is_clean());
+    built.mesh.indices.pop();
+    let original = built.control.quads[0].corners[0];
+    built.control.quads[0].corners[0] = u32::MAX;
+    assert!(!audit_control_mesh(&built).is_clean());
+    built.control.quads[0].corners[0] = original;
+    let original = built.mesh.indices[0];
+    built.mesh.indices[0] = u32::MAX;
+    assert!(!audit_control_mesh(&built).is_clean());
+    built.mesh.indices[0] = original;
+    assert!(audit_control_mesh(&built).is_clean());
+}

@@ -53,6 +53,7 @@ pub enum FallbackReason {
     ExcessivePlanarityWarp,
     CrossSeamRejected,
     DomainMismatch,
+    InvalidQualityLimits,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -130,11 +131,11 @@ pub struct SeamPair {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FallbackEvent {
-    pub side: LegSide,
-    pub chart: u32,
+    /// None when B1 could not certify the authored cell's provenance.
+    pub domain: Option<FaceDomain>,
     pub zone: ControlZone,
     pub reason: FallbackReason,
-    pub triangles: [usize; 2],
+    pub triangles: Option<[usize; 2]>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -181,6 +182,17 @@ pub fn validate_quad_quality(
     corners: [u32; 4],
     limits: &QuadQualityLimits,
 ) -> Result<(), FallbackReason> {
+    if !limits.max_aspect_ratio.is_finite()
+        || limits.max_aspect_ratio < 1.0
+        || !(0.0..=1.0).contains(&limits.min_corner_sin)
+        || !(-1.0..=1.0).contains(&limits.min_dihedral_cos)
+        || !limits.min_3d_area.is_finite()
+        || limits.min_3d_area <= 0.0
+        || !limits.min_uv_area.is_finite()
+        || limits.min_uv_area <= 0.0
+    {
+        return Err(FallbackReason::InvalidQualityLimits);
+    }
     if corners
         .iter()
         .enumerate()
@@ -649,8 +661,7 @@ pub fn build_control_mesh_for_body(
         .map(|&s| {
             if has_welt && s >= s_cuff_start - 1e-5 {
                 cuff_segs
-            } else if (s >= 0.25 - 1e-5 && s < s_waist_start - 1e-5)
-                || (is_pantyhose && s >= s_waist_start - 1e-5)
+            } else if s >= 0.25 - 1e-5 || (is_pantyhose && s >= s_waist_start - 1e-5)
             {
                 shaft_segs
             } else {
@@ -1035,11 +1046,10 @@ pub fn build_control_mesh_for_body(
                         face_zones.extend([ControlZone::Fallback, ControlZone::Fallback]);
                         report.anomaly_fallback_cells += 1;
                         report.fallbacks.push(FallbackEvent {
-                            side,
-                            chart,
+                            domain: Some(domain),
                             zone: ControlZone::Fallback,
                             reason,
-                            triangles: [first_tri, first_tri + 1],
+                            triangles: Some([first_tri, first_tri + 1]),
                         });
                     }
                 }
@@ -1082,10 +1092,6 @@ pub fn demote_anomalous_quads(
     limits: &QuadQualityLimits,
 ) -> Result<(GeneratedMesh, ControlMesh, Vec<FallbackEvent>), ControlError> {
     let initial = extract(mesh, domains)?;
-    let (tris, tail) = mesh.indices.as_chunks::<3>();
-    if !tail.is_empty() {
-        return Err(ControlError::IncompleteTriangle);
-    }
 
     let mut accepted_by_authored = vec![None; mesh.quads.len()];
     for q in &initial.quads {
@@ -1100,20 +1106,14 @@ pub fn demote_anomalous_quads(
     let mut fallbacks = Vec::new();
 
     for (authored_id, &corners) in mesh.quads.iter().enumerate() {
-        let fallback_side = domains
-            .first()
-            .map_or(LegSide::Left, |d| d.side);
-        let fallback_chart = domains.first().map_or(0, |d| d.chart);
-
         if let Some(q) = accepted_by_authored[authored_id] {
             match validate_quad_quality(mesh, q.corners, limits) {
                 Ok(()) => kept_quads.push(corners),
                 Err(reason) => fallbacks.push(FallbackEvent {
-                    side: q.domain.side,
-                    chart: q.domain.chart,
+                    domain: Some(q.domain),
                     zone: ControlZone::Fallback,
                     reason,
-                    triangles: q.source_triangles,
+                    triangles: Some(q.source_triangles),
                 }),
             }
             continue;
@@ -1130,16 +1130,13 @@ pub fn demote_anomalous_quads(
                 Ok(()) => FallbackReason::IrregularGeometry,
             },
         };
-        let matching_pair = find_backing_triangles(tris, corners);
-        let (side, chart) = matching_pair
-            .and_then(|[t0, _]| domains.get(t0))
-            .map_or((fallback_side, fallback_chart), |d| (d.side, d.chart));
+        // B1 did not certify this cell. Do not claim a pair or domain based
+        // on a first-match search, especially at overlaps and domain boundaries.
         fallbacks.push(FallbackEvent {
-            side,
-            chart,
+            domain: None,
             zone: ControlZone::Fallback,
             reason,
-            triangles: matching_pair.unwrap_or([0, 0]),
+            triangles: None,
         });
     }
 
@@ -1149,16 +1146,3 @@ pub fn demote_anomalous_quads(
     Ok((out, certified, fallbacks))
 }
 
-fn find_backing_triangles(tris: &[[u32; 3]], corners: [u32; 4]) -> Option<[usize; 2]> {
-    let [a, b, c, d] = corners;
-    let matches_cyclic = |tri: [u32; 3], target: [u32; 3]| {
-        [[tri[0], tri[1], tri[2]], [tri[1], tri[2], tri[0]], [tri[2], tri[0], tri[1]]]
-            .contains(&target)
-    };
-    let find_pair = |first: [u32; 3], second: [u32; 3]| {
-        let i0 = tris.iter().position(|&t| matches_cyclic(t, first))?;
-        let i1 = tris.iter().position(|&t| matches_cyclic(t, second))?;
-        Some([i0, i1])
-    };
-    find_pair([a, b, c], [a, c, d]).or_else(|| find_pair([a, b, d], [b, c, d]))
-}

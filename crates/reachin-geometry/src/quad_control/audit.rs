@@ -15,6 +15,7 @@ pub struct SeamViolation {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ControlMeshAudit {
+    pub invalid_partition: usize,
     pub vertex_count: usize,
     pub quad_count: usize,
     pub remaining_triangle_count: usize,
@@ -38,7 +39,8 @@ pub struct ControlMeshAudit {
 
 impl ControlMeshAudit {
     pub fn is_clean(&self) -> bool {
-        self.nonfinite_vertices == 0
+        self.invalid_partition == 0
+            && self.nonfinite_vertices == 0
             && self.bad_normal_lengths == 0
             && self.bad_tangent_lengths == 0
             && self.nonorthogonal_frames == 0
@@ -87,6 +89,17 @@ pub fn audit_control_mesh(built: &BuiltControlMesh) -> ControlMeshAudit {
         remaining_triangle_count: built.control.remaining_triangles.len(),
         ..ControlMeshAudit::default()
     };
+
+    // Re-extract the immutable source partition before consuming public
+    // mutable receipts. This rejects invalid indices, tails, missing or
+    // duplicate faces, and stale corner/domain receipts without panicking.
+    if !matches!(
+        crate::quad_control::extract(mesh, &built.face_domains),
+        Ok(current) if current == built.control && current.rejected.is_empty()
+    ) {
+        audit.invalid_partition = 1;
+        return audit;
+    }
 
     let mut min_s = f32::INFINITY;
     let mut max_s = f32::NEG_INFINITY;
