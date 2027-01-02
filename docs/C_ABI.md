@@ -33,13 +33,15 @@
 - 法线贴图约定通过 `REACHIN_RESULT_NORMAL_DX` 标记；`base_color` 的 RGB 为 sRGB、A 为线性；其余贴图与 Optics V1 均为线性字节。
 - `reachin_eval_opacity_v1`、`reachin_filament_from_v1_rgb8` 与 `reachin_sample_filament` 直接复用 `reachin_textile::optics`，其中单丝分解入口 `reachin_filament_from_v1_rgb8` 对静态加固或无效通道组合（如 `B != 0` 或 `G > R`）返回 `REACHIN_STATUS_NOT_AVAILABLE`，不影响遮挡率入口的静态回退。
 
-## 库打包位置建议
+## 库打包位置
 
-| 平台 | 动态库文件名 | Blender 插件目录 | UE 插件目录 |
+| 平台 | 动态库文件名 | Blender ZIP 中的目录 | UE 插件内的目录 |
 | --- | --- | --- | --- |
-| macOS arm64 | `libreachin_ffi.dylib` | `plugins/blender/.../lib/macos-arm64/` | `plugins/unreal/.../Binaries/ThirdParty/ReachinFfi/Mac/` |
-| Linux x64 | `libreachin_ffi.so` | `plugins/blender/.../lib/linux-x64/` | `plugins/unreal/.../Binaries/ThirdParty/ReachinFfi/Linux/` |
-| Windows x64 | `reachin_ffi.dll` | `plugins/blender/.../lib/windows-x64/` | `plugins/unreal/.../Binaries/ThirdParty/ReachinFfi/Win64/` |
+| macOS arm64 / x64 | `libreachin_ffi.dylib` | `reachin_stockings/lib/macos-arm64/` 或 `reachin_stockings/lib/macos-x64/` | 无项目插件交付 |
+| Linux x64 | `libreachin_ffi.so` | `reachin_stockings/lib/linux-x64/` | 无项目插件交付 |
+| Windows x64 | `reachin_ffi.dll` | `reachin_stockings/lib/windows-x64/` | `Binaries/ThirdParty/Reachin/Win64/` |
+
+Blender ZIP 路径由 [build_zip.py](../plugins/blender/build_zip.py) 按打包宿主选择；库须与宿主平台和架构匹配。UE 路径由 [Win64 暂存脚本](../plugins/unreal/stage_plugin.py) 写入，构建/加载按 [UE 编辑器安装指南](../plugins/unreal/README.md)。列出库路径不代表相应宿主组合已完成真实验收。
 
 ## 构建、加载与复现
 
@@ -104,44 +106,44 @@ arbitrary GLB verification is implied.
 
 ## All Exported Functions Index (`reachin_ffi.h`)
 
-Verified against `main` at `d427521fcc95bfa60109228b3d8a183959881f35`: 37/37 exact match between `REACHIN_FFI_API` declarations in [`crates/reachin-ffi/include/reachin_ffi.h`](../crates/reachin-ffi/include/reachin_ffi.h) and `pub extern "C" fn` / `pub unsafe extern "C" fn` exports in `crates/reachin-ffi/src/` (`lib.rs`, `multi_item.rs`, `native_attachment.rs`, `charted_pair.rs`; PR `#411` split types/handles and the 10 `multi_item` exports out of `lib.rs`).
+The [public header](../crates/reachin-ffi/include/reachin_ffi.h) is canonical. This index matches all 37 `REACHIN_FFI_API` declarations to their Rust exports; navigate by symbol name rather than a historical line number.
 
-| Group | Function | Header line | Rust export |
-| --- | --- | --- | --- |
-| Version & Error | `reachin_abi_version` | 248 | `src/lib.rs:152` |
-| Version & Error | `reachin_abi_is_compatible` | 249 | `src/lib.rs:164` |
-| Version & Error | `reachin_last_error_message` | 250 | `src/lib.rs:169` |
-| Version & Error | `reachin_last_error_len` | 251 | `src/lib.rs:174` |
-| Version & Error | `reachin_clear_last_error` | 252 | `src/lib.rs:179` |
-| Version & Error | `reachin_live_handle_count` | 253 | `src/lib.rs:184` |
-| Static Assets | `reachin_generate_static_assets` | 262 | `src/lib.rs:198` |
-| Static Assets | `reachin_static_assets_free` | 266 | `src/lib.rs:357` |
-| Static Assets | `reachin_assets_get_info` | 327 | `src/lib.rs:404` |
-| Static Assets | `reachin_assets_get_lod_mesh` | 331 | `src/lib.rs:424` |
-| Static Assets | `reachin_assets_get_alignment` | 336 | `src/lib.rs:467` |
-| Static Assets | `reachin_assets_get_material` | 340 | `src/lib.rs:493` |
-| Static Assets | `reachin_assets_get_texture_u8` | 344 | `src/lib.rs:513` |
-| Static Assets | `reachin_assets_get_displacement_u16` | 349 | `src/lib.rs:620` |
-| Static Assets | `reachin_assets_get_topology_warning` | 356 | `src/lib.rs:679` |
-| Static Assets | `reachin_assets_get_tangent_warning` | 362 | `src/lib.rs:697` |
-| Static Assets | `reachin_assets_get_render_budget_json_v1` | 375 | `src/lib.rs:372` |
-| Native Attachment | `reachin_generate_native_attachment_v1` | 275 | `src/native_attachment.rs:30` |
-| Native Attachment | `reachin_generate_dyed_native_attachment_v1` | 288 | `src/native_attachment.rs:97` |
-| Native Attachment | `reachin_generate_native_pose_optics_v1` | 300 | `src/native_attachment.rs:162` |
-| Native Attachment | `reachin_assets_get_native_attachment_json_v1` | 305 | `src/native_attachment.rs:233` |
-| Charted Pair V1 | `reachin_verify_charted_pair_v1` | 314 | `src/charted_pair.rs:22` |
-| Charted Pair V1 | `reachin_charted_pair_get_texture_v1` | 320 | `src/charted_pair.rs:67` |
-| Charted Pair V1 | `reachin_charted_pair_free_v1` | 324 | `src/charted_pair.rs:121` |
-| Optics V1 | `reachin_eval_opacity_v1` | 382 | `src/lib.rs:716` |
-| Optics V1 | `reachin_filament_from_v1_rgb8` | 389 | `src/lib.rs:742` |
-| Optics V1 | `reachin_sample_filament` | 398 | `src/lib.rs:792` |
-| Multi-Item V1 | `reachin_multi_item_capabilities_v1` | 417 | `src/multi_item.rs:173` |
-| Multi-Item V1 | `reachin_live_multi_item_handle_count` | 418 | `src/multi_item.rs:178` |
-| Multi-Item V1 | `reachin_generate_multi_item_v1` | 419 | `src/multi_item.rs:256` |
-| Multi-Item V1 | `reachin_multi_item_apply_edit_v1` | 433 | `src/multi_item.rs:330` |
-| Multi-Item V1 | `reachin_multi_item_bundle_free` | 444 | `src/multi_item.rs:406` |
-| Multi-Item V1 | `reachin_multi_item_get_manifest_json_v1` | 445 | `src/multi_item.rs:417` |
-| Multi-Item V1 | `reachin_multi_item_get_item_count_v1` | 450 | `src/multi_item.rs:441` |
-| Multi-Item V1 | `reachin_multi_item_get_item_id_v1` | 454 | `src/multi_item.rs:461` |
-| Multi-Item V1 | `reachin_multi_item_borrow_bilateral_body_v1` | 473 | `src/multi_item.rs:496` |
-| Multi-Item V1 | `reachin_multi_item_borrow_item_assets_v1` | 478 | `src/multi_item.rs:530` |
+| Group | Function | Rust module |
+| --- | --- | --- |
+| Version & Error | `reachin_abi_version` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Version & Error | `reachin_abi_is_compatible` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Version & Error | `reachin_last_error_message` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Version & Error | `reachin_last_error_len` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Version & Error | `reachin_clear_last_error` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Version & Error | `reachin_live_handle_count` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Static Assets | `reachin_generate_static_assets` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Static Assets | `reachin_static_assets_free` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Static Assets | `reachin_assets_get_info` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Static Assets | `reachin_assets_get_lod_mesh` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Static Assets | `reachin_assets_get_alignment` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Static Assets | `reachin_assets_get_material` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Static Assets | `reachin_assets_get_texture_u8` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Static Assets | `reachin_assets_get_displacement_u16` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Static Assets | `reachin_assets_get_topology_warning` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Static Assets | `reachin_assets_get_tangent_warning` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Static Assets | `reachin_assets_get_render_budget_json_v1` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Native Attachment | `reachin_generate_native_attachment_v1` | [native_attachment.rs](../crates/reachin-ffi/src/native_attachment.rs) |
+| Native Attachment | `reachin_generate_dyed_native_attachment_v1` | [native_attachment.rs](../crates/reachin-ffi/src/native_attachment.rs) |
+| Native Attachment | `reachin_generate_native_pose_optics_v1` | [native_attachment.rs](../crates/reachin-ffi/src/native_attachment.rs) |
+| Native Attachment | `reachin_assets_get_native_attachment_json_v1` | [native_attachment.rs](../crates/reachin-ffi/src/native_attachment.rs) |
+| Charted Pair V1 | `reachin_verify_charted_pair_v1` | [charted_pair.rs](../crates/reachin-ffi/src/charted_pair.rs) |
+| Charted Pair V1 | `reachin_charted_pair_get_texture_v1` | [charted_pair.rs](../crates/reachin-ffi/src/charted_pair.rs) |
+| Charted Pair V1 | `reachin_charted_pair_free_v1` | [charted_pair.rs](../crates/reachin-ffi/src/charted_pair.rs) |
+| Optics V1 | `reachin_eval_opacity_v1` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Optics V1 | `reachin_filament_from_v1_rgb8` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Optics V1 | `reachin_sample_filament` | [lib.rs](../crates/reachin-ffi/src/lib.rs) |
+| Multi-Item V1 | `reachin_multi_item_capabilities_v1` | [multi_item.rs](../crates/reachin-ffi/src/multi_item.rs) |
+| Multi-Item V1 | `reachin_live_multi_item_handle_count` | [multi_item.rs](../crates/reachin-ffi/src/multi_item.rs) |
+| Multi-Item V1 | `reachin_generate_multi_item_v1` | [multi_item.rs](../crates/reachin-ffi/src/multi_item.rs) |
+| Multi-Item V1 | `reachin_multi_item_apply_edit_v1` | [multi_item.rs](../crates/reachin-ffi/src/multi_item.rs) |
+| Multi-Item V1 | `reachin_multi_item_bundle_free` | [multi_item.rs](../crates/reachin-ffi/src/multi_item.rs) |
+| Multi-Item V1 | `reachin_multi_item_get_manifest_json_v1` | [multi_item.rs](../crates/reachin-ffi/src/multi_item.rs) |
+| Multi-Item V1 | `reachin_multi_item_get_item_count_v1` | [multi_item.rs](../crates/reachin-ffi/src/multi_item.rs) |
+| Multi-Item V1 | `reachin_multi_item_get_item_id_v1` | [multi_item.rs](../crates/reachin-ffi/src/multi_item.rs) |
+| Multi-Item V1 | `reachin_multi_item_borrow_bilateral_body_v1` | [multi_item.rs](../crates/reachin-ffi/src/multi_item.rs) |
+| Multi-Item V1 | `reachin_multi_item_borrow_item_assets_v1` | [multi_item.rs](../crates/reachin-ffi/src/multi_item.rs) |

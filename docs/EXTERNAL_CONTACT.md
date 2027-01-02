@@ -2,9 +2,9 @@
 
 本文档说明从草稿 `#393 @ c56a115955799e4817f2f7265fdb955eb2032f55` 继承并修复后的 `#244` 双边静态求解器、`#245` 离线动障碍连续接触重放及其 CLI 入口。
 
-`#243` 版本化外部碰撞物输入契约与 `external-contact-query` CLI 已通过 `#476` 独立合入主线，详见 [版本化外部碰撞物输入与诊断 API](EXTERNAL_CONTACT_INPUT.md)。原草稿 `#393` 保持不变以保留历史来源。
+`#243` 版本化外部碰撞物输入契约与 `external-contact-query` CLI 已通过 `#476` 独立合入主线，详见 [版本化外部碰撞物输入与诊断 API](EXTERNAL_CONTACT_INPUT.md)。原草稿 `#393` 已因输入契约与静态／重放入口分别由 `#476`、`#480` 交付而关闭，仍保留为历史来源；不代表已完成实物校准或通用实时接触。
 
-所有距离、间隙与穿透面积均为纯几何度量，**不**表示真实鞋内压力、穿着舒适度或生物力学接触力。
+报告距离、间隙和候选受影响面积的几何诊断；未测项不等于零。这些量**不**表示真实鞋内压力、穿着舒适度或生物力学接触力。
 
 ## 模块边界与文件拆分
 
@@ -12,7 +12,7 @@
 
 | 阶段 | 核心文件 | 职责 |
 | --- | --- | --- |
-| `#244` 静态双边求解 | `crates/reachin-geometry/src/external_contact/static_solver.rs`、`crates/reachin-geometry/src/external_contact/static_solver/queries.rs` | 双侧硬厚度约束、精确几何检查、闭合人体网格认证、翻转/坍塌面拒绝、三通道报告 |
+| `#244` 静态双边求解 | `crates/reachin-geometry/src/external_contact/static_solver.rs`、`crates/reachin-geometry/src/external_contact/static_solver/queries.rs` | 双侧硬厚度约束、保守整层几何检查、闭合人体网格认证、翻转/坍塌面拒绝、三通道报告 |
 | `#245` 动态快照与重放 | `crates/reachin-geometry/src/external_contact/dynamic_replay.rs`、`metrics.rs`、`scenarios.rs` | 宿主快照序列、刚体变换与重复 ID 校验、复用 `continuous_contact::certify` 的 `#141` 连续接触门禁、候选接触诊断、认证后的移除重置 |
 | CLI 门面与子命令 | `crates/reachin-export/src/external_contact.rs`、`crates/reachin-cli/src/external_contact_eval.rs` | 严格输入/工作量预算、`external-contact-static` 与 `external-contact-replay` 确定性 JSON 收据 |
 
@@ -72,4 +72,4 @@ python3 tools/check_openpbr_mapping_catalog.py
 - **不声明物理鞋内压力、舒适度或真实材料标定（`#19`）**。
 - **静态证书拒绝不是无解证明**：投影求解不是全局优化；保守凸包或厚度数值检查不能证明间隙时，可拒绝一个实际可行的目标。
 - **仅离线重放，不声明实时通用 CCD**，仅覆盖端点线性轨迹。
-- **纯 CPU 范围**：未运行 GPU 渲染、Windows MSVC 构建或 Blender 5.3 宿主验收。
+- **入口证据是 CPU 几何与 CLI**：[#480](https://github.com/Yscgreedy/ReachinStockings/pull/480) 的相同候选树在 [Linux](https://github.com/Yscgreedy/ReachinStockings/actions/runs/53252496045/job/164912934148) 和 [Windows](https://github.com/Yscgreedy/ReachinStockings/actions/runs/53252496033/job/164912865573) 执行相关命名测试。同期 Hosted GPU/Blender 是既有回归门禁，不证明新外部接触入口已接入 Studio、UE 或 Blender。

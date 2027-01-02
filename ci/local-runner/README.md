@@ -1,13 +1,15 @@
-# 通用混合 Self-Hosted Runner（开机走本机、关机自动回退云端）
+# 混合 Self-Hosted Runner 工具包与 ReachinStockings 使用边界
 
-本目录提供一套**100% 通用、零硬编码**的混合 CI Runner 方案，可直接复制到任意 GitHub 仓库或组织使用；`ReachinStockings` 专属的工具链与 Blender 5.3 缓存配置已拆分为独立叠加层 [`overlays/reachin/`](overlays/reachin/)。
+本目录是可复用的探测、宿主负载和部署模板，不是公开仓库的生产路由。ReachinStockings 专属的工具链与 Blender 5.3 缓存配置位于 [`overlays/reachin/`](overlays/reachin/)；其他仓库需要独立审查项目和执行边界，不能任意传入仓库 URL、引用或命令接入实际控制器。
 
 > [!NOTE]
-> 公开仓库的三条主 CI 仍仅使用 GitHub 托管 Runner。[探测工作流](../../.github/workflows/local-runner-probe.yml)仅生成路由判定，不启动本机任务；注册、实际路由及真机验收不由本工具包自动执行。
+> 公开仓库的必需 CI 保持 GitHub 托管。[公开探测工作流](../../.github/workflows/local-runner-probe.yml)只报告判定，不启动本机任务。
+>
+> ReachinStockings 的日常真机路径在独立私有控制环境：单任务、按需启停，测试已独审的自有同仓 PR 的精确候选快照。不会因开机自动启动或接收公开工作流、外部 PR；本机不适用时保留公开 Hosted 门禁。私有设备实测不替代公共聚合检查，默认不承诺缓存命中或任何目标耗时。见 [#397 的验收和限制](https://github.com/Yscgreedy/ReachinStockings/issues/397)。
 
 ---
 
-## 第一部分：通用即插即用套路（任意 GitHub 仓库可复用）
+## 第一部分：可复用模板（须先配置受信执行隔离）
 
 ### 架构与回退流程
 
@@ -155,9 +157,9 @@ docker compose `
   up -d --build
 ```
 
-### ReachinStockings Windows 首轮验收（#398）
+### ReachinStockings Windows 首轮验收（#398，历史记录）
 
-公开仓库的 [Windows checks](../../.github/workflows/windows-checks.yml) 继续运行三条并行的托管测试和原聚合门禁。先复用 **windows-required-device-bundle** 一条路线验收物理 GPU；不迁移 Core 或 400 mm replay，也不让 Fork、任意 PR 引用或 Merge Queue 调度本机。
+以下保留早期 main-only 设备 canary 的边界，不是现行日常调度办法。公开仓库的 [Windows checks](../../.github/workflows/windows-checks.yml) 按现行 [CI 分级](../../docs/CI_TIERS.md) 运行托管测试与聚合门禁。首轮只复用 **windows-required-device-bundle** 验收物理 GPU，没有迁移 Core 或 400 mm replay，也不让 Fork、任意 PR 引用或 Merge Queue 调度本机。
 
 - **先确认隔离，再启动验收。** 私有控制仓库固定受信工作流与操作者，或使用经确认限制到指定工作流及引用的组织 Runner Group。公开仓库的分支、标签、环境 Secret 或脚本判定不替代这层执行隔离。不将 Governor 凭据传给构建任务。
 - **输入取受信 main，而非候选 PR。** 在控制端从 GitHub 解析已验收的公开仓库 `main` 提交，审核后以不可变的完整 SHA 检出；拒绝用户提供的任意 URL 或 refs，不在本机运行候选 PR 的脚本。控制端工作流与待测代码分开信任，不在测试目录留写权限认证。

@@ -13,7 +13,7 @@
 
 [ADR-001 Phase 2.2](adr/ADR-001-studio-ui-architecture.md#53-分阶段-ci-分级隔离与传递闭包约束) 允许按已证明的依赖闭包实施有限路径分流：Studio 源码/独立 manifest/lock 变更保留 Python QA、Studio Rust 与实际穿着回放；GPU 独占变更仍保留 CPU/Python、GPU 对照、Studio Rust、穿着回放与设备验收。共同上游变更保留全部受影响门禁；全局失效、契约及未知路径仍全量，`merge_group`/主线 `push` 也全量。此项是对不相关 lane 的路径级裁剪，不是将所有 PR 缩减为 Studio-only 快检、把相关重型门禁延后到主线的策略；后者仍暂缓，需先证明具有等价的强制合并前覆盖。
 
-#409 自身修改根 lockfile 和工作流，实际 CI 是全量运行；分类器与汇总脚本测试验证分流契约，不是自然 docs-only/Studio-only PR 的真实耗时结果。被显式禁用的 lane 不计为已通过的测试；后续通过自然窄范围 PR 验证实际跳过与计时，不专门制造重复编译。
+历史 #409 修改根 lockfile 和工作流，实际全量运行。自然 docs-only PR [#407](https://github.com/Yscgreedy/ReachinStockings/pull/407)、[#444](https://github.com/Yscgreedy/ReachinStockings/pull/444) 已验证分级路径；被显式禁用的 lane 不计为已通过的测试，各 job 耗时相加也不是整轮墙钟。其他窄范围路径按实际运行的 gate 和耗时记录，见 [#397 当前状态](https://github.com/Yscgreedy/ReachinStockings/issues/397)。
 
 ### `cpu-asset-checks.yml`（五个实际 job + 汇总门禁 `asset-tests`）
 
@@ -41,6 +41,8 @@
 
 汇总门禁 `windows-studio-and-exports`（`if: ${{ always() }}`）要求 `classify` 必须 `success`，六个 Windows job 仅在对应输出显式为 `'false'` 且非 `FULL_RUN=true` 时允许 `skipped`，否则必须 `success`。
 
+**Windows 核心去重候选当前关闭。** [#479](https://github.com/Yscgreedy/ReachinStockings/pull/479) 只交付[同树 Linux 收据／Windows 精确补跑](CI_WINDOWS_CORE_CANDIDATE.md)的可选路径，默认仍按上表执行七 crate 完整套件、ABI、路径和设备等相关门禁。候选未完成自然 PR 实测，不能作为已实现的收益。
+
 ### `blender-native.yml`（分类 job + 六个 Blender/Release job + 汇总门禁 `addon`）
 
 | Job | 门控输出 | 实际执行 |
@@ -58,7 +60,7 @@ CPU 的 pip/npm 缓存仅复用下载，仍重新创建虚拟环境并执行所�
 
 ## `main` Branch Protection 与 Merge Queue（平台限制与后续方案）
 
-当前公开仓库由个人账号 `Yscgreedy` 所有，按 [GitHub Merge Queue 官方资格](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue#who-can-use-this-feature) 不支持原生 Merge Queue。现阶段保留基于最新合并树的独立审查及全部实际启用的相关门禁，不把主线 push 全绿当作合并前完整覆盖；广泛的 PR 快检与重型门禁后移仍不启用。以下为将来具备平台资格时的配置方案（不是已启用状态）：
+当前 `main` 已启用 PR、最新 base、仅 squash 和三个必需 Actions 聚合门禁（`asset-tests`、`windows-studio-and-exports`、`addon`）；不使用 bypass。当前公开仓库由个人账号 `Yscgreedy` 所有，按 [GitHub Merge Queue 官方资格](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue#who-can-use-this-feature) 不支持原生 Merge Queue。现阶段保留基于最新合并树的独立审查及全部实际启用的相关门禁，不把主线 push 全绿当作合并前完整覆盖；广泛的 PR 快检与重型门禁后移仍不启用。以下为将来具备平台资格时的配置方案（不是已启用状态）：
 
 1. 打开 **Settings → Branches → Branch protection rules**，编辑或新建匹配 `main` 的规则。
 2. 勾选 **Require a pull request before merging**。
@@ -74,7 +76,7 @@ CPU 的 pip/npm 缓存仅复用下载，仍重新创建虚拟环境并执行所�
 
 ## 主线轻量化影子验证（只报告，不跳过）
 
-`main-ci-shadow.yml` 独立于既有门禁。正常 `main` push 在 Actions job summary 显示候选；只为观察器改动增加 Python fixture 检查。没有 `GITHUB_OUTPUT` 作业路由、写权限、私有 Runner、缓存写入、PR artifact 转移或执行。主线 PR/合并/发布门禁和缓存策略保持不变。
+`main-ci-shadow.yml` 独立于既有门禁。正常 `main` push 在 Actions job summary 显示候选；只为观察器改动增加 Python fixture 检查。[已审 live profile](MAIN_CI_SHADOW_REBASELINE.md) 与默认关闭的 Windows 候选不是启用主线跳测。没有 `GITHUB_OUTPUT` 作业路由、写权限、私有 Runner、缓存写入、PR artifact 转移或执行。主线 PR/合并/发布门禁和缓存策略保持不变。
 
 - 仅接纳当前规则集保护下、单父提交、签名有效的同仓 owner squash；必须有唯一对应已合并 PR。旧基线、批量 push、重试/多次运行、接口缺失、重命名/删除、CI/依赖/工具链变更保留全量。
 - 从 GitHub API 核对已审工作流 blob、工作流 ID、分级后的应跑 job、适用专项运行和 Actions CheckRun 来源。将实际固定版本 checkout **步骤日志**（不是 PR 自报 artifact、分支名、Actions 的 PR head SHA 或合并后 PR 字段）中的候选 SHA 与 PR ref 核对，再在 Git 服务验证有序父提交及树完全匹配。任何不一致都只报告 `keep-full`；不影响原 CI。

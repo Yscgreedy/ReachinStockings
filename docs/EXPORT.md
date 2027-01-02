@@ -49,6 +49,10 @@ GLB 导出在最终三角面上使用 MikkTSpace（纯 Rust 的 `bevy_mikktspace
 
 当前 GLB 输出为 14 骨下半身参考骨架、每顶点最多 4 个权重，可独立导入 Blender/UE5；不会继承外部角色的原骨架或权重。各 LOD 是独立文件，需在下游配置。Unity/Godot/UE 的 HLSL 或模板是材质构建参考，尚未验收直接 Wardrobe、Chaos Cloth 或 UE 实时透肤效果。详见[下游导入与重绑定](METAHUMAN_IMPORT.md)。
 
+### 可选袜尖接触导出
+
+闭趾中立连裤袜可用 `export --recipe ... --fit-basis target-neutral --toe-contact --out NEW_DIR` 输出带有界静态袜尖贴合的普通 GLB/OBJ/PBR 包；仅支持明确的内置人台和配方范围。它不是默认流程、不承诺任意足部/姿态防穿透，也不能与 `--blender-knit-axis` 组合。查看[复现入口、拒绝条件和清单字段](toe-contact-export.md)。
+
 ### 角度透射与 Blender 导入
 
 需要在 Blender 或 UE 中试验随视角变化的织物遮挡时，可在 CLI 导出时加 `--optics-v1`（贴图边长不超过 1024）。标准材质保留静态透明度，光学贴图同时写入[单文件 GLB](GLB_MATERIAL_V1.md)；导出包自带的 Blender 导入脚本会在清单和贴图有效时自动接入该遮挡计算，否则保留原来的静态透明度。详见[Optics V1 材质接线](OPTICS_V1.md)。

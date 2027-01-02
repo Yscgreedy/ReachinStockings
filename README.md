@@ -8,9 +8,10 @@ ReachinStockings 用 Rust 生成针织袜类网格、织物与材质。Studio �
 
 | 入口 | 当前能力 |
 | --- | --- |
-| [Studio](docs/STUDIO.md) 与 [CLI](docs/EXPORT.md) | 在 macOS 和 Windows 预览，按配方导出 GLB、OBJ、MaterialX 和 PBR 贴图 |
-| [Blender 5.3](plugins/blender/README.md) | 导入已有资产包，或用原生插件生成可撤销的静态 LOD0 网格和可编辑材质。Cycles 和保存重开回归使用 5.3.0 |
-| [UE 5.9 编辑器](plugins/unreal/README.md) | 在 Win64 生成静态网格，可选[原生材质](plugins/unreal/docs/NATIVE_MATERIAL_V1.md) |
+| [Studio](docs/STUDIO.md) | macOS / Windows x64 的 NSH 原生 TSX 预览与工程导出；视口交互和真机设备证据单独验收 |
+| [CLI](docs/CLI_REFERENCE.md) | 无需 GPU，按配方导出 GLB、OBJ、MaterialX 和 PBR 贴图；也提供产品库、单腿交付和窄范围几何诊断入口 |
+| [Blender 5.3](plugins/blender/README.md) | 导入已有资产包，或原生生成可撤销的静态 LOD0 网格和可编辑材质；[冻结产品、已验证单腿包](plugins/blender/docs/IMPORT_AND_PACKAGING.md)及[显式原生绑定和染色](plugins/blender/docs/RIG_DYE_AND_OPTICS.md)各有输入限制。CI 固定 Blender 5.3.0 |
+| [UE 5.9 编辑器](plugins/unreal/README.md) | 在 Win64 生成静态网格，可选[原生材质](plugins/unreal/docs/NATIVE_MATERIAL_V1.md)；不是 UE 运行时或骨骼布料生成器 |
 
 [四类袜样](validation/hosiery-v1/README.md)已冻结输入。[分层回归](validation/hosiery-runner-v1/README.md)支持薄丝和厚丝静态导出，白罗纹与毛圈运动袜尚未接入。更多品类、角色绑定和动态能力见[路线图](docs/ROADMAP.md#针织袜类产品范围)。
 
@@ -33,7 +34,7 @@ cargo run --locked --release -p reachin-cli -- export --recipe exports/sheer/rec
 
 - 使用自有模型时，先核对[外部人台的坐标与单位](docs/EXPORT.md#外部人台)。
 - 需要角度透射时，导出命令加 `--optics-v1`，分辨率不超过 1024。详见[光学贴图](docs/OPTICS_V1.md)与[单文件 GLB](docs/GLB_MATERIAL_V1.md)。
-- 迁移旧配方、设置面数或排查贴合问题，见[静态资产导出](docs/EXPORT.md)。
+- 迁移旧配方、设置面数或排查贴合问题，见[静态资产导出](docs/EXPORT.md)。闭趾中立连裤袜的[可选袜尖接触导出](docs/toe-contact-export.md)另有严格的配方范围，并不改变默认资产。
 
 ### 版型拓扑校验
 
