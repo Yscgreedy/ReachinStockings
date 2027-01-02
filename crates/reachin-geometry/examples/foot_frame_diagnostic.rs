@@ -2,6 +2,9 @@
 //! This never runs the garment mesher or modifies the source mesh.
 use reachin_body::{BodyProfile, ImportedBodyMesh};
 use reachin_geometry::foot_frame::{FootObservation, NeutralBodyFrame, diagnose_neutral_feet};
+use reachin_geometry::foot_subregions::{
+    FootSubregion, FootSubregionReport, classify_neutral_foot_subregions,
+};
 use std::fmt::Write as _;
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -23,12 +26,21 @@ const FIXTURES: [(&str, &str); 3] = [
 
 fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().collect();
-    let [_, mannequin, output] = args.as_slice() else {
-        return Err("usage: foot_frame_diagnostic <standard|generic|athletic> <new.svg>".into());
+    let (mannequin, output, subregions_json) = match args.as_slice() {
+        [_, mannequin, output] => (mannequin.as_str(), output.as_str(), None),
+        [_, mannequin, output, flag, json_path] if flag == "--subregions-json" => {
+            (mannequin.as_str(), output.as_str(), Some(json_path.as_str()))
+        }
+        _ => {
+            return Err(
+                "usage: foot_frame_diagnostic <standard|generic|athletic> <new.svg> [--subregions-json <new.json>]"
+                    .into(),
+            );
+        }
     };
     let (_, source) = FIXTURES
         .iter()
-        .find(|(name, _)| name == mannequin)
+        .find(|(name, _)| *name == mannequin)
         .ok_or("choose standard, generic, or athletic")?;
     let body = ImportedBodyMesh::from_obj(source)?;
     let (rest, _, indices, _, _) = body
@@ -42,16 +54,21 @@ fn main() -> Result<(), String> {
     if !leftover.is_empty() {
         return Err("non-triangular body index list".into());
     }
-    let observed = diagnose_neutral_feet(
-        &positions,
-        triangles,
-        NeutralBodyFrame {
-            sagittal_origin_m: [0.0; 3],
-            up: [0.0, 1.0, 0.0],
-            toward_left: [1.0, 0.0, 0.0],
-        },
-    )
-    .map_err(|e| format!("foot diagnostic input: {e:?}"))?;
+    let body_frame = NeutralBodyFrame {
+        sagittal_origin_m: [0.0; 3],
+        up: [0.0, 1.0, 0.0],
+        toward_left: [1.0, 0.0, 0.0],
+    };
+    let observed = diagnose_neutral_feet(&positions, triangles, body_frame)
+        .map_err(|e| format!("foot diagnostic input: {e:?}"))?;
+    let subregions = if subregions_json.is_some() {
+        Some(
+            classify_neutral_foot_subregions(&positions, triangles, body_frame)
+                .map_err(|e| format!("foot subregions input: {e:?}"))?,
+        )
+    } else {
+        None
+    };
     let mut svg = String::from(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"760\" height=\"470\" \
          viewBox=\"0 0 760 470\"><rect width=\"760\" height=\"470\" fill=\"#f7fafc\"/>\
@@ -71,6 +88,11 @@ fn main() -> Result<(), String> {
             "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"1.1\" fill=\"#a0aec0\"/>"
         )
         .unwrap();
+    }
+    if let Some(diag) = &subregions {
+        for side in [&diag.left, &diag.right] {
+            subregion_markers(&mut svg, &positions, triangles, side);
+        }
     }
     for (i, side) in [&observed.left, &observed.right].into_iter().enumerate() {
         let status = side
@@ -121,7 +143,33 @@ fn main() -> Result<(), String> {
         .create_new(true)
         .open(output)
         .and_then(|mut file| file.write_all(svg.as_bytes()))
-        .map_err(|e| format!("cannot create diagnostic SVG: {e}"))
+        .map_err(|e| format!("cannot create diagnostic SVG: {e}"))?;
+    if let (Some(json_path), Some(diag)) = (subregions_json, &subregions) {
+        let payload = serde_json::to_string_pretty(diag)
+            .map_err(|e| format!("cannot serialize subregions JSON: {e}"))?;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(json_path)
+            .and_then(|mut file| file.write_all(payload.as_bytes()))
+            .map_err(|e| format!("cannot create subregions JSON: {e}"))?;
+        for side in [&diag.left, &diag.right] {
+            println!(
+                "subregions {:?}: classified={} forefoot={} cut_ring={} peak={} span={} dorsal={} plantar={} medial={} lateral={}",
+                side.side,
+                side.classified_face_count(),
+                side.face_count(FootSubregion::Forefoot),
+                side.face_count(FootSubregion::CutRing),
+                side.face_count(FootSubregion::ToePeak),
+                side.face_count(FootSubregion::InterToeSpan),
+                side.face_count(FootSubregion::ToeDorsal),
+                side.face_count(FootSubregion::ToePlantar),
+                side.face_count(FootSubregion::ToeMedialMargin),
+                side.face_count(FootSubregion::ToeLateralMargin),
+            );
+        }
+    }
+    Ok(())
 }
 
 fn view([x, _, z]: [f64; 3]) -> [f64; 2] {
@@ -161,6 +209,51 @@ fn markers(svg: &mut String, side: &FootObservation) {
         writeln!(
             svg,
             "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"4\" fill=\"#dd6b20\"/>"
+        )
+        .unwrap();
+    }
+}
+
+fn subregion_markers(
+    svg: &mut String,
+    positions: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    side: &FootSubregionReport,
+) {
+    if side.fallback.is_some() {
+        return;
+    }
+    for (tri, &label) in triangles.iter().zip(&side.face_labels) {
+        let color = match label {
+            FootSubregion::Forefoot => "#90cdf4",
+            FootSubregion::CutRing => "#38a169",
+            FootSubregion::ToePeak => "#dd6b20",
+            FootSubregion::InterToeSpan => "#d53f8c",
+            FootSubregion::ToeDorsal => "#63b3ed",
+            FootSubregion::ToePlantar => "#718096",
+            FootSubregion::ToeMedialMargin => "#805ad5",
+            FootSubregion::ToeLateralMargin => "#319795",
+            FootSubregion::Unclassified => continue,
+        };
+        let p = tri.map(|i| positions[i as usize]);
+        let c = [
+            (p[0][0] + p[1][0] + p[2][0]) / 3.0,
+            (p[0][1] + p[1][1] + p[2][1]) / 3.0,
+            (p[0][2] + p[1][2] + p[2][2]) / 3.0,
+        ];
+        let [x, y] = view(c);
+        writeln!(
+            svg,
+            "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"1.3\" fill=\"{color}\" opacity=\"0.65\"/>"
+        )
+        .unwrap();
+    }
+    for band in &side.inter_toe_bands {
+        let [x0, y0] = view(band.chord_world_m[0]);
+        let [x1, y1] = view(band.chord_world_m[1]);
+        writeln!(
+            svg,
+            "<line x1=\"{x0:.2}\" y1=\"{y0:.2}\" x2=\"{x1:.2}\" y2=\"{y1:.2}\" stroke=\"#d53f8c\" stroke-width=\"1.5\" stroke-dasharray=\"3,2\"/>"
         )
         .unwrap();
     }
